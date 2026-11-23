@@ -10,6 +10,7 @@ pub mod chunk_bench;
 pub mod command_schema;
 pub mod commands;
 pub mod commit_message;
+pub mod conformance;
 pub mod crate_graph;
 pub mod dependencies;
 pub mod ffi_header;
