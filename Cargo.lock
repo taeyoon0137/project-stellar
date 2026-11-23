@@ -190,14 +190,17 @@ version = "0.0.0"
 dependencies = [
  "stellar-assets",
  "stellar-core-types",
+ "stellar-diagnostics",
  "stellar-document",
  "stellar-expressions",
  "stellar-layout",
+ "stellar-ops",
  "stellar-project",
  "stellar-renderer-core",
  "stellar-renderer-metal",
  "stellar-scene",
  "stellar-storage",
+ "xtask",
 ]
 
 [[package]]

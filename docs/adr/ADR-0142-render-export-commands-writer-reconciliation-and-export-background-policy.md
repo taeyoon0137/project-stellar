@@ -3,8 +3,8 @@
 ## Status
 
 Accepted (2026-11-24). engine lane `cli-render-export`의 결정입니다. 계획서 XXIV.1.4(render·export 명령, 결정 1·2·3),
-XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결정 4), XXIV.4.6(외부 writer generation 판정, 결정 5)의 결정을
-담습니다. ADR-0116 결정 5(`stellar export png`)와 ADR-0106 결정 8·9
+XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결정 4), XXIV.4.6(외부 writer generation 판정, 결정 5), XX.5.3(export
+background workload, 결정 6)의 결정을 담습니다. ADR-0116 결정 5(`stellar export png`)와 ADR-0106 결정 8·9
 (생성 파일 집합·출력 디렉터리 쓰기), ADR-0091(SVG 래스터 경계)의 후속이며 그 본문은 고치지 않습니다. 보호 경로
 (`crates/storage`·`crates/core-types`·`crates/ffi`·`schemas`·`config/performance-budgets.yaml`)는 바꾸지 않습니다.
 
@@ -97,6 +97,22 @@ XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결�
   reconciliation)를 그대로 따릅니다. 창 session의 외부 반영 경로가 관찰 대기열에 외부 원본을 넣는 기존 연결(ADR-0124 결정 4·5)을
   바꾸지 않습니다.
 
+### 결정 6. export는 interaction 경로 밖 background 일이고, 그 동안 release gate를 그대로 지켜야 합니다(XX.5.3)
+
+- resource policy: export(`render_view_png`·`render_view_svg`와 `PngJob` worker)는 interaction thread(UI·document·render
+  thread)에서 실행하지 않습니다. 입력은 저장 generation에서 만든 불변 scene과 고정 asset·font revision이고(XX.1.2), 문서
+  state·history·창 scene과 공유하는 잠금이 없습니다. 출력 쓰기는 같은 디렉터리 temp → rename입니다. 아키텍처 §6.4의
+  "저장, Git, 네트워크, 외부 프로세스: 인터랙션 동기 경로에서 실행 금지"에 export를 넣습니다.
+- 판정: background thread가 export를 끝없이 반복하는 동안 core replay(`cargo xtask replay`와 같은 `run_replay`, 가시 node
+  20,000 fixture의 drag 시나리오, warm, sample `scenario_min_samples`)의 interaction sample에 release gate(XVI.4.4)를 그대로
+  적용합니다. 위반이 하나라도 있으면 실패입니다. 같은 재생의 export 없는 결과를 함께 내 차이를 기록합니다. 새 예산 수치는
+  만들지 않습니다(`config/performance-budgets.yaml` 불변).
+- benchmark는 `benchmarks/fixtures/tests/export_background_benchmark.rs`입니다. 측정은 release `--ignored` 실행이고, 기본
+  `cargo test`는 작은 fixture로 구성과 policy(다른 thread, 측정 구간 전체와 겹침, 같은 재생 결과)만 확인합니다. core replay
+  runner를 그대로 쓰려고 bench fixture crate가 xtask를 dev 의존합니다(xtask가 이 crate에 의존하므로 integration test 전용).
+- core replay에는 GPU 제출이 없어 T5 = T4입니다(XVI.2.2). GPU queue 경합은 이 benchmark 범위 밖이고 앱 runtime 연결 뒤에
+  잽니다.
+
 ## Alternatives
 
 - **SVG에 CPU target으로 래스터 경계 그리기**: CPU target이 래스터 경계가 필요한 효과 자체를 그리지 않아 결과가 틀립니다.
@@ -109,6 +125,9 @@ XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결�
 - **writer 종류를 generation manifest에 기록**: CLI·MCP·Git 구분까지 남길 수 있지만 storage 보호 경로 포맷 변경과 ADR이
   필요하고(이 lane 소유 밖), 이 판정에는 필요하지 않습니다. 사슬 판정은 기록이 생겨도 그대로 쓸 수 있습니다(기록이 있는
   generation은 manifest field로, 없는 옛 generation은 프로세스 기록으로).
+- **export 전용 interaction 대리 workload**: 제품 T0\~T5 경로가 아니어서 판정 근거가 되지 못합니다. core replay를 그대로 씁니다.
+- **export thread 우선순위(QoS) 낮추기로 판정 대신**: 우선순위는 플랫폼 정책이고 측정 없이는 보장이 아닙니다. 먼저 gate로
+  재고, 넘으면 그때 QoS·동시 export 수 제한을 더합니다.
 - **창이 반영을 미루지 않게 하기**: 제스처 중 반영은 UX.4.1이 막고, 진행 중 저장과의 경합은 ADR-0083이 정했습니다. 미룬 사이의
   사슬을 판정하는 편이 그 규칙을 바꾸지 않습니다.
 
