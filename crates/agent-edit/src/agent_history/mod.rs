@@ -376,6 +376,19 @@ impl AgentEditSessions {
         self.sessions.get(&id).map_or(0, |s| s.proposals.len())
     }
 
+    /// 대기 중인 제안의 남은 transaction(앞 batch를 적용했으면 남은 command만). 앱이 다음 batch를 적용하기 전에 사용자
+    /// command와 같은 사전 검사에 넘깁니다(XIX.5.4, ADR-0139 결정 1).
+    pub fn proposal(
+        &self,
+        id: AgentSessionId,
+        proposal: ProposalId,
+    ) -> Option<&CommandTransaction> {
+        self.sessions
+            .get(&id)
+            .and_then(|s| s.proposals.get(&proposal))
+            .map(|p| &p.transaction)
+    }
+
     /// `BeginAgentEdit`로 요청한 lease를 세션의 진행 중 편집으로 묶습니다(요청은 [`AgentEditLeases::submit`]).
     pub fn begin_edit(&mut self, id: AgentSessionId, lease: LeaseId) -> Result<(), SessionError> {
         let slot = self.slot(id)?;

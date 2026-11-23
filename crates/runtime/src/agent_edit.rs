@@ -156,6 +156,8 @@ pub enum AgentEditError {
     Provenance(ProvenanceError),
     /// 앱 시작 세션 연결 실패(ADR-0124 결정 1).
     Link(crate::agent_session::LinkError),
+    /// 사용자 command와 같은 창 사전 검사가 batch를 거부했습니다(외부 library 읽기 전용, XIX.5.4).
+    Window(WindowSessionEditError),
 }
 
 impl std::fmt::Display for AgentEditError {
@@ -167,6 +169,7 @@ impl std::fmt::Display for AgentEditError {
             AgentEditError::Revert(e) => write!(f, "{e}"),
             AgentEditError::Provenance(e) => write!(f, "{e}"),
             AgentEditError::Link(e) => write!(f, "{e}"),
+            AgentEditError::Window(e) => write!(f, "{e}"),
         }
     }
 }
@@ -402,6 +405,7 @@ impl<'a> AgentWindow<'a> {
         _ui: UserUiAction,
     ) -> Result<ChunkApplied, AgentEditError> {
         let table = self.agent.lease_table()?;
+        self.check_chunk(id, proposal, max_commands)?;
         let WindowAgentEdit {
             sessions,
             provenance,
@@ -428,6 +432,32 @@ impl<'a> AgentWindow<'a> {
             provenance.observe(&changes, origin, document.state.model());
         }
         Ok(chunk)
+    }
+
+    /// 다음 batch(제안의 앞 command 최대 `max_commands`개)를 사용자 command와 같은 창 사전 검사
+    /// (`ProjectWindowSession::check_libraries`, 외부 library 읽기 전용)에 넘깁니다(XIX.5.4, ADR-0139 결정 1). 거부되면 그
+    /// batch와 남은 부분을 적용하지 않고 제안을 버립니다(거부 batch 규칙, ADR-0124 결정 6). 문서는 그대로입니다.
+    fn check_chunk(
+        &mut self,
+        id: AgentSessionId,
+        proposal: ProposalId,
+        max_commands: usize,
+    ) -> Result<(), AgentEditError> {
+        let Some(pending) = self.agent.sessions.proposal(id, proposal) else {
+            // 모르는 제안·끝난 세션은 세션 절차가 같은 오류로 거부합니다.
+            return Ok(());
+        };
+        let take = max_commands.max(1).min(pending.requests.len());
+        let chunk = CommandTransaction {
+            id: pending.id,
+            origin: pending.origin,
+            requests: pending.requests[..take].to_vec(),
+        };
+        if let Err(error) = self.session.check_libraries(&chunk) {
+            let _ = self.agent.sessions.reject_proposal(id, proposal);
+            return Err(AgentEditError::Window(error));
+        }
+        Ok(())
     }
 
     /// 정상 완료(CompleteAgentEdit, XIX.6.2): 적용 batch를 "에이전트 편집" 항목 하나로 확정하고 lease를 풉니다.
@@ -820,3 +850,7 @@ fn submit_batch(publisher: JobPublisher, job: BatchJob) -> Result<(), AgentJobEr
 #[cfg(test)]
 #[path = "agent_edit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "agent_path_tests.rs"]
+mod path_tests;

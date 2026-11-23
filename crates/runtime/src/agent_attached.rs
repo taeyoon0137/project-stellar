@@ -174,6 +174,7 @@ fn edit_refusal(error: &AgentEditError) -> HostRefusal {
         AgentEditError::Session(_) | AgentEditError::Link(_) => {
             HostRefusal::new(ResultKind::Rejected, "session")
         }
+        AgentEditError::Window(_) => HostRefusal::new(ResultKind::Rejected, "library-read-only"),
         AgentEditError::Revert(_) | AgentEditError::Provenance(_) => {
             HostRefusal::new(ResultKind::Internal, "internal")
         }

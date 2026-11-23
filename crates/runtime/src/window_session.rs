@@ -1619,7 +1619,7 @@ impl ProjectWindowSession {
     }
 
     /// transaction을 기록하기 전 외부 library 읽기 전용 사전 검사(XV.5.3, ADR-0127 결정 3).
-    fn check_libraries(
+    pub(crate) fn check_libraries(
         &self,
         transaction: &CommandTransaction,
     ) -> Result<(), WindowSessionEditError> {
