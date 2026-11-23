@@ -17,13 +17,20 @@ use stellar_bindings::context::{
 };
 use stellar_bindings::graph::{ContextProvisionNode, DependencyNode};
 use stellar_core_types::ids::StableId;
+use stellar_core_types::typed_value::TypedValue;
 use stellar_document::context::invalidate::{affected_consumers, ContextChange};
 use stellar_document::context::provision::context_reads;
 use stellar_document::context::resolve::{
-    ContextOrigin, ContextResolution, ContextResolver, ContextSite, ResolveError,
+    ContextInputs, ContextOrigin, ContextResolution, ContextResolver, ContextSite, ResolveError,
 };
 use stellar_document::context::set::ContextKeys;
 use stellar_document::context::validate::{all_sites, ContextConsumer};
+use stellar_expressions::ast::ReferenceTarget;
+use stellar_expressions::environment::EnvironmentTypes;
+use stellar_expressions::typecheck::ReferenceTypes;
+use stellar_expressions::types::TypeSpec;
+
+use crate::edit::{OwnerTypes, PrototypeDocument};
 
 /// 해석 결과 → graph 경로표 항목(출처와 Slot 경유).
 pub fn hop_info(resolution: &ContextResolution) -> ContextHopInfo {
@@ -149,6 +156,36 @@ pub fn affected_nodes(
         .filter(|(_, consumer)| touched.contains(&consumer.binding))
         .map(|(node, _)| node.clone())
         .collect()
+}
+
+/// Context validator(`validate_context`)가 소비 binding 식의 Context 밖 참조 타입을 물을 때 쓰는 입력(ADR-0141 결정 4).
+/// 정의 tree site면 그 node를 가진 컴포넌트의 소유자 타입([`OwnerTypes`]: 상태 변수·Component Property·포트·환경)이고,
+/// scene site면 환경 입력 registry 타입만 압니다. 값은 주지 않습니다(validator는 타입만 봅니다).
+pub struct OwnerContextInputs<'a> {
+    /// 프로토타입 문서.
+    pub doc: &'a PrototypeDocument,
+}
+
+impl ContextInputs for OwnerContextInputs<'_> {
+    fn input_type(&self, target: &ReferenceTarget, site: &ContextSite) -> Option<TypeSpec> {
+        if site.instances.is_empty() {
+            return EnvironmentTypes.reference_type(target);
+        }
+        let component = self.doc.library.owner_of(site.node)?;
+        OwnerTypes {
+            doc: self.doc,
+            component,
+        }
+        .reference_type(target)
+    }
+
+    fn input_value(
+        &self,
+        _target: &ReferenceTarget,
+        _site: &ContextSite,
+    ) -> Option<Option<TypedValue>> {
+        None
+    }
 }
 
 #[cfg(test)]
