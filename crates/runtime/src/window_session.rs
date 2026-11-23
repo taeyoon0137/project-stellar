@@ -1629,6 +1629,22 @@ impl ProjectWindowSession {
         self.libraries = std::sync::Arc::new(libraries);
     }
 
+    /// 사용 프로젝트 자신의 component library: 창이 읽은 텍스트 원본 library, 없으면 디스크 원본
+    /// ([`crate::library::disk_components`]). 외부 library 사전 검사와 문서 참조 진단이 같이 씁니다.
+    pub(crate) fn own_components(
+        &self,
+    ) -> std::borrow::Cow<'_, stellar_document::component::definition::ComponentLibrary> {
+        match &self.source {
+            SourceMode::Text {
+                library: Some(library),
+                ..
+            } => std::borrow::Cow::Borrowed(&library.components),
+            _ => {
+                std::borrow::Cow::Owned(crate::library::disk_components(self.identity.root_path()))
+            }
+        }
+    }
+
     /// transaction을 기록하기 전 외부 library 읽기 전용 사전 검사(XV.5.3, ADR-0127 결정 3).
     fn check_libraries(
         &self,
@@ -1639,15 +1655,7 @@ impl ProjectWindowSession {
         };
         self.libraries
             .check(
-                || match &self.source {
-                    SourceMode::Text {
-                        library: Some(library),
-                        ..
-                    } => std::borrow::Cow::Borrowed(&library.components),
-                    _ => std::borrow::Cow::Owned(crate::library::disk_components(
-                        self.identity.root_path(),
-                    )),
-                },
+                || self.own_components(),
                 document.state.model(),
                 transaction,
             )

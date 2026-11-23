@@ -6,7 +6,9 @@
 //!
 //! - **진단**: [`WindowLibraries::diagnostics`]는 CLI `stellar diagnose`·MCP `document.diagnostics`와 같은 프로젝트 단위 기여
 //!   (`ProductLibraries::contribution`, origin `libraries`), [`WindowLibraries::document_diagnostics`]는 같은 문서 참조 단위 기여
-//!   (`ProductLibraries::document_contribution`, origin `library-refs`)입니다. 앱 진단 index·UI 연결은 UI 재설계 때 합니다.
+//!   (`ProductLibraries::document_contribution`, origin `library-refs`)입니다. 창은 두 기여를 진단 index(`IntegrityEngine`)에
+//!   CLI·MCP와 같은 함수(`ProductLibraries::submit_to`·`submit_document`)로 넣습니다
+//!   ([`ProjectWindowSession::submit_library_diagnostics`], ADR-0145 결정 8). UI 표시는 UI 재설계 때 연결합니다.
 //! - **사전 검사**: 창이 transaction을 history에 기록하기 **전에** [`WindowLibraries::check`]가
 //!   `stellar_ops::library::check_commands`(= `check_component_edits`)로 판정합니다. 거부되면 문서·history는 그대로입니다.
 //!   Undo·Redo와 외부 snapshot 반영은 이미 있던 상태로 되돌리는 것이라 검사하지 않습니다(ADR-0119 결정 4의 `Restore`와
@@ -32,6 +34,7 @@ use stellar_core_types::ids::StableId;
 use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::model::DocumentModel;
 use stellar_ops::integrity::diagnostic::Diagnostic;
+use stellar_ops::integrity::incremental::IntegrityEngine;
 use stellar_ops::library::{
     check_commands, has_external, needs_guard, now_unix_ms, open_libraries, open_libraries_default,
     LibraryCache, LibraryGraphInstance, LibraryGuardRejection, ProductLibraries,
@@ -290,6 +293,22 @@ impl WindowLibraries {
             .diagnostics
     }
 
+    /// 열기 진단(프로젝트 단위)과 문서 `document`의 외부 component 참조 진단(문서 단위)을 진단 index에 넣습니다.
+    /// CLI·MCP 수집(`stellar_ops::library::submit_snapshot`)과 같은 함수입니다. index가 바뀌었으면 `true`입니다.
+    pub fn submit_to(
+        &self,
+        engine: &mut IntegrityEngine,
+        document: Option<(StableId, &DocumentModel)>,
+        own: &ComponentLibrary,
+    ) -> bool {
+        let opened = &self.current().opened;
+        let mut changed = opened.submit_to(engine);
+        if let Some((id, model)) = document {
+            changed |= opened.submit_document(engine, id, model, own);
+        }
+        changed
+    }
+
     /// `transaction`을 적용하기 전에 판정합니다. `own`은 검사가 필요할 때만 부르는 사용 프로젝트 component library입니다.
     /// 창이 이미 읽은 library는 빌려 쓰므로 편집마다 복사하지 않습니다. instance command가 없으면 지문도 보지 않습니다.
     pub fn check<'a>(
@@ -316,6 +335,22 @@ impl WindowLibraries {
             .collect();
         check_commands(&own(), instance, model, &commands)
             .map_err(|(index, rejection)| LibraryEditRefused { index, rejection })
+    }
+}
+
+impl crate::window_session::ProjectWindowSession {
+    /// 이 창의 외부 library 진단(열기 진단과 작업 문서의 외부 component 참조 진단)을 진단 index에 넣습니다(ADR-0145 결정
+    /// 8). 사용 프로젝트 component library는 사전 검사와 같은 것입니다. 작업 문서가 없으면 프로젝트 단위만 넣습니다.
+    /// index가 바뀌었으면 `true`입니다.
+    pub fn submit_library_diagnostics(&self, engine: &mut IntegrityEngine) -> bool {
+        let document = self
+            .document()
+            .map(|state| (state.model().document_id(), state.model()));
+        let own = match document {
+            Some(_) => self.own_components(),
+            None => Cow::Owned(ComponentLibrary::new()),
+        };
+        self.libraries().submit_to(engine, document, &own)
     }
 }
 
