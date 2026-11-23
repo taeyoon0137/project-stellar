@@ -367,3 +367,111 @@ fn min_content_width_is_the_widest_unbreakable_word() {
     let at_min = hook.layout(sid(29), &intrinsic, Some(min)).unwrap();
     assert_eq!(at_min.width.to_px_f32().get(), word.width());
 }
+
+/// 같은 Text를 창 글꼴 cache로 줄바꿈 없이 배치한 첫 baseline(px, Text 상자 위 기준).
+#[cfg(target_os = "macos")]
+fn first_baseline(model: &DocumentModel, id: u64) -> f32 {
+    let NodePayload::Text(payload) = model.payload(sid(id)).unwrap() else {
+        unreachable!()
+    };
+    FontCache::default()
+        .layout_input(
+            Path::new("."),
+            sid(id),
+            payload,
+            &model.definition().text_styles,
+            model.modifier_stack(sid(id)),
+            &mut IncrementalTextLayout::new(),
+        )
+        .expect("기본 글꼴 chain으로 배치")
+        .0
+        .first_baseline()
+        .expect("글자가 있는 Text의 baseline")
+}
+
+/// 검증 기준(X.10.4 "Stack baseline fixture", X.3.6 "mixed text/image fixture"): `align-items: baseline` 가로 flex에
+/// 16px Text, 32px Text, 20×20 Image를 둡니다. 두 Text는 실제 text 엔진(`stellar-text`)이 낸 첫 baseline이 한 줄에
+/// 맞고, baseline이 없는 Image는 아래 변(bottom edge)을 그 줄에 맞춥니다(CSS Flexbox §8.3, CSS Inline 3 대체 요소 규칙).
+/// 기본 글꼴 chain은 macOS 시스템 글꼴입니다.
+#[cfg(target_os = "macos")]
+#[test]
+fn baseline_flex_row_aligns_text_baselines_and_an_image_bottom() {
+    use stellar_core_types::reference::AssetRef;
+    use stellar_core_types::typed_value::TypographyValue;
+    use stellar_core_types::typography::{FontSize, Typography};
+    use stellar_document::image::ImagePayload;
+    use stellar_document::text::ParagraphStyle;
+    let mut doc = canvas_document();
+    let mut styles = stellar_document::text_styles::DocumentTextStyles::initial(sid(900));
+    styles.typography.insert(
+        sid(901),
+        TypographyValue::from_record(&Typography {
+            size: FontSize::Subpixels(32 * 64),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    styles.paragraphs.insert(
+        1,
+        ParagraphStyle {
+            typography: Some(sid(901)),
+            ..Default::default()
+        },
+    );
+    doc.replace_text_styles(styles);
+    set_layout(
+        &mut doc,
+        11,
+        &[("display", "flex"), ("align-items", "baseline")],
+    );
+    let big = NodePayload::Text(
+        TextPayload::new(UserText::new("ab"), vec![Paragraph { style: 1 }], vec![]).unwrap(),
+    );
+    let image = NodePayload::Image(ImagePayload::new(
+        AssetRef::new(sid(950)),
+        Size2::new(20., 20.).unwrap(),
+    ));
+    for (id, key, payload) in [(29, 0x10, text("ab")), (31, 0x20, big), (32, 0x30, image)] {
+        doc.insert_node(NodeRecord {
+            id: sid(id),
+            parent: Some(sid(11)),
+            order_key: OrderKey::from_bytes(vec![key]).unwrap(),
+            visible: true,
+            locked: false,
+            display_name: format!("n{id}"),
+            payload,
+        })
+        .unwrap();
+    }
+    let (small_baseline, big_baseline) = (first_baseline(&doc, 29), first_baseline(&doc, 31));
+    assert!(
+        big_baseline > small_baseline,
+        "32px Text의 baseline이 더 아래"
+    );
+
+    let (_dir, w) = open("layout-baseline", &doc);
+    let mut cache = CanvasCache::default();
+    let layout = CanvasLayout::current(&w, &mut cache).unwrap();
+    assert!(
+        layout.source().skipped.is_empty(),
+        "{:?}",
+        layout.source().skipped
+    );
+    let small = layout.world_box(sid(29)).expect("16px Text 상자");
+    let big = layout.world_box(sid(31)).expect("32px Text 상자");
+    let image = layout.world_box(sid(32)).expect("Image 상자");
+    let line = big[1] + big_baseline;
+    // 가장 큰 baseline을 가진 32px Text가 줄 위(컨테이너 원점 y 20)에 붙고, 나머지가 그 baseline에 맞춰 내려갑니다.
+    assert_eq!(big[1], 20.);
+    assert!(
+        (small[1] + small_baseline - line).abs() < 0.02,
+        "{small:?} {line}"
+    );
+    assert!(small[1] > big[1], "작은 Text는 baseline을 맞추려고 내려감");
+    assert!(
+        (image[1] + image[3] - line).abs() < 0.02,
+        "{image:?} {line}"
+    );
+    // 가로 순서는 그대로입니다.
+    assert!(small[0] < big[0] && big[0] < image[0]);
+}
