@@ -99,7 +99,10 @@ use crate::core_types::property::PropertyPath;
 
 /// 필수 동반 원본 단위 계산(컴포넌트 정의·token 의존, ADR-0127 결정 4).
 mod companion;
-use companion::{companion_closure, component_files, component_refs, token_files, CompanionInputs};
+use companion::{
+    companion_closure, component_files, component_refs, document_files, token_files,
+    CompanionInputs,
+};
 
 // ───────────────────────────── 실행 환경 ─────────────────────────────
 
@@ -152,6 +155,11 @@ pub fn os_git_trust(root: &Path) -> GitTrust {
 /// `design/document.stellar.yaml`(문서·페이지 목록), View 파일 `design/pages/<page>/<view>.stellar.yaml`(그 View의
 /// 분할 Frame 파일 `design/pages/<page>/<view>/**.stellar.yaml`을 함께 묶음), token set `design/tokens/<slug>.stellar.yaml`,
 /// asset catalog `design/assets/catalog.stellar.yaml`, 컴포넌트 `design/components/<이름>.stellar.yaml`(ADR-0080 개정).
+/// 컴포넌트 단위는 같은 이름의 interface 파일 `design/interfaces/<이름>.stellar.yaml`(ADR-0131 결정 1)을 함께 묶습니다
+/// (interface는 정의 없이 읽을 수 없고, 정의의 Property·Slot을 바꾸면 instance override가 interface를 봄). 추가 root
+/// 문서(ADR-0131 결정 3)는 문서 하나가 단위입니다: 문서 폴더의 파일 전체 `design/documents/<slug>/**.stellar.yaml`을
+/// `design/documents/<slug>/document.stellar.yaml` 단위로 묶고, 목록 파일 `design/documents.stellar.yaml`은 따로 한
+/// 단위입니다(ADR-0145 결정 2). 목록과 폴더가 어긋나는 선택은 필수 동반 단위로 막습니다([`companion`]).
 /// 그 밖의 Stellar 파일(`stellar.yaml`, `stellar.lock.yaml`, asset)도 파일 하나가 단위입니다.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SourceUnit {
@@ -164,6 +172,9 @@ pub enum SourceUnit {
 /// 컴포넌트 텍스트 원본 폴더.
 pub const COMPONENTS_DIR: &str = "design/components/";
 
+/// 컴포넌트 interface 원본 폴더(ADR-0131 결정 1). 파일 하나는 같은 이름의 컴포넌트 단위에 속합니다.
+pub const INTERFACES_DIR: &str = "design/interfaces/";
+
 /// 텍스트 원본 폴더(`design/`).
 const DESIGN_DIR: &str = "design/";
 /// 텍스트 원본 파일 확장자(ADR-0077 결정 1).
@@ -172,13 +183,24 @@ const SOURCE_EXT: &str = ".stellar.yaml";
 /// 텍스트 원본 경로(`design/` 아래)의 의미 단위 파일. 원본이 아니면 `None`입니다. View의 분할 Frame 파일은 그
 /// View 파일로 묶습니다(`$ref`로 서로 기대므로 따로 stage하면 원본이 깨짐).
 fn text_source_unit(path: &[u8]) -> Option<GitPath> {
+    use stellar_project::document_io::source_v4::documents::{DOCUMENTS_DIR, DOCUMENTS_PATH};
     use stellar_project::document_io::source_v4::{catalog::CATALOG_PATH, project::DOCUMENT_PATH};
     let relative = std::str::from_utf8(path.strip_prefix(DESIGN_DIR.as_bytes())?).ok()?;
-    if relative == DOCUMENT_PATH || relative == CATALOG_PATH {
+    if relative == DOCUMENT_PATH || relative == CATALOG_PATH || relative == DOCUMENTS_PATH {
         return Some(GitPath::from_bytes(path));
     }
     if !relative.ends_with(SOURCE_EXT) {
         return None;
+    }
+    // 추가 root 문서 폴더: 폴더 안 파일 전체가 그 문서의 `document.stellar.yaml` 단위입니다.
+    if let Some(rest) = relative.strip_prefix(DOCUMENTS_DIR) {
+        let (slug, inner) = rest.split_once('/')?;
+        if slug.is_empty() || slug == "." || slug == ".." || inner.is_empty() {
+            return None;
+        }
+        return Some(GitPath::from_bytes(
+            format!("{DESIGN_DIR}{DOCUMENTS_DIR}{slug}/{DOCUMENT_PATH}").as_bytes(),
+        ));
     }
     let parts: Vec<&str> = relative.split('/').collect();
     match parts.as_slice() {
@@ -197,6 +219,13 @@ fn text_source_unit(path: &[u8]) -> Option<GitPath> {
     }
 }
 
+/// interface 원본 경로(`design/interfaces/<이름>.stellar.yaml`)면 같은 이름의 컴포넌트 원본 경로입니다.
+fn interface_component_path(path: &[u8]) -> Option<GitPath> {
+    let name = std::str::from_utf8(path.strip_prefix(INTERFACES_DIR.as_bytes())?).ok()?;
+    (name.len() > SOURCE_EXT.len() && name.ends_with(SOURCE_EXT) && !name.contains('/'))
+        .then(|| GitPath::from_bytes(format!("{COMPONENTS_DIR}{name}").as_bytes()))
+}
+
 impl SourceUnit {
     /// 경로가 속한 원본 단위. non-Stellar 파일은 `None`입니다(raw Git status만).
     pub fn of_path(path: &[u8]) -> Option<SourceUnit> {
@@ -205,6 +234,9 @@ impl SourceUnit {
             ProjectFileClass::Stellar(StellarFileKind::Design)
                 if !path.starts_with(COMPONENTS_DIR.as_bytes()) =>
             {
+                if let Some(component) = interface_component_path(path) {
+                    return Some(SourceUnit::File(component));
+                }
                 Some(text_source_unit(path).map_or(SourceUnit::Generation, SourceUnit::File))
             }
             ProjectFileClass::Stellar(_) => Some(SourceUnit::File(GitPath::from_bytes(path))),
@@ -436,6 +468,8 @@ pub enum PrepareStageError {
     ComponentSource(String),
     /// token set 텍스트 원본(`design/tokens/`)을 읽지 못했습니다.
     TokenSource(String),
+    /// 추가 root 문서 목록·폴더(`design/documents.stellar.yaml`·`design/documents/`)를 읽지 못했습니다.
+    DocumentsSource(String),
 }
 
 impl fmt::Display for PrepareStageError {
@@ -470,6 +504,7 @@ impl fmt::Display for PrepareStageError {
             }
             Self::ComponentSource(e) => write!(f, "컴포넌트 원본 읽기 실패: {e}"),
             Self::TokenSource(e) => write!(f, "token set 원본 읽기 실패: {e}"),
+            Self::DocumentsSource(e) => write!(f, "추가 root 문서 원본 읽기 실패: {e}"),
         }
     }
 }
@@ -652,14 +687,21 @@ type TextCandidateFile = (GitPath, Option<Vec<u8>>);
 
 /// index tree(`index_root`)에 텍스트 원본이 있으면 후보 문서를 원본으로 인코딩해 바뀐 파일(`Some`)과 지울 파일
 /// (`None`)을 돌려줍니다(ADR-0113 결정 6). 문서 밖 의미(token·이미지 record)는 index 원본 것을 쓰고, 컴포넌트
-/// 원본 파일은 원본 단위가 다루므로 넣지 않습니다. 문서 Context(key·provision·requirement·Slot 공개 목록)는 문서
-/// 의미라 후보 snapshot에서 레코드와 함께 되돌린 것을 씁니다(ADR-0114 결정 2, ADR-0138 결정 3). 그래서 고른 Context
-/// 변경이 index 원본에 들어갑니다. 원본이 없거나 후보가 문서를 바꾸지 않으면 빈 목록입니다.
+/// 원본 파일(정의와 interface)은 원본 단위가 다루므로 넣지 않습니다. 문서 Context(key·provision·requirement·Slot 공개
+/// 목록)는 문서 의미라 후보 snapshot에서 레코드와 함께 되돌린 것을 씁니다(ADR-0114 결정 2, ADR-0138 결정 3). 그래서
+/// 고른 Context 변경이 index 원본에 들어갑니다.
+///
+/// 추가 root 문서(`documents.stellar.yaml`·`documents/`, ADR-0131 결정 3)도 같은 규칙입니다. 후보 snapshot에 있는
+/// 추가 문서는 그 레코드·Context로 다시 쓰고(문서별 변경 단위 stage, ADR-0145 결정 2), 첫 문서 인코딩 결과에 없다는
+/// 이유로 지우지 않습니다. 원본이 없거나 후보가 문서를 바꾸지 않으면 빈 목록입니다.
 fn text_candidate_files(
     index_root: &Path,
     candidate: &CandidateIndexSnapshot,
 ) -> Result<Vec<TextCandidateFile>, PrepareStageError> {
-    use stellar_project::document_io::session::{decode_source, read_source, SourceLibrary};
+    use stellar_project::document_io::session::{
+        decode_extra_documents, decode_source, read_source, SourceLibrary,
+    };
+    use stellar_project::document_io::source_v4::{documents, interface};
     let unsupported = |reason: &'static str| {
         PrepareStageError::Storage(CandidateStorageError::Unsupported(reason))
     };
@@ -672,35 +714,74 @@ fn text_candidate_files(
         decode_source(&files).map_err(|_| unsupported("index 텍스트 원본을 읽을 수 없습니다"))?,
     );
     let document = model.document_id();
-    let Some(projection) = candidate
-        .documents()
-        .iter()
-        .find(|projection| projection.records.definition.id == document)
-    else {
-        return Ok(Vec::new());
+    // 후보 문서 하나: 후보 snapshot의 레코드와 Context. 후보에 없으면 `None`입니다.
+    let candidate_model = |id: StableId| -> Result<
+        Option<stellar_document::model::DocumentModel>,
+        PrepareStageError,
+    > {
+        let Some(projection) = candidate
+            .documents()
+            .iter()
+            .find(|projection| projection.records.definition.id == id)
+        else {
+            return Ok(None);
+        };
+        let (mut next, _) =
+            stellar_document::model::DocumentModel::from_records(projection.records.clone())
+                .map_err(|_| unsupported("후보 문서를 모델로 만들 수 없습니다"))?;
+        let context = crate::diff::document_from_snapshot(candidate.snapshot(), id)
+            .map_err(|_| unsupported("후보 문서의 Context를 되돌릴 수 없습니다"))?
+            .context;
+        next.replace_context(context.live(&next));
+        Ok(Some(next))
     };
-    let (mut next, _) =
-        stellar_document::model::DocumentModel::from_records(projection.records.clone())
-            .map_err(|_| unsupported("후보 문서를 모델로 만들 수 없습니다"))?;
-    let context = crate::diff::document_from_snapshot(candidate.snapshot(), document)
-        .map_err(|_| unsupported("후보 문서의 Context를 되돌릴 수 없습니다"))?
-        .context;
-    next.replace_context(context.live(&next));
-    let encoded = stellar_project::document_io::source_v4::project::encode(&library.join(next))
-        .map_err(|_| unsupported("후보 문서를 텍스트 원본으로 쓸 수 없습니다"))?;
     let path_of = |relative: &str| GitPath::from_bytes(format!("design/{relative}").as_bytes());
+    // 컴포넌트 원본(정의·interface)은 원본 단위가 다룹니다. 추가 root 문서 파일은 아래에서 따로 다룹니다.
+    let first_document_file = |relative: &str| {
+        !relative.starts_with("components/")
+            && !interface::is_interface_path(relative)
+            && !documents::is_documents_path(relative)
+    };
     let mut out = Vec::new();
-    for (relative, text) in &encoded.files {
-        if relative.starts_with("components/") {
-            continue;
+    if let Some(next) = candidate_model(document)? {
+        let encoded = stellar_project::document_io::source_v4::project::encode(&library.join(next))
+            .map_err(|_| unsupported("후보 문서를 텍스트 원본으로 쓸 수 없습니다"))?;
+        for (relative, text) in &encoded.files {
+            if first_document_file(relative) && files.files.get(relative) != Some(text) {
+                out.push((path_of(relative), Some(text.clone().into_bytes())));
+            }
         }
-        if files.files.get(relative) != Some(text) {
-            out.push((path_of(relative), Some(text.clone().into_bytes())));
+        for relative in files.files.keys() {
+            if first_document_file(relative) && !encoded.files.contains_key(relative) {
+                out.push((path_of(relative), None));
+            }
         }
     }
-    for relative in files.files.keys() {
-        if !relative.starts_with("components/") && !encoded.files.contains_key(relative) {
-            out.push((path_of(relative), None));
+    let extra = decode_extra_documents(&files, document)
+        .map_err(|_| unsupported("index 추가 root 문서를 읽을 수 없습니다"))?;
+    let mut next_extra = Vec::with_capacity(extra.len());
+    let mut changed = false;
+    for model in extra {
+        match candidate_model(model.document_id())? {
+            Some(next) => {
+                changed = true;
+                next_extra.push(next);
+            }
+            None => next_extra.push(model),
+        }
+    }
+    if changed {
+        let encoded = documents::encode(document, &next_extra)
+            .map_err(|_| unsupported("후보 추가 root 문서를 텍스트 원본으로 쓸 수 없습니다"))?;
+        for (relative, text) in &encoded {
+            if files.files.get(relative) != Some(text) {
+                out.push((path_of(relative), Some(text.clone().into_bytes())));
+            }
+        }
+        for relative in files.files.keys() {
+            if documents::is_documents_path(relative) && !encoded.contains_key(relative) {
+                out.push((path_of(relative), None));
+            }
         }
     }
     Ok(out)
@@ -848,6 +929,8 @@ fn prepare_selection(
     let source_defs = component_files(source_root)?;
     let index_tokens = token_files(base_tree.root())?;
     let source_tokens = token_files(source_root)?;
+    let index_documents = document_files(base_tree.root())?;
+    let source_documents = document_files(source_root)?;
     let inputs = CompanionInputs {
         has_changes,
         base_refs: &base_refs,
@@ -857,6 +940,8 @@ fn prepare_selection(
         source_defs: &source_defs,
         index_tokens: &index_tokens,
         source_tokens: &source_tokens,
+        index_documents: &index_documents,
+        source_documents: &source_documents,
     };
     let (closure, reasons) = companion_closure(&inputs, &unit_selection.selected)?;
     let required: BTreeSet<SourceUnit> = closure
@@ -2191,6 +2276,10 @@ impl GitSession {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "git_source_unit_tests.rs"]
+mod source_unit_tests;
 
 #[cfg(test)]
 mod tests {
