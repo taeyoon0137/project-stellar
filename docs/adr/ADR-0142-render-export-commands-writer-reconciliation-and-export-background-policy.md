@@ -54,6 +54,8 @@ background workload, 결정 6)의 결정을 담습니다. ADR-0116 결정 5(`ste
   `render`(같은 인자 해석, 같은 ops 함수)이고, `export web`·`export styles`는 옛 `export-web`·`export-styles`와 같은
   실행 경로입니다. 옛 이름은 호환을 위해 그대로 둡니다(같은 함수로 보내는 별칭이며 따로 해석하지 않습니다).
 - 하위 명령의 `<경로> <문서> <View> [--frame] [--platform] [--target] [--out-dir]` 해석은 `export::parse_view_args` 하나입니다.
+  예외는 `--out-dir` 없는 `export web`(= `export-web`)입니다. 이 경로는 기존 `web_frame::run`의 인자 해석을 그대로 쓰며,
+  그 파일은 이 결정의 범위 밖이라 바꾸지 않았습니다. 받는 인자(`<경로> <문서> <View> [--frame]`)는 같습니다.
 - 준비 실패의 종료 코드·code 분류는 `render::prepare_error` 하나입니다. code만 형식 접두어(`png-`·`svg-`)가 다릅니다.
   기존 `export png` 오류 code는 바뀌지 않습니다.
 
