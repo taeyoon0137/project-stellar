@@ -2,7 +2,7 @@
 
 - WBS: XXX.4.2
 - 작업명: 프리뷰 입력을 입력 재생 파일 형식으로 기록·재생해 같은 값 trace 재현, 기록 파일은 프로젝트 밖 사용자 위치.
-- 상태: 완료(엔진) — 기록→재생 trace byte-identical, 프로젝트 working tree 변경 0을 headless 시험으로 확인했습니다. 셸 입력
+- 상태: 부분 완료 (`[~]`) — 엔진 범위는 끝났습니다. 기록→재생 trace byte-identical, 프로젝트 working tree 변경 0을 headless 시험으로 확인했습니다. 셸 입력
   (view px → 이벤트 원천 node, XXX.4.1)을 기록에 잇는 일은 UI 재설계 뒤입니다.
 - 결정: ADR-0141 결정 1
 - 선행: XXX.4.1(셸 부분 미완), XVI.2.2

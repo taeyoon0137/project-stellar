@@ -2,7 +2,7 @@
 
 - WBS: XXX.6.1
 - 작업명: motion 토글 버튼, drag sheet, Context 테마 전환 카드, 10단계 nested component 공개 포트 연결 통합 fixture.
-- 상태: 완료 — validator 0 오류, 재생 trace byte-identical.
+- 상태: 완료 (`[x]`) — validator 0 오류, 재생 trace byte-identical.
 - 결정: ADR-0141 결정 3·4
 - 선행: XXX.3.6, XXX.2.4, XXX.7.13
 
