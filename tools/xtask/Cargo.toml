@@ -19,6 +19,8 @@ stellar-history = { path = "../../crates/history" }
 stellar-layout = { path = "../../crates/layout" }
 stellar-renderer-core = { path = "../../crates/renderer-core" }
 stellar-runtime = { path = "../../crates/runtime" }
+# release feature inventory(XVI.11.8): 고급 Git 쓰기 flag 기본값 확인.
+stellar-git-porcelain = { path = "../../crates/git-porcelain" }
 stellar-scene = { path = "../../crates/scene" }
 stellar-project = { path = "../../crates/project" }
 # CommandTransaction 입력 schema 생성(XIX.9.2): commands closed enum과 ops 필드 종류 표.

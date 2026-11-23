@@ -586,6 +586,7 @@ dependencies = [
  "stellar-core-types",
  "stellar-diagnostics",
  "stellar-document",
+ "stellar-git-porcelain",
  "stellar-history",
  "stellar-layout",
  "stellar-ops",

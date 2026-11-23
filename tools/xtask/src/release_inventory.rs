@@ -1,0 +1,922 @@
+//! `cargo xtask release-inventory` — 초기 릴리스 로드맵 기능 노출 검사 (XVI.11.8, ADR-0144 결정 5·6).
+//!
+//! ```text
+//! cargo xtask release-inventory [--app <Stellar.app>]
+//! ```
+//!
+//! 빌드 설정과 기능 inventory(`docs/release/initial-release-features.yaml`)를 읽어 내장 터미널, MCP, agent, export,
+//! plugin, codegen, 고급 Git UI가 초기 빌드에 노출되지 않음을 확인합니다.
+//!
+//! 1. **inventory 형식**: 계획서 XVI.11.8의 일곱 기능이 모두 있고 `exposure: off`, 링크 정책(`absent`·`inert`)이
+//!    정해져 있으며, 적은 crate가 workspace에 있습니다.
+//! 2. **빌드 설정**: release package에 cargo `--features`가 없고 manifest의 `default` feature가 비어 있습니다.
+//!    번들 추가 실행 파일에 기능 실행 파일(`stellar-mcp` 등)이 없습니다.
+//! 3. **링크**: `absent` 기능 crate에 release package가 전이적으로도 도달하지 않습니다(normal·build 의존,
+//!    [`crate::crate_graph::reach::reach_paths`]). `inert` 기능 crate는 실제로 링크되는지 확인해 inventory가 낡지
+//!    않게 합니다.
+//! 4. **셸 경계 API·명령**: C ABI 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 이름(`AppCommand`, 메뉴 명령 ID)에 기능
+//!    이름 조각이 없습니다. 앱이 코어에 닿는 길은 이 셋뿐이므로(ADR-0013) 진입점이 없으면 기능이 꺼져 있습니다.
+//! 5. **고급 Git 쓰기 flag**: 모든 쓰기 기능이 기본 비활성이고 승인된 구현이 없습니다(XXVI.4.2).
+//! 6. `--app`이면 빌드한 앱 번들에 기능 실행 파일 이름이 없습니다.
+//!
+//! 종료 코드: 0 통과, 65 위반, 64 입력 오류.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use stellar_git_porcelain::advanced::features::{AdvancedFeatureFlags, AdvancedWriteFeature};
+use stellar_project::yaml::{load_restricted, YamlValue};
+use stellar_runtime::app_command::AppCommand;
+
+use crate::crate_graph::manifest::{scan_workspace, ManifestEdge, WorkspaceGraph};
+use crate::crate_graph::reach::reach_paths;
+
+/// inventory 경로(저장소 root 기준).
+pub const INVENTORY_PATH: &str = "docs/release/initial-release-features.yaml";
+
+/// C ABI 헤더(저장소 root 기준).
+pub const FFI_HEADER: &str = "crates/ffi/include/stellar_ffi.h";
+
+/// 계획서 XVI.11.8이 초기 빌드에 노출하지 않는다고 정한 기능.
+pub const REQUIRED_FEATURES: [&str; 7] = [
+    "terminal",
+    "mcp",
+    "agent",
+    "export",
+    "plugin",
+    "codegen",
+    "advanced-git-ui",
+];
+
+/// 링크 정책.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkPolicy {
+    /// 앱에 코드가 없어야 함.
+    Absent,
+    /// 링크되지만 진입점이 없어야 함.
+    Inert,
+}
+
+/// 기능 항목.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Feature {
+    pub id: String,
+    pub title: String,
+    pub exposure: String,
+    pub link: LinkPolicy,
+    pub reason: Option<String>,
+    pub crates: Vec<String>,
+    pub executables: Vec<String>,
+    pub api_words: Vec<String>,
+}
+
+/// release 빌드 설정.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseBuild {
+    pub package: String,
+    pub profile: String,
+    pub target: String,
+    pub features: Vec<String>,
+    pub bundled_executables: Vec<String>,
+}
+
+/// 기능 낱말이 들어 있지만 기능과 무관한 셸 경계 식별자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceAllow {
+    pub name: String,
+    pub reason: String,
+}
+
+/// inventory 전체.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inventory {
+    pub build: ReleaseBuild,
+    pub surface_allow: Vec<SurfaceAllow>,
+    pub features: Vec<Feature>,
+}
+
+/// 위반 하나.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for Violation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
+fn violation(code: &'static str, message: impl Into<String>) -> Violation {
+    Violation {
+        code,
+        message: message.into(),
+    }
+}
+
+fn scalar(value: &YamlValue, key: &str, at: &str) -> Result<String, Violation> {
+    match value.get(key) {
+        Some(YamlValue::Scalar(s)) => Ok(s.clone()),
+        Some(_) => Err(violation(
+            "inventory-format",
+            format!("{at}.{key}: 스칼라여야 합니다"),
+        )),
+        None => Err(violation(
+            "inventory-format",
+            format!("{at}.{key}: 필수 키입니다"),
+        )),
+    }
+}
+
+fn list(value: &YamlValue, key: &str, at: &str) -> Result<Vec<String>, Violation> {
+    match value.get(key) {
+        Some(YamlValue::Sequence(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_scalar().map(str::to_owned).ok_or_else(|| {
+                    violation(
+                        "inventory-format",
+                        format!("{at}.{key}: 스칼라 목록이어야 합니다"),
+                    )
+                })
+            })
+            .collect(),
+        Some(_) => Err(violation(
+            "inventory-format",
+            format!("{at}.{key}: 목록이어야 합니다"),
+        )),
+        None => Err(violation(
+            "inventory-format",
+            format!("{at}.{key}: 필수 키입니다"),
+        )),
+    }
+}
+
+fn closed_keys(value: &YamlValue, keys: &[&str], at: &str) -> Result<(), Violation> {
+    let Some(pairs) = value.as_mapping() else {
+        return Err(violation(
+            "inventory-format",
+            format!("{at}: mapping이어야 합니다"),
+        ));
+    };
+    for (key, _) in pairs {
+        let name = key.as_scalar().unwrap_or("");
+        if !keys.contains(&name) {
+            return Err(violation(
+                "inventory-format",
+                format!("{at}: 알 수 없는 키 `{name}`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// inventory 텍스트를 읽습니다(기준 제한 YAML loader).
+pub fn parse_inventory(text: &str) -> Result<Inventory, Violation> {
+    let root = load_restricted(text)
+        .map_err(|e| violation("inventory-format", format!("제한 YAML loader: {e}")))?;
+    closed_keys(
+        &root,
+        &[
+            "schema_version",
+            "release_build",
+            "surface_allow",
+            "features",
+        ],
+        "<root>",
+    )?;
+    let version = scalar(&root, "schema_version", "<root>")?;
+    if version != "1" {
+        return Err(violation(
+            "inventory-format",
+            format!("지원하지 않는 schema_version `{version}`"),
+        ));
+    }
+    let build_value = root
+        .get("release_build")
+        .ok_or_else(|| violation("inventory-format", "release_build가 없습니다"))?;
+    closed_keys(
+        build_value,
+        &[
+            "package",
+            "profile",
+            "target",
+            "features",
+            "bundled_executables",
+        ],
+        "release_build",
+    )?;
+    let build = ReleaseBuild {
+        package: scalar(build_value, "package", "release_build")?,
+        profile: scalar(build_value, "profile", "release_build")?,
+        target: scalar(build_value, "target", "release_build")?,
+        features: list(build_value, "features", "release_build")?,
+        bundled_executables: list(build_value, "bundled_executables", "release_build")?,
+    };
+    let mut surface_allow = Vec::new();
+    match root.get("surface_allow") {
+        None => {}
+        Some(YamlValue::Sequence(items)) => {
+            for (index, item) in items.iter().enumerate() {
+                let at = format!("surface_allow[{index}]");
+                closed_keys(item, &["name", "reason"], &at)?;
+                let allow = SurfaceAllow {
+                    name: scalar(item, "name", &at)?,
+                    reason: scalar(item, "reason", &at)?,
+                };
+                if allow.reason.trim().is_empty() {
+                    return Err(violation(
+                        "inventory-format",
+                        format!("{at}.reason: 비어 있습니다"),
+                    ));
+                }
+                surface_allow.push(allow);
+            }
+        }
+        Some(_) => {
+            return Err(violation(
+                "inventory-format",
+                "surface_allow: 목록이어야 합니다",
+            ))
+        }
+    }
+    let Some(YamlValue::Sequence(items)) = root.get("features") else {
+        return Err(violation("inventory-format", "features 목록이 없습니다"));
+    };
+    let mut features = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let at = format!("features[{index}]");
+        closed_keys(
+            item,
+            &[
+                "id",
+                "title",
+                "architecture",
+                "exposure",
+                "link",
+                "reason",
+                "crates",
+                "executables",
+                "api_words",
+            ],
+            &at,
+        )?;
+        let link = match scalar(item, "link", &at)?.as_str() {
+            "absent" => LinkPolicy::Absent,
+            "inert" => LinkPolicy::Inert,
+            other => {
+                return Err(violation(
+                    "inventory-format",
+                    format!("{at}.link: absent 또는 inert여야 합니다(`{other}`)"),
+                ))
+            }
+        };
+        let reason = match item.get("reason") {
+            Some(_) => Some(scalar(item, "reason", &at)?),
+            None => None,
+        };
+        scalar(item, "architecture", &at)?;
+        features.push(Feature {
+            id: scalar(item, "id", &at)?,
+            title: scalar(item, "title", &at)?,
+            exposure: scalar(item, "exposure", &at)?,
+            link,
+            reason,
+            crates: list(item, "crates", &at)?,
+            executables: list(item, "executables", &at)?,
+            api_words: list(item, "api_words", &at)?,
+        });
+    }
+    Ok(Inventory {
+        build,
+        surface_allow,
+        features,
+    })
+}
+
+/// inventory 자체 규칙(필수 기능, off, 정책 사유, 낱말·crate 비어 있지 않음).
+pub fn check_inventory_rules(inventory: &Inventory, graph: &WorkspaceGraph) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for feature in &inventory.features {
+        if !seen.insert(feature.id.as_str()) {
+            out.push(violation(
+                "inventory-format",
+                format!("기능 `{}` 중복", feature.id),
+            ));
+        }
+        if feature.exposure != "off" {
+            out.push(violation(
+                "feature-exposed",
+                format!(
+                    "{}: 로드맵 기능은 초기 빌드에서 꺼져 있어야 합니다(exposure `{}`)",
+                    feature.id, feature.exposure
+                ),
+            ));
+        }
+        if feature.link == LinkPolicy::Inert && feature.reason.as_deref().is_none_or(str::is_empty)
+        {
+            out.push(violation(
+                "inventory-format",
+                format!(
+                    "{}: inert 기능은 링크되는 이유(reason)를 적습니다",
+                    feature.id
+                ),
+            ));
+        }
+        if feature.crates.is_empty() || feature.api_words.is_empty() {
+            out.push(violation(
+                "inventory-format",
+                format!("{}: crates와 api_words는 비어 있으면 안 됩니다", feature.id),
+            ));
+        }
+        for name in &feature.crates {
+            if !graph.packages.iter().any(|p| p == name) {
+                out.push(violation(
+                    "unknown-crate",
+                    format!("{}: workspace에 없는 crate `{name}`", feature.id),
+                ));
+            }
+        }
+        for word in &feature.api_words {
+            if word.is_empty()
+                || !word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                out.push(violation(
+                    "inventory-format",
+                    format!(
+                        "{}: api_words `{word}`는 소문자·숫자·`_`만 씁니다",
+                        feature.id
+                    ),
+                ));
+            }
+        }
+    }
+    for required in REQUIRED_FEATURES {
+        if !seen.contains(required) {
+            out.push(violation(
+                "feature-missing",
+                format!("계획서 XVI.11.8 기능 `{required}`이 inventory에 없습니다"),
+            ));
+        }
+    }
+    out
+}
+
+/// release 빌드 설정: `--features` 없음, release package의 `default` feature 비어 있음, 번들 실행 파일 확인.
+pub fn check_build_settings(
+    inventory: &Inventory,
+    graph: &WorkspaceGraph,
+    package_manifest: &str,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let build = &inventory.build;
+    if !graph.packages.contains(&build.package) {
+        out.push(violation(
+            "unknown-crate",
+            format!("release package `{}`가 workspace에 없습니다", build.package),
+        ));
+    }
+    if build.profile != "release" {
+        out.push(violation(
+            "build-setting",
+            format!("release_build.profile은 release입니다(`{}`)", build.profile),
+        ));
+    }
+    if !build.features.is_empty() {
+        out.push(violation(
+            "build-setting",
+            format!(
+                "release 빌드는 cargo --features를 쓰지 않습니다({})",
+                build.features.join(", ")
+            ),
+        ));
+    }
+    if let Some(defaults) = default_features(package_manifest) {
+        if !defaults.is_empty() {
+            out.push(violation(
+                "build-setting",
+                format!(
+                    "{}의 default feature가 비어 있지 않습니다({})",
+                    build.package,
+                    defaults.join(", ")
+                ),
+            ));
+        }
+    }
+    for exe in &build.bundled_executables {
+        for feature in &inventory.features {
+            if feature.executables.contains(exe) {
+                out.push(violation(
+                    "bundled-feature-executable",
+                    format!(
+                        "번들 실행 파일 `{exe}`는 꺼진 기능 `{}`의 실행 파일입니다",
+                        feature.id
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Cargo manifest의 `[features]` 표 `default` 값(표가 없거나 `default`가 없으면 `None`).
+pub fn default_features(manifest: &str) -> Option<Vec<String>> {
+    let mut inside = false;
+    let mut collecting: Option<String> = None;
+    for raw in manifest.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if let Some(buffer) = collecting.as_mut() {
+            buffer.push_str(line);
+            if line.contains(']') {
+                return Some(parse_string_array(buffer));
+            }
+            continue;
+        }
+        if line.starts_with('[') && !line.starts_with("[[") {
+            inside = line == "[features]";
+            continue;
+        }
+        if inside {
+            if let Some(rest) = line.strip_prefix("default") {
+                let rest = rest.trim_start();
+                if let Some(value) = rest.strip_prefix('=') {
+                    let value = value.trim().to_owned();
+                    if value.contains(']') {
+                        return Some(parse_string_array(&value));
+                    }
+                    collecting = Some(value);
+                }
+            }
+        }
+    }
+    collecting.map(|buffer| parse_string_array(&buffer))
+}
+
+fn parse_string_array(text: &str) -> Vec<String> {
+    text.split('"')
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 1)
+        .map(|(_, s)| s.to_owned())
+        .collect()
+}
+
+/// release package가 normal·build 의존으로 도달하는 crate와 최단 경로.
+pub fn release_reach(
+    package: &str,
+    edges: &[ManifestEdge],
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let propagating: Vec<ManifestEdge> = edges
+        .iter()
+        .filter(|e| e.table.kind.propagates())
+        .cloned()
+        .collect();
+    reach_paths(package, &propagating)
+}
+
+/// 링크 정책 검사.
+pub fn check_link_policy(inventory: &Inventory, graph: &WorkspaceGraph) -> Vec<Violation> {
+    let reach = release_reach(&inventory.build.package, &graph.edges);
+    let mut out = Vec::new();
+    for feature in &inventory.features {
+        match feature.link {
+            LinkPolicy::Absent => {
+                for name in &feature.crates {
+                    if let Some(path) = reach.get(name) {
+                        out.push(violation(
+                            "feature-linked",
+                            format!(
+                                "{}: release 빌드가 꺼진 기능 crate에 도달합니다: {}",
+                                feature.id,
+                                path.join(" -> ")
+                            ),
+                        ));
+                    }
+                }
+            }
+            LinkPolicy::Inert => {
+                if !feature.crates.iter().any(|name| reach.contains_key(name)) {
+                    out.push(violation(
+                        "inventory-stale",
+                        format!(
+                            "{}: inert로 적었지만 release 빌드에 링크되지 않습니다(absent로 바꿉니다)",
+                            feature.id
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 식별자를 이름 조각으로 나눕니다(`_`·`.`·`-`·영숫자 밖 문자·소문자→대문자 경계, 소문자로).
+pub fn identifier_parts(identifier: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut previous_lower = false;
+    for c in identifier.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+            previous_lower = false;
+            continue;
+        }
+        if c.is_ascii_uppercase() && previous_lower && !current.is_empty() {
+            parts.push(std::mem::take(&mut current));
+        }
+        previous_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        current.push(c.to_ascii_lowercase());
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+/// 식별자에 낱말(`a_b`는 연속 두 조각)이 들어 있는지.
+pub fn contains_word(identifier: &str, word: &str) -> bool {
+    let parts = identifier_parts(identifier);
+    let needle: Vec<&str> = word.split('_').collect();
+    !needle.is_empty()
+        && parts
+            .windows(needle.len())
+            .any(|window| window.iter().zip(&needle).all(|(a, b)| a == b))
+}
+
+/// 주석·문자열을 뺀 소스의 식별자(C 헤더와 Rust 소스 공용, 중복 제거·정렬).
+pub fn code_identifiers(source: &str) -> BTreeSet<String> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = BTreeSet::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if c == 'r' && (next == Some('#') || next == Some('"')) {
+            // raw string literal r#"..."#
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while chars.get(j) == Some(&'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if chars.get(j) == Some(&'"') {
+                j += 1;
+                loop {
+                    if j >= chars.len() {
+                        break;
+                    }
+                    if chars[j] == '"' && (0..hashes).all(|k| chars.get(j + 1 + k) == Some(&'#')) {
+                        j += 1 + hashes;
+                        break;
+                    }
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        if c == '"' {
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                if chars[i] == '\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '\'' {
+            // 문자 literal('x', '\n')은 건너뛰고 lifetime('a)은 식별자로 둡니다.
+            if chars.get(i + 2) == Some(&'\'') {
+                i += 3;
+                continue;
+            }
+            if next == Some('\\') {
+                let mut j = i + 2;
+                while j < chars.len() && chars[j] != '\'' {
+                    j += 1;
+                }
+                i = j + 1;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.insert(chars[start..i].iter().collect());
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 셸 경계 이름 하나(출처와 이름).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SurfaceName {
+    pub source: String,
+    pub name: String,
+}
+
+/// 셸 경계 이름 모음: 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 이름.
+pub fn shell_surface(repo_root: &Path) -> Result<Vec<SurfaceName>, String> {
+    let mut names = Vec::new();
+    let header = std::fs::read_to_string(repo_root.join(FFI_HEADER))
+        .map_err(|e| format!("{FFI_HEADER}: {e}"))?;
+    for name in code_identifiers(&header) {
+        names.push(SurfaceName {
+            source: FFI_HEADER.to_owned(),
+            name,
+        });
+    }
+    let src = repo_root.join("crates/ffi/src");
+    let mut files = Vec::new();
+    collect_rs(&src, &mut files).map_err(|e| format!("crates/ffi/src: {e}"))?;
+    files.sort();
+    for file in files {
+        let text =
+            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let relative = file
+            .strip_prefix(repo_root)
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        for name in code_identifiers(&text) {
+            names.push(SurfaceName {
+                source: relative.clone(),
+                name,
+            });
+        }
+    }
+    for command in AppCommand::ALL {
+        names.push(SurfaceName {
+            source: "stellar_runtime::app_command::AppCommand".to_owned(),
+            name: command.name().to_owned(),
+        });
+    }
+    Ok(names)
+}
+
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_rs(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// 셸 경계 이름에 꺼진 기능 낱말이 있는지.
+pub fn check_surface(inventory: &Inventory, surface: &[SurfaceName]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let allowed: BTreeSet<&str> = inventory
+        .surface_allow
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    for allow in &inventory.surface_allow {
+        let used = surface.iter().any(|n| n.name == allow.name);
+        let has_word = inventory
+            .features
+            .iter()
+            .flat_map(|f| &f.api_words)
+            .any(|w| contains_word(&allow.name, w));
+        if !used || !has_word {
+            out.push(violation(
+                "inventory-stale",
+                format!(
+                    "surface_allow `{}`가 셸 경계에 없거나 기능 낱말을 담지 않습니다(지웁니다)",
+                    allow.name
+                ),
+            ));
+        }
+    }
+    for feature in &inventory.features {
+        for word in &feature.api_words {
+            for name in surface {
+                if allowed.contains(name.name.as_str()) {
+                    continue;
+                }
+                if contains_word(&name.name, word) {
+                    out.push(violation(
+                        "feature-entry-point",
+                        format!(
+                            "{}: 셸 경계에 꺼진 기능 이름 `{word}`가 있습니다: {} ({})",
+                            feature.id, name.name, name.source
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 고급 Git 쓰기 기능 flag가 모두 꺼져 있고 승인된 구현이 없음.
+pub fn check_advanced_git_flags() -> Vec<Violation> {
+    let flags = AdvancedFeatureFlags::default();
+    let mut out = Vec::new();
+    for feature in AdvancedWriteFeature::ALL {
+        if flags.is_enabled(feature) || feature.approved_task().is_some() {
+            out.push(violation(
+                "feature-exposed",
+                format!(
+                    "고급 Git 쓰기 기능 `{}`이 켜질 수 있습니다",
+                    feature.as_str()
+                ),
+            ));
+        }
+    }
+    out
+}
+
+/// 앱 번들 안 파일 이름에 기능 실행 파일이 있는지.
+pub fn check_app_bundle(inventory: &Inventory, app: &Path) -> Vec<Violation> {
+    let mut files = Vec::new();
+    let mut stack = vec![app.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in read.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut out = Vec::new();
+    for file in files {
+        let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        for feature in &inventory.features {
+            if feature.executables.iter().any(|exe| exe == name) {
+                out.push(violation(
+                    "bundled-feature-executable",
+                    format!(
+                        "{}: 앱 번들에 꺼진 기능 실행 파일이 있습니다: {}",
+                        feature.id,
+                        file.strip_prefix(app).unwrap_or(&file).display()
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// 검사 결과.
+#[derive(Debug, Clone, Default)]
+pub struct InventoryReport {
+    pub violations: Vec<Violation>,
+    /// 기능별 release 빌드 링크 crate.
+    pub linked: Vec<(String, Vec<String>)>,
+    /// 검사한 셸 경계 이름 수.
+    pub surface_names: usize,
+}
+
+/// 저장소 전체 검사.
+pub fn run_inventory(repo_root: &Path, app: Option<&Path>) -> Result<InventoryReport, String> {
+    let text = std::fs::read_to_string(repo_root.join(INVENTORY_PATH))
+        .map_err(|e| format!("{INVENTORY_PATH}: {e}"))?;
+    let inventory = parse_inventory(&text).map_err(|v| v.to_string())?;
+    let graph = scan_workspace(repo_root).map_err(|e| format!("{e:?}"))?;
+    let package_dir = graph_package_manifest(repo_root, &inventory.build.package);
+    let package_manifest = package_dir
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let mut violations = check_inventory_rules(&inventory, &graph);
+    violations.extend(check_build_settings(&inventory, &graph, &package_manifest));
+    violations.extend(check_link_policy(&inventory, &graph));
+    let surface = shell_surface(repo_root)?;
+    violations.extend(check_surface(&inventory, &surface));
+    violations.extend(check_advanced_git_flags());
+    if let Some(app) = app {
+        violations.extend(check_app_bundle(&inventory, app));
+    }
+    let reach = release_reach(&inventory.build.package, &graph.edges);
+    let linked = inventory
+        .features
+        .iter()
+        .map(|f| {
+            (
+                f.id.clone(),
+                f.crates
+                    .iter()
+                    .filter(|c| reach.contains_key(*c))
+                    .cloned()
+                    .collect(),
+            )
+        })
+        .collect();
+    Ok(InventoryReport {
+        violations,
+        linked,
+        surface_names: surface.len(),
+    })
+}
+
+/// release package manifest 경로(`crates/<dir>/Cargo.toml` 또는 `tools/<dir>/Cargo.toml`에서 package 이름으로 찾음).
+fn graph_package_manifest(repo_root: &Path, package: &str) -> Option<PathBuf> {
+    for base in ["crates", "tools"] {
+        let Ok(read) = std::fs::read_dir(repo_root.join(base)) else {
+            continue;
+        };
+        for entry in read.filter_map(Result::ok) {
+            let manifest = entry.path().join("Cargo.toml");
+            let Ok(text) = std::fs::read_to_string(&manifest) else {
+                continue;
+            };
+            if text
+                .lines()
+                .any(|l| l.trim() == format!("name = \"{package}\""))
+            {
+                return Some(manifest);
+            }
+        }
+    }
+    None
+}
+
+/// CLI 실행.
+pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
+    let usage = || {
+        (
+            64,
+            "사용법: cargo xtask release-inventory [--app <Stellar.app>]".to_owned(),
+        )
+    };
+    let app = match args {
+        [] => None,
+        [flag, path] if flag == "--app" => Some(PathBuf::from(path)),
+        _ => return Err(usage()),
+    };
+    if let Some(app) = &app {
+        if !app.is_dir() {
+            return Err((
+                64,
+                format!("앱 번들 디렉터리가 아닙니다: {}", app.display()),
+            ));
+        }
+    }
+    let report = run_inventory(repo_root, app.as_deref()).map_err(|e| (70, e))?;
+    for (id, linked) in &report.linked {
+        let state = if linked.is_empty() {
+            "링크 없음".to_owned()
+        } else {
+            format!("링크됨(진입점 없어야 함): {}", linked.join(", "))
+        };
+        println!("{id}: off, {state}");
+    }
+    println!("셸 경계 이름 {}개 검사", report.surface_names);
+    if report.violations.is_empty() {
+        println!("release feature inventory 통과: 로드맵 기능 7개 모두 초기 빌드 비노출");
+        Ok(())
+    } else {
+        for v in &report.violations {
+            eprintln!("{v}");
+        }
+        Err((
+            65,
+            format!(
+                "release feature inventory 위반 {}건",
+                report.violations.len()
+            ),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;
