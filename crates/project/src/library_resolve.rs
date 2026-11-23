@@ -122,30 +122,53 @@ pub struct ManifestEdit {
     original: Vec<u8>,
 }
 
-impl ManifestEdit {
-    /// `project_root/stellar.yaml`을 엽니다. symlink·정규 파일이 아닌 항목은 거부합니다.
-    pub fn open(project_root: &Path) -> Result<ManifestEdit, ManifestEditError> {
-        let path = project_root.join(MANIFEST_FILE);
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| ManifestEditError::Io {
-            stage: "stat",
-            kind: e.kind(),
-        })?;
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err(ManifestEditError::Invalid);
-        }
-        let file = std::fs::File::open(&path).map_err(|e| ManifestEditError::Io {
-            stage: "open",
-            kind: e.kind(),
-        })?;
-        let original = read_at_most(file, MAX_INPUT_BYTES)
-            .map_err(|e| ManifestEditError::Io {
-                stage: "read",
+/// 사용 프로젝트 `project_root/stellar.yaml`을 loader 상한까지 읽어 실제 매니페스트 parser로 해석하고, 읽은 bytes와 함께
+/// 돌려줍니다. 파일이 없으면 `Ok(None)`입니다. symlink·정규 파일이 아닌 항목은 [`ManifestEditError::Invalid`]입니다.
+///
+/// `stellar.yaml` 읽기 규칙은 이 함수 하나입니다: 편집([`ManifestEdit::open`])과 library 열기의 의존성 선언 읽기
+/// ([`crate::library_open::read_manifest`])가 같이 씁니다(ADR-0145 결정 6).
+pub fn read_manifest_file(
+    project_root: &Path,
+) -> Result<Option<(Manifest, Vec<u8>)>, ManifestEditError> {
+    let path = project_root.join(MANIFEST_FILE);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(ManifestEditError::Io {
+                stage: "stat",
                 kind: e.kind(),
-            })?
-            .ok_or(ManifestEditError::Invalid)?;
-        let text = std::str::from_utf8(&original).map_err(|_| ManifestEditError::Invalid)?;
-        let value = load_restricted(text).map_err(|_| ManifestEditError::Invalid)?;
-        let manifest = Manifest::from_yaml(&value).map_err(|_| ManifestEditError::Invalid)?;
+            })
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(ManifestEditError::Invalid);
+    }
+    let file = std::fs::File::open(&path).map_err(|e| ManifestEditError::Io {
+        stage: "open",
+        kind: e.kind(),
+    })?;
+    let original = read_at_most(file, MAX_INPUT_BYTES)
+        .map_err(|e| ManifestEditError::Io {
+            stage: "read",
+            kind: e.kind(),
+        })?
+        .ok_or(ManifestEditError::Invalid)?;
+    let text = std::str::from_utf8(&original).map_err(|_| ManifestEditError::Invalid)?;
+    let value = load_restricted(text).map_err(|_| ManifestEditError::Invalid)?;
+    let manifest = Manifest::from_yaml(&value).map_err(|_| ManifestEditError::Invalid)?;
+    Ok(Some((manifest, original)))
+}
+
+impl ManifestEdit {
+    /// `project_root/stellar.yaml`을 엽니다([`read_manifest_file`]). 파일이 없으면 `stat` 단계 `NotFound`이고,
+    /// symlink·정규 파일이 아닌 항목은 거부합니다.
+    pub fn open(project_root: &Path) -> Result<ManifestEdit, ManifestEditError> {
+        let (manifest, original) =
+            read_manifest_file(project_root)?.ok_or(ManifestEditError::Io {
+                stage: "stat",
+                kind: io::ErrorKind::NotFound,
+            })?;
         Ok(ManifestEdit { manifest, original })
     }
 
@@ -255,5 +278,53 @@ mod tests {
             std::fs::read_to_string(root.join(MANIFEST_FILE)).unwrap(),
             format!("{TEXT}\n")
         );
+    }
+
+    /// 편집 열기와 library 열기의 선언 읽기는 같은 reader([`read_manifest_file`])입니다: 없는 파일·symlink·문법 오류를
+    /// 같은 규칙으로 판정하고 같은 매니페스트를 읽습니다(ADR-0145 결정 6).
+    #[test]
+    fn edit_and_library_open_share_one_manifest_reader() {
+        use crate::library_open::{read_manifest, LibraryOpenProblem};
+        let dir = TempDir::new("manifest-shared-reader");
+        let root = dir.path();
+        assert_eq!(read_manifest_file(root).unwrap(), None);
+        assert_eq!(read_manifest(root).unwrap(), None);
+        assert!(matches!(
+            ManifestEdit::open(root),
+            Err(ManifestEditError::Io {
+                stage: "stat",
+                kind: io::ErrorKind::NotFound
+            })
+        ));
+
+        std::fs::write(root.join(MANIFEST_FILE), TEXT).unwrap();
+        let (manifest, bytes) = read_manifest_file(root).unwrap().expect("있음");
+        assert_eq!(bytes, TEXT.as_bytes());
+        assert_eq!(read_manifest(root).unwrap(), Some(manifest.clone()));
+        assert_eq!(ManifestEdit::open(root).unwrap().manifest(), &manifest);
+
+        std::fs::write(root.join(MANIFEST_FILE), "schema_version: [").unwrap();
+        assert_eq!(read_manifest_file(root), Err(ManifestEditError::Invalid));
+        assert_eq!(
+            read_manifest(root),
+            Err(LibraryOpenProblem::ManifestInvalid)
+        );
+
+        #[cfg(unix)]
+        {
+            let target = root.join("other.yaml");
+            std::fs::write(&target, TEXT).unwrap();
+            std::fs::remove_file(root.join(MANIFEST_FILE)).unwrap();
+            std::os::unix::fs::symlink(&target, root.join(MANIFEST_FILE)).unwrap();
+            assert_eq!(read_manifest_file(root), Err(ManifestEditError::Invalid));
+            assert_eq!(
+                read_manifest(root),
+                Err(LibraryOpenProblem::ManifestInvalid)
+            );
+            assert_eq!(
+                ManifestEdit::open(root).map(|_| ()),
+                Err(ManifestEditError::Invalid)
+            );
+        }
     }
 }

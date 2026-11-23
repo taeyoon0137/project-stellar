@@ -44,7 +44,6 @@ use crate::lock::Lockfile;
 use crate::lockfile_write::LOCK_FILE;
 use crate::manifest::Manifest;
 use crate::probe::read_at_most;
-use crate::root::MANIFEST_FILE;
 use crate::yaml::load_restricted;
 use crate::yaml::loader::MAX_INPUT_BYTES;
 
@@ -189,25 +188,12 @@ pub fn read_declarations(
     read_manifest(project_root).map(|m| m.map(|m| m.dependencies).unwrap_or_default())
 }
 
-/// 사용 프로젝트 `stellar.yaml`을 읽습니다. 없으면 `Ok(None)`입니다. symlink는 따르지 않습니다.
+/// 사용 프로젝트 `stellar.yaml`을 읽습니다. 없으면 `Ok(None)`입니다. symlink는 따르지 않습니다. 읽기 규칙은 편집과 같은
+/// [`read_manifest_file`](crate::library_resolve::read_manifest_file)이고, 읽지 못하면 이유와 관계없이
+/// [`LibraryOpenProblem::ManifestInvalid`]입니다.
 pub fn read_manifest(project_root: &Path) -> Result<Option<Manifest>, LibraryOpenProblem> {
-    let path = project_root.join(MANIFEST_FILE);
-    match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-            return Err(LibraryOpenProblem::ManifestInvalid)
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(LibraryOpenProblem::ManifestInvalid),
-    }
-    let file = std::fs::File::open(&path).map_err(|_| LibraryOpenProblem::ManifestInvalid)?;
-    let bytes = read_at_most(file, MAX_INPUT_BYTES)
-        .map_err(|_| LibraryOpenProblem::ManifestInvalid)?
-        .ok_or(LibraryOpenProblem::ManifestInvalid)?;
-    let text = String::from_utf8(bytes).map_err(|_| LibraryOpenProblem::ManifestInvalid)?;
-    let value = load_restricted(&text).map_err(|_| LibraryOpenProblem::ManifestInvalid)?;
-    Manifest::from_yaml(&value)
-        .map(Some)
+    crate::library_resolve::read_manifest_file(project_root)
+        .map(|read| read.map(|(manifest, _)| manifest))
         .map_err(|_| LibraryOpenProblem::ManifestInvalid)
 }
 
