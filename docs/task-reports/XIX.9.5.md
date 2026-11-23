@@ -1,7 +1,7 @@
 # 작업 보고서: XIX.9.5 tool 결과 종류를 Stellar 승인·lease 판정으로 정의
 
 - WBS: XIX.9.5
-- 작업명: tool 결과 종류를 Stellar 승인·lease 모델(XIX.3, XIX.4, 아키텍처 31.3~31.5)의 판정으로 정의, 대기 요청은 응답이 없거나 세션이 끝나면 거부로 닫음
+- 작업명: tool 결과 종류를 Stellar 승인·lease 모델(XIX.3, XIX.4, 아키텍처 31.3\~31.5)의 판정으로 정의, 대기 요청은 응답이 없거나 세션이 끝나면 거부로 닫음
 - 상태: 완료 (`[x]`) — 선행 XIX.9.4는 이 lane에서 끝냈고 XIX.4.1은 `[x]`입니다.
 - 선행: XIX.9.4, XIX.4.1
 - 결정: [ADR-0139](../adr/ADR-0139-mcp-attached-backend-approval-wait-and-direct-edit-warning.md) 결정 5, ADR-0005 §3, ADR-0085
