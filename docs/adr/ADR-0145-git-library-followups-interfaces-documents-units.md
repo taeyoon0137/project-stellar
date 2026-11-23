@@ -76,7 +76,9 @@ ADR-0131·ADR-0137·ADR-0138 본문은 고치지 않습니다. 보호 경로(`cr
 - unstage는 index에서 빼는 요청이라 바꾼 원본 전체를 `git add`하는 전환(ADR-0131 결정 4)과 맞지 않습니다. 원본 없이 옛 경로만 빼면
   Git 원본이 끊기므로 옛 경로도 그대로 둡니다(`GitSession::migrate_cache_for_unstage`). 변환 표시가 없으면 지금처럼 옛 경로를 뺍니다.
 - 변환 표시가 있는 동안 변경 ID unstage는 `GitError::ConvertedSourceNotStaged`로 이유를 알립니다(index에는 옛 배치뿐). 원본 단위
-  unstage는 옛 배치 generation 묶음으로 됩니다.
+  unstage(옛 배치 generation 묶음)도 index를 원본으로 바꾸지 않습니다. 다만 HEAD가 옛 배치면 후보 tree를 열 때 옛 배치 경로가 cache
+  위치로 옮겨져(`cache::prepare_snapshot`) 후보를 만들 수 없으므로 이 unstage는 index를 바꾸지 않고 실패합니다(fail closed). 이는
+  이 결정 전부터 있던 한계이고, 옛 배치 HEAD 후보 tree를 옮기지 않고 읽는 일은 후속입니다.
 - 전환은 stage·commit·`stellar cache migrate`가 합니다(ADR-0131 결정 4 그대로).
 
 ### 6. `stellar.yaml` 읽기는 reader 하나다
@@ -127,7 +129,7 @@ ADR-0131·ADR-0137·ADR-0138 본문은 고치지 않습니다. 보호 경로(`cr
 - merge driver: interface 병합 결과는 ours 정의 문맥으로 검증하므로, theirs가 정의와 interface를 함께 바꿔(새 Slot host 등) ours 정의로
   읽히지 않으면 conflict로 남습니다. conflict 세션은 interface·추가 문서 conflict를 의미 병합하지 않고 unsupported로 둡니다(세션
   단위 확장은 후속).
-- 변환 표시가 있는 동안 unstage는 옛 배치 기준으로만 됩니다.
+- 변환 표시가 있는 동안 unstage는 index를 바꾸지 않습니다. 변경 ID unstage는 이유를 알리고, 옛 배치 HEAD의 generation 묶음 unstage는 후보를 만들지 못해 실패합니다(기존 한계).
 - `IdleGcConfig`에서 `lock_dir` 필드가 사라졌습니다(runtime 공개 API). 자동 저장 writer는 여전히 기본 잠금 폴더를 직접 씁니다(창
   lock_dir를 쓰도록 맞추는 일은 autosave 범위 후속).
 - 창 진단 index에는 외부 library 진단만 넣습니다. 문서 무결성 진단과 합친 창 index·UI 표시는 UI 재설계 때 연결합니다.

@@ -267,7 +267,7 @@ DEV-MAC release, 다른 lane이 동시에 돌던 부하 상태입니다. 자세�
 
 | 명령 | 결과 |
 |---|---|
-| `cargo test -p stellar-ops --lib git::conversion_tests` | 1 passed: 변경 ID unstage 거부, 원본 단위 unstage 뒤 index·변환 표시·작업 트리 옛 배치 그대로, 다음 stage가 원본을 넣고 옛 배치를 뺌 |
+| `cargo test -p stellar-ops --lib git::conversion_tests` | 1 passed: 변경 ID unstage 거부(`ConvertedSourceNotStaged`), 옛 배치 HEAD의 generation 묶음 unstage는 후보를 만들지 못해 실패하고 index·변환 표시·작업 트리 옛 배치 그대로(기존 한계, 검토 때 결과를 확인하도록 시험을 고침), 다음 stage가 성공하고 원본을 넣고 옛 배치를 뺌 |
 | `cargo test -p stellar-runtime --lib app::gc` | 3 passed: 다른 writer가 창의 Save Now 폴더 잠금을 쥐면 GC `LockBusy`·Save Now 실패, 풀리면 Save Now 저장 뒤 GC 정리 |
 
-- 남은 위험: 자동 저장 writer는 창 잠금 폴더가 아니라 기본 폴더를 직접 씁니다(`app/autosave.rs`, 이 lane 소유 밖). 제품에서는 둘 다 기본 폴더라 같지만, 시험 폴더를 주입하면 자동 저장만 다른 폴더입니다. `stellar_project::cache` 모듈 문서의 "unstage" 언급(표·`untrack_legacy` 설명)은 그대로입니다(소유 밖).
+- 남은 위험: 자동 저장 writer는 창 잠금 폴더가 아니라 기본 폴더를 직접 씁니다(`app/autosave.rs`, 이 lane 소유 밖). 제품에서는 둘 다 기본 폴더라 같지만, 시험 폴더를 주입하면 자동 저장만 다른 폴더입니다. `stellar_project::cache` 모듈 문서의 "unstage" 언급(표·`untrack_legacy` 설명)은 그대로입니다(소유 밖). 옛 배치 HEAD의 generation 묶음 unstage는 후보 tree를 열 때 옛 배치 경로가 옮겨져 실패합니다(이 결정 전부터 있던 한계, index는 바뀌지 않음).

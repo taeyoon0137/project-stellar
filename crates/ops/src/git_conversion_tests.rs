@@ -51,8 +51,14 @@ fn unstage_leaves_the_conversion_to_the_next_stage() {
         session.unstage(vec![change], Vec::new()),
         Err(GitError::ConvertedSourceNotStaged)
     ));
-    // 원본 단위 unstage(옛 배치 generation 묶음)는 HEAD와 같은 index에서 그대로 끝나고 index를 원본으로 바꾸지 않습니다.
-    let _ = session.unstage(vec![GitItem::Unit(SourceUnit::Generation)], Vec::new());
+    // 원본 단위 unstage(옛 배치 generation 묶음)도 index를 원본으로 바꾸지 않습니다. 옛 배치 HEAD는 후보 tree를 열 때
+    // 옛 배치 경로가 cache 위치로 옮겨져(`prepare_snapshot`) 후보를 만들 수 없으므로 이 unstage는 실패하고 index는
+    // 그대로입니다(fail closed, 기존 한계).
+    let unstaged = session.unstage(vec![GitItem::Unit(SourceUnit::Generation)], Vec::new());
+    assert!(
+        matches!(unstaged, Err(GitError::Prepare(_) | GitError::Apply(_))),
+        "옛 배치 generation 묶음 unstage: {unstaged:?}"
+    );
     assert_eq!(
         tracked(&fx),
         before,
@@ -68,7 +74,8 @@ fn unstage_leaves_the_conversion_to_the_next_stage() {
     );
 
     // stage는 전환합니다: 원본이 index에 들어가고 옛 배치가 빠집니다.
-    let _ = session.stage(vec![GitItem::Unit(SourceUnit::Generation)], Vec::new());
+    let staged = session.stage(vec![GitItem::Unit(SourceUnit::Generation)], Vec::new());
+    assert!(staged.is_ok(), "stage 전환: {staged:?}");
     let after = tracked(&fx);
     assert!(
         after.iter().any(|p| p == "design/document.stellar.yaml"),
