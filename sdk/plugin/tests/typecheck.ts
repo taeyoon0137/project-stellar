@@ -3,6 +3,8 @@
 import { instantiateWasm, packageUrl, WasmLoadError } from "../wasm.js";
 import { createHostClient, HOST_API_VERSION, HostRpcError, METHODS } from "../stellar-host-api.js";
 import { MemoryViews } from "../memory.js";
+import { BatchError, F32Batch, MAX_F32_VALUES } from "../batch.js";
+import { scaleAndSum } from "../examples/batch-sum.js";
 
 interface ComputeExports extends WebAssembly.Exports {
   add(a: number, b: number): number;
@@ -31,4 +33,13 @@ export function memoryTypes(memory: WebAssembly.Memory): number {
   const stale: boolean = !views.isCurrent(f32);
   const previous: number = views.grow(1);
   return views.generation + previous + (stale ? 1 : 0) + views.dataView().byteLength;
+}
+
+export function batchTypes(wasm: { exports: WebAssembly.Exports; memory: WebAssembly.Memory }): number {
+  const batch = new F32Batch(wasm);
+  const slot = batch.write([1, 2, 3]);
+  const copy: Float32Array = batch.read(slot);
+  const { sum, scaled } = scaleAndSum(wasm, new Float32Array(4), 2, batch);
+  const error = new BatchError("too-large", "x");
+  return slot.ptr + copy.length + sum + scaled.length + MAX_F32_VALUES + error.code.length + batch.views.generation;
 }

@@ -12,6 +12,9 @@ use support::json;
 /// JS→WASM `add` 직접 호출 한 번의 중앙값 예산(ns). V8에서 보통 10ns 안쪽이고, 다른 작업이 함께 돌 때도 넘지 않을 값입니다.
 pub const ADD_CALL_BUDGET_NS: f64 = 250.0;
 
+/// 100,000개 f32의 batch(쓰기 + `scale_f32` + `sum_f32` + 읽기) 중앙값 예산(ms, XXI.3.3).
+pub const BATCH_100K_BUDGET_MS: f64 = 5.0;
+
 fn number(result: &JsonValue, key: &str) -> f64 {
     match result.get(key) {
         Some(JsonValue::Number(n)) => n.as_str().parse().unwrap(),
@@ -73,4 +76,19 @@ fn memory_views_refresh_after_growth() {
     assert_eq!(growth.get("stale_length").and_then(JsonValue::as_i64), Some(0));
     assert_eq!(growth.get("generations").and_then(JsonValue::as_i64), Some(3));
     assert!(growth.get("pages").and_then(JsonValue::as_i64).unwrap() > 1);
+}
+
+/// 100,000값 batch benchmark(XXI.3.3): 값 전체를 WASM memory에 한 번 쓰고 계산 export를 한 번씩 부른 뒤 한 번에 읽는
+/// 경로가 예산 안입니다. 값마다 부르는 경로는 비교용으로 출력만 합니다.
+#[test]
+fn batch_buffer_of_100k_values_is_within_budget() {
+    let Some(result) = runtime() else { return };
+    let batch = result.get("batch").expect("batch 결과");
+    assert_eq!(batch.get("values").and_then(JsonValue::as_i64), Some(100_000));
+    let batch_ms = number(batch, "batch_ms");
+    let per_value_ms = number(batch, "per_value_ms");
+    eprintln!(
+        "100,000값 batch: {batch_ms:.3} ms (예산 {BATCH_100K_BUDGET_MS} ms), 값마다 호출: {per_value_ms:.3} ms"
+    );
+    assert!(batch_ms <= BATCH_100K_BUDGET_MS, "batch {batch_ms} ms");
 }

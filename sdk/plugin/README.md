@@ -9,8 +9,10 @@ sdk/plugin/
 ├── stellar-host-api.js / .d.ts   Host RPC client(IDL에서 생성, 손으로 고치지 않음)
 ├── wasm.js / .d.ts               WASM loader
 ├── memory.js / .d.ts             WebAssembly.Memory view helper
+├── batch.js / .d.ts              batch buffer
 └── examples/
-    └── compute.wasm              예제 계산 module(생성)
+    ├── compute.wasm              예제 계산 module(생성)
+    └── batch-sum.js / .d.ts      batch buffer 예제
 ```
 
 플러그인 package는 symlink를 둘 수 없으므로 SDK 파일을 package 안(예: `ui/sdk/`)에 복사해 씁니다.
@@ -57,6 +59,25 @@ views.f32().set(values, ptr >>> 2);      // WASM 호출 뒤에는 view를 다시
 - 들고 있어야 하면 쓰기 전에 `isCurrent(view)`를 확인합니다.
 - view 위치는 byte 주소를 원소 크기로 나눠 씁니다(f32는 `ptr >>> 2`).
 
+## batch buffer
+
+값(객체·속성)마다 JS↔WASM을 오가지 않습니다. 값 전체를 WASM memory buffer 하나에 한 번 복사하고, 계산 export를 한 번
+부르고, 결과를 한 번에 읽습니다. WASM module은 `reserve(bytes) -> ptr` export를 둡니다.
+
+```js
+import { F32Batch } from "./sdk/batch.js";
+
+const batch = new F32Batch(wasm);
+const slot = batch.write(values);                 // Float32Array.set 한 번
+wasm.exports.scale_f32(slot.ptr, slot.len, 2);    // 계산 한 번
+const total = wasm.exports.sum_f32(slot.ptr, slot.len);
+const scaled = batch.read(slot);                  // 한 번에 읽기
+```
+
+- `write`는 i32 주소 범위를 넘는 묶음을 `too-large`로, module이 자리를 못 주면 `reserve-failed`로 거부합니다.
+- `view(slot)`은 복사 없는 view이고 다음 WASM 호출 뒤에는 낡을 수 있습니다. 오래 쓸 값은 `read`로 복사합니다.
+- 예제: `examples/batch-sum.js`의 `scaleAndSum`. 피해야 할 형태는 `for` 안에서 `exports.add_f32(acc, v)`를 값마다 부르는 것입니다.
+
 ## 예제 module `examples/compute.wasm`
 
 | export | 형식 | 뜻 |
@@ -70,6 +91,6 @@ views.f32().set(values, ptr >>> 2);      // WASM 호출 뒤에는 view를 다시
 
 ## 검증
 
-- `node sdk/plugin/tests/wasm-runtime.mjs sdk/plugin/examples/compute.wasm`: loader 동작과 benchmark(Rust test
-  `crates/plugin-host/tests/sdk_wasm.rs`가 실행하고 예산과 비교).
+- `node sdk/plugin/tests/wasm-runtime.mjs sdk/plugin/examples/compute.wasm`: loader, growth fixture, benchmark. Rust test
+  `crates/plugin-host/tests/sdk_wasm.rs`가 실행하고 예산(JS→WASM 호출 250 ns, 100,000값 batch 5 ms)과 비교합니다.
 - `deno check sdk/plugin/tests/typecheck.ts`: 선언과 사용 예 형식 검사.

@@ -5,6 +5,8 @@
 import { readFileSync } from "node:fs";
 import { instantiateWasm, packageUrl, WasmLoadError } from "../wasm.js";
 import { MemoryViews } from "../memory.js";
+import { F32Batch } from "../batch.js";
+import { scaleAndSum } from "../examples/batch-sum.js";
 
 const bytes = readFileSync(process.argv[2]);
 const result = {};
@@ -96,6 +98,61 @@ result.growth = {
   generations: views.generation,
   stale_length: before.length,
   pages: grower.memory.buffer.byteLength / 65536,
+};
+
+// --- XXI.3.3 batch buffer benchmark: 100,000값을 한 번에 쓰고 scale·sum 한 번씩 부른 뒤 한 번에 읽습니다.
+const batchWasm = await instantiateWasm(bytes);
+const batch = new F32Batch(batchWasm);
+const valueCount = 100_000;
+const values = new Float32Array(valueCount);
+for (let i = 0; i < valueCount; i++) {
+  values[i] = (i % 7) * 0.25;
+}
+let expected = 0;
+for (let i = 0; i < valueCount; i++) {
+  expected = Math.fround(expected + Math.fround(values[i] * 2));
+}
+const batchRounds = [];
+let last;
+for (let round = 0; round < 22; round++) {
+  const start = process.hrtime.bigint();
+  last = scaleAndSum(batchWasm, values, 2, batch);
+  const elapsed = Number(process.hrtime.bigint() - start) / 1e6;
+  if (round > 0) {
+    batchRounds.push(elapsed);
+  }
+}
+check(last.sum === expected, "batch 합");
+check(last.scaled.length === valueCount && last.scaled[3] === values[3] * 2, "batch 결과 읽기");
+// 비교용: 값마다 export를 부르는 경로(lint가 지적하는 형태, 예산 판정에 쓰지 않음).
+const perValueRounds = [];
+const addF32 = batchWasm.exports.add_f32;
+for (let round = 0; round < 22; round++) {
+  const start = process.hrtime.bigint();
+  let acc = 0;
+  for (let i = 0; i < valueCount; i++) {
+    acc = addF32(acc, values[i] * 2);
+  }
+  const elapsed = Number(process.hrtime.bigint() - start) / 1e6;
+  if (round > 0) {
+    perValueRounds.push(elapsed);
+  }
+  check(acc === expected, "값마다 경로 합");
+}
+const failure = (length) => {
+  try {
+    batch.write({ length });
+    return "none";
+  } catch (error) {
+    return error.code ?? "other";
+  }
+};
+check(failure(0x40000000) === "too-large", "i32 주소 범위 밖 거부");
+check(failure(0x0fffffff) === "reserve-failed", "module이 자리를 못 주면 보고");
+result.batch = {
+  values: valueCount,
+  batch_ms: median(batchRounds),
+  per_value_ms: median(perValueRounds),
 };
 
 process.stdout.write("RESULT " + JSON.stringify(result) + "\n");
