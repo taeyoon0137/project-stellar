@@ -28,5 +28,10 @@ stellar-ops = { path = "../ops", features = ["test-support"] }
 name = "stellar-plugin-bindgen"
 path = "src/bindgen_cli.rs"
 
+[[bin]]
+# package의 DOM·계산 책임 경계 권고 lint(XXI.3.4, ADR-0140 결정 5).
+name = "stellar-plugin-lint"
+path = "src/lint_cli.rs"
+
 [lints]
 workspace = true

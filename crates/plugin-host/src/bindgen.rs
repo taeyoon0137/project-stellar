@@ -28,7 +28,8 @@ fn pascal(snake: &str) -> String {
         .collect()
 }
 
-fn camel(snake: &str) -> String {
+/// snake_case → camelCase(JS client method 이름).
+pub(crate) fn camel(snake: &str) -> String {
     let p = pascal(snake);
     let mut chars = p.chars();
     match chars.next() {

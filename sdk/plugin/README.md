@@ -78,6 +78,24 @@ const scaled = batch.read(slot);                  // 한 번에 읽기
 - `view(slot)`은 복사 없는 view이고 다음 WASM 호출 뒤에는 낡을 수 있습니다. 오래 쓸 값은 `read`로 복사합니다.
 - 예제: `examples/batch-sum.js`의 `scaleAndSum`. 피해야 할 형태는 `for` 안에서 `exports.add_f32(acc, v)`를 값마다 부르는 것입니다.
 
+## 책임 경계: DOM은 JS, 계산은 WASM
+
+실행 중 강제는 하지 않습니다. package를 읽는 권고 lint가 경계를 어긴 흔한 형태를 짚습니다.
+
+```sh
+cargo run -p stellar-plugin-host --bin stellar-plugin-lint -- examples/plugins/wasm-batch.stellar-plugin
+```
+
+| rule | 지적 | 고치는 법 |
+|---|---|---|
+| `wasm-dom-import` | WASM module이 DOM 이름의 JS 함수를 import | DOM 조작을 JS로 옮기고 WASM은 값만 돌려줌 |
+| `wasm-call-in-loop` | 반복 본문에서 `.exports.<이름>(` 호출 | batch buffer로 한 번에 넘김 |
+| `host-rpc-in-frame-loop` | `requestAnimationFrame` callback에서 Host client 호출 | frame loop 밖에서 batch로 묶음 |
+
+출력은 한 줄에 JSON 하나이고 지적이 있으면 종료 code 1, package가 유효하지 않으면 2입니다. 주석·문자열은 보지 않습니다.
+휴리스틱이므로 놓치거나 잘못 짚을 수 있습니다. 예제 `examples/plugins/wasm-batch.stellar-plugin`은 화면(`ui/main.js`)과
+계산 연결(`ui/compute.js`)을 나눈 형태입니다.
+
 ## 예제 module `examples/compute.wasm`
 
 | export | 형식 | 뜻 |

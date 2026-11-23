@@ -73,8 +73,14 @@ fn sdk_type_declarations_check() {
 fn memory_views_refresh_after_growth() {
     let Some(result) = runtime() else { return };
     let growth = result.get("growth").expect("growth 결과");
-    assert_eq!(growth.get("stale_length").and_then(JsonValue::as_i64), Some(0));
-    assert_eq!(growth.get("generations").and_then(JsonValue::as_i64), Some(3));
+    assert_eq!(
+        growth.get("stale_length").and_then(JsonValue::as_i64),
+        Some(0)
+    );
+    assert_eq!(
+        growth.get("generations").and_then(JsonValue::as_i64),
+        Some(3)
+    );
     assert!(growth.get("pages").and_then(JsonValue::as_i64).unwrap() > 1);
 }
 
@@ -84,7 +90,10 @@ fn memory_views_refresh_after_growth() {
 fn batch_buffer_of_100k_values_is_within_budget() {
     let Some(result) = runtime() else { return };
     let batch = result.get("batch").expect("batch 결과");
-    assert_eq!(batch.get("values").and_then(JsonValue::as_i64), Some(100_000));
+    assert_eq!(
+        batch.get("values").and_then(JsonValue::as_i64),
+        Some(100_000)
+    );
     let batch_ms = number(batch, "batch_ms");
     let per_value_ms = number(batch, "per_value_ms");
     eprintln!(

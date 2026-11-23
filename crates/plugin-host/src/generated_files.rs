@@ -5,8 +5,56 @@
 //!
 //! - Host API IDL에서 만드는 Rust 표, SDK JavaScript client와 TypeScript 선언.
 //! - SDK 예제 WASM module([`crate::sdk_sample::compute_module`]).
+//! - 예제 플러그인 package의 SDK 사본(`ui/sdk/`)과 WASM module. package는 symlink를 둘 수 없어 사본을 품습니다(원본은
+//!   `sdk/plugin/` 하나, 사본은 생성물).
 
-/// 생성 파일 표.
+/// SDK 예제 WASM module 경로.
+pub const SDK_COMPUTE_WASM: &str = "sdk/plugin/examples/compute.wasm";
+
+/// 손으로 쓰는 SDK 파일(이름, 내용). 빌드에 포함해 사본과 비교합니다.
+pub const SDK_SOURCES: [(&str, &[u8]); 6] = [
+    ("wasm.js", include_bytes!("../../../sdk/plugin/wasm.js")),
+    ("wasm.d.ts", include_bytes!("../../../sdk/plugin/wasm.d.ts")),
+    ("memory.js", include_bytes!("../../../sdk/plugin/memory.js")),
+    (
+        "memory.d.ts",
+        include_bytes!("../../../sdk/plugin/memory.d.ts"),
+    ),
+    ("batch.js", include_bytes!("../../../sdk/plugin/batch.js")),
+    (
+        "batch.d.ts",
+        include_bytes!("../../../sdk/plugin/batch.d.ts"),
+    ),
+];
+
+/// 예제 package(저장소 경로, SDK 사본 이름, 예제 WASM module을 품는지).
+pub const EXAMPLE_PACKAGES: [(&str, &[&str], bool); 1] = [(
+    "examples/plugins/wasm-batch.stellar-plugin",
+    &[
+        "wasm.js",
+        "wasm.d.ts",
+        "memory.js",
+        "memory.d.ts",
+        "batch.js",
+        "batch.d.ts",
+    ],
+    true,
+)];
+
+/// SDK 파일 이름의 내용(생성 client 포함).
+fn sdk_file(name: &str, idl: &crate::idl::Idl) -> Vec<u8> {
+    match name {
+        "stellar-host-api.js" => crate::bindgen::render_js(idl).into_bytes(),
+        "stellar-host-api.d.ts" => crate::bindgen::render_dts(idl).into_bytes(),
+        other => SDK_SOURCES
+            .iter()
+            .find(|(n, _)| *n == other)
+            .map(|(_, bytes)| bytes.to_vec())
+            .expect("SDK_SOURCES에 있는 이름"),
+    }
+}
+
+/// 생성 파일 표(경로 순).
 pub fn generated_files() -> Vec<(String, Vec<u8>)> {
     let idl = crate::idl::Idl::source();
     let mut files: Vec<(String, Vec<u8>)> = vec![
@@ -31,9 +79,17 @@ pub fn generated_files() -> Vec<(String, Vec<u8>)> {
             crate::sdk_sample::compute_module(),
         ),
     ];
+    for (package, names, wasm) in EXAMPLE_PACKAGES {
+        for name in names {
+            files.push((format!("{package}/ui/sdk/{name}"), sdk_file(name, &idl)));
+        }
+        if wasm {
+            files.push((
+                format!("{package}/wasm/compute.wasm"),
+                crate::sdk_sample::compute_module(),
+            ));
+        }
+    }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files
 }
-
-/// SDK 예제 WASM module 경로.
-pub const SDK_COMPUTE_WASM: &str = "sdk/plugin/examples/compute.wasm";
