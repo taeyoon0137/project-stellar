@@ -134,7 +134,12 @@ fn lint_reports_invalid_package_as_usage_error() {
     std::fs::create_dir_all(&root).unwrap();
     let (code, out) = lint_bin(&[&root]);
     assert_eq!(code, 2);
-    assert!(out.contains("package-invalid"));
+    let line = json(out.trim());
+    assert_eq!(
+        line.get("rule").and_then(JsonValue::as_str),
+        Some("package-invalid")
+    );
+    assert_eq!(line.get("path").and_then(JsonValue::as_str), root.to_str());
 }
 
 /// 예제 WASM batch 플러그인의 계산 경로(compute.js → SDK 사본 → package WASM)를 node로 실행합니다.
@@ -156,6 +161,12 @@ fn wasm_batch_example_runs_with_vendored_sdk() {
     let fetched = result.get("fetched").and_then(JsonValue::as_array).unwrap();
     assert_eq!(fetched.len(), 1);
     assert_eq!(fetched[0].as_str(), Some("wasm/compute.wasm"));
-    // (i % 7) * 0.25 * 2의 f32 누적 합은 0이 아닙니다.
-    assert!(matches!(result.get("sum"), Some(JsonValue::Number(n)) if n.as_str() != "0"));
+    // WASM 합은 같은 순서의 f32 누적과 정확히 같고 0이 아닙니다. 첫 값은 0 * 2입니다.
+    let number = |key: &str| match result.get(key) {
+        Some(JsonValue::Number(n)) => n.as_str().to_owned(),
+        other => panic!("{key}: 숫자가 아님 {other:?}"),
+    };
+    assert_eq!(number("sum"), number("expected"));
+    assert_ne!(number("sum"), "0");
+    assert_eq!(number("first"), "0");
 }

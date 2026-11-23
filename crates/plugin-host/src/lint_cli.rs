@@ -28,6 +28,7 @@ fn main() -> ExitCode {
                     "{}",
                     write(&JsonValue::object(vec![
                         ("rule", JsonValue::string("package-invalid")),
+                        ("path", JsonValue::string(path.clone())),
                         ("code", JsonValue::string(error.code())),
                         ("message", JsonValue::string(error.to_string())),
                     ]))

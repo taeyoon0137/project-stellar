@@ -19,4 +19,9 @@ const packageFetch = async (url) => {
 const compute = await loadCompute({ fetch: packageFetch });
 const values = Float32Array.from({ length: 100_000 }, (_, i) => (i % 7) * 0.25);
 const summary = summarize(compute, values, 2);
-process.stdout.write("RESULT " + JSON.stringify({ ...summary, fetched }) + "\n");
+// 기대 합: WASM `sum_f32`와 같은 순서의 f32 누적(값마다 `Math.fround`)입니다. JS가 계산 결과를 그대로 읽는지 봅니다.
+let expected = 0;
+for (const v of values) {
+  expected = Math.fround(expected + Math.fround(v * 2));
+}
+process.stdout.write("RESULT " + JSON.stringify({ ...summary, expected, fetched }) + "\n");
