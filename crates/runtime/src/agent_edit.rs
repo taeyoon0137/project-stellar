@@ -69,6 +69,8 @@ pub struct WindowAgentEdit {
     lock_dir: Option<PathBuf>,
     /// 앱이 시작한 세션(agent-host AgentSession)과 편집 세션 id 대응(ADR-0124 결정 1).
     pub(crate) hosted: crate::agent_session::HostedSessions,
+    /// 직접 파일 편집 경고 기록(XIX.8.2, ADR-0139 결정 3).
+    pub(crate) direct_edit: crate::agent_direct_edit::DirectEditState,
 }
 
 impl WindowAgentEdit {
