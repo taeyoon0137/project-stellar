@@ -12,6 +12,8 @@
 //! 아니므로 동반을 요구하지 않습니다. token 참조가 원천에서도 끊겨 있으면(외부 library token 등 프로젝트 token set 밖의
 //! token, 또는 작업 트리 자체가 끊긴 상태) 어느 단위로도 이을 수 없으므로 막지 않습니다. 이는 semantic dependency
 //! graph(XIV.5.2)가 같은 diff 안에서 추가·제거되는 대상만 의존으로 보는 것과 같은 범위입니다.
+//!
+//! token set의 token은 리터럴·계산 token 모두입니다(`TokenSetSource::token_ids`, ADR-0131 결정 2).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -126,7 +128,8 @@ pub(super) fn token_files(root: &Path) -> Result<TokenFiles, PrepareStageError> 
         let set = token::decode(&text).map_err(|e| invalid(format!("{name}: {e}")))?;
         out.insert(
             GitPath::from_bytes(format!("{TOKENS_DIR}{name}").as_bytes()),
-            set.tokens.iter().map(|t| t.id).collect(),
+            // 리터럴·계산 token 모두(ADR-0131 결정 2). 계산 token만 담은 set도 그 token을 잇는 동반 단위입니다.
+            set.token_ids().into_iter().collect(),
         );
     }
     Ok(out)
@@ -431,5 +434,71 @@ mod tests {
             source_tokens: [(path(BRAND), set(&[1]))].into(),
         };
         assert_eq!(already.run(&[CARD]).unwrap().1, []);
+    }
+
+    /// token set 원본의 token은 리터럴·계산 token 모두입니다(`TokenSetSource::token_ids`, ADR-0145 결정 3).
+    #[test]
+    fn token_files_include_computed_tokens() {
+        use stellar_document::expressions::ast::{
+            ExprNode, ExprNodeId, ExpressionAst, ReferenceTarget,
+        };
+        use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+        let dir = crate::test_support::TempDir::new("companion-computed-tokens");
+        let literal = sid(2);
+        let computed = sid(3);
+        let root = ExprNodeId::new(sid(13));
+        let set = token::TokenSetSource {
+            id: sid(1),
+            name: "brand".into(),
+            tokens: vec![token::TokenSource {
+                id: literal,
+                name: "space/4".into(),
+                expression: sid(12),
+                value: crate::core_types::typed_value::TypedValue::Length(
+                    crate::core_types::value::Length::new(16.0).unwrap(),
+                ),
+            }],
+            computed: vec![token::ComputedTokenSource {
+                id: computed,
+                name: "space/gutter".into(),
+                value_type: TypeSpec::required(ExpressionType::Length),
+                default: ExpressionAst::new(
+                    root,
+                    vec![ExprNode::reference(
+                        root,
+                        ReferenceTarget::Token(crate::core_types::reference::TokenRef::new(
+                            literal,
+                        )),
+                    )],
+                )
+                .unwrap(),
+            }],
+        };
+        std::fs::create_dir_all(dir.path.join(TOKENS_DIR)).unwrap();
+        std::fs::write(
+            dir.path.join(TOKENS_DIR).join("brand.stellar.yaml"),
+            token::encode(&set).unwrap(),
+        )
+        .unwrap();
+        let files = token_files(&dir.path).unwrap();
+        assert_eq!(
+            files[&path(BRAND)],
+            BTreeSet::from([literal, computed]),
+            "계산 token도 동반 판정의 token"
+        );
+        // 계산 token을 참조하는 새 컴포넌트는 그 token set을 동반으로 요구합니다.
+        let mut card = file(10, &[]);
+        card.tokens.insert(computed);
+        let case = Case {
+            index_defs: ComponentFiles::new(),
+            source_defs: [(path(CARD), card)].into(),
+            index_tokens: TokenFiles::new(),
+            source_tokens: files,
+        };
+        assert!(case
+            .run(&[CARD])
+            .unwrap()
+            .0
+            .contains(&SourceUnit::File(path(BRAND))));
     }
 }
