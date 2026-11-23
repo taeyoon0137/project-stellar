@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted (2026-11-24). engine lane `cli-render-export`의 결정입니다. 계획서 XXIV.1.4(render·export 명령), XXII.5.3(생성
-코드를 다시 가져오지 않는다는 문서·경고)의 결정을 담습니다. ADR-0116 결정 5(`stellar export png`)와 ADR-0106 결정 8·9
+Accepted (2026-11-24). engine lane `cli-render-export`의 결정입니다. 계획서 XXIV.1.4(render·export 명령, 결정 1·2·3),
+XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결정 4)의 결정을 담습니다. ADR-0116 결정 5(`stellar export png`)와 ADR-0106 결정 8·9
 (생성 파일 집합·출력 디렉터리 쓰기), ADR-0091(SVG 래스터 경계)의 후속이며 그 본문은 고치지 않습니다. 보호 경로
 (`crates/storage`·`crates/core-types`·`crates/ffi`·`schemas`·`config/performance-budgets.yaml`)는 바꾸지 않습니다.
 
@@ -60,6 +60,17 @@ Accepted (2026-11-24). engine lane `cli-render-export`의 결정입니다. 계�
 - 오류 진단이 있으면 파일 집합이 비고 아무것도 쓰지 않습니다.
 - `export styles --target web`은 파일로 쓰지 않습니다. Web CSS는 `export web`의 `index.html`에 이미 있고, CSS 규칙
   문장을 따로 만들면 두 번째 formatter가 되기 때문입니다.
+
+### 결정 4. 생성 코드는 다시 가져오지 않으며, 그 사실을 파일 머리·결과·문서로 알립니다(XXII.5.3)
+
+- 생성 파일은 첫 줄(HTML은 doctype 다음)에 codegen `GENERATED_NOTICE`("직접 고친 내용은 다음 생성 때 사라지고 Stellar로
+  가져오지 않습니다")를 형식별 주석으로 담습니다. 이 문장은 codegen `output.rs` 한 곳에만 있고, `--out-dir` 결과 JSON의
+  `notice`와 문서(`docs/guides/generated-code.md`)가 같은 문장을 씁니다.
+- 생성 코드를 읽어 문서로 되돌리는 명령·MCP 도구·앱 기능을 만들지 않습니다. CLI 명령 목록은 시험의 inventory와 같아야 하고,
+  명령을 더하는 변경은 그 inventory를 고치면서 이 규칙을 다시 확인합니다. 파일을 입력으로 받는 명령(`apply`, `css paste`,
+  `text-source check`)에 생성 파일을 주면 문서가 바뀌지 않는다는 시험을 둡니다.
+- 지금은 UI가 없으므로(2026-11-23 사용자 방향) "UI 경고"는 CLI 결과 `notice`와 생성 파일 머리 경고로 대신합니다. 앱 UI를
+  다시 만들 때 내보내기 화면이 같은 `GENERATED_NOTICE`를 보여 줍니다.
 
 ## Alternatives
 

@@ -205,3 +205,103 @@ fn out_dir_refuses_user_files_and_bad_options() {
         assert!(value.is_none());
     }
 }
+
+/// 명령 목록 inventory. 명령을 더하면 이 목록을 고치면서 그 명령이 생성 코드를 문서로 되돌리지 않는지 확인합니다
+/// (XXII.5.3 "round-trip command 없음").
+const COMMAND_INVENTORY: &[&str] = &[
+    "help",
+    "version",
+    "inspect",
+    "query",
+    "validate",
+    "diagnose",
+    "semantic-diff",
+    "semantic-merge",
+    "migrate",
+    "diff-summary",
+    "ci",
+    "render",
+    "export",
+    "export-web",
+    "export-styles",
+    "css",
+    "style-defaults",
+    "apply",
+    "context",
+    "guides",
+    "component-source",
+    "git",
+    "library",
+    "text-source",
+    "cache",
+    "diagnostics",
+    "merge-driver",
+];
+
+#[test]
+fn no_command_imports_generated_code_back() {
+    // XXII.5.3 완료 기준 "round-trip command 없음". 명령 목록은 inventory와 같아야 하고, 그 가운데 생성 코드를 읽어 문서로
+    // 되돌리는 명령은 없습니다. 파일을 입력으로 받는 명령(apply, css paste, text-source check)은 Stellar 형식만 받으므로
+    // 생성 파일을 주면 거부하고 문서를 바꾸지 않습니다.
+    let names: Vec<&str> = COMMANDS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        names, COMMAND_INVENTORY,
+        "명령을 더하면 inventory와 이 시험을 함께 검토"
+    );
+    let export = COMMANDS
+        .iter()
+        .find(|(name, _)| *name == "export")
+        .unwrap()
+        .1;
+    assert!(export.contains("생성 코드를 다시 가져오는 명령 없음"));
+
+    let dir = project("export-no-round-trip");
+    let path = dir.path.to_str().unwrap();
+    let (document, view) = (id(1).to_string(), id(3).to_string());
+    let out = TempDir::new("export-no-round-trip-out");
+    let mut generated = Vec::new();
+    for (kind, extra, file) in [
+        ("web", None, "index.html"),
+        ("styles", Some(["--target", "react-native"]), "styles.js"),
+        ("swiftui", None, "StellarView.swift"),
+    ] {
+        let target = out.path.join(kind);
+        let target_text = target.to_str().unwrap().to_string();
+        let mut args = vec![
+            "export",
+            kind,
+            path,
+            &document,
+            &view,
+            "--out-dir",
+            &target_text,
+        ];
+        if let Some(extra) = &extra {
+            args.extend_from_slice(extra);
+        }
+        let (code, _, err) = stellar(&args);
+        assert_eq!(code, EXIT_OK, "{err}");
+        generated.push(target.join(file));
+    }
+    let before = file_digest(&dir.path);
+    let node = id(10).to_string();
+    for file in &generated {
+        let file = file.to_str().unwrap();
+        for args in [
+            vec!["apply", path, file],
+            vec!["css", "paste", path, &document, &node, file],
+            vec!["text-source", "check", file],
+        ] {
+            let (code, _, _) = stellar(&args);
+            // 인자는 맞아 입력 해석까지 갑니다(사용법 오류가 아님). 받지 못한 선언을 건너뛰는 css paste는 성공(0)일 수
+            // 있으므로 판정 기준은 문서 파일 불변입니다.
+            assert_ne!(code, EXIT_USAGE, "{args:?}");
+            assert_eq!(
+                file_digest(&dir.path),
+                before,
+                "{args:?}: 생성 파일을 문서로 받음"
+            );
+        }
+    }
+    assert_eq!(file_digest(&dir.path), before, "문서 불변");
+}
