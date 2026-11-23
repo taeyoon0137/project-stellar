@@ -368,6 +368,49 @@ fn a_generation_the_text_source_cannot_hold_stays_chunk_only() {
 }
 
 #[test]
+fn a_window_save_of_only_a_style_defaults_change_changes_one_manifest_line() {
+    // 검증 기준(IX.11.27 "세트 변경 뒤 저장 diff가 한 줄"의 앱 창 경로): 세트만 바꾼 창 저장은 `stellar.yaml` 한 줄만
+    // 바꾸고 문서 원본·cache를 쓰지 않습니다(`stellar apply` 경로는 ops `a_style_defaults_only_transaction_...`).
+    use stellar_ops::test_support::file_digest;
+    let project = saved_project("source-style-defaults-line");
+    let locks = TempDir::new("source-style-defaults-line-locks");
+    let mut a = open(&project, &locks, 1);
+    // 열기가 원본 전환을 끝낸 상태를 기준으로 봅니다.
+    a.save_now().unwrap();
+    let manifest = project.path().join("stellar.yaml");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    let before = file_digest(project.path());
+    let tx = CommandTransaction::new(command(7), stellar_commands::id::CommandOrigin::User)
+        .with_command(
+            a.revision(),
+            stellar_commands::command::Command::SetStyleDefaults(
+                stellar_commands::style_defaults::SetStyleDefaults {
+                    name: stellar_document::css::style_defaults::REACT_NATIVE.into(),
+                },
+            ),
+        );
+    a.apply(&tx, 0).unwrap();
+    a.save_now().unwrap();
+    let after = file_digest(project.path());
+    let changed: Vec<&String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|name| before.get(*name) != after.get(*name))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        changed,
+        ["stellar.yaml"],
+        "세트만 바꾼 저장은 stellar.yaml 하나"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&manifest).unwrap(),
+        format!("{original}style_defaults: react-native\n")
+    );
+}
+
+#[test]
 fn the_active_style_defaults_set_is_mirrored_on_open_and_written_back_on_save() {
     let project = saved_project("source-style-defaults");
     let locks = TempDir::new("source-style-defaults-locks");
