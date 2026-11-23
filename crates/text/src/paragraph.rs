@@ -33,6 +33,8 @@ pub struct TextStyleSpec<'a> {
     pub shaping: ShapingStyle,
     /// 글꼴 크기.
     pub font_size: FontSize,
+    /// CSS `letter-spacing`(IX.11.12). shaping 결과의 cluster마다 더합니다([`ShapedParagraph::with_letter_spacing`]).
+    pub letter_spacing: stellar_core_types::typography::LetterSpacing,
 }
 
 /// paragraph 입력.
@@ -44,6 +46,9 @@ pub struct ParagraphInput<'a> {
     pub spans: &'a [StyleSpan],
     /// 기준 방향.
     pub base_direction: BaseDirection,
+    /// 문단 root inline box의 style(IX.11.12, CSS 2 §10.8.1 strut). 그 style의 첫 사용 가능 글꼴 metric과 글꼴
+    /// 크기가 빈 줄 높이와 줄마다의 최소 inline box입니다. `None`이거나 style 표 밖이면 첫 span style입니다.
+    pub strut_style: Option<u32>,
 }
 
 /// 텍스트 레이아웃 오류.
@@ -394,7 +399,7 @@ pub fn shape_paragraph<S: FaceSource + ?Sized>(
     crate::tiling::debug_assert_tiles("segment", segments.iter().map(|s| &s.range), text.len());
 
     let (default_metrics, default_font_size) = default_metrics(input, styles, faces)?;
-    Ok(ShapedParagraph {
+    let shaped = ShapedParagraph {
         text: text.to_string(),
         itemization,
         runs,
@@ -402,20 +407,37 @@ pub fn shape_paragraph<S: FaceSource + ?Sized>(
         missing,
         default_metrics,
         default_font_size,
-    })
+    };
+    // run letter-spacing(IX.11.12): style 표에 `normal`이 아닌 값이 있을 때만 사본을 만듭니다.
+    use stellar_core_types::typography::LetterSpacing;
+    if styles
+        .iter()
+        .all(|style| style.letter_spacing == LetterSpacing::Normal)
+    {
+        return Ok(shaped);
+    }
+    shaped
+        .with_letter_spacing(|style| {
+            usize::try_from(style)
+                .ok()
+                .and_then(|index| styles.get(index))
+                .map_or(LetterSpacing::Normal, |spec| spec.letter_spacing)
+        })
+        .map_err(TextLayoutError::Unit)
 }
 
-/// 첫 style의 첫 로드된 face metric(없으면 0). 빈 paragraph 줄 높이에 씁니다.
+/// 문단 root inline box style([`ParagraphInput::strut_style`], 없으면 첫 span style)의 첫 로드된 face metric(없으면
+/// 0)과 글꼴 크기. 빈 paragraph 줄 높이와 strut에 씁니다.
 fn default_metrics<S: FaceSource + ?Sized>(
     input: &ParagraphInput<'_>,
     styles: &[TextStyleSpec<'_>],
     faces: &S,
 ) -> Result<(ScaledLineMetrics, Option<FontSize>), UnitError> {
+    let at = |index: u32| usize::try_from(index).ok().and_then(|s| styles.get(s));
     let style = input
-        .spans
-        .first()
-        .and_then(|s| usize::try_from(s.style).ok())
-        .and_then(|s| styles.get(s))
+        .strut_style
+        .and_then(at)
+        .or_else(|| input.spans.first().and_then(|s| at(s.style)))
         .or_else(|| styles.first());
     let Some(style) = style else {
         return Ok((ScaledLineMetrics::default(), None));
@@ -526,6 +548,7 @@ pub(crate) mod tests {
                 chain: self.chain.resolve(&self.set.registry),
                 shaping: ShapingStyle::default(),
                 font_size: FontSize::from_px(px).expect("크기"),
+                letter_spacing: stellar_core_types::typography::LetterSpacing::Normal,
             }]
         }
 
@@ -540,6 +563,7 @@ pub(crate) mod tests {
                     text,
                     spans: &spans,
                     base_direction: base,
+                    strut_style: None,
                 },
                 &self.styles(px),
                 &self.set.faces,
@@ -661,6 +685,7 @@ pub(crate) mod tests {
                 text: "a\nb",
                 spans: &spans,
                 base_direction: BaseDirection::LeftToRight,
+                strut_style: None,
             },
             &fx.styles(16),
             &fx.set.faces,

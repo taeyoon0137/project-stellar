@@ -46,6 +46,8 @@ pub struct ParagraphSpec<'a> {
     pub base_direction: BaseDirection,
     /// paragraph 레이아웃 속성.
     pub style: ParagraphLayoutStyle,
+    /// 문단 root inline box style([`ParagraphInput::strut_style`], IX.11.12).
+    pub strut_style: Option<u32>,
 }
 
 /// 레이아웃 요청.
@@ -83,6 +85,7 @@ struct ShapingCheck {
     text: String,
     spans: Vec<StyleSpan>,
     base: BaseDirection,
+    strut: Option<u32>,
     /// paragraph가 쓰는 style([`paragraph_styles`])의 원본 값(index 오름차순).
     styles: Vec<StyleCheck>,
 }
@@ -98,6 +101,7 @@ struct StyleCheck {
 struct StyleValue {
     font_size: FontSize,
     shaping: ShapingStyle,
+    letter_spacing: stellar_core_types::typography::LetterSpacing,
     /// fallback chain 항목(file hash·face index·axes).
     chain: FontFallbackChain,
     /// 항목별 사용 가능한(registry에 있고 로드된) handle. 결과 run이 handle을 담으므로 사용 가능 여부와 함께
@@ -127,6 +131,7 @@ impl ShapingCheck {
                 value: style_at(styles, index).map(|style| StyleValue {
                     font_size: style.font_size,
                     shaping: style.shaping.clone(),
+                    letter_spacing: style.letter_spacing,
                     chain: style.chain.chain().clone(),
                     loaded: loaded_handles(style, faces),
                 }),
@@ -136,6 +141,7 @@ impl ShapingCheck {
             text: input.text.to_string(),
             spans: input.spans.to_vec(),
             base: input.base_direction,
+            strut: input.strut_style,
             styles,
         }
     }
@@ -179,6 +185,7 @@ impl IncrementalTextLayout {
                 text: paragraph.text,
                 spans: paragraph.spans,
                 base_direction: paragraph.base_direction,
+                strut_style: paragraph.strut_style,
             };
             let shaping_key = ShapingCacheKey::new(
                 &input,
@@ -325,6 +332,7 @@ mod tests {
                     text,
                     spans,
                     base_direction: BaseDirection::LeftToRight,
+                    strut_style: None,
                     style: ParagraphLayoutStyle::default(),
                 })
                 .collect()
@@ -424,7 +432,73 @@ mod tests {
             chain: fx.chain.resolve(&fx.set.registry),
             shaping: crate::font_runs::ShapingStyle::default(),
             font_size: crate::units::FontSize::from_px(px).expect("크기"),
+            letter_spacing: stellar_core_types::typography::LetterSpacing::Normal,
         }
+    }
+
+    #[test]
+    fn strut_style_and_letter_spacing_reach_the_layout_and_the_cache_keys() {
+        // 검증 기준(IX.11.12 엔진 입력 연결): 문단 root style(strut)과 run letter-spacing이 증분 엔진 요청으로 들어가
+        // 결과를 바꾸고, 바뀌면 그 paragraph만 다시 계산합니다. 둘 다 기본값이면 이전 결과와 같습니다.
+        use stellar_core_types::typography::LetterSpacing;
+        use stellar_core_types::value::FiniteF32;
+        let fx = Fixture::new();
+        let text = "ab";
+        let text_spans = spans(text);
+        let options = LineBreakOptions::new(LanguageTag::parse("en").expect("en"));
+        let layout =
+            |engine: &mut IncrementalTextLayout, strut: Option<u32>, spacing: LetterSpacing| {
+                let mut small = sized_style(&fx, 10);
+                small.letter_spacing = spacing;
+                let styles = vec![small, sized_style(&fx, 40)];
+                let specs = [ParagraphSpec {
+                    text,
+                    spans: &text_spans,
+                    base_direction: BaseDirection::LeftToRight,
+                    strut_style: strut,
+                    style: ParagraphLayoutStyle::default(),
+                }];
+                engine
+                    .layout(
+                        &LayoutRequest {
+                            paragraphs: &specs,
+                            styles: &styles,
+                            line_break: &options,
+                            target_profile: TargetProfileKey(1),
+                            max_width: None,
+                            paragraph_spacing: TextUnit::ZERO,
+                            text_box: TextBox::default(),
+                        },
+                        &fx.set.faces,
+                    )
+                    .expect("layout")
+            };
+        let mut engine = IncrementalTextLayout::new();
+        let (plain, _) = layout(&mut engine, None, LetterSpacing::Normal);
+        // strut를 첫 span style로 명시하면 기본과 같은 결과입니다(재계산은 key가 달라 한 번).
+        let (same, _) = layout(&mut engine, Some(0), LetterSpacing::Normal);
+        assert_eq!(same.height, plain.height);
+        assert_eq!(same.width, plain.width);
+        // 40px 문단 글꼴의 strut는 10px run만 있는 줄을 키웁니다.
+        let (tall, report) = layout(&mut engine, Some(1), LetterSpacing::Normal);
+        assert_eq!(report.reshaped, vec![0]);
+        assert!(
+            tall.height > plain.height,
+            "{:?} > {:?}",
+            tall.height,
+            plain.height
+        );
+        // 같은 요청은 다시 계산하지 않습니다.
+        let (_, report) = layout(&mut engine, Some(1), LetterSpacing::Normal);
+        assert_eq!(report, LayoutReport::default());
+        // letter-spacing 2px은 글자(2개)마다 더해 줄 폭이 4px 늘어납니다.
+        let two = LetterSpacing::Px(FiniteF32::new(2.0).expect("유한"));
+        let (spaced, report) = layout(&mut engine, None, two);
+        assert_eq!(report.reshaped, vec![0]);
+        assert_eq!(
+            spaced.width.raw() - plain.width.raw(),
+            4 * crate::units::SUBPIXELS_PER_PX
+        );
     }
 
     #[test]
@@ -450,6 +524,7 @@ mod tests {
                 text,
                 spans,
                 base_direction: BaseDirection::LeftToRight,
+                strut_style: None,
                 style: ParagraphLayoutStyle::default(),
             })
             .collect();
@@ -498,6 +573,7 @@ mod tests {
             text,
             spans: &text_spans,
             base_direction: BaseDirection::LeftToRight,
+            strut_style: None,
             style: ParagraphLayoutStyle::default(),
         }];
         let normal = LineBreakOptions::new(LanguageTag::parse("ko").expect("ko"));
@@ -529,6 +605,7 @@ mod tests {
                 text,
                 spans: &text_spans,
                 base_direction: BaseDirection::LeftToRight,
+                strut_style: None,
             };
             let shaping = ShapingCacheKey::new(
                 &input,

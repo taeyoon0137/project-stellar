@@ -822,6 +822,7 @@ pub(crate) mod tests {
                 text,
                 spans: &spans,
                 base_direction: BaseDirection::LeftToRight,
+                strut_style: None,
             },
             &styles,
             &fx.set.faces,

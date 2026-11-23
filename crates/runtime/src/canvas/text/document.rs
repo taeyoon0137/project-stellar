@@ -16,7 +16,7 @@ use stellar_core_types::{
     color::Color,
     font::FontSource,
     ids::StableId,
-    typography::{FontSize as CssSize, FontStyle, LetterSpacing, LineHeight as CssHeight},
+    typography::{FontSize as CssSize, FontStyle, LineHeight as CssHeight},
     value::Transform2D,
 };
 use stellar_document::{
@@ -378,6 +378,8 @@ impl FontCache {
         let mut spans = Vec::new();
         let mut scalar = 0u32;
         let mut style_ids = BTreeMap::new();
+        // span이 쓰는 style index. strut 전용 style(문단 root)은 색 판정에 넣지 않습니다(그 style로 그리는 글자 없음).
+        let mut drawn = std::collections::BTreeSet::new();
         let mut cursor = 0;
         for (p, line) in payload
             .paragraphs()
@@ -385,12 +387,21 @@ impl FontCache {
             .zip(payload.content().split('\n'))
         {
             let paragraph = table.paragraphs.get(&p.style)?;
-            if !matches!(
-                paragraph.line_height,
-                stellar_document::text::LineHeight::Auto
-            ) {
-                return None;
-            }
+            // 문단 줄 높이(ADR-0146 결정 6): 문단 값이 `Auto`가 아니면 그 값, 아니면 문단 root typography의 CSS
+            // `line-height`. run typography의 값이 root와 다르면 엔진이 표현하지 못하므로 이 경로로 그리지 않습니다.
+            let root_line_height = table
+                .resolve(p.style, None)?
+                .typography
+                .record()
+                .ok()?
+                .line_height;
+            let line_height = match paragraph.line_height {
+                stellar_document::text::LineHeight::Auto => css_line_height(root_line_height)?,
+                explicit => paragraph_line_height(explicit)?,
+            };
+            // 문단 root inline box(strut)는 문단 typography를 run 없이 해석한 style입니다(IX.11.12).
+            let next = u32::try_from(style_ids.len()).ok()?;
+            let strut = *style_ids.entry((p.style, None)).or_insert(next);
             let mut bytes: Vec<_> = line.char_indices().map(|(pos, _)| pos).collect();
             bytes.push(line.len());
             let len = u32::try_from(bytes.len() - 1).ok()?;
@@ -408,8 +419,19 @@ impl FontCache {
                     Some(r) => (None, end.min(r.range.start.0)),
                     None => (None, end),
                 };
+                if let Some(run) = run {
+                    let typography = table
+                        .resolve(p.style, Some(run))?
+                        .typography
+                        .record()
+                        .ok()?;
+                    if typography.line_height != root_line_height {
+                        return None;
+                    }
+                }
                 let next = u32::try_from(style_ids.len()).ok()?;
                 let index = *style_ids.entry((p.style, run)).or_insert(next);
+                drawn.insert(index);
                 line_spans.push(StyleSpan {
                     range: bytes[(lo - scalar) as usize]..bytes[(hi - scalar) as usize],
                     style: index,
@@ -438,8 +460,9 @@ impl FontCache {
                         WrappingMode::Wrap => WrapMode::Wrap,
                         WrappingMode::NoWrap => WrapMode::NoWrap,
                     },
-                    ..Default::default()
+                    line_height,
                 },
+                strut,
             ));
             spans.push(line_spans);
         }
@@ -447,12 +470,14 @@ impl FontCache {
         keys.sort_by_key(|(_, i)| *i);
         let mut fonts = Vec::new();
         let mut color = None;
-        for ((paragraph, run), _) in keys {
+        for ((paragraph, run), index) in keys {
             let style = table.resolve(paragraph, run)?;
             let fill = modifier_fill
                 .or(style.fill)
                 .unwrap_or_else(initial_text_color);
-            if color.replace(fill).is_some_and(|previous| previous != fill) {
+            if drawn.contains(&index)
+                && color.replace(fill).is_some_and(|previous| previous != fill)
+            {
                 return None;
             }
             let typography = style.typography.record().ok()?;
@@ -464,9 +489,7 @@ impl FontCache {
                 .run
                 .and_then(|r| r.letter_spacing)
                 .unwrap_or(typography.letter_spacing);
-            if !matches!(spacing, LetterSpacing::Normal)
-                || typography.line_height != CssHeight::Normal
-                || typography.weight.get() != 400.
+            if typography.weight.get() != 400.
                 || typography.stretch_percent.get() != 100.
                 || typography.style != FontStyle::Normal
             {
@@ -504,24 +527,27 @@ impl FontCache {
                 FontFallbackChain::new(refs).ok()?,
                 ShapingStyle::new(features, axes),
                 FontSize::from_raw(i32::try_from(size).ok()?).ok()?,
+                spacing,
             ));
         }
         let styles: Vec<_> = fonts
             .iter()
-            .map(|(chain, shaping, size)| TextStyleSpec {
+            .map(|(chain, shaping, size, spacing)| TextStyleSpec {
                 chain: chain.resolve(&self.registry),
                 shaping: shaping.clone(),
                 font_size: *size,
+                letter_spacing: *spacing,
             })
             .collect();
         let specs: Vec<_> = paragraphs
             .iter()
             .zip(&spans)
-            .map(|((line, style), spans)| ParagraphSpec {
+            .map(|((line, style, strut), spans)| ParagraphSpec {
                 text: line,
                 style: *style,
                 spans,
                 base_direction: BaseDirection::Auto,
+                strut_style: Some(*strut),
             })
             .collect();
         let request = LayoutRequest {
@@ -590,4 +616,39 @@ impl FontCache {
             transform,
         ))
     }
+}
+
+/// CSS `line-height` 계산값(typography record) → text 엔진 줄 높이(ADR-0146 결정 6). 범위 밖이면 `None`입니다.
+fn css_line_height(value: CssHeight) -> Option<stellar_text::text_layout::LineHeight> {
+    use stellar_text::text_layout::{LineHeight, LineHeightRatio};
+    Some(match value {
+        CssHeight::Normal => LineHeight::Auto,
+        CssHeight::Number(ratio) => LineHeight::Multiplier(LineHeightRatio::from_raw(
+            u32::try_from((f64::from(ratio.get()) * 1024.0).round() as i64).ok()?,
+        )?),
+        CssHeight::Subpixels(raw) => {
+            LineHeight::Fixed(TextUnit::from_raw(i32::try_from(raw).ok()?))
+        }
+    })
+}
+
+/// 문단 `ParagraphStyle.line_height`(같은 CSS 의미, `Auto` 아님) → text 엔진 줄 높이.
+fn paragraph_line_height(
+    value: stellar_document::text::LineHeight,
+) -> Option<stellar_text::text_layout::LineHeight> {
+    use stellar_document::text::LineHeight as Paragraph;
+    use stellar_text::text_layout::{LineHeight, LineHeightRatio};
+    Some(match value {
+        Paragraph::Auto => LineHeight::Auto,
+        Paragraph::Multiplier(ratio) => LineHeight::Multiplier(LineHeightRatio::from_raw(
+            u32::try_from((f64::from(ratio.get()) * 1024.0).round() as i64).ok()?,
+        )?),
+        Paragraph::Fixed(px) => LineHeight::Fixed(TextUnit::from_raw(
+            i32::try_from(
+                (f64::from(px.get()) * f64::from(stellar_text::units::SUBPIXELS_PER_PX)).round()
+                    as i64,
+            )
+            .ok()?,
+        )),
+    })
 }

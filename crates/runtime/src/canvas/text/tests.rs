@@ -94,6 +94,7 @@ fn project_font_content_to_positioned_outlines_and_line_hits() {
             text: line,
             spans: std::slice::from_ref(span),
             base_direction: BaseDirection::Auto,
+            strut_style: None,
             style: Default::default(),
         })
         .collect();
@@ -101,6 +102,7 @@ fn project_font_content_to_positioned_outlines_and_line_hits() {
         chain: chain.resolve(&registry),
         shaping: ShapingStyle::default(),
         font_size: FontSize::from_px(20).unwrap(),
+        letter_spacing: stellar_core_types::typography::LetterSpacing::Normal,
     }];
     let request = LayoutRequest {
         paragraphs: &paragraphs,
@@ -585,4 +587,105 @@ fn initial_style_text_is_drawn_with_the_default_chain() {
     );
     // medium = 16px: 두 줄의 높이는 16px보다 큽니다.
     assert!(size.height() > 32.);
+}
+
+#[test]
+fn letter_spacing_line_height_and_paragraph_strut_reach_the_drawn_text() {
+    // 검증 기준(IX.11.12 앱 그리기 연결, ADR-0146 결정 6): run `letter-spacing`, 문단 `line-height`, 문단 typography
+    // strut가 앱 Text 그리기 결과에 들어갑니다. 이전에는 기본값이 아니면 이 경로로 그리지 않았습니다.
+    use crate::window_session::test_fixtures::{sample_document, sid, TempDir};
+    use stellar_core_types::color::{Color, ColorSpace};
+    use stellar_core_types::typed_value::TypographyValue;
+    use stellar_core_types::typography::{FontSize, LetterSpacing, LineHeight, Typography};
+    use stellar_core_types::value::FiniteF32;
+    use stellar_document::text::{StyleRun, TextRange, TextStyle};
+    use stellar_document::text_styles::DocumentTextStyles;
+    let project = TempDir::new("text-css-inputs");
+    let mut model = sample_document();
+    let fill = Color::new(ColorSpace::Srgb, 0., 0., 0., 1.).unwrap();
+    let (styles, _) = project_font_styles(project.path(), [sid(411), sid(412)], 20 * 64, fill);
+    let base_record = styles.typography[&sid(411)].record().unwrap();
+    let with = |edit: &dyn Fn(&mut Typography)| {
+        let mut record = base_record.clone();
+        edit(&mut record);
+        TypographyValue::from_record(&record).unwrap()
+    };
+    let payload =
+        TextPayload::new(UserText::new("AA"), vec![Paragraph { style: 0 }], vec![]).unwrap();
+    let mut cache = document::FontCache::default();
+    let mut draw = |styles: &DocumentTextStyles, payload: &TextPayload| {
+        model.replace_text_styles(styles.clone());
+        cache.sync_registrations(&model.definition().text_styles);
+        cache
+            .layout(&model, project.path(), sid(520), payload)
+            .map(|(text, size, _)| (text.glyphs.len(), size.width(), size.height()))
+    };
+    let (glyphs, width, height) = draw(&styles, &payload).expect("그림");
+    assert_eq!(glyphs, 2);
+
+    // letter-spacing 3px: 글자마다 더해 폭이 6px 늘어납니다.
+    let mut spaced = styles.clone();
+    spaced.typography.insert(
+        sid(411),
+        with(&|t| t.letter_spacing = LetterSpacing::Px(FiniteF32::new(3.).unwrap())),
+    );
+    let (glyphs, spaced_width, _) = draw(&spaced, &payload).expect("그림");
+    assert_eq!(glyphs, 2);
+    assert!(
+        (spaced_width - width - 6.).abs() < 0.02,
+        "{spaced_width} - {width}"
+    );
+
+    // line-height 50px(고정 길이): 한 줄 높이가 50px입니다.
+    let mut tall = styles.clone();
+    tall.typography.insert(
+        sid(411),
+        with(&|t| t.line_height = LineHeight::Subpixels(50 * 64)),
+    );
+    let (_, _, tall_height) = draw(&tall, &payload).expect("그림");
+    assert!((tall_height - 50.).abs() < 0.02, "{tall_height}");
+
+    // strut: 10px run만 있는 줄도 문단 typography(40px)의 inline box를 최소로 가집니다.
+    let mut strut = styles.clone();
+    strut
+        .typography
+        .insert(sid(411), with(&|t| t.size = FontSize::Subpixels(40 * 64)));
+    strut
+        .typography
+        .insert(sid(413), with(&|t| t.size = FontSize::Subpixels(10 * 64)));
+    strut
+        .runs
+        .insert(1, TextStyle::new(Some(sid(413)), None, vec![], vec![]));
+    let small_run = TextPayload::new(
+        UserText::new("AA"),
+        vec![Paragraph { style: 0 }],
+        vec![StyleRun {
+            range: TextRange::new(0, 2).unwrap(),
+            style: 1,
+        }],
+    )
+    .unwrap();
+    let (_, _, strut_height) = draw(&strut, &small_run).expect("그림");
+    // 같은 10px run을 10px 문단에 두면 줄이 훨씬 낮습니다.
+    let mut small = strut.clone();
+    small
+        .typography
+        .insert(sid(411), with(&|t| t.size = FontSize::Subpixels(10 * 64)));
+    let (_, _, small_height) = draw(&small, &small_run).expect("그림");
+    assert!(
+        strut_height > small_height * 2.,
+        "strut {strut_height} > 10px 문단 {small_height}"
+    );
+    assert!(height > small_height, "20px 문단 {height}");
+
+    // run line-height가 문단과 다르면 엔진이 표현하지 못하므로 이 경로로 그리지 않습니다.
+    let mut mixed = strut.clone();
+    mixed.typography.insert(
+        sid(413),
+        with(&|t| {
+            t.size = FontSize::Subpixels(10 * 64);
+            t.line_height = LineHeight::Subpixels(30 * 64);
+        }),
+    );
+    assert!(draw(&mixed, &small_run).is_none());
 }
