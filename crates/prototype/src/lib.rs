@@ -37,3 +37,6 @@ pub mod session;
 
 /// 문서 Context 해석 → binding graph 입력 (XXX.7.3·XXX.7.6 제품 경로, ADR-0114).
 pub mod context;
+
+/// View presentation 프리뷰 (XXX.4.3, ADR-0141).
+pub mod presentation;

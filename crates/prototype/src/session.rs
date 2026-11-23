@@ -18,10 +18,25 @@
 //! 5. **보간**: 진행 중인 motion만 그 tick의 값으로 표본을 뽑습니다(XXX.3.2). 끝난 motion은 지웁니다.
 //!
 //! 환경 key `reduced_motion`이 켜져 있으면 대체 동작이 `instant`인 MotionSpec은 끝값으로 바로 바꿉니다(XXX.3.5).
+//!
+//! # 세션 열기 (XXX.4.3, ADR-0141 결정 2)
+//!
+//! [`PreviewSession::open`]은 인스턴스 하나([`SessionSubject`])를 고정 환경([`SessionOptions`])으로 엽니다.
+//!
+//! - **환경 고정**: 등록된 환경 key 전부를 세션을 열 때의 [`EvaluationEnvironment`] 값(명시 값 또는 registry 기본값)으로
+//!   binding source에 넣습니다. Target Profile 환경(`platform`·`os_version`·`api_level`)은 호출자가 profile 환경 값으로
+//!   이 환경을 만들어 넘깁니다. 세션 중 바꿀 수 있는 key는 `reduced_motion`([`PreviewSession::set_reduced_motion`])뿐입니다.
+//! - **Context**: 해석기([`ContextResolver`])를 주면 루트 인스턴스 정의의 binding 가운데 Context를 읽는 것을 그 인스턴스
+//!   chain의 site로 해석해 binding graph에 잇습니다([`crate::context`]와 같은 함수). provision producer는 scene node의
+//!   것과 이 인스턴스 chain 안의 것만 둡니다.
+//! - **nested instance**: 루트 정의 tree 안 ComponentInstance node를 재귀로 펼쳐 상태를 초기화합니다(인스턴스 payload의
+//!   Property override 반영, 깊이 상한 [`MAX_NESTING_DEPTH`]). nested instance가 emit한 action은 부모의 `NestedAction`이
+//!   됩니다.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use stellar_bindings::binding::BindingSet;
+use stellar_bindings::binding::ValueBinding;
 use stellar_bindings::graph::DependencyNode;
 use stellar_bindings::registry::TokenRegistry;
 use stellar_bindings::scheduler::{BindingEvaluator, SchedulerError, StaticSources};
@@ -30,21 +45,28 @@ use stellar_core_types::property::PropertyPath;
 use stellar_core_types::reference::ComponentRef;
 use stellar_core_types::typed_value::TypedValue;
 use stellar_document::component::definition::ComponentLibrary;
+use stellar_document::component::instance::ComponentInstancePayload;
 use stellar_document::component::state_dispatch::{dispatch, DispatchError};
 use stellar_document::component::state_machine::{
     state_value_path, SemanticActionId, StateVariableId, Trigger,
 };
 use stellar_document::component::state_store::{
-    InstanceKey, InstanceState, PreviewSessionId, StateStore, StateStoreError,
+    effective_property_values, InstanceKey, InstanceState, PreviewSessionId, StateStore,
+    StateStoreError,
 };
+use stellar_document::context::resolve::{ContextResolver, ContextSite, ResolveError};
+use stellar_document::context::set::ContextKeys;
 use stellar_document::motion::{
     check_endpoints, EndpointError, MotionOwner, MotionSet, MotionSpec, MotionSpecId, ReducedMotion,
 };
+use stellar_document::node_kind::NodeKind;
 use stellar_expressions::ast::{EnvironmentKey, ReferenceTarget};
-use stellar_expressions::environment::key_by_name;
-use stellar_expressions::types::{ExpressionType, TypeSpec};
+use stellar_expressions::environment::{key_info, EvaluationEnvironment, ALL_KEYS, REDUCED_MOTION};
+use stellar_expressions::types::TypeSpec;
+use stellar_expressions::vm::EvalLimits;
 
 use crate::clock::{ticks_to_ms, PreviewClock, Tick};
+use crate::context::{binding_consumers, context_graph};
 use crate::gesture::{GestureRecognizer, OutOfOrder, PointerInput, PointerSample};
 use crate::timing::sample;
 
@@ -83,6 +105,77 @@ pub enum TickInput {
         /// payload.
         payload: Option<TypedValue>,
     },
+    /// nested instance(또는 루트) 하나의 이벤트 원천 node 포인터 입력(제스처 판정을 거칩니다).
+    InstancePointer {
+        /// 인스턴스.
+        instance: InstanceKey,
+        /// 그 인스턴스 정의 tree의 원천 node.
+        source: StableId,
+        /// 입력.
+        input: PointerInput,
+    },
+    /// nested instance(또는 루트) 하나에 바로 보내는 이벤트.
+    InstanceEvent {
+        /// 인스턴스.
+        instance: InstanceKey,
+        /// trigger.
+        trigger: Trigger,
+        /// payload.
+        payload: Option<TypedValue>,
+    },
+}
+
+/// nested instance 펼침 깊이 상한(루트 아래 단계 수).
+pub const MAX_NESTING_DEPTH: usize = 64;
+
+/// 세션을 여는 인스턴스.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionSubject {
+    /// 컴포넌트.
+    pub component: ComponentRef,
+    /// 루트 인스턴스 key(scene 인스턴스면 [`InstanceKey::scene`]).
+    pub instance: InstanceKey,
+    /// 인스턴스의 유효 Property 값(override 또는 default).
+    pub properties: BTreeMap<ReferenceTarget, Option<TypedValue>>,
+}
+
+impl SessionSubject {
+    /// 컴포넌트 정의 하나를 Property default로 여는 대상. 루트 key는 컴포넌트 StableId입니다.
+    pub fn component(library: &ComponentLibrary, component: ComponentRef) -> SessionSubject {
+        SessionSubject {
+            component,
+            instance: InstanceKey::scene(component.id()),
+            properties: property_values(library, component),
+        }
+    }
+
+    /// scene ComponentInstance node 하나(payload의 Property override 반영).
+    pub fn scene_instance(
+        library: &ComponentLibrary,
+        instance: StableId,
+        payload: &ComponentInstancePayload,
+    ) -> Result<SessionSubject, SessionError> {
+        let component = payload.component();
+        let entry = library.get(component).ok_or(SessionError::Store(
+            StateStoreError::ComponentNotFound { component },
+        ))?;
+        Ok(SessionSubject {
+            component,
+            instance: InstanceKey::scene(instance),
+            properties: effective_property_values(entry, payload),
+        })
+    }
+}
+
+/// 세션을 여는 고정 환경.
+#[derive(Clone, Copy)]
+pub struct SessionOptions<'c> {
+    /// 설정. `reduced_motion`은 `environment`의 값으로 덮어씁니다.
+    pub config: SessionConfig,
+    /// 환경 입력(세션 동안 고정, `reduced_motion`만 바꿀 수 있음).
+    pub environment: &'c EvaluationEnvironment,
+    /// Context 해석기(없으면 Context를 잇지 않음).
+    pub context: Option<&'c ContextResolver<'c>>,
 }
 
 /// 펄스 하나: 어느 인스턴스의 어떤 trigger인지.
@@ -184,6 +277,18 @@ pub enum SessionError {
     Store(StateStoreError),
     /// binding scheduler 오류.
     Scheduler(SchedulerError),
+    /// Context 해석 오류.
+    Context(ResolveError),
+    /// nested instance payload를 읽을 수 없습니다.
+    NestedPayload {
+        /// 정의 tree의 ComponentInstance node.
+        node: StableId,
+    },
+    /// nested instance가 [`MAX_NESTING_DEPTH`]보다 깊습니다.
+    NestingTooDeep {
+        /// 넘은 인스턴스.
+        instance: InstanceKey,
+    },
 }
 
 /// 프리뷰 세션(문서를 쓰지 않음).
@@ -200,7 +305,8 @@ pub struct PreviewSession<'a> {
     evaluator: BindingEvaluator,
     targets: Vec<PropertyPath>,
     clock: PreviewClock,
-    recognizers: BTreeMap<StableId, GestureRecognizer>,
+    recognizers: BTreeMap<(InstanceKey, StableId), GestureRecognizer>,
+    environment: EvaluationEnvironment,
     active: BTreeMap<PropertyPath, ActiveMotion>,
     displayed: BTreeMap<PropertyPath, Option<TypedValue>>,
     config: SessionConfig,
@@ -209,7 +315,23 @@ pub struct PreviewSession<'a> {
 }
 
 fn reduced_motion_key() -> Option<EnvironmentKey> {
-    key_by_name("reduced_motion")
+    Some(REDUCED_MOTION)
+}
+
+fn reduced_motion_of(environment: &EvaluationEnvironment) -> bool {
+    environment.value(REDUCED_MOTION) == Some(TypedValue::Boolean(true))
+}
+
+/// 루트 정의 tree를 대상으로 하는 binding만 고릅니다.
+fn scope_bindings(bindings: &BindingSet, entry_contains: impl Fn(StableId) -> bool) -> BindingSet {
+    let mut scoped = BindingSet::new();
+    for binding in bindings.iter() {
+        if entry_contains(binding.target().root()) {
+            // 같은 모음에서 왔으므로 id·target 중복이 없습니다.
+            let _ = scoped.insert(binding.clone());
+        }
+    }
+    scoped
 }
 
 fn property_values(
@@ -233,7 +355,8 @@ fn property_values(
 }
 
 impl<'a> PreviewSession<'a> {
-    /// 컴포넌트 `component` 인스턴스 하나의 세션을 엽니다. binding은 그 정의 tree를 대상으로 하는 것만 씁니다.
+    /// 컴포넌트 `component` 인스턴스 하나의 세션을 엽니다. binding은 그 정의 tree를 대상으로 하는 것만 씁니다. 환경은
+    /// registry 기본값에 `config.reduced_motion`만 넣은 값이고 Context는 잇지 않습니다([`PreviewSession::open`]의 간단형).
     pub fn new(
         library: &'a ComponentLibrary,
         tokens: &'a TokenRegistry,
@@ -242,11 +365,48 @@ impl<'a> PreviewSession<'a> {
         component: ComponentRef,
         config: SessionConfig,
     ) -> Result<PreviewSession<'a>, SessionError> {
-        let session = PreviewSessionId::new(component.id());
-        let root = InstanceKey::scene(component.id());
+        let environment = EvaluationEnvironment::new()
+            .with(REDUCED_MOTION, TypedValue::Boolean(config.reduced_motion))
+            .unwrap_or_default();
+        PreviewSession::open(
+            library,
+            tokens,
+            bindings,
+            motions,
+            SessionSubject::component(library, component),
+            SessionOptions {
+                config,
+                environment: &environment,
+                context: None,
+            },
+        )
+    }
+
+    /// 인스턴스 `subject`의 세션을 고정 환경 `options`로 엽니다(module 문서 "세션 열기").
+    pub fn open(
+        library: &'a ComponentLibrary,
+        tokens: &'a TokenRegistry,
+        bindings: &'a BindingSet,
+        motions: &'a MotionSet,
+        subject: SessionSubject,
+        options: SessionOptions<'_>,
+    ) -> Result<PreviewSession<'a>, SessionError> {
+        let SessionSubject {
+            component,
+            instance: root,
+            properties,
+        } = subject;
+        let mut config = options.config;
+        let environment = options.environment.clone();
+        config.reduced_motion = reduced_motion_of(&environment);
+        let session_id = root
+            .ids()
+            .first()
+            .copied()
+            .unwrap_or_else(|| component.id());
+        let session = PreviewSessionId::new(session_id);
         let mut store = StateStore::new();
         store.open_session(session).map_err(SessionError::Store)?;
-        let properties = property_values(library, component);
         let state = store
             .initialize(session, library, component, root.clone(), &properties)
             .map_err(SessionError::Store)?
@@ -254,13 +414,7 @@ impl<'a> PreviewSession<'a> {
         let entry = library.get(component).ok_or(SessionError::Store(
             StateStoreError::ComponentNotFound { component },
         ))?;
-        let mut scoped = BindingSet::new();
-        for binding in bindings.iter() {
-            if entry.tree().contains(binding.target().root()) {
-                // 같은 모음에서 왔으므로 id·target 중복이 없습니다.
-                let _ = scoped.insert(binding.clone());
-            }
-        }
+        let scoped = scope_bindings(bindings, |id| entry.tree().contains(id));
         let mut sources = StaticSources::new();
         for variable in entry.state_machine().variables() {
             sources.insert(
@@ -272,22 +426,52 @@ impl<'a> PreviewSession<'a> {
             );
         }
         for record in entry.property_records() {
+            let target = ReferenceTarget::ComponentProperty(record.id().stable_id());
+            let value = properties
+                .get(&target)
+                .cloned()
+                .unwrap_or_else(|| record.default_value().cloned());
             sources.insert(
                 DependencyNode::ComponentProperty(record.id().stable_id()),
-                (record.value_type(), record.default_value().cloned()),
+                (record.value_type(), value),
             );
         }
-        if let Some(key) = reduced_motion_key() {
-            sources.insert(
-                DependencyNode::Environment(key),
-                (
-                    TypeSpec::required(ExpressionType::Boolean),
-                    Some(TypedValue::Boolean(config.reduced_motion)),
-                ),
-            );
+        // 등록된 환경 key 전부를 세션을 열 때의 값으로 고정합니다(VIII.7.2 missing 기본값 포함).
+        for key in ALL_KEYS {
+            if let (Some(info), Some(value)) = (key_info(key), environment.value(key)) {
+                sources.insert(
+                    DependencyNode::Environment(key),
+                    (TypeSpec::required(info.value_type), Some(value)),
+                );
+            }
         }
-        let evaluator =
-            BindingEvaluator::new(tokens, &scoped, &sources).map_err(SessionError::Scheduler)?;
+        let evaluator = match options.context {
+            Some(resolver) => {
+                let chain = root.ids().to_vec();
+                let consumers = binding_consumers(&scoped, |binding: &ValueBinding| {
+                    Some(ContextSite::virtual_node(
+                        chain.clone(),
+                        binding.target().root(),
+                    ))
+                });
+                let keys = ContextKeys::new(resolver.context());
+                let mut graph =
+                    context_graph(resolver, &keys, &consumers).map_err(SessionError::Context)?;
+                graph.provisions.retain(|provision| {
+                    provision.node.instances.is_empty()
+                        || provision.node.instances.starts_with(&chain)
+                });
+                BindingEvaluator::with_context(
+                    tokens,
+                    &scoped,
+                    &graph,
+                    &sources,
+                    EvalLimits::DEFAULT,
+                )
+            }
+            None => BindingEvaluator::new(tokens, &scoped, &sources),
+        }
+        .map_err(SessionError::Scheduler)?;
         let mut targets: Vec<PropertyPath> = scoped.iter().map(|b| b.target().clone()).collect();
         targets.sort();
         let mut displayed = BTreeMap::new();
@@ -302,11 +486,11 @@ impl<'a> PreviewSession<'a> {
             .owned_by(MotionOwner::Component(component))
             .collect();
         motions.sort_by_key(|m| m.id());
-        Ok(PreviewSession {
+        let mut opened = PreviewSession {
             library,
             motions,
             session,
-            root,
+            root: root.clone(),
             instances,
             properties: by_instance,
             parents: ParentRouter::default(),
@@ -316,25 +500,62 @@ impl<'a> PreviewSession<'a> {
             targets,
             clock: PreviewClock::new(),
             recognizers: BTreeMap::new(),
+            environment,
             active: BTreeMap::new(),
             displayed,
             config,
             input_log: Vec::new(),
             trace: Vec::new(),
-        })
+        };
+        opened.register_nested(&root, component, 0)?;
+        Ok(opened)
     }
 
-    /// nested instance를 더합니다. 그 인스턴스가 emit한 action은 부모의 `NestedAction`이 됩니다.
-    pub fn add_nested_instance(
+    /// `parent` 인스턴스(컴포넌트 `component`) 정의 tree 안 ComponentInstance node를 재귀로 펼칩니다(StableId 순).
+    fn register_nested(
+        &mut self,
+        parent: &InstanceKey,
+        component: ComponentRef,
+        depth: usize,
+    ) -> Result<(), SessionError> {
+        let library = self.library;
+        let Some(entry) = library.get(component) else {
+            return Ok(());
+        };
+        for node in entry.tree().iter() {
+            if node.kind != NodeKind::ComponentInstance {
+                continue;
+            }
+            let payload = ComponentInstancePayload::decode_for(node.kind, &node.payload)
+                .map_err(|_| SessionError::NestedPayload { node: node.id })?;
+            let child = payload.component();
+            let child_entry = library.get(child).ok_or(SessionError::Store(
+                StateStoreError::ComponentNotFound { component: child },
+            ))?;
+            if depth >= MAX_NESTING_DEPTH {
+                let mut chain = parent.ids().to_vec();
+                chain.push(node.id);
+                return Err(SessionError::NestingTooDeep {
+                    instance: InstanceKey::chain(chain),
+                });
+            }
+            let properties = effective_property_values(child_entry, &payload);
+            let key = self.insert_nested(parent.clone(), node.id, child, properties)?;
+            self.register_nested(&key, child, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn insert_nested(
         &mut self,
         parent: InstanceKey,
         node: StableId,
         component: ComponentRef,
+        properties: BTreeMap<ReferenceTarget, Option<TypedValue>>,
     ) -> Result<InstanceKey, SessionError> {
         let mut chain = parent.ids().to_vec();
         chain.push(node);
         let key = InstanceKey::chain(chain);
-        let properties = property_values(self.library, component);
         self.store
             .initialize(
                 self.session,
@@ -348,6 +569,29 @@ impl<'a> PreviewSession<'a> {
         self.properties.insert(key.clone(), properties);
         self.parents.parents.insert(key.clone(), (parent, node));
         Ok(key)
+    }
+
+    /// nested instance를 더합니다(Property default). 그 인스턴스가 emit한 action은 부모의 `NestedAction`이 됩니다.
+    /// [`PreviewSession::open`]은 정의 tree의 nested instance를 이미 펼치므로, 이 함수는 정의 tree 밖 연결(시험·호스트
+    /// 연결)에만 씁니다.
+    pub fn add_nested_instance(
+        &mut self,
+        parent: InstanceKey,
+        node: StableId,
+        component: ComponentRef,
+    ) -> Result<InstanceKey, SessionError> {
+        let properties = property_values(self.library, component);
+        self.insert_nested(parent, node, component, properties)
+    }
+
+    /// 펼친 인스턴스 key(루트 포함, key 순).
+    pub fn instances(&self) -> impl Iterator<Item = &InstanceKey> + '_ {
+        self.instances.keys()
+    }
+
+    /// 세션의 고정 환경.
+    pub fn environment(&self) -> &EvaluationEnvironment {
+        &self.environment
     }
 
     /// 펄스 연결 규칙을 바꿉니다(기본은 [`ParentRouter`]).
@@ -389,6 +633,12 @@ impl<'a> PreviewSession<'a> {
     /// `instant`인 것은 끝값으로 바로 바꿉니다.
     pub fn set_reduced_motion(&mut self, on: bool) -> usize {
         self.config.reduced_motion = on;
+        if let Ok(next) = self
+            .environment
+            .with(REDUCED_MOTION, TypedValue::Boolean(on))
+        {
+            self.environment = next;
+        }
         if on {
             let motions = &self.motions;
             let instant: Vec<(PropertyPath, TypedValue)> = self
@@ -462,32 +712,54 @@ impl<'a> PreviewSession<'a> {
         let mut pulses: Vec<Pulse> = Vec::new();
         for input in inputs {
             self.input_log.push((tick, input.clone()));
-            match input {
-                TickInput::Pointer { source, input } => {
-                    let recognizer = self.recognizers.entry(source).or_default();
-                    match recognizer.push(PointerSample { tick, input }) {
-                        Ok(events) => pulses.extend(events.into_iter().map(|e| Pulse {
-                            instance: self.root.clone(),
-                            trigger: Trigger::Event {
-                                kind: e.kind,
-                                source,
-                            },
-                            payload: e.payload,
-                        })),
-                        Err(e) => report.diagnostics.push(SessionDiagnostic::OutOfOrder(e)),
-                    }
+            let (instance, source, input) = match input {
+                TickInput::Pointer { source, input } => (self.root.clone(), source, input),
+                TickInput::InstancePointer {
+                    instance,
+                    source,
+                    input,
+                } => (instance, source, input),
+                TickInput::Event { trigger, payload } => {
+                    pulses.push(Pulse {
+                        instance: self.root.clone(),
+                        trigger,
+                        payload,
+                    });
+                    continue;
                 }
-                TickInput::Event { trigger, payload } => pulses.push(Pulse {
-                    instance: self.root.clone(),
+                TickInput::InstanceEvent {
+                    instance,
                     trigger,
                     payload,
-                }),
+                } => {
+                    pulses.push(Pulse {
+                        instance,
+                        trigger,
+                        payload,
+                    });
+                    continue;
+                }
+            };
+            let recognizer = self
+                .recognizers
+                .entry((instance.clone(), source))
+                .or_default();
+            match recognizer.push(PointerSample { tick, input }) {
+                Ok(events) => pulses.extend(events.into_iter().map(|e| Pulse {
+                    instance: instance.clone(),
+                    trigger: Trigger::Event {
+                        kind: e.kind,
+                        source,
+                    },
+                    payload: e.payload,
+                })),
+                Err(e) => report.diagnostics.push(SessionDiagnostic::OutOfOrder(e)),
             }
         }
-        for (source, recognizer) in self.recognizers.iter_mut() {
+        for ((instance, source), recognizer) in self.recognizers.iter_mut() {
             for e in recognizer.finish_tick(tick) {
                 pulses.push(Pulse {
-                    instance: self.root.clone(),
+                    instance: instance.clone(),
                     trigger: Trigger::Event {
                         kind: e.kind,
                         source: *source,
@@ -681,11 +953,31 @@ impl<'a> PreviewSession<'a> {
             .state(self.session, &self.root)
             .cloned()
             .unwrap_or_default();
-        out.extend_from_slice(&(state.len() as u32).to_le_bytes());
-        for (var, value) in &state {
-            out.extend_from_slice(&var.stable_id().to_bytes());
-            put_value(out, value.as_ref());
+        put_state(out, &state);
+        // nested instance 상태(key 순, 루트 제외).
+        let nested: Vec<&InstanceKey> =
+            self.instances.keys().filter(|k| **k != self.root).collect();
+        out.extend_from_slice(&(nested.len() as u32).to_le_bytes());
+        for key in nested {
+            out.extend_from_slice(&(key.ids().len() as u32).to_le_bytes());
+            for id in key.ids() {
+                out.extend_from_slice(&id.to_bytes());
+            }
+            let state = self
+                .store
+                .state(self.session, key)
+                .cloned()
+                .unwrap_or_default();
+            put_state(out, &state);
         }
+    }
+}
+
+fn put_state(out: &mut Vec<u8>, state: &InstanceState) {
+    out.extend_from_slice(&(state.len() as u32).to_le_bytes());
+    for (var, value) in state.iter() {
+        out.extend_from_slice(&var.stable_id().to_bytes());
+        put_value(out, value.as_ref());
     }
 }
 
