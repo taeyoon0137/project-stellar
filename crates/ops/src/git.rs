@@ -1337,6 +1337,10 @@ pub enum GitError {
     Commit(CommitError),
     /// 옛 배치 chunk cache를 옮기거나 index에서 빼지 못했습니다(ADR-0122).
     Cache(String),
+    /// 옛 배치에서 바꾼 텍스트 원본(변환 표시, ADR-0131 결정 4)이 아직 Git index에 없어 변경 ID unstage를 할 수
+    /// 없습니다. unstage는 원본을 index에 넣지 않습니다(ADR-0145 결정 5). stage·commit·`stellar cache migrate`가
+    /// 원본을 넣은 뒤 다시 합니다.
+    ConvertedSourceNotStaged,
 }
 
 impl fmt::Display for GitError {
@@ -1354,6 +1358,9 @@ impl fmt::Display for GitError {
             Self::Materialize(e) => write!(f, "{e}"),
             Self::Temp(e) => write!(f, "임시 디렉터리 생성 실패: {e}"),
             Self::Cache(e) => write!(f, "chunk cache 정리 실패: {e}"),
+            Self::ConvertedSourceNotStaged => f.write_str(
+                "옛 배치에서 바꾼 텍스트 원본이 아직 index에 없습니다. stage·commit 또는 `stellar cache migrate`로 원본을 넣은 뒤 다시 unstage하세요",
+            ),
             Self::Prepare(e) => write!(f, "{e}"),
             Self::Apply(e) => write!(f, "{e}"),
             Self::CompanionRequired { changes, units, .. } => write!(
@@ -1518,11 +1525,29 @@ impl GitSession {
     /// 옛 배치 chunk cache(ADR-0122 이전 `design/current`·`design/generations/`·`design/objects/`)를 정리합니다:
     /// 작업 트리의 옛 배치를 cache 위치로 옮기고(`stellar_project::cache::migrate_layout`), 텍스트 원본이 있으면 그
     /// 경로를 index에서 뺍니다(`untrack_legacy`, 작업 트리·HEAD는 그대로). 그래서 다음 commit이 옛 cache를 Git에서
-    /// 지웁니다. stage·unstage·commit이 먼저 부릅니다. 돌려주는 값은 index에서 뺀 경로입니다.
+    /// 지웁니다. stage·commit이 먼저 부릅니다. 돌려주는 값은 index에서 뺀 경로입니다.
+    ///
+    /// 옛 배치를 텍스트 원본으로 바꾼 직후(변환 표시)에는 바꾼 원본을 index에 넣고(`git add`) 옛 배치를 뺍니다(ADR-0131
+    /// 결정 4). unstage는 [`GitSession::migrate_cache_for_unstage`]를 부릅니다.
     pub fn migrate_cache(&self) -> Result<Vec<String>, GitError> {
         self.git.runner()?;
         stellar_project::cache::migrate_working_tree(&self.root)
             .map_err(|e| GitError::Cache(e.to_string()))?;
+        stellar_project::cache::untrack_legacy(&self.git, &self.root)
+            .map_err(|e| GitError::Cache(e.to_string()))
+    }
+
+    /// unstage 앞의 옛 배치 정리(ADR-0145 결정 5): [`GitSession::migrate_cache`]와 같되, 변환 표시가 있으면 index를
+    /// 바꾸지 않습니다. unstage는 index에서 빼는 요청이라 바꾼 원본 전체를 `git add`하는 전환을 하지 않고, 원본 없이 옛
+    /// 경로만 빼면 Git 원본이 끊기므로 옛 경로도 그대로 둡니다. 전환은 다음 stage·commit·`stellar cache migrate`가
+    /// 합니다. 돌려주는 값은 index에서 뺀 경로입니다(변환 표시가 있으면 빈 목록).
+    pub fn migrate_cache_for_unstage(&self) -> Result<Vec<String>, GitError> {
+        self.git.runner()?;
+        stellar_project::cache::migrate_working_tree(&self.root)
+            .map_err(|e| GitError::Cache(e.to_string()))?;
+        if stellar_project::cache::converted_marker(&self.root).is_some() {
+            return Ok(Vec::new());
+        }
         stellar_project::cache::untrack_legacy(&self.git, &self.root)
             .map_err(|e| GitError::Cache(e.to_string()))
     }
@@ -1936,8 +1961,22 @@ impl GitSession {
         if input.items.is_empty() {
             return Err(GitError::EmptySelection);
         }
-        self.migrate_cache()?;
         let (selected, units) = split(&input.items);
+        match input.operation {
+            SelectionOperation::Stage => {
+                self.migrate_cache()?;
+            }
+            SelectionOperation::Unstage => {
+                self.migrate_cache_for_unstage()?;
+                // 바꾼 원본이 index에 없으면 변경 ID로 표현할 수 없습니다(index는 옛 배치뿐). 원본 단위 unstage는 옛
+                // 배치 generation 묶음으로 그대로 됩니다.
+                if !selected.is_empty()
+                    && stellar_project::cache::converted_marker(&self.root).is_some()
+                {
+                    return Err(GitError::ConvertedSourceNotStaged);
+                }
+            }
+        }
         let (approved, approved_units) = split(&input.approved);
         let request = StageSelectionRequest {
             operation: input.operation,
@@ -2280,6 +2319,10 @@ impl GitSession {
 #[cfg(test)]
 #[path = "git_source_unit_tests.rs"]
 mod source_unit_tests;
+
+#[cfg(test)]
+#[path = "git_conversion_tests.rs"]
+mod conversion_tests;
 
 #[cfg(test)]
 mod tests {
