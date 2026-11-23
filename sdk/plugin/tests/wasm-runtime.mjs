@@ -4,6 +4,7 @@
 // 마지막 줄 `RESULT <json>`의 측정값을 예산과 비교합니다. 실패는 예외로 끝납니다.
 import { readFileSync } from "node:fs";
 import { instantiateWasm, packageUrl, WasmLoadError } from "../wasm.js";
+import { MemoryViews } from "../memory.js";
 
 const bytes = readFileSync(process.argv[2]);
 const result = {};
@@ -66,5 +67,35 @@ for (let round = 0; round < 6; round++) {
 check(sink === 6 * calls, "add 누적");
 result.add_ns_per_call = median(rounds);
 result.loader_fetches = fetched;
+
+// --- XXI.3.2 memory growth fixture: WASM 안 grow 뒤 이전 view는 낡고 MemoryViews는 새 view를 줍니다.
+const grower = await instantiateWasm(bytes);
+const views = new MemoryViews(grower.memory);
+const before = views.f32();
+const beforeLength = before.length;
+const firstGeneration = views.generation;
+check(views.isCurrent(before), "처음 view는 현재");
+const bigBytes = 8 * 1024 * 1024;
+const ptr = grower.exports.reserve(bigBytes);
+check(ptr === 1024, "reserve 주소");
+check(!views.isCurrent(before), "grow 뒤 이전 view는 낡음");
+check(before.length === 0, "detach된 view 길이 0");
+const after = views.f32();
+check(views.generation === firstGeneration + 1, "generation 증가");
+check(after.length * 4 === grower.memory.buffer.byteLength && after.length > beforeLength, "새 view 길이");
+const count = bigBytes / 4;
+after.fill(0.5, ptr >>> 2, (ptr >>> 2) + count);
+check(grower.exports.sum_f32(ptr, count) === count * 0.5, "새 view로 쓴 값을 WASM이 읽음");
+const pagesBefore = grower.memory.buffer.byteLength / 65536;
+check(views.grow(1) === pagesBefore, "JS grow 이전 page 수");
+check(views.generation === firstGeneration + 2 && views.isCurrent(views.u8()), "JS grow 뒤 즉시 갱신");
+check(views.refresh() === false, "바뀌지 않으면 갱신하지 않음");
+views.dataView().setFloat32(ptr, 3.5, true);
+check(views.f32()[ptr >>> 2] === 3.5, "DataView와 Float32Array가 같은 buffer");
+result.growth = {
+  generations: views.generation,
+  stale_length: before.length,
+  pages: grower.memory.buffer.byteLength / 65536,
+};
 
 process.stdout.write("RESULT " + JSON.stringify(result) + "\n");

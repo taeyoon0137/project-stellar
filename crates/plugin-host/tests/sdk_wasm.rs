@@ -63,3 +63,14 @@ fn sdk_type_declarations_check() {
     };
     assert!(ok, "deno check 실패:\n{output}");
 }
+
+/// growth fixture: WASM 안 `memory.grow` 뒤 이전 view는 길이 0(낡음)이고 `MemoryViews`는 새 buffer view를 줍니다
+/// (XXI.3.2). 세부 검사는 script의 `check`가 하고, 여기서는 결과 요약을 봅니다.
+#[test]
+fn memory_views_refresh_after_growth() {
+    let Some(result) = runtime() else { return };
+    let growth = result.get("growth").expect("growth 결과");
+    assert_eq!(growth.get("stale_length").and_then(JsonValue::as_i64), Some(0));
+    assert_eq!(growth.get("generations").and_then(JsonValue::as_i64), Some(3));
+    assert!(growth.get("pages").and_then(JsonValue::as_i64).unwrap() > 1);
+}

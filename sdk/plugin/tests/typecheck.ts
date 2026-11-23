@@ -2,6 +2,7 @@
 // 아래 사용이 형식에 맞는지 봅니다. 실행하지 않습니다.
 import { instantiateWasm, packageUrl, WasmLoadError } from "../wasm.js";
 import { createHostClient, HOST_API_VERSION, HostRpcError, METHODS } from "../stellar-host-api.js";
+import { MemoryViews } from "../memory.js";
 
 interface ComputeExports extends WebAssembly.Exports {
   add(a: number, b: number): number;
@@ -22,4 +23,12 @@ export async function hostTypes(): Promise<string> {
   const first: string = METHODS[0];
   const error = new HostRpcError({ code: "x", message: "y" });
   return info.plugin_id + version + first + error.code;
+}
+
+export function memoryTypes(memory: WebAssembly.Memory): number {
+  const views = new MemoryViews(memory);
+  const f32: Float32Array = views.f32();
+  const stale: boolean = !views.isCurrent(f32);
+  const previous: number = views.grow(1);
+  return views.generation + previous + (stale ? 1 : 0) + views.dataView().byteLength;
 }
