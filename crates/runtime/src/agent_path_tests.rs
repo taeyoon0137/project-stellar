@@ -306,3 +306,44 @@ fn approved_batch_reaches_autosave_like_a_user_command() {
         "자동 저장이 승인 batch를 씀"
     );
 }
+
+#[test]
+fn ten_approved_batches_are_one_window_history_entry() {
+    // 검증 기준(XIX.5.5, 창 history): 한 lease 동안 승인 batch 10개를 적용해도 완료 전 창 history 항목은 늘지 않고, 정상
+    // 완료가 "에이전트 편집" 항목 하나를 만듭니다. 창 Undo 한 번이 10개를 모두 되돌립니다.
+    let project = saved_project("agent-path-group");
+    let locks = TempDir::new("agent-path-group-locks");
+    let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
+    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut window = AgentWindow::new(&mut session, &mut agent);
+    grant(&mut window);
+    let entries = |w: &AgentWindow<'_>| w.session().history().history().entries().len();
+    let before = entries(&window);
+    let original = window
+        .session()
+        .document()
+        .unwrap()
+        .model()
+        .record(sid(11))
+        .unwrap()
+        .display_name;
+    for n in 0..10u64 {
+        let proposal = queue_rename(&mut window, 80 + n, &format!("batch {n}"));
+        window.apply_proposal(session_id(), proposal, ui()).unwrap();
+        assert_eq!(entries(&window), before, "완료 전 창 history 항목 그대로");
+    }
+    let completed = window.complete(session_id(), id(99)).unwrap();
+    assert_eq!(completed.batches, 10);
+    assert_eq!(entries(&window), before + 1, "10 batch → history 1 entry");
+    assert_eq!(window.history_names().undo, Some("에이전트 편집"));
+    assert!(window.replay(false).unwrap());
+    let name = window
+        .session()
+        .document()
+        .unwrap()
+        .model()
+        .record(sid(11))
+        .unwrap()
+        .display_name;
+    assert_eq!(name, original, "Undo 한 번이 10개 batch 전체를 되돌림");
+}
