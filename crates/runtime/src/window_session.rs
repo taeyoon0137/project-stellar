@@ -988,6 +988,8 @@ pub struct ProjectWindowSession {
     /// 이 프로젝트의 모든 창·프로세스가 공유하는 에이전트 lease 관찰기(XIX.4.5, ADR-0146 결정 2). 첫 사용자 편집 때
     /// 저장 잠금 디렉터리 아래 조정자를 엽니다.
     leases: Option<stellar_commands::lock::coordinator::LeaseWatch>,
+    /// 진행 중인 사용자 조작 표시(XIX.4.7, ADR-0146 결정 4). 끝나면 풀고 기다리던 lease 요청을 다시 시도합니다.
+    gesture: Option<stellar_commands::lock::coordinator::HeldGesture>,
 }
 
 /// 저장 잠금 디렉터리 공급자. 기본은 OS 사용자 데이터의 공용 잠금 디렉터리입니다.
@@ -1230,6 +1232,7 @@ impl ProjectWindowSession {
             agent_watch: Default::default(),
             libraries: Default::default(),
             leases: None,
+            gesture: None,
         }
     }
 
@@ -1703,6 +1706,71 @@ impl ProjectWindowSession {
             self.leases = Some(LeaseWatch::new(coordinator));
         }
         Ok(self.leases.as_mut())
+    }
+
+    /// 사용자 조작 미리보기(drag·크기 조절·scrub)를 시작한다고 조정자에 표시합니다(XIX.4.7, ADR-0146 결정 4). 대상
+    /// node(또는 그 조상)가 에이전트 lease 안이면 [`WindowSessionEditError::GestureBlocked`]이고 아무것도 표시하지
+    /// 않습니다. 표시가 남아 있는 동안 겹치는 에이전트 lease 요청은 기다립니다. 이미 표시 중이면 먼저 끝냅니다.
+    pub fn begin_gesture(
+        &mut self,
+        gesture: StableId,
+        nodes: &[StableId],
+    ) -> Result<(), WindowSessionEditError> {
+        use stellar_commands::lock::coordinator::{AcquireError, Gesture};
+        use stellar_commands::lock::lease::SubtreeLock;
+        self.end_gesture();
+        let model = self
+            .document
+            .as_ref()
+            .ok_or(WindowSessionEditError::NoDocument)?
+            .state
+            .model();
+        let nodes: Vec<SubtreeLock> = nodes
+            .iter()
+            .filter_map(|node| SubtreeLock::capture(model, *node))
+            .collect();
+        let Some(watch) = self.lease_watch()? else {
+            // 조정자가 없으면 기다릴 lease 요청도 없습니다(같은 위치 규칙).
+            return Ok(());
+        };
+        let held = watch
+            .coordinator()
+            .begin_gesture(Gesture { id: gesture, nodes })
+            .map_err(|error| match error {
+                AcquireError::Conflict(conflict) => {
+                    WindowSessionEditError::GestureBlocked(conflict)
+                }
+                AcquireError::Coordinator(error) => WindowSessionEditError::Leases(error),
+                AcquireError::DuplicateId(_) | AcquireError::Shape(_) => {
+                    WindowSessionEditError::Leases(
+                        stellar_commands::lock::coordinator::CoordinatorError::Io {
+                            op: "gesture 표시",
+                            path: watch.coordinator().dir().to_path_buf(),
+                            kind: std::io::ErrorKind::AlreadyExists,
+                        },
+                    )
+                }
+            })?;
+        self.gesture = Some(held);
+        Ok(())
+    }
+
+    /// 사용자 조작 표시를 끝냅니다(pointer up·취소). 표시가 없었으면 `false`입니다. 기다리던 에이전트 lease 요청은
+    /// 호출자가 이 뒤에 다시 시도합니다([`crate::agent_edit::AgentWindow::end_gesture`]).
+    pub fn end_gesture(&mut self) -> bool {
+        match self.gesture.take() {
+            // 풀지 못한 항목 파일은 잠금이 풀려 다음 조회가 지웁니다(조정자 규칙).
+            Some(held) => {
+                let _ = held.end();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 진행 중인 사용자 조작 표시가 있는지.
+    pub fn gesture_active(&self) -> bool {
+        self.gesture.is_some()
     }
 
     /// 작업 문서에 transaction을 실행하고 이 창 history에 기록합니다. 작업 문서가 없으면
@@ -2611,6 +2679,8 @@ pub enum WindowSessionEditError {
     Library(crate::library::LibraryEditRefused),
     /// 에이전트 lease 조정자를 읽지 못해 판정할 수 없습니다(fail closed, ADR-0146 결정 2).
     Leases(stellar_commands::lock::coordinator::CoordinatorError),
+    /// 조작 대상이 에이전트 lease 안이라 사용자 조작을 시작할 수 없습니다(XIX.4.7, ADR-0146 결정 4).
+    GestureBlocked(stellar_commands::lock::lease::Conflict),
 }
 
 impl fmt::Display for WindowSessionEditError {
@@ -2627,6 +2697,7 @@ impl fmt::Display for WindowSessionEditError {
                     "에이전트 lease를 확인할 수 없어 편집하지 않았습니다: {error}"
                 )
             }
+            WindowSessionEditError::GestureBlocked(conflict) => write!(f, "{conflict}"),
         }
     }
 }

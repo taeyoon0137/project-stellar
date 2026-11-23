@@ -9,7 +9,7 @@ use stellar_agent_edit::agent_history::SessionOrigin;
 use stellar_agent_edit::lease::{LeaseState, LeaseTargets};
 use stellar_agent_edit::permission::AgentSessionId;
 use stellar_agent_edit::provenance::UserUiAction;
-use stellar_commands::lock::lease::{Lease, LeaseId, SubtreeLock, ViolationReason};
+use stellar_commands::lock::lease::{Conflict, Lease, LeaseId, SubtreeLock, ViolationReason};
 use stellar_ops::apply::{apply, ApplyError, ApplyMode, ApplyRequest, CommandInput};
 use stellar_ops::lock::LockPolicy;
 use stellar_ops::snapshot::open_snapshot;
@@ -161,4 +161,51 @@ fn session_apply(
     tx: &stellar_commands::transaction::CommandTransaction,
 ) -> WindowSessionEditError {
     window.session.apply(tx, history_label::NONE).unwrap_err()
+}
+
+#[test]
+fn a_lease_request_waits_for_the_users_gesture_and_is_granted_after_it_ends() {
+    // 검증 기준(XIX.4.7): drag 중인 node에 대한 lease 승인은 기다리고, gesture가 끝나면 다시 시도해 획득합니다. lease
+    // 안 node에서는 gesture를 시작할 수 없습니다.
+    let project = saved_project("lease-gesture");
+    let locks = TempDir::new("lease-gesture-locks");
+    let mut session = open(&project, &locks, 1);
+    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut window = AgentWindow::new(&mut session, &mut agent);
+    window.begin_gesture(sid(800), &[sid(11)]).unwrap();
+    let agent_session = AgentSessionId(sid(700));
+    window
+        .start_session(agent_session, SessionOrigin::ExternalClient, "외부", 10)
+        .unwrap();
+    let targets = LeaseTargets {
+        document: sid(1),
+        targets: vec![sid(11)],
+        externals: Vec::new(),
+    };
+    window
+        .submit_lease(agent_session, LeaseId(sid(900)), &targets)
+        .unwrap();
+    let state = window
+        .approve_lease(LeaseId(sid(900)), UserUiAction::from_user_interface())
+        .unwrap();
+    assert!(
+        matches!(
+            state,
+            LeaseState::WaitingForGesture(Conflict::Gesture { .. })
+        ),
+        "{state:?}"
+    );
+    assert!(
+        window.agent().lease_table().unwrap().is_empty(),
+        "drag 중에는 잠그지 않습니다"
+    );
+    let retried = window.end_gesture();
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].1, Ok(LeaseState::Granted));
+    // 이제 lease 안(11)에서는 gesture를 시작할 수 없습니다.
+    match window.begin_gesture(sid(801), &[sid(11)]) {
+        Err(WindowSessionEditError::GestureBlocked(Conflict::Subtree { .. })) => {}
+        other => panic!("gesture 거부가 아님: {other:?}"),
+    }
+    assert!(!window.session().gesture_active());
 }
