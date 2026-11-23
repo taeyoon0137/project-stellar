@@ -33,18 +33,30 @@ pub const SDK_SOURCES: [(&str, &[u8]); 8] = [
 ];
 
 /// 예제 package(저장소 경로, SDK 사본 이름, 예제 WASM module을 품는지).
-pub const EXAMPLE_PACKAGES: [(&str, &[&str], bool); 1] = [(
-    "examples/plugins/wasm-batch.stellar-plugin",
-    &[
-        "wasm.js",
-        "wasm.d.ts",
-        "memory.js",
-        "memory.d.ts",
-        "batch.js",
-        "batch.d.ts",
-    ],
-    true,
-)];
+pub const EXAMPLE_PACKAGES: [(&str, &[&str], bool); 2] = [
+    (
+        "examples/plugins/collab-sample.stellar-plugin",
+        &[
+            "stellar-host-api.js",
+            "stellar-host-api.d.ts",
+            "collab.js",
+            "collab.d.ts",
+        ],
+        false,
+    ),
+    (
+        "examples/plugins/wasm-batch.stellar-plugin",
+        &[
+            "wasm.js",
+            "wasm.d.ts",
+            "memory.js",
+            "memory.d.ts",
+            "batch.js",
+            "batch.d.ts",
+        ],
+        true,
+    ),
+];
 
 /// SDK 파일 이름의 내용(생성 client 포함).
 fn sdk_file(name: &str, idl: &crate::idl::Idl) -> Vec<u8> {

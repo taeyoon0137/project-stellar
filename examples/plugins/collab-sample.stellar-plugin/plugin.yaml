@@ -1,0 +1,10 @@
+manifest_version: 1
+id: com.example.collab-sample
+version: 0.1.0
+name: 협업 예제(검증용)
+entry: ui/index.html
+host_api: 1
+permissions:
+  - document.read
+  - document.apply
+  - file
