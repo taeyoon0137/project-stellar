@@ -101,6 +101,11 @@ fn skipped_text_needs_confirmation_and_raster_effects_are_blocked() {
         panic!("{error:?}");
     };
     assert!(message.contains("형식 차단"), "{message}");
+    // 사용자가 고칠 수 있게 거부 문장에 node와 기능 이름이 들어갑니다(ADR-0142 결정 1).
+    assert!(
+        message.contains("node 00000000-000b-7000-8000-00000000000b의 DropShadow 기능"),
+        "{message}"
+    );
     assert!(
         !dir.path.join("out.svg").exists(),
         "실패는 파일을 쓰지 않음"
