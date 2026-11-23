@@ -13,6 +13,7 @@
 - [명령](#명령)
 - [신뢰된 프로젝트를 MCP로 읽기](#신뢰된-프로젝트를-mcp로-읽기)
 - [지정 View의 고정 Frame HTML+CSS](#지정-view의-고정-frame-htmlcss)
+- [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령)
 - [출력 계약](#출력-계약)
 - [종료 코드](#종료-코드)
 - [inspect 오류 분류](#inspect-오류-분류)
@@ -72,7 +73,9 @@ cargo run -q -p stellar-cli -- --help
 | `apply` | 없음 | `<경로> <입력 파일 또는 -> [--dry-run]` | transaction 검증·저장 또는 diff |
 | `component-source` | 없음 | `create <폴더> <이름> <id> <root-id>`, `check <폴더>`, `resize <파일> <원본 hash> <너비> <높이>`, `set-fill <파일> <원본 hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이>` | 컴포넌트별 파일 생성·라이브러리 재조립·root Frame 크기 수정·root Frame 채우기 수정·중첩 Free Frame 추가. [컴포넌트 원본 형식](../spec/component-source-v1.md) |
 | `text-source` | 없음 | `export <프로젝트> <새 파일>`, `check <파일>` | 단일 View 텍스트 원본 생성·읽기 전용 검사. [문법과 지원 범위](../spec/text-view-source-v1.md) |
-| `export-web` | 없음 | `<경로> <문서 id> <View id> [--frame <Frame id>]` | 고정 Free Frame·Rectangle HTML+CSS·revision·진단. `--frame`은 View 안 Frame 하나의 subtree만 투영 |
+| `export-web` | `export web` | `<경로> <문서 id> <View id> [--frame <Frame id>]` | 고정 Free Frame·Rectangle HTML+CSS·revision·진단. `--frame`은 View 안 Frame 하나의 subtree만 투영 |
+| `render` | `export png`, `export svg` | `<경로> <문서 id> <View id> --output <파일> [--format png\|svg] [옵션]` | 저장 View를 PNG·SVG 파일로 저장. [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령) |
+| `export` | 없음 | `png\|svg\|web\|styles\|swiftui\|appkit\|compose <경로> <문서 id> <View id> [옵션]` | 내보내기 명령 체계. `--out-dir`로 생성 코드 파일 쓰기 |
 
 명령이 없거나(`stellar`만 실행) 알 수 없는 명령이면 사용법 오류(64)입니다.
 
@@ -305,9 +308,39 @@ Text·layout 참조·Frame의 modifier·Rectangle의 그 밖의 modifier(Stroke 
 Image·Path clip·해석할 수 없는 record/profile·지원 숫자 범위 밖 입력은 node ID
 진단과 종료 코드 1, `html: null`로 실패합니다. 색 선언은 보존하지만 부분 투명 색의 브라우저 합성은
 별도 경고를 냅니다. `result.format`은 `fixed-free-frame-html`입니다. 다른 출력·오류 계약은
-[명세](../spec/web-frame-export.md)에 있습니다. 일반 render/export와 전체 코드 생성 완료는 아닙니다.
+[명세](../spec/web-frame-export.md)에 있습니다. 이미지 렌더와 파일 내보내기는
+[이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령)을 봅니다.
 
 브라우저 표시는 자동 검사하지 않습니다. 명세의 수동 확인 절차로 봅니다.
+
+## 이미지 렌더와 내보내기 명령
+
+기준: 이 lane 커밋(ADR-0142). 코드는 `tools/stellar-cli/src/{render,export,export_png,export_svg}.rs`,
+`crates/ops/src/{export_view,export_svg,export_files}.rs`입니다.
+
+```sh
+# 저장 View를 SVG로(형식은 확장자로 정함). 텍스트는 outline Path로만 씁니다.
+stellar render /path/to/project DOCUMENT_UUID VIEW_UUID --output /tmp/view.svg --scale 2
+# 같은 View를 PNG로. export png는 형식을 고정한 같은 명령입니다.
+stellar export png /path/to/project DOCUMENT_UUID VIEW_UUID --output /tmp/view.png --profile display-p3
+# 생성 코드를 파일로. 출력 디렉터리에 사용자 파일이 있으면 아무것도 쓰지 않습니다.
+stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/ios-view
+```
+
+- `export` 하위 명령은 `png`, `svg`, `web`, `styles`, `swiftui`, `appkit`, `compose`입니다. `export png|svg`는
+  `render --format png|svg`와 같은 인자 해석·같은 ops 함수입니다. `export web`은 `export-web`, `export styles`는
+  `export-styles`와 같은 실행 경로이고 옛 이름도 그대로 동작합니다.
+- PNG·SVG 준비(앱과 같은 scene 변환, 입력 고정, 사전 진단)는 `stellar_ops::export_view::prepare_view` 하나입니다.
+  PNG는 CPU target으로 그리고, SVG는 export crate의 SVG writer로 씁니다. 저장은 둘 다 같은 디렉터리 temp → rename
+  atomic 쓰기입니다. 같은 저장 generation과 옵션이면 같은 bytes입니다(golden 시험).
+- 빠진 node(headless Text layout 없음 등)는 `--omit-skipped`, 확인할 사전 진단은 `--accept-issues` 없이 실패합니다.
+  오류 code는 형식 접두어만 다릅니다(`png-skipped-nodes`, `svg-skipped-nodes` 등).
+- headless 도구에는 래스터 경계 rasterizer가 없습니다. shadow·blur·Normal이 아닌 blend가 있는 View는 PNG가
+  `png-unsupported`, SVG가 `svg-rejected`로 실패하고 파일을 쓰지 않습니다. 근사하거나 조용히 빼지 않습니다.
+- `--profile`은 PNG 색 profile(srgb·display-p3)입니다. SVG에 주면 사용법 오류입니다.
+- `web|styles|swiftui|appkit|compose`는 `--out-dir`이 없으면 지금처럼 JSON에 생성 결과를 담습니다. `--out-dir`이 있으면
+  같은 생성 결과를 생성 파일(`index.html`, `styles.js`, `StellarView.swift`, `stellar/generated/StellarView.kt`)로 씁니다.
+  `export styles --out-dir`는 `--target react-native`만 받습니다(Web CSS는 `export web`의 `index.html`에 있음).
 
 ## 출력 계약
 
@@ -667,7 +700,7 @@ missing-manifest
 ## 계획: ADR-0005 L1
 
 이 절은 ADR-0005 §1, §2, §7, §8과 Phase XXIV의 범위를 설명합니다. 조회·검증·apply·CI 등
-현재 구현된 명령은 위 명령 표를 따릅니다. 일반 render/export·merge driver·설치는 별도 범위이며,
+현재 구현된 명령은 위 명령 표를 따릅니다. 설치는 별도 범위이며,
 세부와 수치는 각 WBS 구현 작업에서 정합니다(ADR-0005 §9).
 
 ### 계층 경계
@@ -684,7 +717,7 @@ missing-manifest
 | 명령 | 계획 내용 | WBS |
 |---|---|---|
 | `validate`, `semantic-diff`, `semantic-merge`, `migrate` | fixture corpus를 통과하는 기존 계획 명령 | XXIV.1.3 |
-| `render`/`export` | Phase XX 이후 일반 내보내기. 현재 `export-web`은 위에서 정한 좁은 경로만 제공 | XXIV.1.4 |
+| `render`/`export` | 구현됨: [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령). 래스터 경계 rasterizer·headless Text layout은 아직 없음 | XXIV.1.4 |
 | `inspect` 확장, `query` | 프로젝트 구조, 문서 트리(cursor 분할), 노드 속성, 토큰, 컴포넌트를 revision과 함께 JSON으로 출력. 기존 `inspect` 결과 필드는 호환을 유지하고 파일을 쓰지 않음 | XXIV.4.3 |
 | `apply` | 파일이나 표준 입력으로 CommandTransaction JSON과 base revision을 받아 closed enum으로 검증하고 세대 전환 저장으로 원자적으로 기록. generation metadata에 writer 종류 headless CLI를 남김. `--dry-run`은 semantic diff만 출력 | XXIV.4.4 |
 | Git merge driver 모드 | base, ours, theirs, result 경로를 받아 Semantic Merge를 비대화형으로 실행. 해결되지 않은 semantic conflict가 있으면 원본을 보존하고 0이 아닌 코드로 끝남. `.gitattributes`·Git config 등록은 사용자 승인 명령으로만 하고 전역 config를 자동으로 바꾸지 않음 | XXIV.2.1\~XXIV.2.3 |

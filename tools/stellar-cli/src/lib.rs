@@ -54,11 +54,21 @@ pub mod web_frame;
 /// `export-styles`: 대상별 layout 스타일(Web 기반 규칙·요소 선언, React Native StyleSheet) (IX.11.30).
 pub mod export_styles;
 
+/// `export`: png·svg·web·styles·swiftui·appkit·compose 내보내기 명령 체계와 `--out-dir` 생성 파일 쓰기 (XXIV.1.4,
+/// XXII.5.3, ADR-0142).
+pub mod export;
+
 /// `export swiftui|appkit|compose`: 저장 View의 SwiftUI·AppKit·Compose 소스 (XXII.3·XXII.4).
 pub mod export_native;
 
-/// `export png`: 저장 View의 PNG 파일 (XX.2.3, ADR-0116).
+/// `render`·`export png`의 PNG 실행 (XX.2.3, ADR-0116, ADR-0142).
 pub mod export_png;
+
+/// `render`·`export svg`의 SVG 실행 (XXIV.1.4, ADR-0142).
+pub mod export_svg;
+
+/// `render`: 저장 View를 PNG·SVG 파일로 렌더 (XXIV.1.4, ADR-0142).
+pub mod render;
 
 /// `css`: CSS 선언 블록 복사·붙여넣기 (IX.11.15).
 pub mod css;

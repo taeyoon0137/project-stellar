@@ -67,16 +67,20 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "<경로>: CI 검사(lockfile·검증·migration 필요 여부)를 실행합니다(하나라도 실패하면 종료 코드 1)",
     ),
     (
-        "export-web",
-        "<경로> <문서 id> <View id> [--frame <Frame id>]: 저장 Frame·Fragment·Rectangle의 HTML+CSS(layout record나 기본값 세트 차이가 있으면 CSS layout 출력)와 revision·형식·진단을 JSON으로 출력합니다(--frame은 View 안 Frame 하나, 미지원 값은 실패)",
-    ),
-    (
-        "export-styles",
-        "<경로> <문서 id> <View id> [--frame <Frame id>] [--target web|react-native]: layout 스타일을 대상별로 출력합니다(web: 특이도 0 기반 규칙과 요소별 선언·출처, react-native: StyleSheet 모듈). 명시 값과 활성 기본값 세트·대상 기본값의 차이만 냅니다",
+        "render",
+        "<경로> <문서 id> <View id> --output <파일> [--format png|svg] [--scale <배율>] [--profile srgb|display-p3] [--background <CSS 색>] [--accept-issues] [--omit-skipped]: 저장 View를 앱과 같은 scene 변환으로 PNG(CPU 렌더)나 SVG(vector, 텍스트는 outline Path)로 렌더해 파일로 저장합니다(형식은 --format 또는 확장자, 빠진 node·확인할 진단이 있으면 확인 옵션 필요, 래스터 경계가 필요한 효과는 SVG 실패)",
     ),
     (
         "export",
-        "swiftui|appkit|compose <경로> <문서 id> <View id> [--frame <Frame id>] [--platform ios|macos] | png <경로> <문서 id> <View id> --output <파일> [--scale <배율>] [--profile srgb|display-p3] [--background <CSS 색>] [--accept-issues] [--omit-skipped]: 저장 View를 export-web과 같은 투영으로 SwiftUI·AppKit·Compose 소스로 출력하거나(구조·layout·기본 접근성, 미지원 node는 실패), 앱과 같은 scene 변환으로 렌더해 PNG 파일로 저장합니다(빠진 node·확인할 진단이 있으면 확인 옵션 필요)",
+        "png|svg <경로> <문서 id> <View id> --output <파일> [render 옵션] | web|styles|swiftui|appkit|compose <경로> <문서 id> <View id> [--frame <Frame id>] [--target web|react-native] [--platform ios|macos] [--out-dir <디렉터리>]: 내보내기 명령 체계입니다. png·svg는 render와 같고, 나머지는 생성 코드를 JSON으로 출력하거나 --out-dir에 생성 파일로 씁니다(파일마다 'Stellar로 가져오지 않음' 머리 경고, 사용자 파일이 있는 디렉터리는 쓰지 않음, 생성 코드를 다시 가져오는 명령 없음)",
+    ),
+    (
+        "export-web",
+        "<경로> <문서 id> <View id> [--frame <Frame id>]: export web과 같습니다. 저장 Frame·Fragment·Rectangle의 HTML+CSS(layout record나 기본값 세트 차이가 있으면 CSS layout 출력)와 revision·형식·진단을 JSON으로 출력합니다(--frame은 View 안 Frame 하나, 미지원 값은 실패)",
+    ),
+    (
+        "export-styles",
+        "<경로> <문서 id> <View id> [--frame <Frame id>] [--target web|react-native]: export styles와 같습니다. layout 스타일을 대상별로 출력합니다(web: 특이도 0 기반 규칙과 요소별 선언·출처, react-native: StyleSheet 모듈). 명시 값과 활성 기본값 세트·대상 기본값의 차이만 냅니다",
     ),
     (
         "css",
@@ -215,12 +219,14 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         ("query", crate::text_source::query_source_span(rest))
     } else if command == "query" {
         ("query", commands::query(rest))
+    } else if command == "render" {
+        ("render", crate::render::run(rest))
     } else if command == "export-web" {
-        ("export-web", crate::web_frame::run(rest))
+        ("export-web", crate::export::run_alias("web", rest))
     } else if command == "export-styles" {
-        ("export-styles", crate::export_styles::run(rest))
+        ("export-styles", crate::export::run_alias("styles", rest))
     } else if command == "export" {
-        ("export", crate::export_native::run(rest))
+        ("export", crate::export::run(rest))
     } else if command == "css" {
         ("css", crate::css::run(rest))
     } else if command == "style-defaults" {

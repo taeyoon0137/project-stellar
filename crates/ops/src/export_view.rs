@@ -1,0 +1,389 @@
+//! 저장 View 이미지 내보내기의 공용 준비: scene 변환 → 입력 고정 → 사전 진단 → 진행 허가 (XXIV.1.4, ADR-0116 결정 5,
+//! ADR-0142 결정 1).
+//!
+//! PNG([`crate::export_png::view`])와 SVG([`crate::export_svg`])가 같은 함수 [`prepare_view`]로 준비합니다. 형식마다 다른
+//! 것은 요청 format, 렌더(CPU target·SVG writer)와 저장뿐입니다. 준비 규칙은 한 곳에만 있습니다.
+//!
+//! # 규칙
+//!
+//! - **입력은 저장 generation뿐입니다.** 앱의 미저장 편집·활성 View Variant는 입력이 아닙니다.
+//! - **scene 변환**: 앱과 같은 [`document_scene_source`]입니다(ADR-0116 결정 1). 변환이 넣지 못한 node([`SkipReason`],
+//!   예: headless Text layout 없음)는 기본 거부([`ViewExportError::SkippedNodes`])이고 `omit_skipped`로 확인합니다.
+//! - **사전 진단**: 확인이 필요한 진단(없는 이미지, 검사하지 못한 target profile)은 기본 거부
+//!   ([`ViewExportError::ConfirmationRequired`])이고 `accept_issues`로 확인합니다. headless scene은 target profile을
+//!   평가하지 않으므로 profile key는 [`BASE_PROFILE`]이며, `stellar.yaml`에 target profile이 있으면 검사하지 못한
+//!   profile로 진단합니다.
+//! - **이미지**: generation의 asset metadata chunk와 asset content store에서 PNG 내용을 읽습니다(symlink를 따르지
+//!   않는 저장소 읽기). PNG가 아닌 이미지는 CPU target·SVG writer 모두 해석하지 못하므로
+//!   [`ViewExportError::UnsupportedImage`]로 거부합니다.
+//! - **래스터 경계(SVG)**: headless 도구에는 offscreen rasterizer가 없습니다([`NoRasterizer`]). 래스터 경계가 필요한
+//!   기능(shadow·blur·Normal이 아닌 blend)은 사전 진단이 형식 차단으로 거부합니다([`ViewExportError::Rejected`]).
+//!   CPU target도 그 효과를 그리지 않으므로 근사하지 않습니다(ADR-0142 결정 1).
+//! - asset·font revision은 generation 번호로 고정합니다. 저장된 font는 headless Text layout이 없어 쓰지 않습니다.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::core_types::clock::ManualClock;
+use crate::core_types::color::Color;
+use crate::core_types::reference::AssetRef;
+use crate::core_types::revision::DocumentRevision;
+use stellar_assets::record::AssetRecord;
+use stellar_assets::store::AssetStore;
+use stellar_export::capture::{
+    AssetRevision, CaptureError, EncodedImage, ExportAssetSource, ExportCapture, FontRevision,
+    ImageMedia, ResourcePins, SceneSource,
+};
+use stellar_export::png::{decode_png, DecodeLimits};
+use stellar_export::preflight::{
+    ConfirmedExport, ExportPreflight, PreflightInput, PreflightRejection, TargetCapabilityReport,
+};
+use stellar_export::request::{
+    ExportBackground, ExportFormat, ExportRequest, ExportScale, ExportSource, OutputPath,
+    TargetProfileKey,
+};
+use stellar_export::svg::NoRasterizer;
+use stellar_export::text::NoText;
+use stellar_scene::document::{document_scene_source, SceneSourceOptions, SkipReason};
+use stellar_scene::handle::SnapshotHandle;
+use stellar_scene::incremental::IncrementalScene;
+use stellar_scene::SceneResourceRef;
+use stellar_storage::chunk::kinds::KIND_ASSET_METADATA;
+use stellar_storage::chunk::store::ChunkStore;
+use stellar_storage::hash::ContentHash;
+
+use crate::core_types::ids::StableId;
+use crate::error::DocumentReadError;
+use crate::snapshot::ProjectSnapshot;
+
+/// headless scene의 target profile key. 변환은 target profile을 평가하지 않습니다.
+pub const BASE_PROFILE: &str = "base";
+
+/// asset metadata chunk 하나의 읽기 상한.
+const MAX_ASSET_RECORD_BYTES: usize = 64 * 1024;
+
+/// PNG asset 내용 읽기 상한.
+const MAX_PNG_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+
+/// 형식과 무관한 저장 View 내보내기 요청.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewExportRequest {
+    /// 문서.
+    pub document: StableId,
+    /// View.
+    pub view: StableId,
+    /// 출력 배율(1 = scene 단위 1 → 1 pixel).
+    pub scale: f32,
+    /// 배경 CSS 색(없으면 투명).
+    pub background: Option<String>,
+    /// 출력 경로(절대 경로, 형식의 확장자).
+    pub output: PathBuf,
+    /// 확인이 필요한 사전 진단을 확인하고 진행합니다.
+    pub accept_issues: bool,
+    /// 변환이 넣지 못한 node를 빼고 그리는 것을 확인합니다.
+    pub omit_skipped: bool,
+}
+
+/// 변환이 넣지 못한 node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SkippedNode {
+    /// 문서 node(가상 instance node면 그 scene key id).
+    pub node: StableId,
+    /// 이유.
+    pub reason: SkipReason,
+}
+
+/// 준비 실패. 형식별 오류([`crate::export_png::view::ViewPngError`], [`crate::export_svg::ViewSvgError`])가 이 값을
+/// 그대로 옮깁니다.
+#[derive(Debug)]
+pub enum ViewExportError {
+    /// 저장된 generation이 없습니다.
+    Unsaved,
+    /// 문서를 읽지 못했습니다.
+    Document(DocumentReadError),
+    /// 문서에 View가 없습니다.
+    UnknownView(StableId),
+    /// 요청 값이 잘못되었습니다.
+    InvalidRequest(String),
+    /// scene을 만들지 못했습니다.
+    Scene(String),
+    /// 변환이 넣지 못한 node가 있습니다(`omit_skipped`로 확인).
+    SkippedNodes(Vec<SkippedNode>),
+    /// PNG가 아닌 이미지 asset.
+    UnsupportedImage {
+        /// asset.
+        asset: StableId,
+        /// media type.
+        media: String,
+    },
+    /// 내보내기 입력 고정 실패(보이는 내용 없음 등).
+    Capture(CaptureError),
+    /// 확인이 필요한 사전 진단이 있습니다(`accept_issues`로 확인).
+    ConfirmationRequired(Vec<String>),
+    /// 진행할 수 없는 사전 진단.
+    Rejected(String),
+}
+
+impl fmt::Display for ViewExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ViewExportError::Unsaved => f.write_str("저장된 generation이 없습니다"),
+            ViewExportError::Document(error) => write!(f, "문서를 읽지 못했습니다: {error}"),
+            ViewExportError::UnknownView(view) => write!(f, "문서에 View {view}가 없습니다"),
+            ViewExportError::InvalidRequest(message) => f.write_str(message),
+            ViewExportError::Scene(message) => write!(f, "scene을 만들지 못했습니다: {message}"),
+            ViewExportError::SkippedNodes(nodes) => write!(
+                f,
+                "그리지 못하는 node {}개가 있습니다(빼고 그리려면 확인이 필요합니다)",
+                nodes.len()
+            ),
+            ViewExportError::UnsupportedImage { asset, media } => write!(
+                f,
+                "이미지 asset {asset}의 형식 {media}를 내보내기가 해석하지 못합니다"
+            ),
+            ViewExportError::Capture(error) => {
+                write!(f, "내보내기 범위를 정하지 못했습니다: {error}")
+            }
+            ViewExportError::ConfirmationRequired(issues) => {
+                write!(f, "확인이 필요한 사전 진단 {}개가 있습니다", issues.len())
+            }
+            ViewExportError::Rejected(message) => write!(f, "내보낼 수 없습니다: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ViewExportError {}
+
+/// generation의 이미지 asset 내용(asset id → metadata chunk hash).
+pub(crate) struct GenerationAssets {
+    root: PathBuf,
+    revision: AssetRevision,
+    chunks: BTreeMap<StableId, ContentHash>,
+}
+
+impl GenerationAssets {
+    fn record(&self, asset: StableId) -> Option<AssetRecord> {
+        let hash = self.chunks.get(&asset)?;
+        let bytes = ChunkStore::new(&self.root)
+            .read_chunk(hash, KIND_ASSET_METADATA)
+            .ok()?;
+        if bytes.len() > MAX_ASSET_RECORD_BYTES {
+            return None;
+        }
+        AssetRecord::decode(&bytes).ok()
+    }
+}
+
+impl ExportAssetSource for GenerationAssets {
+    fn encoded_image(&self, asset: AssetRef, revision: AssetRevision) -> Option<EncodedImage> {
+        if revision != self.revision {
+            return None;
+        }
+        let record = self.record(asset.id())?;
+        if record.media_type.as_str() != ImageMedia::Png.mime() {
+            return None;
+        }
+        let bytes = AssetStore::new(&self.root)
+            .read_content(&record.content_hash, record.size, MAX_PNG_ASSET_BYTES)
+            .ok()??;
+        let decoded = decode_png(&bytes, DecodeLimits::default()).ok()?;
+        EncodedImage::new(
+            ImageMedia::Png,
+            Arc::from(bytes),
+            decoded.width,
+            decoded.height,
+        )
+        .ok()
+    }
+}
+
+/// 진행 허가까지 준비한 저장 View.
+pub(crate) struct PreparedView {
+    /// 진행 허가.
+    pub export: ConfirmedExport,
+    /// 고정 asset 내용.
+    pub assets: Arc<GenerationAssets>,
+    /// 빠진 node(확인함).
+    pub skipped: Vec<SkippedNode>,
+    /// 확인한 사전 진단(표시 문장).
+    pub accepted: Vec<String>,
+    /// 적용하지 않은 View Variant patch 수(저장 View는 Variant를 쓰지 않으므로 보통 0).
+    pub unapplied_variant_patches: usize,
+}
+
+/// 저장 View를 `format` 내보내기 진행 허가까지 준비합니다(모듈 문서 규칙).
+pub(crate) fn prepare_view(
+    snapshot: &ProjectSnapshot,
+    request: &ViewExportRequest,
+    format: ExportFormat,
+) -> Result<PreparedView, ViewExportError> {
+    let generation = snapshot.generation().ok_or(ViewExportError::Unsaved)?;
+    let generation_number = generation.manifest().generation;
+    let scale = ExportScale::new(request.scale).map_err(|error| {
+        ViewExportError::InvalidRequest(format!("배율이 잘못되었습니다: {error}"))
+    })?;
+    let background = match &request.background {
+        None => ExportBackground::Transparent,
+        Some(text) => ExportBackground::Solid(parse_background(text)?),
+    };
+    let output = OutputPath::new(&request.output).map_err(|error| {
+        ViewExportError::InvalidRequest(format!("출력 경로가 잘못되었습니다: {error}"))
+    })?;
+    let profile = TargetProfileKey::new(BASE_PROFILE).expect("고정 key");
+    let export_request = ExportRequest::new(
+        ExportSource::view(request.view)
+            .map_err(|error| ViewExportError::InvalidRequest(error.to_string()))?,
+        profile.clone(),
+        scale,
+        background,
+        output,
+        format,
+    )
+    .map_err(|error| ViewExportError::InvalidRequest(error.to_string()))?;
+
+    let model = snapshot
+        .document_model(request.document)
+        .map_err(ViewExportError::Document)?;
+    let root = model
+        .definition()
+        .pages
+        .iter()
+        .flat_map(|page| &page.views)
+        .find(|view| view.id == request.view)
+        .map(|view| view.root_frame)
+        .ok_or(ViewExportError::UnknownView(request.view))?;
+    // 컴포넌트 원본을 읽지 못하면 instance는 변환이 skip으로 남깁니다(빠진 node 보고).
+    let library = crate::component_source::project_library(snapshot)
+        .ok()
+        .map(|(library, _)| library);
+    let built = document_scene_source(
+        &model,
+        root,
+        SceneSourceOptions {
+            library: library.as_ref(),
+            ..SceneSourceOptions::default()
+        },
+    )
+    .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
+    let skipped: Vec<SkippedNode> = built
+        .skipped
+        .iter()
+        .map(|(key, reason)| SkippedNode {
+            node: key.id(),
+            reason: *reason,
+        })
+        .collect();
+    if !skipped.is_empty() && !request.omit_skipped {
+        return Err(ViewExportError::SkippedNodes(skipped));
+    }
+    let unapplied_variant_patches = built.unapplied_variant_patches;
+    let (scene, _) = IncrementalScene::build(
+        built.source,
+        DocumentRevision(generation_number),
+        &ManualClock::new(0),
+    )
+    .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
+    let assets = GenerationAssets {
+        root: snapshot.root().to_path_buf(),
+        revision: AssetRevision(generation_number),
+        chunks: generation
+            .manifest()
+            .chunk_pointers
+            .iter()
+            .filter(|p| p.kind == KIND_ASSET_METADATA && p.schema_version == 1)
+            .map(|p| (p.chunk_id.stable_id(), p.content_hash))
+            .collect(),
+    };
+    let capture = ExportCapture::new(
+        export_request,
+        SceneSource {
+            view: request.view,
+            target_profile: profile.clone(),
+            snapshot: SnapshotHandle::new(scene.snapshot().clone()),
+        },
+        ResourcePins {
+            fonts: FontRevision(generation_number),
+            assets: AssetRevision(generation_number),
+        },
+    )
+    .map_err(ViewExportError::Capture)?;
+    for resource in capture.resources() {
+        if let SceneResourceRef::Image(asset) = resource {
+            if let Some(record) = assets.record(asset.id()) {
+                if record.media_type.as_str() != ImageMedia::Png.mime() {
+                    return Err(ViewExportError::UnsupportedImage {
+                        asset: asset.id(),
+                        media: record.media_type.as_str().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    let capabilities = if snapshot.manifest().target_profiles.is_empty() {
+        TargetCapabilityReport::Validated {
+            profile,
+            findings: Vec::new(),
+        }
+    } else {
+        TargetCapabilityReport::RegistryUnavailable { profile }
+    };
+    let preflight = ExportPreflight::run(
+        capture,
+        &PreflightInput {
+            capabilities: &capabilities,
+            font_fallbacks: &[],
+            assets: &assets,
+            text: &NoText,
+            rasterizer: &NoRasterizer,
+        },
+    )
+    .map_err(|error| ViewExportError::Rejected(format!("{error:?}")))?;
+    let accepted: Vec<String> = preflight.issues().iter().map(ToString::to_string).collect();
+    let confirmation = if preflight.requires_confirmation() {
+        if !request.accept_issues {
+            return Err(ViewExportError::ConfirmationRequired(accepted));
+        }
+        Some(preflight.confirm())
+    } else {
+        None
+    };
+    let export = preflight
+        .proceed(confirmation.as_ref())
+        .map_err(|rejection| ViewExportError::Rejected(rejection_text(&rejection)))?;
+    Ok(PreparedView {
+        export,
+        assets: Arc::new(assets),
+        skipped,
+        accepted,
+        unapplied_variant_patches,
+    })
+}
+
+fn rejection_text(rejection: &PreflightRejection) -> String {
+    match rejection {
+        PreflightRejection::Blocked(blockers) => {
+            let mut text = format!("형식 차단 {}개", blockers.len());
+            // 어떤 node의 어떤 기능인지 알려야 사용자가 고칠 수 있습니다(SVG 래스터 경계 기능 등).
+            for blocker in blockers.iter().take(8) {
+                text.push_str(&format!(
+                    "; node {}의 {} 기능",
+                    blocker.node, blocker.feature
+                ));
+            }
+            text
+        }
+        PreflightRejection::GlyphsBlocked(blockers) => format!("glyph 차단 {}개", blockers.len()),
+        PreflightRejection::ConfirmationRequired(issues) => {
+            format!("확인이 필요한 진단 {}개", issues.len())
+        }
+        PreflightRejection::ConfirmationMismatch => "확인한 진단이 바뀌었습니다".to_string(),
+    }
+}
+
+fn parse_background(text: &str) -> Result<Color, ViewExportError> {
+    stellar_document::css::value::parse_color(text).map_err(|error| {
+        ViewExportError::InvalidRequest(format!("배경 색이 잘못되었습니다: {error}"))
+    })
+}

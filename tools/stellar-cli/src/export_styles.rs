@@ -10,13 +10,13 @@
 
 use std::path::Path;
 
-use stellar_ops::core_types::ids::StableId;
 use stellar_ops::export_css::{export_react_native, ElementStyle};
 use stellar_ops::snapshot::open_snapshot;
 use stellar_ops::style_defaults as sd;
 use stellar_ops::web_frame::{export_web_frame_node, HtmlDiagnostic};
 
 use crate::exit::ExitStatus;
+use crate::export::{parse_view_args, Allowed};
 use crate::json::JsonValue;
 use crate::output::{CliError, Diagnostic, Severity, Success};
 use crate::views;
@@ -95,45 +95,25 @@ fn diagnostic(d: HtmlDiagnostic) -> Diagnostic {
 
 /// `export-styles <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--target web|react-native]`.
 pub fn run(args: &[String]) -> Result<Success, CliError> {
-    let mut positional = Vec::new();
-    let mut frame = None;
-    let mut target = None;
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--frame" if frame.is_none() => {
-                frame = Some(rest.next().ok_or_else(|| CliError::usage(USAGE))?)
-            }
-            "--target" if target.is_none() => {
-                target = Some(match rest.next().map(String::as_str) {
-                    Some("web") => Target::Web,
-                    Some("react-native") => Target::ReactNative,
-                    Some(other) => {
-                        return Err(CliError::usage(format!(
-                            "알 수 없는 대상: {other}(web 또는 react-native)"
-                        )))
-                    }
-                    None => return Err(CliError::usage(USAGE)),
-                })
-            }
-            option if option.starts_with('-') => {
-                return Err(CliError::usage(format!("알 수 없는 옵션: {option}")))
-            }
-            _ => positional.push(arg),
+    let parsed = parse_view_args(
+        args,
+        Allowed {
+            target: true,
+            ..Allowed::default()
+        },
+        USAGE,
+    )?;
+    let target = match parsed.target.as_deref() {
+        None | Some("web") => Target::Web,
+        Some("react-native") => Target::ReactNative,
+        Some(other) => {
+            return Err(CliError::usage(format!(
+                "알 수 없는 대상: {other}(web 또는 react-native)"
+            )))
         }
-    }
-    let [path, document, view] = positional[..] else {
-        return Err(CliError::usage(USAGE));
     };
-    let target = target.unwrap_or(Target::Web);
-    let parse_id = |value: &str, kind: &str| -> Result<StableId, CliError> {
-        value
-            .parse()
-            .map_err(|_| CliError::usage(format!("{kind}는 UUID 형식이어야 합니다: {value}")))
-    };
-    let document = parse_id(document, "문서 id")?;
-    let view = parse_id(view, "View id")?;
-    let frame = frame.map(|f| parse_id(f, "Frame id")).transpose()?;
+    let path = parsed.path.as_str();
+    let (document, view, frame) = (parsed.document(), parsed.view(), parsed.frame);
     let snapshot =
         open_snapshot(Path::new(path)).map_err(|e| views::open_error(&e).with_context(path))?;
     let (web, source, extra) = match target {

@@ -4,6 +4,7 @@ use super::*;
 use crate::export_png::fixture::{document, document_id, view_id, Variant};
 use crate::snapshot::open_snapshot;
 use crate::test_support::{save_documents, scaffold_project, TempDir};
+use stellar_export::png::{decode_png, DecodeLimits};
 
 fn project(label: &str, variant: Variant) -> TempDir {
     let dir = TempDir::new(label);

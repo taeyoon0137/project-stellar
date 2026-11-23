@@ -10,11 +10,12 @@
 //! - 숨김: `display: none`.
 //!
 //! Target Profile은 대상마다 내장 기본 profile(iOS·macOS 26.0, Android API 35·Compose UI 1.7.0)입니다. 저장 profile을
-//! 아직 IR registry pin과 잇지 못하기 때문입니다(ADR-0049). 파일을 쓰지 않습니다.
+//! 아직 IR registry pin과 잇지 못하기 때문입니다(ADR-0049). 파일을 쓰지 않습니다. 파일 집합·출력 디렉터리 쓰기는
+//! [`crate::export_files`]가 [`NativeTarget::file_path`]로 합니다(ADR-0142 결정 3).
 
-use stellar_codegen::android::{export_compose, ComposeOptions};
+use stellar_codegen::android::{compose_file_path, export_compose, ComposeOptions};
 use stellar_codegen::apple::native_input::{build_native_ir, NativeNodeInput};
-use stellar_codegen::apple::{export_apple_ui, AppleDialect, AppleOptions};
+use stellar_codegen::apple::{apple_file_path, export_apple_ui, AppleDialect, AppleOptions};
 use stellar_document::css::value::format_length;
 use stellar_document::records::NodePayload;
 use stellar_target_profile::capability::ElementKind;
@@ -51,6 +52,25 @@ impl NativeTarget {
             NativeTarget::SwiftUiIos | NativeTarget::SwiftUiMacOs => "swiftui",
             NativeTarget::AppKit => "appkit",
             NativeTarget::Compose => "compose",
+        }
+    }
+
+    /// Apple 대상의 생성 옵션(Compose면 `None`). 생성과 파일 경로가 같은 값을 씁니다.
+    fn apple_options(self) -> Option<AppleOptions> {
+        match self {
+            NativeTarget::SwiftUiIos | NativeTarget::SwiftUiMacOs => {
+                Some(AppleOptions::new(AppleDialect::SwiftUi))
+            }
+            NativeTarget::AppKit => Some(AppleOptions::new(AppleDialect::AppKit)),
+            NativeTarget::Compose => None,
+        }
+    }
+
+    /// 생성 파일 경로(codegen 파일 집합과 같은 이름: `StellarView.swift`, `stellar/generated/StellarView.kt`).
+    pub fn file_path(self) -> String {
+        match self.apple_options() {
+            Some(options) => apple_file_path(&options.type_prefix),
+            None => compose_file_path(&ComposeOptions::default()),
         }
     }
 
@@ -251,12 +271,8 @@ pub fn export_native(
     };
     let (source, notes): (String, Vec<(StableId, String)>) = match target {
         NativeTarget::SwiftUiIos | NativeTarget::SwiftUiMacOs | NativeTarget::AppKit => {
-            let dialect = if target == NativeTarget::AppKit {
-                AppleDialect::AppKit
-            } else {
-                AppleDialect::SwiftUi
-            };
-            match export_apple_ui(&ir, &AppleOptions::new(dialect)) {
+            let options = target.apple_options().expect("Apple 대상");
+            match export_apple_ui(&ir, &options) {
                 Ok(export) => (
                     export.source,
                     export
