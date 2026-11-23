@@ -1,8 +1,8 @@
 //! 외부 library 제품 명령 시험 fixture (ADR-0137). 프로덕션 경로에서 쓰지 않습니다.
 //!
 //! 실제 Git 저장소에 텍스트 원본(ADR-0088) library를 release하고, 텍스트 원본 사용 프로젝트를 만듭니다. Git은 전역·시스템
-//! config 없이 실행합니다. library 컴포넌트는 Property 없는 정의만 씁니다(텍스트 원본은 Property를 아직 담지 못함,
-//! ADR-0088 결정 2).
+//! config 없이 실행합니다. library 컴포넌트는 기본으로 Property 없는 정의이고, [`component_with_property`]는 interface
+//! 원본(ADR-0131 결정 1)이 생기는 Property 하나짜리 정의입니다.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,52 @@ pub fn components(defs: &[(StableId, StableId, &str)]) -> ComponentLibrary {
     for (id, root, name) in defs {
         ComponentBuilder::new(*id, name, *root).register(&mut library);
     }
+    library
+}
+
+/// Property 하나(public Boolean, 기본값 참)를 가진 컴포넌트 정의 하나. 텍스트 원본으로 쓰면 정의 파일과 같은 이름의
+/// interface 파일(`design/interfaces/`)이 생깁니다.
+pub fn component_with_property(
+    id: StableId,
+    root: StableId,
+    name: &str,
+    property: StableId,
+) -> ComponentLibrary {
+    use crate::core_types::typed_value::TypedValue;
+    use stellar_document::component::definition::ComponentPropertyId;
+    use stellar_document::component::property::{ComponentProperty, PropertyVisibility};
+    use stellar_document::expressions::ast::{ExprNode, ExprNodeId, ExpressionAst};
+    use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+    let component = ComponentRef::new(id);
+    let mut declared = ComponentLibrary::new();
+    ComponentBuilder::new(id, name, root).register(&mut declared);
+    let entry = declared.get(component).expect("정의");
+    let mut definition = entry.definition().clone();
+    definition
+        .add_property(ComponentPropertyId::new(property))
+        .expect("Property 선언");
+    let mut library = ComponentLibrary::new();
+    library
+        .insert(definition, entry.tree().clone())
+        .expect("정의 등록");
+    let expression = ExprNodeId::new(property);
+    library
+        .add_property(
+            component,
+            ComponentProperty::new(
+                ComponentPropertyId::new(property),
+                "enabled".into(),
+                TypeSpec::required(ExpressionType::Boolean),
+                ExpressionAst::new(
+                    expression,
+                    vec![ExprNode::literal(expression, TypedValue::Boolean(true))],
+                )
+                .expect("기본 식"),
+                PropertyVisibility::Public,
+            )
+            .expect("Property"),
+        )
+        .expect("Property 등록");
     library
 }
 

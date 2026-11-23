@@ -346,6 +346,94 @@ pub fn add_frame(
     Ok(info(&source, file.into(), hash))
 }
 
+/// 지운 컴포넌트 원본([`delete`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedComponent {
+    /// 지운 컴포넌트 정의 StableId.
+    pub id: StableId,
+    /// 지운 파일: 인자로 받은 정의 경로와, 있으면 interface 파일(프로젝트 실제 경로 기준).
+    pub files: Vec<PathBuf>,
+}
+
+/// 파일을 열 때 관측한 hash가 같으면 컴포넌트 정의 원본 하나를 지웁니다(ADR-0145 결정 9).
+///
+/// 프로젝트의 컴포넌트 원본(`<프로젝트>/design/components/<이름>.stellar.yaml`)이면 같은 이름의 interface 원본
+/// (`design/interfaces/<이름>.stellar.yaml`, ADR-0131 결정 1)도 같은 저장 journal 거래로 함께 지웁니다. 정의만 지우면
+/// 짝 없는 interface가 남아 텍스트 원본 reader가 프로젝트 전체를 거부하기 때문입니다. 두 파일의 기대 hash가 다르면(다른
+/// writer가 먼저 바꿈) 아무것도 지우지 않습니다. 프로젝트 밖 폴더의 원본은 정의 파일만 지웁니다(interface가 없음).
+/// 그 컴포넌트를 가리키는 instance는 바꾸지 않습니다(`stellar validate`의 정의 없는 instance 경고).
+pub fn delete(file: &Path, expected: &str) -> Result<DeletedComponent, Error> {
+    use stellar_storage::journal::{self, JournalChange, JournalError};
+    let (_guard, hash) = lock_file(file, expected)?;
+    let (source, current) = component_source::open(file)?;
+    if current != hash {
+        return Err(Error::Changed);
+    }
+    let id = source.definition().id;
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| Error::Invalid("컴포넌트 원본 파일 이름".into()))?;
+    let folder = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .map_err(|e| Error::Io(e.kind()))?;
+    let project = folder
+        .parent()
+        .filter(|design| {
+            folder.file_name() == Some("components".as_ref())
+                && design.file_name() == Some("design".as_ref())
+        })
+        .and_then(Path::parent)
+        .filter(|root| root.join(stellar_project::root::MANIFEST_FILE).is_file());
+    let Some(project) = project else {
+        std::fs::remove_file(file).map_err(|e| Error::Io(e.kind()))?;
+        return Ok(DeletedComponent {
+            id,
+            files: vec![file.to_path_buf()],
+        });
+    };
+    let mut changes = vec![JournalChange::delete(
+        format!("design/components/{name}"),
+        hash,
+    )];
+    let mut files = vec![file.to_path_buf()];
+    let interface = project.join("design/interfaces").join(name);
+    match std::fs::symlink_metadata(&interface) {
+        Ok(meta) if meta.is_file() => {
+            let bytes = stellar_storage::source_file::read(
+                &interface,
+                stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
+            )
+            .map_err(|e| Error::Io(e.kind()))?;
+            changes.push(JournalChange::delete(
+                format!("design/interfaces/{name}"),
+                ContentHash::compute(&bytes),
+            ));
+            files.push(interface.clone());
+        }
+        Ok(_) => {
+            return Err(Error::Invalid(
+                "interface 원본이 정규 파일이 아닙니다".into(),
+            ))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::Io(e.kind())),
+    }
+    journal::commit(
+        project,
+        &changes,
+        stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
+    )
+    .map_err(|error| match error {
+        JournalError::Stale { .. } => Error::Changed,
+        other => Error::Invalid(other.to_string()),
+    })?;
+    Ok(DeletedComponent { id, files })
+}
+
 type FileGuard = (Option<SaveLock>, SaveLock);
 
 fn lock_file(file: &Path, expected: &str) -> Result<(FileGuard, ContentHash), Error> {
