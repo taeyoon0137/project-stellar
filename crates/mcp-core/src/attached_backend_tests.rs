@@ -152,6 +152,75 @@ fn complete_takes_no_arguments() {
 }
 
 #[test]
+fn no_mcp_tool_writes_an_immutable_target() {
+    // 검증 기준(XIX.9.7, MCP tool 쪽): 두 backend가 내놓을 수 있는 tool 전체(catalog + attached 편집 tool)를 나열해, 각 tool이
+    // 바꾸는 상태를 표로 고정합니다. 신뢰·권한·다른 세션 lease·모드·앱 설정·terminal profile·출처 표시·되돌리기·명령줄 설치를
+    // 바꾸는 tool은 없습니다. 새 tool이 생기면 표에 없어 이 test가 실패합니다.
+    use crate::agent_protocol::catalog::tools::all_tools;
+    let scope = |name: &str| -> Option<&'static str> {
+        Some(match name {
+            "document.semantic_diff"
+            | "document.render_preview"
+            | "document.validate"
+            | "document.diagnostics"
+            | "document.source_span"
+            | "document.export_web_frame"
+            | "document.export_png"
+            | "document.copy_css"
+            | "document.context"
+            | "document.guides"
+            | "git.status"
+            | "git.semantic_conflicts" => "읽기",
+            "document.propose_commands" | "document.propose_css_paste" => {
+                "문서 제안(headless dry-run, attached는 사용자 승인 대기)"
+            }
+            "document.apply_commands" | "document.paste_css" => {
+                "문서(앱의 lease·승인·DocumentThread 경로)"
+            }
+            "document.begin_agent_edit" => "자기 lease 요청(사용자 승인 대기)",
+            "document.complete_agent_edit" => "자기 진행 중 편집 완료",
+            "terminal.run" => "terminal 실행(profile 쓰기 없음, 개별 확인)",
+            "git.stage" | "git.unstage" | "git.commit" | "git.push" => "Git 작업(개별 확인)",
+            _ => return None,
+        })
+    };
+    let tools: Vec<&crate::agent_protocol::catalog::tools::ToolDef> =
+        all_tools().chain(attached_tools()).collect();
+    assert!(tools.len() > 20);
+    for tool in &tools {
+        let Some(what) = scope(tool.name) else {
+            panic!("표에 없는 tool: {}", tool.name);
+        };
+        for forbidden in [
+            "trust",
+            "permission",
+            "mode",
+            "setting",
+            "profile",
+            "provenance",
+            "revert",
+            "install",
+            "lease_release",
+        ] {
+            assert!(!tool.name.contains(forbidden), "{}: {forbidden}", tool.name);
+        }
+        assert!(
+            !what.contains("신뢰") && !what.contains("권한"),
+            "{}: {what}",
+            tool.name
+        );
+    }
+    // attached 편집 tool의 인자 schema에 lease·세션 id가 없습니다(다른 세션의 lease를 이름으로 댈 수 없음).
+    for tool in attached_tools() {
+        assert!(
+            !tool.input_schema.contains("\"lease\"") && !tool.input_schema.contains("\"session\""),
+            "{}",
+            tool.name
+        );
+    }
+}
+
+#[test]
 fn watched_link_ends_the_session_when_the_app_closes_and_times_out_fail_closed() {
     use crate::attached::{AttachedLink, LinkEnd, LinkError};
     // 앱이 닫으면 연결 감시가 한 번 알립니다(XIX.1.4, 69 unavailable).

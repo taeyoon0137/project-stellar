@@ -556,7 +556,7 @@ pub fn reply_frame(request: u64, outcome: Result<AgentReply, HostRefusal>) -> Fr
 
 #[cfg(test)]
 #[path = "agent_frame_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "agent_bind_tests.rs"]
