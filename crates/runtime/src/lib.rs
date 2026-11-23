@@ -69,6 +69,9 @@ pub(crate) mod agent_observe;
 /// 열린 창의 외부 변경 semantic reconciliation (XIII.3.4, ADR-0110).
 pub mod reconcile;
 
+/// 프리뷰 입력 기록 파일 저장소: 프로젝트 밖 사용자 위치 (XXX.4.2, ADR-0141).
+pub mod preview_recording;
+
 /// 창 session을 앱 runtime 경계로 다루는 테스트.
 #[cfg(test)]
 mod app_window_tests;

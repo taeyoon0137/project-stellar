@@ -311,6 +311,7 @@ pub struct PreviewSession<'a> {
     displayed: BTreeMap<PropertyPath, Option<TypedValue>>,
     config: SessionConfig,
     input_log: Vec<(Tick, TickInput)>,
+    motion_log: Vec<(Tick, bool)>,
     trace: Vec<u8>,
 }
 
@@ -505,6 +506,7 @@ impl<'a> PreviewSession<'a> {
             displayed,
             config,
             input_log: Vec::new(),
+            motion_log: Vec::new(),
             trace: Vec::new(),
         };
         opened.register_nested(&root, component, 0)?;
@@ -619,6 +621,12 @@ impl<'a> PreviewSession<'a> {
         self.displayed.get(target)
     }
 
+    /// `reduced_motion` 변경 로그(세션 메모리): (바꾼 시점의 tick, 값). tick `t`의 변경은 tick `t`를 처리한 뒤, `t + 1`
+    /// 전에 적용된 것입니다(0이면 첫 tick 전). 입력 기록(XXX.4.2)이 함께 적습니다.
+    pub fn motion_preference_log(&self) -> &[(Tick, bool)] {
+        &self.motion_log
+    }
+
     /// 입력 로그(세션 메모리).
     pub fn input_log(&self) -> &[(Tick, TickInput)] {
         &self.input_log
@@ -632,6 +640,7 @@ impl<'a> PreviewSession<'a> {
     /// 환경 key `reduced_motion`을 바꿉니다. 그 key를 읽는 binding만 재평가합니다. 켜면 진행 중인 motion 중 대체 동작이
     /// `instant`인 것은 끝값으로 바로 바꿉니다.
     pub fn set_reduced_motion(&mut self, on: bool) -> usize {
+        self.motion_log.push((self.clock.tick(), on));
         self.config.reduced_motion = on;
         if let Ok(next) = self
             .environment

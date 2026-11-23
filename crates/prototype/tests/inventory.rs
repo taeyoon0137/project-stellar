@@ -18,6 +18,7 @@ const ENGINE: &[(&str, &str)] = &[
     ("session.rs", include_str!("../src/session.rs")),
     ("context.rs", include_str!("../src/context.rs")),
     ("presentation.rs", include_str!("../src/presentation.rs")),
+    ("recording.rs", include_str!("../src/recording.rs")),
     (
         "document motion/spec.rs",
         include_str!("../../document/src/motion/spec.rs"),
@@ -59,6 +60,7 @@ const EVALUATION: &[&str] = &[
     "gesture.rs",
     "session.rs",
     "presentation.rs",
+    "recording.rs",
 ];
 
 const SIDE_CHANNELS: &[&str] = &[

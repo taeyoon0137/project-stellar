@@ -40,3 +40,6 @@ pub mod context;
 
 /// View presentation 프리뷰 (XXX.4.3, ADR-0141).
 pub mod presentation;
+
+/// 프리뷰 입력 기록·재생 (XXX.4.2, ADR-0141).
+pub mod recording;
