@@ -52,3 +52,6 @@ pub mod asset_provider;
 
 /// on-demand 생성 CLI 인자 해석과 실행.
 pub mod cli;
+
+/// 에이전트 출력 스트리밍 부하 harness (XXIX.6.7).
+pub mod agent_stream;

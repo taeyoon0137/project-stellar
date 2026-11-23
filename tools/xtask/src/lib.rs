@@ -19,6 +19,7 @@ pub mod plan;
 pub mod pr_body;
 pub mod release_checklist;
 pub mod release_inventory;
+pub mod release_streaming;
 pub mod replay;
 pub mod storage_fixtures;
 pub mod sync;

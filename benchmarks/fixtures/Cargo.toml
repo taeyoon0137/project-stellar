@@ -15,6 +15,9 @@ stellar-layout = { path = "../../crates/layout" }
 stellar-assets = { path = "../../crates/assets" }
 stellar-scene = { path = "../../crates/scene" }
 stellar-renderer-core = { path = "../../crates/renderer-core" }
+# 에이전트 출력 스트리밍 부하 harness(XXIX.6.7, ADR-0144): 테스트 대역 실행과 제품 수신처.
+stellar-agent-host = { path = "../../crates/agent-host" }
+stellar-local-ipc = { path = "../../crates/local-ipc" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 stellar-renderer-metal = { path = "../../crates/renderer-metal" }

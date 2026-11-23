@@ -188,11 +188,13 @@ dependencies = [
 name = "stellar-bench-fixtures"
 version = "0.0.0"
 dependencies = [
+ "stellar-agent-host",
  "stellar-assets",
  "stellar-core-types",
  "stellar-document",
  "stellar-expressions",
  "stellar-layout",
+ "stellar-local-ipc",
  "stellar-project",
  "stellar-renderer-core",
  "stellar-renderer-metal",
