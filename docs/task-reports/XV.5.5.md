@@ -241,3 +241,15 @@
 
 - 앱 진단 index·UI 표시 연결은 UI 재설계 때 합니다.
 - 외부 token 참조는 문서에 저장 위치가 없어 문서 참조 진단에 들어가지 않습니다.
+
+## 작업 (2026-11-24, followups-git-library): 창 session 진단 index 연결
+
+- 결정: [ADR-0145](../adr/ADR-0145-git-library-followups-interfaces-documents-units.md) 결정 8.
+- `WindowLibraries::submit_to`와 `ProjectWindowSession::submit_library_diagnostics`가 열기 진단(origin `libraries`)과 작업 문서의 외부 component 참조 진단(origin `library-refs`)을 CLI·MCP와 같은 함수로 `IntegrityEngine`에 넣습니다. 사용 프로젝트 component library는 편집 사전 검사와 같은 것(`own_components`)입니다.
+- 변경 파일: `crates/runtime/src/library.rs`, `crates/runtime/src/library_tests.rs`, `crates/runtime/src/window_session.rs`(`own_components`로 사전 검사와 공유).
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-runtime --lib library::tests` | 2 passed: 받지 않은 기기에서 프로젝트 단위·문서 단위(`library-resource-unavailable`) 진단이 index에 함께 들어가고, 같은 library 상태로 ops 함수가 만든 index와 같음, 다시 넣으면 index 불변 |
+
+- 남은 위험: 창 index에는 외부 library 진단만 넣습니다. 문서 무결성 진단과 합친 창 index와 화면 표시는 UI 재설계 때 연결합니다.
