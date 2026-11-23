@@ -69,6 +69,9 @@ pub(crate) mod agent_observe;
 /// 열린 창의 외부 변경 semantic reconciliation (XIII.3.4, ADR-0110).
 pub mod reconcile;
 
+/// 창 base 이후 generation 사슬의 writer 판정: 사이에 외부 writer generation이 있으면 reconciliation (XXIV.4.6, ADR-0142).
+pub mod external_change;
+
 /// 창 session을 앱 runtime 경계로 다루는 테스트.
 #[cfg(test)]
 mod app_window_tests;

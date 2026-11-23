@@ -3,7 +3,8 @@
 ## Status
 
 Accepted (2026-11-24). engine lane `cli-render-export`의 결정입니다. 계획서 XXIV.1.4(render·export 명령, 결정 1·2·3),
-XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결정 4)의 결정을 담습니다. ADR-0116 결정 5(`stellar export png`)와 ADR-0106 결정 8·9
+XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결정 4), XXIV.4.6(외부 writer generation 판정, 결정 5)의 결정을
+담습니다. ADR-0116 결정 5(`stellar export png`)와 ADR-0106 결정 8·9
 (생성 파일 집합·출력 디렉터리 쓰기), ADR-0091(SVG 래스터 경계)의 후속이며 그 본문은 고치지 않습니다. 보호 경로
 (`crates/storage`·`crates/core-types`·`crates/ffi`·`schemas`·`config/performance-budgets.yaml`)는 바꾸지 않습니다.
 
@@ -19,6 +20,12 @@ XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결�
   텍스트를 Path로, 정확히 표현할 수 없는 최소 하위 트리만 래스터화합니다.
 - headless 도구(CLI)에는 GPU backend도 Text layout도 없습니다(ADR-0005 §8). CPU target(`SoftwareTarget`)은 shadow·blur·
   Normal이 아닌 blend를 그리지 않습니다.
+- 창 session은 디스크 current가 자기 base와 다르면 current를 만든 writer를 보고 다음 할 일을 정합니다(ADR-0083 결정 2).
+  앱 창이면 두 선택지(XII.7.5), 외부(CLI·MCP·Git·다른 프로세스)면 semantic reconciliation(XIII.3.4, ADR-0110)입니다.
+  writer 출처는 이 프로세스의 앱 창이 쓴 (root, manifest hash) 기록이며, current 하나만 봤습니다. 그래서 창 B의 base와
+  current 사이에 CLI generation이 있어도 current가 다른 앱 창의 저장이면 두 선택지였고, "이 창의 버전으로 저장"이 CLI 변경을
+  덮을 수 있었습니다(B가 제스처·저장 진행 중이라 CLI generation 반영을 미룬 동안 A가 그 위에 저장하는 경우).
+- generation manifest에는 writer 종류 field가 없습니다(XXIV.4.4 남은 일, storage 보호 경로). 부모는 번호로만 남습니다.
 - 사용자 방향(2026-11-23): 엔진·기능만 만들고 UI·셸 FFI는 만들지 않습니다. 검증은 Rust 시험·CLI·MCP입니다.
 
 ## Decision
@@ -72,6 +79,24 @@ XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결�
 - 지금은 UI가 없으므로(2026-11-23 사용자 방향) "UI 경고"는 CLI 결과 `notice`와 생성 파일 머리 경고로 대신합니다. 앱 UI를
   다시 만들 때 내보내기 화면이 같은 `GENERATED_NOTICE`를 보여 줍니다.
 
+### 결정 5. 앱 창 판정은 base 이후 generation 사슬 전체가 앱 창 저장일 때만입니다(XXIV.4.6)
+
+- `stellar_runtime::external_change::generation_writer(root, base, current)`가 current에서 부모 번호를 따라 base까지 갑니다.
+  사슬의 모든 generation을 이 프로세스의 앱 창이 기록했을 때만 앱 창이고, 하나라도 아니면 외부입니다. 창 session의
+  stale 판정(`stale_judgement`)이 current 하나 대신 이 함수를 씁니다. 텍스트 원본 쪽 판정(원본 digest)은 그대로입니다.
+- 부모 번호가 base 번호와 같으면 그 부모는 base입니다. base가 current였던 동안 다른 writer가 쓴 generation은 저장 잠금 안의
+  base 비교(XXIV.4.5) 때문에 번호가 base보다 큽니다. base와 current 사이 번호는 보존된 manifest 가운데 그 번호가 정확히 하나이고
+  앱 창 기록이어야 이어 갑니다. 지워졌거나(GC), 둘 이상이거나(실패한 저장의 고아), 기록이 아니거나, 읽지 못하면 외부입니다.
+- 확신할 수 없으면 외부로 둡니다(fail closed). 외부 판정의 결과는 reconciliation이고, 겹치거나 병합할 수 없으면 그 관찰값에
+  한해 두 선택지로 돌아가므로(ADR-0110 결정 2) 잘못된 외부 판정은 정보를 잃지 않습니다. 잘못된 앱 창 판정만 외부 변경을 덮을
+  수 있어서 판정을 그쪽으로 기울이지 않습니다.
+- writer 종류를 manifest에 기록하는 storage 포맷 변경(XXIV.4.4)은 하지 않습니다. 이 판정은 "앱 창인가 아닌가"만 필요하고,
+  그 답은 프로세스 안 기록과 사슬로 정해집니다. 앱을 다시 시작하면 기록이 비어 그 전 저장도 외부로 판정되지만, 다시 연 창의
+  base는 그 뒤의 current이므로 판정 대상이 아니고, 판정 대상이 되더라도 결과는 reconciliation(안전한 쪽)입니다.
+- 외부 변경이 에이전트 lease와 겹치면 XIX.7.2 절차(세션 종료, 자동 rollback 없음, 에이전트 변경은 로컬 변경으로
+  reconciliation)를 그대로 따릅니다. 창 session의 외부 반영 경로가 관찰 대기열에 외부 원본을 넣는 기존 연결(ADR-0124 결정 4·5)을
+  바꾸지 않습니다.
+
 ## Alternatives
 
 - **SVG에 CPU target으로 래스터 경계 그리기**: CPU target이 래스터 경계가 필요한 효과 자체를 그리지 않아 결과가 틀립니다.
@@ -81,6 +106,11 @@ XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결�
 - **JSON 결과의 `source`·`html`에도 머리 경고 넣기**: 기존 golden·MCP 출력이 바뀌고, JSON은 파일이 아닙니다. 파일로 쓸
   때만 경고가 붙습니다. JSON 결과에는 `--out-dir` 모드에서 `notice` field로 같은 문장을 줍니다.
 - **SVG 전용 준비 함수**: PNG와 규칙이 갈라집니다. 준비는 하나로 둡니다.
+- **writer 종류를 generation manifest에 기록**: CLI·MCP·Git 구분까지 남길 수 있지만 storage 보호 경로 포맷 변경과 ADR이
+  필요하고(이 lane 소유 밖), 이 판정에는 필요하지 않습니다. 사슬 판정은 기록이 생겨도 그대로 쓸 수 있습니다(기록이 있는
+  generation은 manifest field로, 없는 옛 generation은 프로세스 기록으로).
+- **창이 반영을 미루지 않게 하기**: 제스처 중 반영은 UX.4.1이 막고, 진행 중 저장과의 경합은 ADR-0083이 정했습니다. 미룬 사이의
+  사슬을 판정하는 편이 그 규칙을 바꾸지 않습니다.
 
 ## Consequences
 
@@ -88,6 +118,9 @@ XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결�
 - `stellar export png` 결과 JSON에 `format` field가 더해졌습니다(기존 field는 그대로).
 - MCP에는 SVG 도구를 더하지 않았습니다(mcp-core는 이 lane 소유 밖). 같은 `render_view_svg`를 쓰면 됩니다.
 - 래스터 경계가 필요한 View와 Text가 있는 View는 headless SVG로 받을 수 없습니다(확인하면 Text를 뺀 결과).
+- 창 B가 반영을 미룬 사이 CLI generation 위에 다른 창이 저장해도 B는 두 선택지를 받지 않고 세 변경(B·CLI·다른 창)을 병합합니다.
+- stale 판정이 사슬 중간을 볼 때만 generation 디렉터리를 읽습니다(current의 부모가 base면 manifest 하나만 읽음).
+- `crates/runtime/src/window_session.rs`의 판정 한 곳(이 lane 소유 밖)을 이 함수로 바꿨습니다. 다른 동작은 그대로입니다.
 
 ## Compatibility
 
@@ -98,6 +131,9 @@ XXII.5.3(생성 코드를 다시 가져오지 않는다는 문서·경고, 결�
 ## Performance
 
 - 준비 경로는 PNG와 같고 SVG writer는 node마다 한 번 순회합니다. 인터랙션 경로가 아닌 headless 명령입니다.
+- 사슬 판정은 stale일 때만 돌고(디스크가 창 base와 다를 때), 흔한 경우(다른 창의 저장 한 번)는 current manifest 하나를 읽습니다.
+  중간 generation이 있으면 generation 디렉터리의 manifest를 한 번 읽어 번호 색인을 만듭니다. 인터랙션 경로 밖(외부 변경 감시·
+  저장 직전)입니다.
 
 ## Security
 
