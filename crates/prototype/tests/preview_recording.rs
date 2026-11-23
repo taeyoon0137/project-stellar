@@ -251,6 +251,10 @@ fn reduced_motion_changes_during_the_session_are_recorded() {
     .unwrap();
     assert_eq!(replayed.trace_bytes(), s.trace_bytes());
     // input 줄은 reduced-motion 줄 앞에만 옵니다.
-    let bad = format!("{text}input 40 {} event activate {} -\n", toggle().id(), sid(ROOT));
+    let bad = format!(
+        "{text}input 40 {} event activate {} -\n",
+        toggle().id(),
+        sid(ROOT)
+    );
     assert!(PreviewRecording::parse(&bad).is_err());
 }
