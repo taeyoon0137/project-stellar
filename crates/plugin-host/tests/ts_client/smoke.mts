@@ -1,7 +1,7 @@
 // 생성 TypeScript client 종단 smoke(XXI.4.1·XXI.4.3·XXI.4.4). Rust test가 node로 실행합니다.
 // stdout 한 줄 = client가 보낸 요청, stdin 한 줄 = Host 응답(조각 포함). 끝나면 "RESULT <json>"을 씁니다.
 import * as readline from "node:readline";
-import { createHostClient, HostRpcError } from "../../bindings/stellar-host-api.ts";
+import { createHostClient, HostRpcError } from "../../../../sdk/plugin/stellar-host-api.js";
 
 let deliver: (message: string) => void = () => {};
 const client = createHostClient({

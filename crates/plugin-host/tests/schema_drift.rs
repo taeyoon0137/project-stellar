@@ -11,7 +11,7 @@ use stellar_plugin_host::generated_files::generated_files;
 fn generated_files_have_no_drift() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for (path, content) in generated_files() {
-        let current = std::fs::read_to_string(root.join(path))
+        let current = std::fs::read(root.join(&path))
             .unwrap_or_else(|e| panic!("{path}를 읽을 수 없습니다: {e}"));
         assert!(
             current == content,

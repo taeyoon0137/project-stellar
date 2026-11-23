@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod js;
 pub mod process;
 
 use std::collections::BTreeSet;

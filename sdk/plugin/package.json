@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Stellar 플러그인 SDK(ADR-0140). 빌드 없이 WebView에서 실행하는 ES module과 TypeScript 선언입니다."
+}

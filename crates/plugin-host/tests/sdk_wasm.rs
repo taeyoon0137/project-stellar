@@ -1,0 +1,65 @@
+//! SDK JS↔WASM 직접 경로 (XXI.3.1~XXI.3.3, ADR-0140 결정 2~4).
+//!
+//! `sdk/plugin/tests/wasm-runtime.mjs`를 node(V8)로 실행해 loader·memory view·batch buffer 동작과 측정값을 받고 예산과
+//! 비교합니다. WKWebView(JavaScriptCore) 측정은 WebView 연결(XXI.2) 뒤에 같은 script로 합니다.
+
+mod support;
+
+use stellar_plugin_host::json::JsonValue;
+use support::js::{deno_check, repo_root, run_node};
+use support::json;
+
+/// JS→WASM `add` 직접 호출 한 번의 중앙값 예산(ns). V8에서 보통 10ns 안쪽이고, 다른 작업이 함께 돌 때도 넘지 않을 값입니다.
+pub const ADD_CALL_BUDGET_NS: f64 = 250.0;
+
+fn number(result: &JsonValue, key: &str) -> f64 {
+    match result.get(key) {
+        Some(JsonValue::Number(n)) => n.as_str().parse().unwrap(),
+        other => panic!("{key}: 숫자가 아님 {other:?}"),
+    }
+}
+
+fn runtime() -> Option<JsonValue> {
+    let root = repo_root();
+    let out = run_node(
+        &root.join("sdk/plugin/tests/wasm-runtime.mjs"),
+        &[&root.join("sdk/plugin/examples/compute.wasm")],
+    )?;
+    Some(json(&out))
+}
+
+#[test]
+fn loader_instantiates_package_module_directly_and_add_call_is_within_budget() {
+    let Some(result) = runtime() else { return };
+    let fetched = result
+        .get("loader_fetches")
+        .and_then(JsonValue::as_array)
+        .unwrap();
+    assert_eq!(fetched.len(), 1, "loader는 package URL 하나만 읽습니다");
+    let add = number(&result, "add_ns_per_call");
+    eprintln!("JS→WASM add: {add:.2} ns/call (예산 {ADD_CALL_BUDGET_NS} ns)");
+    assert!(add <= ADD_CALL_BUDGET_NS, "add {add} ns/call");
+}
+
+/// loader module은 아무것도 import하지 않습니다. 그래서 Host client·Host RPC를 거칠 수 없습니다(구조로 보장).
+#[test]
+fn loader_module_has_no_imports_and_no_host_client() {
+    let source = std::fs::read_to_string(repo_root().join("sdk/plugin/wasm.js")).unwrap();
+    assert!(!source
+        .lines()
+        .any(|l| l.trim_start().starts_with("import ")));
+    assert!(!source.contains("import("));
+    assert!(!source.contains("stellar-host-api"));
+    assert!(!source.contains("createHostClient"));
+}
+
+/// SDK JS module의 `.d.ts`가 사용 예와 맞는지 deno로 검사합니다(deno가 없으면 건너뜀).
+#[test]
+fn sdk_type_declarations_check() {
+    let root = repo_root();
+    let Some((ok, output)) = deno_check(&[root.join("sdk/plugin/tests/typecheck.ts")]) else {
+        eprintln!("deno가 없어 건너뜁니다");
+        return;
+    };
+    assert!(ok, "deno check 실패:\n{output}");
+}
