@@ -6,6 +6,7 @@ use stellar_agent_edit::provenance::UserUiAction;
 use stellar_commands::codec::encode_command;
 use stellar_commands::command::Command;
 
+use super::tests::{apply_waiting_proposal, approve_waiting_lease, while_user};
 use super::*;
 use crate::agent_edit::{project_revision, AgentWindow, WindowAgentEdit};
 use crate::app::AppRuntime;
@@ -90,11 +91,11 @@ fn attached_edits_change_only_the_bound_window() {
         externals: Vec::new(),
         description: "이름 정리".to_string(),
     };
-    // 대상 선언은 승인 대기로 들어가고 사용자가 A에서 승인합니다.
-    let requested = front.handle(conn, begin, WAIT);
+    // 대상 선언은 사용자가 A에서 승인할 때까지 기다립니다(XIX.9.5).
+    let requested = while_user(&app, a, approve_waiting_lease, || {
+        front.handle(conn, begin, WAIT)
+    });
     assert!(requested.is_ok(), "{requested:?}");
-    let lease = front.lease(conn).expect("앱이 만든 lease");
-    on(&app, a, move |w| w.approve_lease(lease, ui()).unwrap());
     let base = on(&app, a, |w| project_revision(w.session()).to_string());
     let command = Command::rename_node(sid(11), "에이전트".to_string());
     let propose = Frame::Propose {
@@ -103,16 +104,10 @@ fn attached_edits_change_only_the_bound_window() {
         document: sid(1),
         commands: vec![(command.kind().name().to_string(), encode_command(&command))],
     };
-    let queued = front.handle(conn, propose, WAIT);
-    let Ok(AgentReply::Queued(proposal)) = queued else {
-        panic!("{queued:?}");
-    };
-    let applied = app
-        .apply_agent_proposal(a, session, proposal, ui())
-        .unwrap()
-        .recv_timeout(WAIT)
-        .unwrap();
-    assert_eq!(applied.error, None);
+    let applied = while_user(&app, a, apply_waiting_proposal, || {
+        front.handle(conn, propose, WAIT)
+    });
+    assert!(matches!(applied, Ok(AgentReply::Applied(_))), "{applied:?}");
     let completed = front.handle(conn, Frame::Complete { request: 3 }, WAIT);
     assert!(
         matches!(completed, Ok(AgentReply::Completed(_))),

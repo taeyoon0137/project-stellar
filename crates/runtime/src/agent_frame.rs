@@ -10,6 +10,9 @@
 //!   기억해 `Propose`에 씁니다(lease 요청이 접수된 뒤에만 기억, 완료하면 지움).
 //! - 권한 상한은 host trait([`AttachedHost::permits`]·[`AttachedHost::callable_tool`])로 먼저 봅니다. `BeginEdit`은 Propose
 //!   권한, `Propose`는 `document.propose_commands`입니다(attached에서 proposal은 사용자 승인 대기).
+//! - 승인 대기(XIX.9.5, ADR-0139 결정 5): `BeginEdit`은 lease가 승인·거부될 때까지, `Propose`는 제안이 모두 적용되거나
+//!   거부될 때까지 기다린 뒤 판정을 답합니다([`crate::agent_wait`]). 대기 상한([`crate::agent_wait::APPROVAL_WAIT`])까지
+//!   사용자 응답이 없으면 그 요청을 거부로 닫고 `approval-expired`, 그 사이 세션이 끝나면 `session-ended`입니다.
 //! - 연결 종료는 `Disconnected` 요청입니다. [`AgentFrontEnd::serve`]가 연결 하나를 읽고 응답을 씁니다. 연결 하나는 요청을
 //!   하나씩 처리합니다(ADR-0085 `MAX_IN_FLIGHT` 1).
 //! - local-ipc 연결 감시와의 연결(ADR-0132 결정 2): [`FrameConnection`]이 `stellar_local_ipc::session::FrameService`를
@@ -37,12 +40,20 @@ use stellar_local_ipc::session::{CloseCause, ConnectionId, FrameService};
 use stellar_ops::apply::{ApplyRequest, CommandInput};
 use stellar_ops::revision::ProjectRevision;
 
-use crate::agent_attached::{refusal, AgentConnection, AppAgentHost, BoundConnection};
+use crate::agent_attached::{
+    refusal, verdict_refusal, AgentConnection, AppAgentHost, BoundConnection,
+};
 use crate::agent_io::{AgentIoError, AgentReply, AgentRequest, AgentTicket};
 use crate::agent_session::{fresh_id, new_edit_session_id};
+use crate::agent_wait::{PendingStatus, PendingTarget, APPROVAL_WAIT};
 use crate::app::WindowSessionHandle;
+use stellar_agent_edit::lease::LeaseState;
+use stellar_agent_edit::verdict::Verdict;
 
 const NO_EDIT: HostRefusal = HostRefusal::new(ResultKind::NotFound, "no-edit");
+
+/// 판정 신호가 오지 않아도 상태를 다시 보는 간격(신호를 놓칠 수 없는 구조지만 상한을 둠).
+const RECHECK: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 struct Open {
@@ -54,6 +65,7 @@ struct Open {
 pub struct AgentFrontEnd {
     host: AppAgentHost,
     open: BTreeMap<AgentConnection, Open>,
+    approval_wait: Duration,
 }
 
 /// 앞단이 만든 요청과, 접수되면 연결에 기억할 lease.
@@ -75,7 +87,14 @@ impl AgentFrontEnd {
         AgentFrontEnd {
             host,
             open: BTreeMap::new(),
+            approval_wait: APPROVAL_WAIT,
         }
+    }
+
+    /// 승인 대기 상한을 바꿉니다(테스트, 최대 [`APPROVAL_WAIT`]).
+    pub fn with_approval_wait(mut self, wait: Duration) -> AgentFrontEnd {
+        self.approval_wait = wait.min(APPROVAL_WAIT);
+        self
     }
 
     /// host(읽기).
@@ -256,7 +275,10 @@ impl AgentFrontEnd {
             AgentReply::LeaseRequested(_) => open.lease = converted_lease,
             AgentReply::Bound { lease } => open.lease = *lease,
             AgentReply::Completed(_) | AgentReply::Ended(_) => open.lease = None,
-            AgentReply::Started(_) | AgentReply::Queued(_) => {}
+            AgentReply::Started(_)
+            | AgentReply::Queued(_)
+            | AgentReply::Pending(_)
+            | AgentReply::Applied(_) => {}
         }
     }
 
@@ -312,11 +334,73 @@ impl AgentFrontEnd {
     ) -> Result<AgentReply, HostRefusal> {
         let converted = self.convert(connection, frame)?;
         let ticket = self.host.submit(connection, converted.request)?;
-        let outcome = wait_reply(ticket, deadline);
+        let outcome = wait_reply(ticket, deadline).and_then(|reply| {
+            let target = match &reply {
+                AgentReply::LeaseRequested(LeaseState::Granted) => return Ok(reply),
+                AgentReply::LeaseRequested(_) => {
+                    PendingTarget::Lease(converted.lease.ok_or(NO_EDIT)?)
+                }
+                AgentReply::Queued(proposal) => PendingTarget::Proposal(*proposal),
+                _ => return Ok(reply),
+            };
+            self.wait_decision(connection, target, deadline)
+        });
         if let Ok(reply) = &outcome {
             self.settle(connection, converted.lease, reply);
         }
         outcome
+    }
+
+    /// 승인 대기 대상의 판정을 기다립니다(모듈 문서). 판정 신호가 바뀔 때만 상태를 다시 조회하고, 대기 상한이 지나면 대상을
+    /// 거부로 닫습니다. 성공 판정은 `LeaseRequested(Granted)`·`Applied`, 그 밖은 판정 표의 거부입니다.
+    fn wait_decision(
+        &self,
+        connection: AgentConnection,
+        target: PendingTarget,
+        deadline: Duration,
+    ) -> Result<AgentReply, HostRefusal> {
+        let session = self
+            .host
+            .bound(connection)
+            .map(|b| b.session)
+            .ok_or(HostRefusal::new(
+                ResultKind::NotTrusted,
+                "unbound-connection",
+            ))?;
+        let until = std::time::Instant::now() + self.approval_wait;
+        loop {
+            let seen = crate::agent_wait::epoch();
+            let status = self.status(
+                connection,
+                AgentRequest::Status { session, target },
+                deadline,
+            )?;
+            if status != PendingStatus::Waiting {
+                return decided(target, status);
+            }
+            let now = std::time::Instant::now();
+            if now >= until {
+                let status = self.status(
+                    connection,
+                    AgentRequest::Expire { session, target },
+                    deadline,
+                )?;
+                return decided(target, status);
+            }
+            crate::agent_wait::wait_changed(seen, (until - now).min(RECHECK));
+        }
+    }
+
+    fn status(
+        &self,
+        connection: AgentConnection,
+        request: AgentRequest,
+        deadline: Duration,
+    ) -> Result<PendingStatus, HostRefusal> {
+        match wait_reply(self.host.submit(connection, request)?, deadline)? {
+            AgentReply::Pending(status) => Ok(status),
+            _ => Err(HostRefusal::new(ResultKind::Internal, "unexpected-reply")),
+        }
     }
 }
 
@@ -368,6 +452,12 @@ impl FrameConnection {
         self
     }
 
+    /// 승인 대기 상한을 바꿉니다(테스트, 최대 [`APPROVAL_WAIT`]).
+    pub fn with_approval_wait(mut self, wait: Duration) -> FrameConnection {
+        self.front = self.front.with_approval_wait(wait);
+        self
+    }
+
     /// 연결을 창·세션에 묶습니다. 거부되면(창 없음, 유예가 지난 세션, busy) 연결을 처리하지 않습니다.
     fn bind(&mut self, connection: AgentConnection) -> Result<(), HostRefusal> {
         match self.binding.clone() {
@@ -413,6 +503,21 @@ impl FrameService for FrameConnection {
     }
 }
 
+/// 대기 대상의 판정을 응답으로 바꿉니다. 대기 중이면(닫기 뒤에도 남은 경우) `approval-expired`입니다.
+fn decided(target: PendingTarget, status: PendingStatus) -> Result<AgentReply, HostRefusal> {
+    match (target, status) {
+        (PendingTarget::Lease(_), PendingStatus::Decided(Verdict::LeaseGranted)) => {
+            Ok(AgentReply::LeaseRequested(LeaseState::Granted))
+        }
+        (PendingTarget::Proposal(proposal), PendingStatus::Decided(Verdict::Applied)) => {
+            Ok(AgentReply::Applied(proposal))
+        }
+        (_, PendingStatus::Decided(verdict)) => Err(verdict_refusal(verdict)),
+        (_, PendingStatus::SessionEnded) => Err(verdict_refusal(Verdict::SessionEnded)),
+        (_, PendingStatus::Waiting) => Err(verdict_refusal(Verdict::ApprovalExpired)),
+    }
+}
+
 /// 접수한 요청의 결과를 기다립니다(최대 `deadline`, ADR-0085 `CALL_DEADLINE`을 넘지 않음).
 fn wait_reply(mut ticket: AgentTicket, deadline: Duration) -> Result<AgentReply, HostRefusal> {
     match ticket.wait_timeout(deadline.min(CALL_DEADLINE)) {
@@ -430,11 +535,14 @@ pub fn reply_frame(request: u64, outcome: Result<AgentReply, HostRefusal>) -> Fr
             ResultKind::Ok.name(),
             match reply {
                 AgentReply::Started(_) => "started",
+                AgentReply::LeaseRequested(LeaseState::Granted) => Verdict::LeaseGranted.code(),
                 AgentReply::LeaseRequested(_) => "lease-requested",
                 AgentReply::Queued(_) => "queued",
-                AgentReply::Completed(_) => "completed",
+                AgentReply::Applied(_) => Verdict::Applied.code(),
+                AgentReply::Completed(_) => Verdict::Completed.code(),
                 AgentReply::Ended(_) => "ended",
                 AgentReply::Bound { .. } => "bound",
+                AgentReply::Pending(_) => "pending",
             },
         ),
         Err(refusal) => (refusal.kind.name(), refusal.code),

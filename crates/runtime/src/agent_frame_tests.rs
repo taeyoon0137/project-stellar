@@ -62,6 +62,66 @@ fn wait(mut ticket: AgentTicket) -> Result<AgentReply, AgentIoError> {
         .map_err(AgentIoError::from)?
 }
 
+/// 사용자 UI 동작을 다른 스레드에서 `act`가 참을 돌려줄 때까지 되풀이하는 동안 `during`을 실행합니다(승인 대기 호출용,
+/// XIX.9.5).
+pub(crate) fn while_user<T>(
+    app: &AppRuntime,
+    window: WindowSessionHandle,
+    act: fn(&mut crate::agent_edit::AgentWindow<'_>) -> bool,
+    during: impl FnOnce() -> T,
+) -> T {
+    std::thread::scope(|scope| {
+        let user = scope.spawn(|| {
+            let deadline = std::time::Instant::now() + WAIT;
+            loop {
+                let mut ticket = app.with_agent_edit(window, act).unwrap();
+                if ticket.wait_timeout(WAIT).unwrap().unwrap().unwrap() {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "사용자 동작 대상 없음"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let out = during();
+        user.join().unwrap();
+        out
+    })
+}
+
+/// 승인을 기다리는 lease 요청 하나를 사용자가 승인합니다.
+pub(crate) fn approve_waiting_lease(w: &mut crate::agent_edit::AgentWindow<'_>) -> bool {
+    use crate::agent_wait::{PendingStatus, PendingTarget};
+    for session in w.agent().sessions().active_ids() {
+        if let Some(lease) = w.agent().sessions().lease(session) {
+            if w.pending_status(session, PendingTarget::Lease(lease)) == PendingStatus::Waiting {
+                return w
+                    .approve_lease(lease, UserUiAction::from_user_interface())
+                    .is_ok();
+            }
+        }
+    }
+    false
+}
+
+/// 승인을 기다리는 제안 하나를 사용자가 승인해 적용합니다.
+pub(crate) fn apply_waiting_proposal(w: &mut crate::agent_edit::AgentWindow<'_>) -> bool {
+    use stellar_agent_edit::agent_history::ProposalId;
+    for session in w.agent().sessions().active_ids() {
+        let found = (1..64)
+            .map(ProposalId)
+            .find(|p| w.agent().sessions().proposal(session, *p).is_some());
+        if let Some(proposal) = found {
+            return w
+                .apply_proposal(session, proposal, UserUiAction::from_user_interface())
+                .is_ok();
+        }
+    }
+    false
+}
+
 fn begin(request: u64) -> Frame {
     Frame::BeginEdit {
         request,
@@ -109,7 +169,7 @@ fn frames_become_agent_requests_through_the_host() {
         front.handle(conn, begin(1), WAIT),
         Err(HostRefusal::new(
             ResultKind::NotTrusted,
-            "connection-not-approved"
+            "connection-pending"
         ))
     );
     assert_eq!(front.lease(conn), None);
@@ -125,15 +185,16 @@ fn frames_become_agent_requests_through_the_host() {
         front.handle(conn, rename_frame(2, "g0", "x"), WAIT),
         Err(HostRefusal::new(ResultKind::NotFound, "no-edit"))
     );
+    // 대상 선언은 사용자가 lease를 승인할 때까지 기다린 뒤 `lease-granted`입니다(XIX.9.5).
     assert_eq!(
-        front.handle(conn, begin(3), WAIT),
-        Ok(AgentReply::LeaseRequested(LeaseState::AwaitingApproval))
+        while_user(&f.app, f.window, approve_waiting_lease, || front.handle(
+            conn,
+            begin(3),
+            WAIT
+        )),
+        Ok(AgentReply::LeaseRequested(LeaseState::Granted))
     );
-    let lease = front.lease(conn).expect("앱이 만든 lease");
-    job(&f, move |w| {
-        w.approve_lease(lease, UserUiAction::from_user_interface())
-            .unwrap()
-    });
+    assert!(front.lease(conn).is_some(), "앱이 만든 lease");
     // 기준 revision은 창이 열어 둔 저장 generation과 같은 표기여야 합니다.
     let base = job(&f, |w| project_revision(w.session()).to_string());
     assert_eq!(
@@ -148,13 +209,12 @@ fn frames_become_agent_requests_through_the_host() {
             .map_err(|r| r.code),
         Err("invalid-base-revision")
     );
-    let queued = front.handle(conn, rename_frame(6, &base, "프레임"), WAIT);
-    assert!(matches!(queued, Ok(AgentReply::Queued(_))), "{queued:?}");
-    assert_eq!(
-        node_name(&f, 11),
-        "n11",
-        "승인 전 제안은 문서를 바꾸지 않음"
-    );
+    // 제안은 사용자가 승인해 적용할 때까지 기다린 뒤 `applied`입니다(XIX.9.5).
+    let applied = while_user(&f.app, f.window, apply_waiting_proposal, || {
+        front.handle(conn, rename_frame(6, &base, "프레임"), WAIT)
+    });
+    assert!(matches!(applied, Ok(AgentReply::Applied(_))), "{applied:?}");
+    assert_eq!(node_name(&f, 11), "프레임");
     // 브리지가 보낸 응답 frame·모르는 전역 resource 종류는 거부합니다.
     assert_eq!(
         front
@@ -200,7 +260,8 @@ fn frames_become_agent_requests_through_the_host() {
 #[test]
 fn serve_reads_frames_and_writes_replies_until_the_bridge_closes() {
     let f = app("agent-frame-serve");
-    let mut front = AgentFrontEnd::new(AppAgentHost::new(f.app.agent_io()));
+    let mut front = AgentFrontEnd::new(AppAgentHost::new(f.app.agent_io()))
+        .with_approval_wait(Duration::from_millis(100));
     let conn = AgentConnection(2);
     let (session, started) = front.connect_external(conn, f.window, "외부").unwrap();
     wait(started).unwrap();
@@ -224,10 +285,11 @@ fn serve_reads_frames_and_writes_replies_until_the_bridge_closes() {
     assert_eq!(end, FrameError::BadMagic);
     assert_eq!(
         client.join().unwrap(),
+        // 사용자가 응답하지 않아 대기 상한에서 거부로 닫힙니다(XIX.9.5).
         Frame::Reply {
             request: 41,
-            result: "ok".to_string(),
-            message: "lease-requested".to_string(),
+            result: "rejected".to_string(),
+            message: "approval-expired".to_string(),
         }
     );
     assert!(front.host().bound(conn).is_none(), "연결 결합 해제");
@@ -283,8 +345,12 @@ fn hosted_bridge_bind_and_disconnect_reach_the_agent_session() {
     assert_eq!(state(&f), SessionState::Running);
     // 내장 세션은 첫 연결 승인이 시작 확인으로 기록되어 바로 lease를 요청할 수 있습니다.
     assert_eq!(
-        front.handle(conn, begin(1), WAIT),
-        Ok(AgentReply::LeaseRequested(LeaseState::AwaitingApproval))
+        while_user(&f.app, f.window, approve_waiting_lease, || front.handle(
+            conn,
+            begin(1),
+            WAIT
+        )),
+        Ok(AgentReply::LeaseRequested(LeaseState::Granted))
     );
     // 연결이 끊겨도 앱 시작 세션은 유지되고 재연결 유예에 들어갑니다.
     assert_eq!(
@@ -302,13 +368,11 @@ fn hosted_bridge_bind_and_disconnect_reach_the_agent_session() {
     );
     assert_eq!(front.lease(again), Some(lease));
     assert_eq!(state(&f), SessionState::Running);
-    job(&f, move |w| {
-        w.approve_lease(lease, UserUiAction::from_user_interface())
-            .unwrap()
-    });
     let base = job(&f, |w| project_revision(w.session()).to_string());
-    let queued = front.handle(again, rename_frame(2, &base, "재연결"), WAIT);
-    assert!(matches!(queued, Ok(AgentReply::Queued(_))), "{queued:?}");
+    let applied = while_user(&f.app, f.window, apply_waiting_proposal, || {
+        front.handle(again, rename_frame(2, &base, "재연결"), WAIT)
+    });
+    assert!(matches!(applied, Ok(AgentReply::Applied(_))), "{applied:?}");
 }
 
 #[test]
@@ -426,7 +490,8 @@ fn connection_monitor_hands_bridge_frames_to_the_front_end() {
             name: "외부".to_string(),
         },
     )
-    .with_deadline(WAIT);
+    .with_deadline(WAIT)
+    .with_approval_wait(Duration::from_millis(100));
     let monitor = ConnectionMonitor::serve(
         connection,
         SessionOrigin::External,
@@ -453,7 +518,7 @@ fn connection_monitor_hands_bridge_frames_to_the_front_end() {
         Frame::Reply {
             request: 1,
             result: ResultKind::NotTrusted.name().to_string(),
-            message: "connection-not-approved".to_string(),
+            message: "connection-pending".to_string(),
         }
     );
     job(&f, move |w| {
@@ -468,15 +533,16 @@ fn connection_monitor_hands_bridge_frames_to_the_front_end() {
         read_frame(stream).unwrap(),
         Frame::Reply {
             request: 2,
-            result: ResultKind::Ok.name().to_string(),
-            message: "lease-requested".to_string(),
+            result: ResultKind::Rejected.name().to_string(),
+            message: "approval-expired".to_string(),
         }
     );
+    // 응답 없는 lease 요청은 대기 상한에서 닫혀 세션에 남지 않습니다(XIX.9.5).
     assert!(job(&f, move |w| w
         .agent()
         .sessions()
         .lease(session)
-        .is_some()));
+        .is_none()));
     // bridge 종료: 종료 event 한 번, 외부 클라이언트 세션은 연결 종료 요청 하나로 끝납니다.
     drop(bridge);
     let event = closed.recv_timeout(WAIT).unwrap();

@@ -71,6 +71,9 @@ pub struct WindowAgentEdit {
     pub(crate) hosted: crate::agent_session::HostedSessions,
     /// 직접 파일 편집 경고 기록(XIX.8.2, ADR-0139 결정 3).
     pub(crate) direct_edit: crate::agent_direct_edit::DirectEditState,
+    /// 판정으로 닫힌 lease 요청(사용자 거부, 겹침, 대기 상한). 승인 대기 tool 호출이 결과를 읽습니다(XIX.9.5).
+    pub(crate) lease_outcomes:
+        std::collections::BTreeMap<LeaseId, stellar_agent_edit::verdict::Verdict>,
 }
 
 impl WindowAgentEdit {
@@ -340,10 +343,20 @@ impl<'a> AgentWindow<'a> {
             .document()
             .ok_or(AgentEditError::NoDocument)?
             .model();
-        self.agent
+        let approved = self
+            .agent
             .leases_mut(self.session)?
             .approve(model, lease)
-            .map_err(AgentEditError::Lease)
+            .map_err(AgentEditError::Lease);
+        // 겹쳐 거부된 요청은 이미 버려졌으므로 세션에서도 떼고 판정을 남깁니다(XIX.4.6, XIX.9.5).
+        if let Err(AgentEditError::Lease(error)) = &approved {
+            if let Some(verdict) = stellar_agent_edit::verdict::Verdict::of_lease_error(error) {
+                if let Some(session) = self.agent.sessions.session_of_lease(lease) {
+                    self.close_lease_request(session, lease, verdict);
+                }
+            }
+        }
+        approved
     }
 
     /// gesture 때문에 기다리는 lease 요청을 지금 문서로 다시 시도합니다(gesture가 끝난 뒤, XIX.4.7).
@@ -456,7 +469,11 @@ impl<'a> AgentWindow<'a> {
             requests: pending.requests[..take].to_vec(),
         };
         if let Err(error) = self.session.check_libraries(&chunk) {
-            let _ = self.agent.sessions.reject_proposal(id, proposal);
+            let _ = self.agent.sessions.close_proposal(
+                id,
+                proposal,
+                stellar_agent_edit::verdict::Verdict::LibraryReadOnly,
+            );
             return Err(AgentEditError::Window(error));
         }
         Ok(())
@@ -659,6 +676,7 @@ pub fn monotonic_ms() -> u64 {
 /// 창 session을 닫을 때 부릅니다(창·프로젝트 닫기). 남은 에이전트 세션의 종료 절차를 실행하고 출처 색인을 버립니다.
 pub(crate) fn close_window(entry: &mut crate::app::WindowEntry) {
     AgentWindow::new(&mut entry.session, &mut entry.agent).close(monotonic_ms());
+    crate::agent_wait::notify();
 }
 
 /// [`AppRuntime::with_agent_edit`] 실패.
@@ -696,11 +714,23 @@ impl From<SubmitError> for AgentJobError {
 }
 
 /// document thread에서 창 하나의 [`AgentWindow`]로 `job`을 실행합니다(`options` 우선순위). job 뒤 상태 snapshot을
-/// 게시하므로 job이 바꾼 문서는 자동 저장 예약에 들어갑니다.
+/// 게시하므로 job이 바꾼 문서는 자동 저장 예약에 들어갑니다. job이 끝나면 승인 대기 판정 신호를 깨웁니다
+/// ([`crate::agent_wait`]).
 pub(crate) fn submit_window_job<T: Send + 'static>(
     publisher: &JobPublisher,
     options: SubmitOptions,
     window: WindowSessionHandle,
+    job: impl FnOnce(&mut AgentWindow<'_>) -> T + Send + 'static,
+) -> Result<JobTicket<Result<T, AgentJobError>>, AgentJobError> {
+    submit_window_job_with(publisher, options, window, true, job)
+}
+
+/// [`submit_window_job`]과 같되 `notify`가 거짓이면 판정 신호를 깨우지 않습니다(상태 조회 job).
+pub(crate) fn submit_window_job_with<T: Send + 'static>(
+    publisher: &JobPublisher,
+    options: SubmitOptions,
+    window: WindowSessionHandle,
+    notify: bool,
     job: impl FnOnce(&mut AgentWindow<'_>) -> T + Send + 'static,
 ) -> Result<JobTicket<Result<T, AgentJobError>>, AgentJobError> {
     publisher
@@ -710,10 +740,11 @@ pub(crate) fn submit_window_job<T: Send + 'static>(
                 .windows
                 .get_mut(&window)
                 .ok_or(AgentJobError::UnknownWindow(window))?;
-            Ok(job(&mut AgentWindow::new(
-                &mut entry.session,
-                &mut entry.agent,
-            )))
+            let result = job(&mut AgentWindow::new(&mut entry.session, &mut entry.agent));
+            if notify {
+                crate::agent_wait::notify();
+            }
+            Ok(result)
         })
         .map_err(AgentJobError::from)
 }

@@ -12,6 +12,7 @@
 //! | [`attached`] | 승인 전 미리보기·승인된 적용(XIX.5.2, XIX.5.3), 되돌리기(XIX.6.8, XIX.6.9) |
 //! | [`provenance`] | 출처 색인과 표시 상태 전이(XIX.6.7, XIX.6.10) |
 //! | [`agent_history`] | 세션 완료·중지·종료 절차와 외부 변경 처리(XIX.6.2~XIX.6.6, XIX.7) |
+//! | [`verdict`] | tool 결과 범주(승인·lease 판정 표, XIX.9.5) |
 //!
 //! crate 경계(ADR-0112): runtime이 이 crate에 의존합니다. 에이전트 경로 crate(mcp-core, stellar-mcp,
 //! agent-protocol, local-ipc, stellar-cli, agent-host)는 이 crate에 직접·전이로 닿지 않으므로(`FORBIDDEN_REACH`),
@@ -32,6 +33,9 @@ pub mod attached;
 
 /// 에이전트 변경 출처 색인과 표시 상태 전이 (XIX.6.7, XIX.6.10, ADR-0100).
 pub mod provenance;
+
+/// tool 결과 범주: Stellar 승인·lease 판정 표 (XIX.9.5, ADR-0139).
+pub mod verdict;
 
 /// 에이전트 출처·세션·되돌리기 test 공용 fixture.
 #[cfg(test)]

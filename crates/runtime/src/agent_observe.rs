@@ -405,8 +405,13 @@ pub(crate) fn rearm(
 
 /// 모든 창의 관찰 대기열을 비웁니다(상태 snapshot 게시 앞, document thread).
 pub(crate) fn drain_windows(sessions: &mut crate::app::AppSessions) {
+    let mut ended = false;
     for entry in sessions.windows.values_mut() {
-        drain(&mut AgentWindow::new(&mut entry.session, &mut entry.agent));
+        ended |= !drain(&mut AgentWindow::new(&mut entry.session, &mut entry.agent)).is_empty();
+    }
+    // 외부 변경·재연결 유예로 끝낸 세션을 승인 대기 쪽에 알립니다(XIX.9.5).
+    if ended {
+        crate::agent_wait::notify();
     }
 }
 
