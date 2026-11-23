@@ -234,7 +234,12 @@ mod tests {
     fn computed_tokens_are_exported_and_their_changes_change_the_exports() {
         let limits = SnapshotLimits::default();
         let base = set("space/gutter", sid(2), ExpressionType::Length);
-        let exports = exports_of(&ComponentLibrary::new(), &[base.clone()], &limits).unwrap();
+        let exports = exports_of(
+            &ComponentLibrary::new(),
+            std::slice::from_ref(&base),
+            &limits,
+        )
+        .unwrap();
         let tokens = &exports.token_sets[0].tokens;
         let ids: Vec<StableId> = tokens.iter().map(|t| t.id.id()).collect();
         assert_eq!(ids, base.token_ids(), "리터럴·계산 token 전부, id 순서");

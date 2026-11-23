@@ -472,6 +472,7 @@ mod tests {
     const CARD: &str = "design/components/Card.stellar.yaml";
     const BRAND: &str = "design/tokens/brand.stellar.yaml";
 
+    #[derive(Default)]
     struct Case {
         index_defs: ComponentFiles,
         source_defs: ComponentFiles,
@@ -479,19 +480,6 @@ mod tests {
         source_tokens: TokenFiles,
         index_documents: DocumentFiles,
         source_documents: DocumentFiles,
-    }
-
-    impl Default for Case {
-        fn default() -> Case {
-            Case {
-                index_defs: ComponentFiles::new(),
-                source_defs: ComponentFiles::new(),
-                index_tokens: TokenFiles::new(),
-                source_tokens: TokenFiles::new(),
-                index_documents: DocumentFiles::default(),
-                source_documents: DocumentFiles::default(),
-            }
-        }
     }
 
     impl Case {
