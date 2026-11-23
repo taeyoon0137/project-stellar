@@ -62,9 +62,11 @@ Accepted (2026-11-24). 엔진 우선 방향(2026-11-23, UI는 나중에 다시 �
      `element`, `html`, `queryselector` 등)가 든 함수를 import합니다. WASM이 DOM을 부르는 경로입니다.
    - `wasm-call-in-loop`: package JS의 반복(`for`·`while`·`do`, `.forEach`·`.map`·`.reduce` 등의 callback) 본문에서
      `.exports.<이름>(` 호출이 있습니다. 값마다 JS↔WASM을 오가는 호출이며 batch buffer로 바꿉니다.
-   - `host-rpc-in-frame-loop`: `requestAnimationFrame` callback 안에서 Host client 호출(`client.`·`.call(`·`.batch(`)이 있습니다.
-     frame마다 Host RPC를 부르는 경로입니다.
-   - 주석·문자열은 지우고 봅니다. 휴리스틱이므로 놓치거나 잘못 짚을 수 있고, 그래서 권고입니다.
+   - `host-rpc-in-frame-loop`: `requestAnimationFrame` callback 안에서 Host client method 호출(`.<namespace>.<method>(`,
+     이름은 생성 IDL method 표)이 있습니다. frame마다 Host RPC를 부르는 경로입니다.
+   - `wasm-malformed`: manifest WASM module의 import section을 읽을 수 없습니다.
+   - 실행 파일 종료 code는 지적 없음 0, 지적 있음 1, package 검증 실패·사용법 오류 2입니다.
+   - 주석·문자열·template·정규식 literal은 지우고 봅니다. 휴리스틱이므로 놓치거나 잘못 짚을 수 있고, 그래서 권고입니다.
 6. **협업 Host API(XXI.6.1).** IDL에 다음을 더합니다. 모두 기존 권한 `document.read`·`document.apply`에 묶습니다(새 권한 없음).
    - IDL 형식 `number`(유한 JSON 숫자)와 `events` 절(이름, 권한, payload record, `min_interval_ms`, 설명). event 이름도
      고빈도 namespace(`pointer` 등)를 쓸 수 없습니다.
@@ -88,6 +90,8 @@ Accepted (2026-11-24). 엔진 우선 방향(2026-11-23, UI는 나중에 다시 �
    - WebView 연결(XXI.2)은 `globalThis.stellarHostTransport`에 `HostTransport`를 주입합니다. 예제 UI가 이 이름을 씁니다.
 7. **예제 협업 플러그인(XXI.6.3).** `examples/plugins/collab-sample.stellar-plugin`은 검증용입니다. Stellar 공식 협업 service는
    없습니다. 원격 전달은 `relay`(send·onMessage) interface로 받으며, 실제 provider는 자기 service를 `network` 권한으로 씁니다.
+     예제 WebView 시작점은 같은 origin `BroadcastChannel` relay를 씁니다. 협업 logic(`ui/provider.js`)은 DOM 없이 두고
+     `// @ts-check`로 SDK 선언에 맞춰 `deno check`합니다.
    - 원격 변경은 command로 보냅니다. 예제의 diff→command 표는 semantic-diff 공통 key(`VISIBLE` 0xe001 → `set-visible`,
      `LOCKED` 0xe002 → `set-locked`, `DISPLAY_NAME` 0xe003 → `rename`)만 다루고 나머지는 `unsupported`로 셉니다. 이 표는
      예제 범위이며 엔진 API가 아닙니다.
