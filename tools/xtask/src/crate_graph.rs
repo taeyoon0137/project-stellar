@@ -162,6 +162,12 @@ pub fn allowed_edges() -> HashMap<&'static str, Vec<&'static str>> {
         // library와 diagnostics뿐입니다(ADR-0005 §8, XXIV.4.3). MCP·agent·FFI·GUI(renderer)
         // crate에 의존하지 않습니다.
         ("stellar-cli", &["stellar-ops", "stellar-diagnostics"]),
+        // 파일 parser worker(XVI.7.4, ADR-0143, `tools/stellar-parser-worker`): frame·감시(assets)와 parser(text·export)만
+        // 씁니다. 프로젝트·ops·runtime·FFI·에이전트 경로에는 전이적으로도 닿지 않습니다(`reach::FORBIDDEN_REACH`).
+        (
+            "stellar-parser-worker",
+            &["stellar-assets", "stellar-text", "stellar-export"],
+        ),
         // MCP stdio 브리지(XIX.1.1, `tools/stellar-mcp`): FFI·GUI crate에 의존하지 않습니다.
         // headless 도구(stellar-cli)는 이 브리지에 의존할 수 없습니다(위 항목에 없음).
         (

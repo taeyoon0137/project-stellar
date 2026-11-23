@@ -1,0 +1,27 @@
+[package]
+name = "stellar-parser-worker"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# 파일 parser worker process(XVI.7.4, ADR-0143). 실행 파일은 요청 frame 하나를 stdin에서 읽어 parser를 실행하고
+# 응답 frame을 stdout에 쓴 뒤 끝납니다. library는 같은 job(요청·결과 codec과 parser 호출)을 host에 제공합니다.
+[[bin]]
+name = "stellar-parser-worker"
+path = "src/main.rs"
+
+[dependencies]
+# frame·상한·정책·감시(`isolate`).
+stellar-assets = { path = "../../crates/assets" }
+# font face 검사(`isolate::probe_font`).
+stellar-text = { path = "../../crates/text" }
+# PNG decoder(`png::decode`).
+stellar-export = { path = "../../crates/export" }
+
+[dev-dependencies]
+# 실물 SFNT 시험 font.
+stellar-text = { path = "../../crates/text", features = ["test-support"] }
+
+[lints]
+workspace = true

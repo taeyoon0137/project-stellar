@@ -393,6 +393,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stellar-parser-worker"
+version = "0.0.0"
+dependencies = [
+ "stellar-assets",
+ "stellar-export",
+ "stellar-text",
+]
+
+[[package]]
 name = "stellar-plugin-host"
 version = "0.0.0"
 dependencies = [
