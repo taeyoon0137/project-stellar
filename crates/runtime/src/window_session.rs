@@ -985,6 +985,9 @@ pub struct ProjectWindowSession {
     pub(crate) agent_watch: crate::agent_observe::AgentWatch,
     /// 문서를 연 뒤 lock 기준으로 로드한 외부 library(XV.5.5, ADR-0127 결정 1).
     libraries: std::sync::Arc<crate::library::WindowLibraries>,
+    /// 이 프로젝트의 모든 창·프로세스가 공유하는 에이전트 lease 관찰기(XIX.4.5, ADR-0146 결정 2). 첫 사용자 편집 때
+    /// 저장 잠금 디렉터리 아래 조정자를 엽니다.
+    leases: Option<stellar_commands::lock::coordinator::LeaseWatch>,
 }
 
 /// 저장 잠금 디렉터리 공급자. 기본은 OS 사용자 데이터의 공용 잠금 디렉터리입니다.
@@ -1226,6 +1229,7 @@ impl ProjectWindowSession {
             external_conflict: None,
             agent_watch: Default::default(),
             libraries: Default::default(),
+            leases: None,
         }
     }
 
@@ -1643,6 +1647,64 @@ impl ProjectWindowSession {
             .map_err(WindowSessionEditError::Library)
     }
 
+    /// 이 프로젝트의 모든 창·프로세스가 쥔 에이전트 lease를 읽어 다음 사용자 편집의 판정 입력으로 둡니다(XIX.4.3·
+    /// XIX.4.5, ADR-0146 결정 2). 기록·preview·Undo·Redo 앞에서 부릅니다. 조정자는 이 창의 저장 잠금 디렉터리 아래에
+    /// 처음 한 번 엽니다. 읽지 못하면 판정할 수 없으므로 편집을 거부합니다(fail closed).
+    ///
+    /// OS 사용자 데이터 위치를 알 수 없으면(`HOME` 없음) 이 프로세스가 참여할 조정자가 없고 저장도 할 수 없으므로
+    /// 빈 목록으로 판정합니다(ADR-0146 결정 2).
+    pub(crate) fn refresh_leases(&mut self) -> Result<(), WindowSessionEditError> {
+        let table = match self.lease_watch()? {
+            Some(watch) => watch
+                .current()
+                .map_err(WindowSessionEditError::Leases)?
+                .clone(),
+            None => stellar_commands::lock::lease::LeaseTable::new(),
+        };
+        self.history.set_leases(table);
+        Ok(())
+    }
+
+    fn lease_watch(
+        &mut self,
+    ) -> Result<Option<&mut stellar_commands::lock::coordinator::LeaseWatch>, WindowSessionEditError>
+    {
+        use stellar_commands::lock::coordinator::{
+            CoordinatorError, LeaseWatch, ProjectLockCoordinator,
+        };
+        if self.leases.is_none() {
+            let unavailable = |error: LockError| {
+                WindowSessionEditError::Leases(match error {
+                    LockError::Io { path, kind } => CoordinatorError::Io {
+                        op: "위치",
+                        path,
+                        kind,
+                    },
+                    _ => CoordinatorError::Io {
+                        op: "위치",
+                        path: std::path::PathBuf::new(),
+                        kind: std::io::ErrorKind::NotFound,
+                    },
+                })
+            };
+            let dir = match self.lock_dir.get() {
+                Ok(dir) => dir,
+                Err(LockError::NoUserDataDir) => return Ok(None),
+                Err(error) => return Err(unavailable(error)),
+            };
+            let (base, key) = stellar_ops::lock::lease_location(
+                &dir,
+                self.identity.project_id(),
+                self.identity.canonical_target(),
+            )
+            .map_err(unavailable)?;
+            let coordinator = ProjectLockCoordinator::open(&base, &key)
+                .map_err(WindowSessionEditError::Leases)?;
+            self.leases = Some(LeaseWatch::new(coordinator));
+        }
+        Ok(self.leases.as_mut())
+    }
+
     /// 작업 문서에 transaction을 실행하고 이 창 history에 기록합니다. 작업 문서가 없으면
     /// [`WindowSessionEditError::NoDocument`].
     ///
@@ -1653,6 +1715,7 @@ impl ProjectWindowSession {
         label: u8,
     ) -> Result<ChangeSet, WindowSessionEditError> {
         self.check_libraries(transaction)?;
+        self.refresh_leases()?;
         let discarded = self.redo_sequences();
         let document = self
             .document
@@ -1676,6 +1739,7 @@ impl ProjectWindowSession {
         label: u8,
     ) -> Result<ChangeSet, WindowSessionEditError> {
         self.check_libraries(transaction)?;
+        self.refresh_leases()?;
         let discarded = self.redo_sequences();
         let document = self
             .document
@@ -1700,6 +1764,7 @@ impl ProjectWindowSession {
         label: u8,
     ) -> Result<ChangeSet, WindowSessionEditError> {
         self.check_libraries(transaction)?;
+        self.refresh_leases()?;
         let discarded = self.redo_sequences();
         let document = self
             .document
@@ -1722,6 +1787,7 @@ impl ProjectWindowSession {
         label: u8,
     ) -> Result<ChangeSet, WindowSessionEditError> {
         self.check_libraries(transaction)?;
+        self.refresh_leases()?;
         let discarded = self.redo_sequences();
         let document = self
             .document
@@ -1745,6 +1811,7 @@ impl ProjectWindowSession {
         label: u8,
     ) -> Result<ChangeSet, WindowSessionEditError> {
         self.check_libraries(transaction)?;
+        self.refresh_leases()?;
         let discarded = self.redo_sequences();
         let document = self
             .document
@@ -1779,6 +1846,10 @@ impl ProjectWindowSession {
         &mut self,
         redo: bool,
     ) -> Result<Option<stellar_history::history::UndoOutcome>, WindowSessionEditError> {
+        if self.document.is_none() {
+            return Ok(None);
+        }
+        self.refresh_leases()?;
         let Some(document) = self.document.as_mut() else {
             return Ok(None);
         };
@@ -2538,6 +2609,8 @@ pub enum WindowSessionEditError {
     Viewport(ViewportError),
     /// 외부 library 원본을 바꾸는 편집(읽기 전용 정책, XV.5.3).
     Library(crate::library::LibraryEditRefused),
+    /// 에이전트 lease 조정자를 읽지 못해 판정할 수 없습니다(fail closed, ADR-0146 결정 2).
+    Leases(stellar_commands::lock::coordinator::CoordinatorError),
 }
 
 impl fmt::Display for WindowSessionEditError {
@@ -2548,6 +2621,12 @@ impl fmt::Display for WindowSessionEditError {
             WindowSessionEditError::View(error) => write!(f, "{error}"),
             WindowSessionEditError::Viewport(error) => write!(f, "{error}"),
             WindowSessionEditError::Library(error) => write!(f, "{error}"),
+            WindowSessionEditError::Leases(error) => {
+                write!(
+                    f,
+                    "에이전트 lease를 확인할 수 없어 편집하지 않았습니다: {error}"
+                )
+            }
         }
     }
 }
@@ -2762,6 +2841,9 @@ mod stale_tests;
 
 #[cfg(test)]
 mod source_tests;
+
+#[cfg(test)]
+mod lease_tests;
 
 #[cfg(test)]
 mod source_bench;

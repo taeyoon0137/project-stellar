@@ -17,6 +17,7 @@ use std::fmt;
 
 use stellar_commands::id::CommandOrigin;
 use stellar_commands::kind::CommandKind;
+use stellar_commands::lock::lease::LeasedExecutionError;
 use stellar_commands::selection::{Selection, SetSelection};
 use stellar_commands::transaction::{CommandTransaction, TransactionError};
 use stellar_core_types::ids::StableId;
@@ -212,6 +213,9 @@ pub enum HistoryError {
     NoPreview,
     /// undo·redo 재생 중이라 새 문서 편집을 기록할 수 없습니다(VII.5.5 reentrancy guard).
     Replaying,
+    /// 에이전트 lease 판정이 거부했습니다(XIX.4.3, ADR-0146 결정 1). 문서와 revision은 실행 전 상태입니다.
+    /// [`LeasedExecutionError::Restore`]는 되돌리기가 실패한 내부 불일치 신호입니다.
+    Lease(LeasedExecutionError),
 }
 
 impl fmt::Display for HistoryError {
@@ -224,6 +228,7 @@ impl fmt::Display for HistoryError {
             HistoryError::Replaying => {
                 f.write_str("undo·redo 재생 중에는 새 편집을 기록할 수 없습니다")
             }
+            HistoryError::Lease(error) => write!(f, "{error}"),
         }
     }
 }
