@@ -80,6 +80,7 @@ use crate::revision::ProjectRevision;
 use crate::snapshot::save::{root_order, save_documents_selecting, SaveError, SourceWrite};
 use crate::snapshot::{open_snapshot, probe, ProjectSnapshot};
 use crate::text_source::TextSourceOperationError;
+use stellar_commands::lock::lease::{execute_leased, LeaseTable, LeasedExecutionError};
 
 /// 요청 하나에 담을 수 있는 command 수 상한.
 pub const MAX_COMMANDS: usize = 10_000;
@@ -1019,6 +1020,54 @@ fn locked_input(
         .map_or(commands.len(), |end| end - 1)
 }
 
+/// 이 프로젝트의 활성 에이전트 lease(ADR-0146 결정 3). 잠금 정책이 없으면(merge driver 임시 경로) 빈 목록입니다.
+/// 조정 디렉터리가 아직 없으면 lease를 잡은 쪽이 없으므로 만들지 않고 빈 목록입니다(dry-run이 디렉터리를 만들지
+/// 않음). 읽지 못하면 판정할 수 없으므로 거부합니다([`ApplyError::Lock`]).
+fn project_leases(
+    snapshot: &crate::snapshot::ProjectSnapshot,
+    lock: &LockPolicy,
+) -> Result<LeaseTable, ApplyError> {
+    let LockPolicy::Required { dir } = lock else {
+        return Ok(LeaseTable::new());
+    };
+    match std::fs::symlink_metadata(dir.join(stellar_commands::lock::coordinator::LEASE_DIR)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(LeaseTable::new()),
+        _ => {}
+    }
+    crate::lock::lease_coordinator(dir, snapshot.project_id(), snapshot.root())
+        .map_err(ApplyError::Lock)?
+        .leases()
+        .map_err(|error| ApplyError::Lock(crate::lock::coordinator_error(error)))
+}
+
+/// lease 거부를 처음 일으킨 입력 위치. 거부 경로에서만 앞에서부터 command를 하나씩 더 적용하며 같은 판정을 다시
+/// 합니다([`locked_input`]과 같은 방식). 찾지 못하면 command 수입니다.
+fn leased_input(
+    snapshot: &crate::snapshot::ProjectSnapshot,
+    document: StableId,
+    commands: &[Command],
+    leases: &LeaseTable,
+) -> usize {
+    (1..=commands.len())
+        .find(|&end| {
+            let Ok(model) = snapshot.document_model(document) else {
+                return true;
+            };
+            let mut state = DocumentState::new(model);
+            let transaction = CommandTransaction {
+                id: command_id(document, &commands[..end]),
+                origin: CommandOrigin::User,
+                requests: commands[..end]
+                    .iter()
+                    .cloned()
+                    .map(|command| CommandRequest::new(DocumentRevision(0), command))
+                    .collect(),
+            };
+            execute_leased(&mut state, &transaction, leases).is_err()
+        })
+        .map_or(commands.len(), |end| end - 1)
+}
+
 /// command id: 요청 내용 canonical bytes의 content hash 앞 16바이트(결정론적, 저장하지 않음).
 fn command_id(document: StableId, commands: &[Command]) -> CommandId {
     let mut bytes = document.to_bytes().to_vec();
@@ -1149,9 +1198,27 @@ pub fn apply(
             .map(|command| CommandRequest::new(base, command))
             .collect(),
     };
-    state
-        .execute_transaction(&transaction)
-        .map_err(|failure| rejected_input(&origins, request.commands.len(), failure))?;
+    // 이 프로젝트의 모든 창·프로세스가 쥔 에이전트 lease 안을 바꾸는 사용자 편집은 거부합니다(XIX.4.3·XIX.4.5,
+    // ADR-0146 결정 3). 판정은 앱 창과 같은 `execute_leased`입니다.
+    let leases = project_leases(&snapshot, lock)?;
+    execute_leased(&mut state, &transaction, &leases).map_err(|error| match error {
+        LeasedExecutionError::Transaction(failure) => {
+            rejected_input(&origins, request.commands.len(), failure)
+        }
+        LeasedExecutionError::Lease(violation)
+        | LeasedExecutionError::Restore { violation, .. } => ApplyError::Rejected {
+            index: origins
+                .get(leased_input(
+                    &snapshot,
+                    request.document,
+                    &commands,
+                    &leases,
+                ))
+                .copied()
+                .unwrap_or(request.commands.len()),
+            reason: violation.to_string(),
+        },
+    })?;
     let model = state.into_model();
     let mut after = model
         .to_records()
@@ -1361,6 +1428,48 @@ mod tests {
         assert_eq!(outcome.revision.generation(), 2);
         // 잠금 파일은 프로젝트 밖에만 있습니다.
         assert!(!file_digest(&dir.path).keys().any(|k| k.ends_with(".lock")));
+    }
+
+    #[test]
+    fn an_agent_lease_held_by_another_process_rejects_the_edit_inside_it() {
+        // 검증 기준(XIX.4.3·XIX.4.5, ADR-0146 결정 3): 다른 프로세스(앱 창)가 조정자에 잡은 lease 안의 사용자 편집은
+        // dry-run·쓰기 모두 거부되고 파일이 그대로입니다. lease를 푼 뒤의 같은 편집은 됩니다.
+        use stellar_commands::lock::lease::{Lease, LeaseId, SubtreeLock};
+        let (dir, model) = project_with(7);
+        let snapshot = open_snapshot(&dir.path).unwrap();
+        let node = some_child(&model);
+        let current = snapshot.document_model(model.document_id()).unwrap();
+        let coordinator =
+            crate::lock::lease_coordinator(&dir.locks, snapshot.project_id(), &dir.path).unwrap();
+        let held = coordinator
+            .try_acquire(Lease {
+                id: LeaseId(StableId::new_v7(77, 0, 77)),
+                subtrees: vec![SubtreeLock::capture(&current, node).unwrap()],
+                externals: Vec::new(),
+            })
+            .unwrap();
+        let hide = |node| ApplyRequest {
+            base_revision: snapshot.revision(),
+            document: model.document_id(),
+            commands: vec![CommandInput::SetVisible {
+                node,
+                visible: false,
+            }],
+        };
+        let before = file_digest(&dir.path);
+        for mode in [ApplyMode::DryRun, ApplyMode::Write] {
+            match apply(&dir.path, &hide(node), mode, &locks(&dir)) {
+                Err(ApplyError::Rejected { index, reason }) => {
+                    assert_eq!(index, 0, "lease 안을 바꾼 입력");
+                    assert!(reason.contains("lease"), "{reason}");
+                }
+                other => panic!("lease 거부가 아님: {other:?}"),
+            }
+        }
+        assert_eq!(file_digest(&dir.path), before);
+        held.release().unwrap();
+        let outcome = apply(&dir.path, &hide(node), ApplyMode::Write, &locks(&dir)).unwrap();
+        assert_eq!(outcome.revision.generation(), 2);
     }
 
     #[test]

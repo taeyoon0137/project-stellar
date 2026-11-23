@@ -2,7 +2,7 @@
 
 - WBS: XIX.4.5
 - 작업명: 같은 project의 모든 창·프로세스가 ProjectLockCoordinator로 lease 공유, 다른 worktree는 별도 identity
-- 상태: 부분 완료 (`[~]`)
+- 상태: 완료 (`[x]`) — 2026-11-24 partial-sweep: 앱 창과 `stellar apply`가 같은 조정자를 열어 lease를 공유합니다(아래 "작업 (2026-11-24, partial-sweep)"). 이전 기록: 부분 완료 (`[~]`)
 - 선행: IV.2.3, XII.2.4
 - 결정: [ADR-0093](../adr/ADR-0093-agent-permission-and-edit-lease.md)
 
@@ -53,3 +53,39 @@
 - `286d8c4c`
 - `52aa2c2a`
 - `94ba5be7`
+
+## 작업 (2026-11-24, partial-sweep): 앱 창·`stellar apply`가 조정자를 엽니다
+
+### 한 일
+
+- 결정: [ADR-0146](../adr/ADR-0146-partial-rows-user-lease-judgement-and-text-engine-inputs.md) 결정 2·3.
+- `crates/ops/src/lock.rs`: 조정자 위치 `lease_location`(`<저장 잠금 디렉터리>/agent-leases`, 저장 잠금과 같은 identity
+  key)과 `lease_coordinator`, 조정자 오류를 저장 잠금 오류로 옮기는 `coordinator_error`. 앱 창·에이전트 편집
+  (`crates/agent-edit/src/lease.rs` `open_project_coordinator`)·`ops::apply`가 모두 이 위치를 씁니다.
+- `crates/commands/src/lock/coordinator.rs`: `LeaseWatch`. 마지막 목록이 비어 있고 조정 디렉터리 수정 시각이 같으면 다시
+  읽지 않습니다. 항목 생성·삭제가 모두 coordinator 잠금 안이라 같은 잠금 안에서 읽은 수정 시각으로 판정합니다.
+- `crates/ops/src/apply.rs`: dry-run·쓰기 모두 조정자의 lease 목록으로 `execute_leased` 판정을 합니다. 거부는
+  `ApplyError::Rejected`(처음 lease 안을 바꾼 입력 위치)이고 파일을 쓰지 않습니다. 조정 디렉터리가 없으면 만들지 않고 빈
+  목록입니다.
+- 앱 창(runtime)의 연결은 XIX.4.3 보고서의 같은 날 절입니다(창 세션이 같은 위치의 조정자를 `LeaseWatch`로 읽음).
+
+### 실행한 검증
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-commands --lib lock::` | 22 passed, 1 ignored(자식 프로세스 전용) |
+| `cargo test -p stellar-ops --lib apply::` | 43 passed |
+| `cargo test -p stellar-runtime --lib lease_tests` | 3 passed |
+
+| 검사 | 결과 |
+|---|---|
+| 관찰기가 다른 창이 잡고 푼 lease를 다음 조회에서 봄(`lease_watch_sees_new_and_released_leases_from_another_handle`) | 통과 |
+| 다른 프로세스와 같은 경로로 잡은 lease 안의 `stellar apply` 편집이 dry-run·쓰기 모두 거부, 파일 그대로, 푼 뒤 같은 편집 성공(`an_agent_lease_held_by_another_process_rejects_the_edit_inside_it`) | 통과 |
+| 같은 프로젝트의 두 앱 창이 같은 lease로 사용자 편집을 거부(`every_window_of_the_project_rejects_user_edits_inside_another_processs_lease`) | 통과 |
+| 앱 창이 승인한 에이전트 lease를 `stellar apply`가 같은 조정자에서 읽어 거부(`stellar_apply_and_the_app_window_see_the_same_lease`) | 통과 |
+| 다른 worktree는 다른 key(`different_project_keys_do_not_share`, 기존) | 통과 |
+
+### 남은 조건
+
+- 행 범위의 구현과 검증 열(multi-window/process fixture)은 이 절로 끝났습니다. 선행 XII.2.4는 `[x]`입니다.
+- 이 보고서를 담은 `Task(XIX.4.5)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.

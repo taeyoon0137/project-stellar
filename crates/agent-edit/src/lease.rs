@@ -122,13 +122,11 @@ pub fn open_project_coordinator(
     project_id: StableId,
     root: &std::path::Path,
 ) -> Result<ProjectLockCoordinator, LeaseServiceError> {
-    let key =
-        stellar_ops::lock::lock_key(project_id, root).map_err(|_| LeaseServiceError::Identity)?;
-    ProjectLockCoordinator::open(
-        &lock_dir.join(stellar_ops::commands::lock::coordinator::LEASE_DIR),
-        &key,
-    )
-    .map_err(LeaseServiceError::Coordinator)
+    // 앱 창 사용자 편집·`stellar apply`가 여는 [`stellar_ops::lock::lease_coordinator`]와 같은 위치입니다(ADR-0146
+    // 결정 3). 조정자 오류 종류를 MCP 결과로 그대로 보이려고 여기서 엽니다.
+    let (base, key) = stellar_ops::lock::lease_location(lock_dir, project_id, root)
+        .map_err(|_| LeaseServiceError::Identity)?;
+    ProjectLockCoordinator::open(&base, &key).map_err(LeaseServiceError::Coordinator)
 }
 
 /// 요청 하나의 상태.
