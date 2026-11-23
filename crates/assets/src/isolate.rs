@@ -144,13 +144,22 @@ pub fn run_isolated<J: IsolatedJob>(
 }
 
 /// worker 쪽: 요청 payload 하나에 응답 frame을 만듭니다.
-pub fn respond<J: IsolatedJob>(payload: &[u8]) -> ResponseFrame {
-    let (status, payload) = match J::decode_request(payload) {
+///
+/// worker 메모리 상한 안에 들도록, 요청 payload는 job으로 해석한 직후, job(입력 bytes)은 parser 실행 직후 놓습니다.
+/// 그래서 입력·parser 결과·응답 payload가 한꺼번에 살아 있지 않습니다.
+pub fn respond<J: IsolatedJob>(payload: Vec<u8>) -> ResponseFrame {
+    let decoded = J::decode_request(&payload);
+    drop(payload);
+    let (status, payload) = match decoded {
         Err(error) => (ReplyStatus::BadRequest, error.to_string().into_bytes()),
-        Ok(job) => match job.run() {
-            Ok(output) => (ReplyStatus::Parsed, J::encode_output(&output)),
-            Err(rejection) => (ReplyStatus::Rejected, J::encode_rejection(&rejection)),
-        },
+        Ok(job) => {
+            let outcome = job.run();
+            drop(job);
+            match outcome {
+                Ok(output) => (ReplyStatus::Parsed, J::encode_output(&output)),
+                Err(rejection) => (ReplyStatus::Rejected, J::encode_rejection(&rejection)),
+            }
+        }
     };
     ResponseFrame {
         kind: J::KIND,
@@ -237,7 +246,7 @@ mod tests {
     fn worker_reply_is_the_same_outcome_as_in_process() {
         for value in [0, 3, 8, u32::MAX] {
             let request = Halve(value).encode_request();
-            let reply = respond::<Halve>(&request);
+            let reply = respond::<Halve>(request);
             let decoded = match reply.status {
                 ReplyStatus::Parsed => Ok(Halve::decode_output(&reply.payload).unwrap()),
                 ReplyStatus::Rejected => Err(Halve::decode_rejection(&reply.payload).unwrap()),
@@ -245,7 +254,7 @@ mod tests {
             };
             assert_eq!(decoded, Halve(value).run());
         }
-        let bad = respond::<Halve>(&[1, 2]);
+        let bad = respond::<Halve>(vec![1, 2]);
         assert_eq!(bad.status, ReplyStatus::BadRequest);
         assert_eq!(bad.kind, ParserKind::FontProbe);
     }

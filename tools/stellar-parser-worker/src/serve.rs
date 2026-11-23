@@ -39,7 +39,7 @@ impl fmt::Display for ServeError {
 impl std::error::Error for ServeError {}
 
 /// parser 종류에 맞는 job으로 응답 frame을 만듭니다.
-pub fn dispatch(kind: ParserKind, payload: &[u8]) -> ResponseFrame {
+pub fn dispatch(kind: ParserKind, payload: Vec<u8>) -> ResponseFrame {
     match kind {
         ParserKind::PngDecode => respond::<PngDecodeJob>(payload),
         ParserKind::FontProbe => respond::<FontProbeJob>(payload),
@@ -56,8 +56,7 @@ pub fn serve(
     set_memory_limit(header.memory_limit);
     let payload =
         read_payload(input, header.payload_len, MAX_REQUEST_PAYLOAD).map_err(ServeError::Frame)?;
-    let reply = dispatch(header.kind, &payload);
-    drop(payload);
+    let reply = dispatch(header.kind, payload);
     reply.write_to(output).map_err(ServeError::Write)
 }
 

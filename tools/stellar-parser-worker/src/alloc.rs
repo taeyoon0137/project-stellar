@@ -1,4 +1,4 @@
-//! worker heap 상한 allocator (ADR-0143 결정 3).
+//! worker heap 상한 allocator (ADR-0143 결정 4).
 //!
 //! 요청 header의 메모리 상한을 [`CappedAllocator::set_limit`]으로 정하면, 그 뒤 할당 합이 상한을 넘는 순간
 //! [`MEMORY_LIMIT_EXIT_CODE`]로 process를 바로 끝냅니다. 할당 실패를 null로 돌려주면 parser마다 다른 경로(abort·panic)로

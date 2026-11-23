@@ -1,4 +1,4 @@
-//! PNG decode job (ADR-0143 결정 5).
+//! PNG decode job (ADR-0143 결정 6).
 //!
 //! parser는 `stellar_export::png::decode::decode_png` 하나입니다. in-process 정책은 이 함수를 바로 부르고, worker는 같은
 //! 함수를 부른 결과를 frame으로 돌려줍니다. 거부 값은 두 경로가 같은 값이 되도록 소유 문자열로 옮긴

@@ -76,6 +76,15 @@
 - 기본 정책(in-process)은 추가 비용이 없습니다. worker 정책은 요청마다 process 시작과 요청 임시 파일 쓰기, payload 복사가
   더해집니다. 성능 예산 대상 경로를 바꾸지 않았고 수치를 측정하지 않았습니다.
 
+## 검토 보완
+
+- 복사 줄이기: host는 요청 header와 payload를 이어 붙인 사본 없이 임시 파일에 바로 쓰고(`RequestFrame::write_to`), 응답은
+  stdout buffer에서 header만 떼어 payload로 씁니다(`ResponseFrame::decode_owned`). worker는 요청 payload를 job 해석 직후,
+  job 입력을 parser 실행 직후 놓아(`respond`가 payload를 소유) 입력·결과·응답 사본이 한꺼번에 살아 있지 않습니다. 같은 상한
+  안에서 worker가 정상 입력을 메모리 상한으로 잘못 끝내는 범위가 줄었습니다.
+- ADR-0143의 "두 정책이 같은 값" 문장을 worker 상한 안으로 한정하고 Performance의 복사 설명을 코드와 맞췄습니다. 코드 주석의
+  ADR 결정 번호(frame = 결정 3, 상한 = 결정 4, PNG = 결정 6)를 고쳤습니다.
+
 ## 차이(작업 지시와 다른 점)
 
 - "feature flag"를 runtime 정책 값(`ParserIsolation`, flag 문자열)으로 구현했습니다(ADR-0143 결정 1).
@@ -91,5 +100,11 @@
 - OS sandbox(파일·네트워크 차단)는 없습니다. crash·메모리·시간 격리까지입니다.
 - font 검사는 표본 문자·glyph 경로만 미리 지납니다. 표본 밖 lazy table 읽기는 기존 parser의 무 panic 계약에 기댑니다.
 - `project::fonts::sfnt::read_font_file`(container probe)은 아직 job이 없습니다.
+- 기본 메모리 상한 1 GiB는 해제 buffer가 큰 정상 입력(최대 pixel 수의 16-bit RGBA PNG 등)에서 넘을 수 있습니다. 그런
+  입력은 in-process에서는 decode되지만 worker 정책에서는 `MemoryLimitExceeded` 진단입니다(ADR-0143 Consequences). 호출 지점
+  연결 때 decoder 상한과 함께 정해야 합니다.
+- 실제 worker 실행 파일의 비정상 종료 시험은 메모리 상한 종료(parser 할당 중 `_exit(86)`)와 시간 상한 강제 종료입니다.
+  signal(SIGSEGV·SIGABRT)·panic code 종료는 흉내 worker(`/bin/sh`)로 확인했습니다. 무 panic parser를 실제로 crash시키는 입력은
+  없으므로 실행 파일에 crash 유도 경로를 넣지 않았습니다.
 - 메모리 상한은 worker 안 allocator가 지키므로 allocator를 거치지 않는 할당(mmap 직접 사용 등)은 세지 않습니다. 현재 parser에는
   그런 할당이 없습니다.

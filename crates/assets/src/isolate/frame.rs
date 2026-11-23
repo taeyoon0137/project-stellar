@@ -1,4 +1,4 @@
-//! parser worker 요청·응답 frame과 payload 기본 codec (ADR-0143 결정 2).
+//! parser worker 요청·응답 frame과 payload 기본 codec (ADR-0143 결정 3).
 //!
 //! 모든 정수는 little-endian 고정 폭입니다. frame header는 24 byte이고 그 뒤에 payload가 옵니다.
 //!
@@ -195,17 +195,28 @@ pub struct RequestFrame {
 }
 
 impl RequestFrame {
-    /// header와 payload를 이은 bytes.
-    pub fn encode(&self) -> Vec<u8> {
-        let header = RequestHeader {
+    fn header(&self) -> [u8; HEADER_LEN] {
+        RequestHeader {
             kind: self.kind,
             memory_limit: self.memory_limit,
             payload_len: self.payload.len() as u64,
-        };
+        }
+        .encode()
+    }
+
+    /// header와 payload를 이은 bytes.
+    pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_LEN + self.payload.len());
-        out.extend_from_slice(&header.encode());
+        out.extend_from_slice(&self.header());
         out.extend_from_slice(&self.payload);
         out
+    }
+
+    /// payload를 복사하지 않고 header와 payload를 씁니다(host 쪽, 큰 요청). 결과 bytes는 [`RequestFrame::encode`]와 같습니다.
+    pub fn write_to(&self, out: &mut impl io::Write) -> io::Result<()> {
+        out.write_all(&self.header())?;
+        out.write_all(&self.payload)?;
+        out.flush()
     }
 
     /// frame 전체 길이.
@@ -254,6 +265,27 @@ impl ResponseFrame {
 
     /// worker stdout 전체를 응답 하나로 해석합니다. 뒤에 남는 byte가 있으면 오류입니다.
     pub fn decode(bytes: &[u8]) -> Result<ResponseFrame, FrameError> {
+        let (kind, status) = ResponseFrame::check(bytes)?;
+        Ok(ResponseFrame {
+            kind,
+            status,
+            payload: bytes[HEADER_LEN..].to_vec(),
+        })
+    }
+
+    /// [`ResponseFrame::decode`]와 같지만, 받은 buffer에서 header만 떼어 payload를 새로 할당하지 않습니다(host 쪽, 큰 응답).
+    pub fn decode_owned(mut bytes: Vec<u8>) -> Result<ResponseFrame, FrameError> {
+        let (kind, status) = ResponseFrame::check(&bytes)?;
+        bytes.drain(..HEADER_LEN);
+        Ok(ResponseFrame {
+            kind,
+            status,
+            payload: bytes,
+        })
+    }
+
+    /// header를 확인하고 payload 길이가 header와 정확히 같은지 봅니다.
+    fn check(bytes: &[u8]) -> Result<(ParserKind, ReplyStatus), FrameError> {
         let header: &[u8; HEADER_LEN] = bytes
             .get(..HEADER_LEN)
             .and_then(|h| h.try_into().ok())
@@ -266,15 +298,11 @@ impl ResponseFrame {
             return Err(FrameError::NonZeroReserved);
         }
         let len = u64_at(rest, 8);
-        let body = &bytes[HEADER_LEN..];
-        match (body.len() as u64).cmp(&len) {
+        let body_len = (bytes.len() - HEADER_LEN) as u64;
+        match body_len.cmp(&len) {
             std::cmp::Ordering::Less => Err(FrameError::Truncated),
             std::cmp::Ordering::Greater => Err(FrameError::Trailing),
-            std::cmp::Ordering::Equal => Ok(ResponseFrame {
-                kind,
-                status,
-                payload: body.to_vec(),
-            }),
+            std::cmp::Ordering::Equal => Ok((kind, status)),
         }
     }
 }
@@ -510,6 +538,9 @@ mod tests {
         };
         let bytes = frame.encode();
         assert_eq!(bytes.len() as u64, frame.encoded_len());
+        let mut written = Vec::new();
+        frame.write_to(&mut written).unwrap();
+        assert_eq!(written, bytes);
         let mut input = &bytes[..];
         let header = read_request_header(&mut input).unwrap();
         assert_eq!(header.kind, ParserKind::FontProbe);
@@ -531,6 +562,11 @@ mod tests {
         let mut written = Vec::new();
         frame.write_to(&mut written).unwrap();
         assert_eq!(written, bytes);
+        assert_eq!(ResponseFrame::decode_owned(bytes.clone()).unwrap(), frame);
+        assert_eq!(
+            ResponseFrame::decode_owned(bytes[..bytes.len() - 1].to_vec()),
+            Err(FrameError::Truncated)
+        );
         assert_eq!(
             ResponseFrame::decode(&bytes[..bytes.len() - 1]),
             Err(FrameError::Truncated)

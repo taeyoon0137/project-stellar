@@ -25,8 +25,9 @@ Accepted (2026-11-24). engine lane `parser-isolation`의 결정입니다(XVI.7.4
    때문입니다. 기본값이 in-process이므로 정책을 켜지 않은 호출의 동작은 바뀌지 않습니다.
 2. **한 parser, 두 실행 위치.** 작업 단위는 `IsolatedJob` trait입니다: `run`(parser 호출), 요청·결과·거부 codec.
    `run_isolated(policy, job)`은 in-process이면 `run`을 바로 부르고, worker이면 요청 frame을 보내 같은 `run`의 결과를 같은
-   codec으로 되읽습니다. worker 실행 파일은 `respond::<J>`로 같은 job에 응답합니다. 따라서 결과와 typed 거부는 두
-   정책에서 같은 값입니다(통합 시험이 정상·잘린·거대 table 입력마다 비교).
+   codec으로 되읽습니다. worker 실행 파일은 `respond::<J>`로 같은 job에 응답합니다. 따라서 worker 상한(결정 4) 안에서
+   결과와 typed 거부는 두 정책에서 같은 값입니다(통합 시험이 정상·잘린·거대 table 입력마다 비교). 상한에 닿은 입력은
+   in-process에서 결과가 나오더라도 worker 정책에서는 typed 거부가 아니라 진단(`MemoryLimitExceeded`·`TimedOut`)입니다.
    - 일반 부분(frame·payload codec·정책·감시·진단·`IsolatedJob`)은 `crates/assets/src/isolate*`입니다. parser를 모르는
      부분이라 `assets`의 의존을 늘리지 않습니다.
    - font 검사 parser는 `crates/text/src/isolate.rs`의 `probe_font`입니다(결정 5).
@@ -90,6 +91,9 @@ Accepted (2026-11-24). engine lane `parser-isolation`의 결정입니다(XVI.7.4
   아직 in-process parser를 직접 부릅니다. 정책 연결과 설정 key, 앱 bundle에 worker 실행 파일을 넣는 일은 후속입니다.
   `stellar-cli`는 `ops`·`diagnostics`만 직접 의존하므로 CLI 연결은 `ops`를 통해야 합니다.
 - `project::fonts::sfnt::read_font_file`(container probe·이름)은 이 결정의 job에 없습니다. 같은 job 방식으로 더할 수 있습니다.
+- 기본 메모리 상한 1 GiB는 PNG decoder 최대 출력(256 MiB)과 응답 사본보다 크지만, 해제 buffer가 큰 입력(예: 최대 pixel
+  수의 16-bit RGBA PNG는 해제 data만 약 576 MiB)은 입력 사본과 합쳐 상한을 넘을 수 있습니다. 그런 입력은 worker 정책에서
+  `MemoryLimitExceeded` 진단입니다. 호출 지점을 연결할 때 decoder 상한(`DecodeLimits`)과 worker 상한을 함께 정합니다.
 
 ## Compatibility
 
@@ -98,8 +102,15 @@ library가 새로 생깁니다. frame은 같은 build 안에서만 쓰며 판 �
 
 ## Performance
 
-기본 정책(in-process)은 비용이 없습니다. worker 정책은 요청마다 process 시작(수 ms), 요청 임시 파일 쓰기(page cache), 요청·결과
-복사(host와 worker에서 각각 payload 1벌)가 더해집니다. 성능 예산 파일은 바꾸지 않습니다.
+기본 정책(in-process)은 비용이 없습니다. worker 정책은 요청마다 process 시작(수 ms)과 요청 임시 파일 쓰기(page cache)가
+더해집니다. 복사는 다음과 같습니다.
+
+- host 요청: job의 요청 payload 1벌(`encode_request`). header와 payload는 이어 붙이지 않고 임시 파일에 바로 씁니다.
+- worker: 요청 payload와 job 입력이 해석 중에만 함께 있고, payload는 해석 직후, job 입력은 parser 실행 직후 놓습니다.
+  응답 때는 parser 결과와 응답 payload 2벌이 있습니다.
+- host 응답: stdout buffer에서 header만 떼어 payload로 쓰고(새 할당 없음), 결과 값으로 해석할 때 1벌 복사합니다.
+
+성능 예산 파일은 바꾸지 않습니다.
 
 ## Security
 

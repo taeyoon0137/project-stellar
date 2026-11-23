@@ -11,7 +11,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,13 +21,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::frame::{FrameError, ParserKind, ReplyStatus, RequestFrame, ResponseFrame};
 
-/// worker가 메모리 상한에 닿았을 때 쓰는 종료 code(ADR-0143 결정 3). worker의 allocator가 `_exit`로 바로 끝냅니다.
+/// worker가 메모리 상한에 닿았을 때 쓰는 종료 code(ADR-0143 결정 4). worker의 allocator가 `_exit`로 바로 끝냅니다.
 pub const MEMORY_LIMIT_EXIT_CODE: i32 = 86;
 
 /// stderr 발췌 상한(byte). 나머지는 읽어 버립니다.
 pub const STDERR_EXCERPT_BYTES: usize = 4096;
 
-/// worker 실행 상한. 값은 잠정값입니다(ADR-0143 결정 3).
+/// worker 실행 상한. 값은 잠정값입니다(ADR-0143 결정 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerLimits {
     /// 시작부터 응답 끝까지의 wall-clock 상한. 넘으면 강제 종료합니다.
@@ -250,7 +250,7 @@ pub fn run_worker(
             String::new(),
         ));
     }
-    let stdin = request_file(&request.encode())
+    let stdin = request_file(request)
         .map_err(|e| diagnostic(WorkerFailure::Io(e.kind()), None, String::new()))?;
     let mut child = Command::new(&process.program)
         .args(&process.args)
@@ -355,7 +355,7 @@ pub fn run_worker(
     if bytes.is_empty() {
         return fail(WorkerFailure::NoReply);
     }
-    let frame = match ResponseFrame::decode(&bytes) {
+    let frame = match ResponseFrame::decode_owned(bytes) {
         Ok(frame) => frame,
         Err(error) => return fail(WorkerFailure::MalformedReply(error)),
     };
@@ -375,8 +375,8 @@ pub fn run_worker(
 ///
 /// host는 pipe에 쓰지 않습니다. 앱 셸처럼 SIGPIPE를 무시하지 않는 host에서, 요청을 다 읽기 전에 끝난 worker의 pipe에 쓰면
 /// host가 SIGPIPE로 끝나기 때문입니다(ADR-0143 결정 3). 파일은 `0600`·`create_new`로 만들고 쓰기 전에 이름을 지우므로
-/// 남지 않습니다.
-fn request_file(bytes: &[u8]) -> io::Result<File> {
+/// 남지 않습니다. payload는 따로 이어 붙이지 않고 파일에 바로 씁니다(큰 요청의 복사 1벌을 줄임).
+fn request_file(request: &RequestFrame) -> io::Result<File> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir();
     let nanos = SystemTime::now()
@@ -403,7 +403,7 @@ fn request_file(bytes: &[u8]) -> io::Result<File> {
             Err(error) => return Err(error),
         };
         std::fs::remove_file(&path)?;
-        file.write_all(bytes)?;
+        request.write_to(&mut file)?;
         file.seek(SeekFrom::Start(0))?;
         return Ok(file);
     }
@@ -588,10 +588,10 @@ mod tests {
         // worker가 요청을 하나도 읽지 않고 끝나도 host는 pipe에 쓰지 않으므로 SIGPIPE가 없습니다.
         let diag = failure(&shell("exit 7", quick()));
         assert_eq!(diag.exit, Some(WorkerExit::Code(7)));
-        let file = request_file(b"frame bytes").unwrap();
-        let mut text = String::new();
-        (&file).read_to_string(&mut text).unwrap();
-        assert_eq!(text, "frame bytes");
+        let file = request_file(&request()).unwrap();
+        let mut written = Vec::new();
+        (&file).read_to_end(&mut written).unwrap();
+        assert_eq!(written, request().encode());
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
