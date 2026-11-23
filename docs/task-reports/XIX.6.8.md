@@ -2,7 +2,7 @@
 
 - WBS: XIX.6.8
 - 작업명: 변경 단위 되돌리기
-- 상태: 부분 완료 (`[~]`)
+- 상태: 부분 완료 (`[~]`) — 2026-11-24 partial-sweep: 검증 열의 결과 autosave 예약을 runtime 시험으로 확인해 이 행의 범위는 끝났습니다. 선행 XIX.6.7·XIX.6.1·XIX.5.3이 `[x]`가 아니라 `[x]`로 올리지 않습니다(아래 "확인 (2026-11-24, partial-sweep)"). 이전 기록: 부분 완료 (`[~]`)
 - 선행: XIX.6.7, XIX.6.1, XIX.4.3, XIX.5.3
 - 결정: [ADR-0100](../adr/ADR-0100-agent-change-history-and-revert.md)
 
@@ -57,3 +57,29 @@
 ## 근거 커밋
 
 - 이 보고서를 담은 `Task(XIX.6.8)` 커밋(브랜치 `lane/agent-history`).
+
+## 확인 (2026-11-24, partial-sweep): 결과 autosave 예약
+
+### 한 일
+
+- 처음 보고 때 미확인이던 검증 항목 "결과 autosave 예약"을 다시 확인했습니다. 앱 runtime 연결(XXIX.3.1 엔진 부분,
+  `AppRuntime::with_agent_edit`)이 들어온 뒤 `7ab4bc96`이 runtime job으로 한 되돌리기가 실제 자동 저장에 기록되는 시험을
+  더했습니다. 이 작업은 코드를 바꾸지 않았고 그 시험을 이 행의 검증 열 근거로 기록합니다.
+- 되돌리기가 다른 활성 lease와 겹치면 거부하는 판정(XIX.4.3)은 같은 날 앱 창 사용자 편집 경로에도 연결되었습니다
+  ([ADR-0146](../adr/ADR-0146-partial-rows-user-lease-judgement-and-text-engine-inputs.md) 결정 1).
+
+### 실행한 검증
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-runtime --lib revert_through_the_runtime_job_is_autosaved`(샌드박스 해제) | 1 passed |
+
+| 검사 | 결과 |
+|---|---|
+| 되돌리기 적용 직후 창이 저장 전 변경이고 자동 저장 상태가 `Pending`·`Saving`, 이어 다음 generation에 기록, Undo 이름이 "에이전트 변경 되돌리기"(`agent_io::tests::revert_through_the_runtime_job_is_autosaved`) | 통과 |
+
+### 남은 조건
+
+- 이 행의 구현과 검증 열은 모두 채웠습니다. 선행 XIX.6.7·XIX.6.1·XIX.5.3이 `[x]`가 아니라(XIX.5.5 사슬) 계획 1.2 규칙 4에
+  따라 `[~]`입니다. 선행이 `[x]`가 되면 이 커밋을 근거로 `[x]`입니다.
+- 이 보고서를 담은 `Task(XIX.6.8)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.
