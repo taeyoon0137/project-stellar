@@ -2,7 +2,8 @@
 
 - WBS: XXX.6.1
 - 작업명: motion 토글 버튼, drag sheet, Context 테마 전환 카드, 10단계 nested component 공개 포트 연결 통합 fixture.
-- 상태: 완료 (`[x]`) — validator 0 오류, 재생 trace byte-identical.
+- 상태: 부분 완료 (`[~]`) — 검증 기준(validator 0 오류, 재생 trace byte-identical)은 headless 시험으로 확인했습니다. 선행
+  XXX.3.6·XXX.2.4·XXX.7.13이 `[~]`이므로 계획 1.2 규칙 4에 따라 `[x]`로 두지 않습니다. 세 선행이 `[x]`가 되면 다시 판정합니다.
 - 결정: ADR-0141 결정 3·4
 - 선행: XXX.3.6, XXX.2.4, XXX.7.13
 
@@ -48,3 +49,7 @@
 
 - nested 인스턴스 정의의 binding(예: L10 공개 Property로 칠한 배경)은 프리뷰가 평가하지 않습니다. 공개 Property 연결은
   validator와 Property override 값까지만 확인합니다.
+
+## 검토 보완
+
+- 상태를 `[x]`에서 `[~]`로 바꿨습니다. 선행 XXX.3.6·XXX.2.4·XXX.7.13이 `[~]`입니다(계획 1.2 규칙 4).

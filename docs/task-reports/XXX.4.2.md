@@ -57,3 +57,13 @@
 
 - 셸 입력 연결과 앱 호스트(runtime → prototype edge)가 남았습니다.
 - 문서를 편집한 뒤에는 이전 기록을 재생하지 않습니다(hash 불일치 거부).
+
+## 검토 보완
+
+- 세션 중 `reduced_motion`을 바꾸면 세션 환경 값도 바뀌어, 컴포넌트 기록의 `environment reduced_motion` 줄이 여는 순간 값이
+  아니라 마지막 값으로 적혔습니다. 열 때 꺼져 있다가 중간에 켠 세션은 재생이 첫 tick부터 켜진 상태로 돌아 trace가 달랐습니다.
+  세션 환경은 여는 순간 값으로 두고 지금 값은 `PreviewSession::reduced_motion`이 답하게 고쳤습니다
+  (`preview_recording.rs::a_mid_session_change_does_not_rewrite_the_opening_environment`).
+- 대상 hash가 문서 Context만 담아, Target Profile override가 바뀐 뒤 같은 profile id로 다시 만든 Context로도 재생을 받아들였습니다.
+  `subject_bytes`가 프리뷰가 쓴 override Context를 받아 hash에 넣습니다(ADR-0141 결정 1.3,
+  `prototype_recording.rs::the_override_context_is_part_of_the_subject_hash`).

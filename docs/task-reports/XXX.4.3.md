@@ -2,8 +2,9 @@
 
 - WBS: XXX.4.3
 - 작업명: 프리뷰를 View presentation 단위로 열고 View 변수 assignment와 TargetProfile 환경을 고정해 실행.
-- 상태: 완료 (`[x]`) — 엔진 범위. 같은 View의 두 presentation 프리뷰가 서로 독립된 state를 가짐을 headless 시험으로 확인했습니다. 셸
-  화면에 presentation 프리뷰를 그리는 일(XXX.4.1)은 UI 재설계 뒤입니다.
+- 상태: 부분 완료 (`[~]`) — 엔진 범위의 검증 기준(같은 View의 두 presentation 프리뷰가 서로 독립된 state)은 headless 시험으로
+  확인했습니다. 선행 XXX.4.1이 `[ ]`이므로 계획 1.2 규칙 4에 따라 `[x]`로 두지 않습니다. 셸 화면에 presentation 프리뷰를 그리는
+  일(XXX.4.1)은 UI 재설계 뒤이고, XXX.4.1이 `[x]`가 되면 이 행을 다시 판정합니다.
 - 결정: ADR-0141 결정 2
 - 선행: XXX.4.1(셸 부분 미완), IX.7.9, IX.10.7
 
@@ -58,3 +59,7 @@
 - nested 인스턴스 정의의 binding은 평가하지 않습니다(상태만 펼침, ADR-0094 Consequences 그대로).
 - Variant `Add`·`Move` 구조 patch로 생기는 인스턴스는 세션을 만들지 않습니다.
 - 앱 호스트가 프리뷰를 소유하려면 runtime → prototype crate 허용 edge가 필요합니다(UI 재설계 때).
+
+## 검토 보완
+
+- 상태를 `[x]`에서 `[~]`로 바꿨습니다. 선행 XXX.4.1이 `[ ]`입니다(계획 1.2 규칙 4).
