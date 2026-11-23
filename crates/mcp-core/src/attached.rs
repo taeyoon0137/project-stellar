@@ -1,5 +1,5 @@
-//! attached backend의 앱 연결: 편집 tool 호출을 bridge→app frame으로 보내고 응답 frame을 받습니다 (XIX.9.4 일부,
-//! XXIX.3.4, ADR-0124 결정 3, ADR-0132 결정 3).
+//! attached backend의 앱 연결: 편집 tool 호출을 bridge→app frame으로 보내고 응답 frame을 받습니다 (XIX.9.4, XXIX.3.4,
+//! ADR-0124 결정 3, ADR-0132 결정 3, ADR-0139 결정 4).
 //!
 //! handshake(XIX.1.3)를 마친 앱 연결에서 [`AttachedLink`]가 요청 frame(`stellar_local_ipc::frame`)을 쓰고 같은 요청 id의
 //! `Reply` frame 하나를 기다립니다. 연결 하나에 처리 중 요청은 하나입니다(ADR-0085 `MAX_IN_FLIGHT` 1).
@@ -8,22 +8,26 @@
 //!   `document.propose_commands`는 [`parse_transaction`](`stellar apply`와 같은 `command_input`)입니다. command는
 //!   `decode_commands`로 닫힌 enum을 만든 뒤 commands codec의 canonical bytes(`encode_command`)와 종류 이름으로 싣고,
 //!   앱은 같은 codec으로 다시 읽습니다. 기준 revision은 `ProjectRevision`의 표기, 전역 resource는 `ExternalKind::name`입니다.
+//!   `document.complete_agent_edit`([`COMPLETE_AGENT_EDIT`])은 인자가 없습니다.
 //! - **앱이 정하는 것**: lease id·transaction id·완료 항목 id와 lease·승인·첫 연결 승인 판정은 앱이 합니다. bridge는 결과
-//!   종류 이름과 고정 문장만 받습니다(문서 내용 없음).
-//! - **fail closed**: 응답 id가 다르거나, 응답이 아닌 frame이거나, 모르는 결과 종류 이름이면 연결을 더 쓰지 않습니다
-//!   ([`LinkError`]). frame 상한(1 MiB)을 넘는 제안은 보내지 않고 `too-large`입니다.
-//!
-//! MCP 서버 루프(`server`)와 실행 진입점(`entry`)이 attached 모드에서 이 link로 `tools/call`을 보내는 연결은 후속입니다
-//! (ADR-0132 Consequences). 지금 attached 세션의 앱 연결 감시(`attach::watch_app_connection`)는 frame을 쓰지 않으므로
-//! 그대로입니다.
+//!   종류 이름과 판정 code만 받습니다(문서 내용 없음, ADR-0139 결정 5).
+//! - **fail closed**: 응답 id가 다르거나, 응답이 아닌 frame이거나, 모르는 결과 종류 이름이거나, 응답 대기 상한
+//!   (`CALL_DEADLINE`)을 넘으면 연결을 더 쓰지 않습니다([`LinkError`]). frame 상한(1 MiB)을 넘는 제안은 보내지 않고
+//!   `too-large`입니다.
+//! - **연결 감시**(XIX.1.4): 제품 bridge는 [`AttachedLink::watched`]로 앱 연결을 읽는 스레드 하나를 둡니다. 그 스레드가 응답
+//!   frame을 넘기고, 앱이 연결을 닫거나 응답이 아닌 frame을 보내면 `on_end`를 한 번 불러 MCP 세션을 끝냅니다.
 
 use std::fmt;
 use std::io::{Read, Write};
+use std::time::Duration;
 
 use stellar_local_ipc::frame::{read_frame, write_frame, Frame, FrameError};
 use stellar_ops::apply::{decode_commands, ApplyRequest, MAX_COMMANDS};
 use stellar_ops::commands::codec::encode_command;
 
+use crate::agent_protocol::catalog::resources::Availability;
+use crate::agent_protocol::catalog::tools::ToolDef;
+use crate::agent_protocol::permission::Permission;
 use crate::failure::{fail_text, ResultKind};
 use crate::json::JsonValue;
 use crate::jsonrpc::RpcError;
@@ -33,6 +37,29 @@ use crate::result::tool_success;
 
 /// `document.propose_commands` tool 이름(attached catalog).
 pub const PROPOSE_COMMANDS: &str = stellar_agent_protocol::catalog::tools::PROPOSE_COMMANDS.name;
+
+/// `document.complete_agent_edit` tool 정의(attached 전용, ADR-0139 결정 4). 진행 중 편집을 정상 완료(CompleteAgentEdit)해
+/// 적용한 batch를 history 항목 하나로 확정하고 lease를 풉니다. 문서를 바꾸지 않으므로 Propose 권한입니다.
+pub const COMPLETE_AGENT_EDIT: ToolDef = ToolDef {
+    name: "document.complete_agent_edit",
+    title: "Complete agent edit",
+    description: "진행 중인 에이전트 편집을 완료해 적용한 변경을 Undo 항목 하나로 확정하고 편집 lease를 풉니다",
+    input_schema: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+    read_only: false,
+    destructive: false,
+    idempotent: false,
+    availability: Availability::AttachedOnly,
+    grant: Permission::Propose,
+};
+
+/// attached backend가 내놓는 tool(link가 처리하는 편집 tool, 고정 순서).
+pub fn attached_tools() -> [&'static ToolDef; 3] {
+    [
+        &BEGIN_AGENT_EDIT,
+        &stellar_agent_protocol::catalog::tools::PROPOSE_COMMANDS,
+        &COMPLETE_AGENT_EDIT,
+    ]
+}
 
 /// 앱 응답.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +88,8 @@ pub enum LinkError {
     UnknownResult(String),
     /// 연결이 이미 실패했습니다.
     Broken,
+    /// 응답 대기 상한을 넘었습니다(늦은 응답이 다음 요청과 섞이지 않게 연결을 더 쓰지 않음).
+    TimedOut,
 }
 
 impl fmt::Display for LinkError {
@@ -73,6 +102,7 @@ impl fmt::Display for LinkError {
             LinkError::NotReply => f.write_str("앱이 응답이 아닌 frame을 보냈습니다"),
             LinkError::UnknownResult(_) => f.write_str("앱이 모르는 결과 종류를 보냈습니다"),
             LinkError::Broken => f.write_str("앱 연결이 이미 실패했습니다"),
+            LinkError::TimedOut => f.write_str("앱 응답 대기 상한을 넘었습니다"),
         }
     }
 }
@@ -109,19 +139,153 @@ pub fn propose_frame(request: u64, apply: &ApplyRequest) -> Result<Frame, RpcErr
     })
 }
 
+/// link가 frame을 주고받는 수단.
+pub trait LinkTransport {
+    /// 요청 frame 하나를 씁니다.
+    fn send(&mut self, frame: &Frame) -> Result<(), LinkError>;
+    /// 다음 frame 하나를 읽습니다.
+    fn recv(&mut self) -> Result<Frame, LinkError>;
+}
+
+/// stream 하나로 직접 읽고 쓰는 transport(test·단순 연결).
+#[derive(Debug)]
+pub struct StreamTransport<S>(S);
+
+impl<S: Read + Write> LinkTransport for StreamTransport<S> {
+    fn send(&mut self, frame: &Frame) -> Result<(), LinkError> {
+        write_frame(&mut self.0, frame).map_err(LinkError::Frame)
+    }
+
+    fn recv(&mut self) -> Result<Frame, LinkError> {
+        read_frame(&mut self.0).map_err(LinkError::Frame)
+    }
+}
+
+/// 연결 감시 스레드가 읽은 frame을 받는 transport([`AttachedLink::watched`]).
+#[derive(Debug)]
+pub struct WatchedTransport {
+    writer: std::os::unix::net::UnixStream,
+    frames: std::sync::mpsc::Receiver<Frame>,
+    deadline: Duration,
+}
+
+impl LinkTransport for WatchedTransport {
+    fn send(&mut self, frame: &Frame) -> Result<(), LinkError> {
+        write_frame(&mut self.writer, frame).map_err(LinkError::Frame)
+    }
+
+    fn recv(&mut self) -> Result<Frame, LinkError> {
+        use std::sync::mpsc::RecvTimeoutError;
+        self.frames
+            .recv_timeout(self.deadline)
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => LinkError::TimedOut,
+                RecvTimeoutError::Disconnected => LinkError::Frame(FrameError::Closed),
+            })
+    }
+}
+
+/// 앱 연결이 끝난 이유(연결 감시, XIX.1.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkEnd {
+    /// 앱이 연결을 닫았습니다.
+    Closed,
+    /// 응답이 아니거나 형식이 틀린 frame을 받았습니다.
+    UnexpectedData,
+    /// 읽기 오류.
+    ReadError(std::io::ErrorKind),
+}
+
+impl LinkEnd {
+    fn of(error: &FrameError) -> LinkEnd {
+        match error {
+            FrameError::Closed => LinkEnd::Closed,
+            FrameError::Io(kind) => LinkEnd::ReadError(*kind),
+            _ => LinkEnd::UnexpectedData,
+        }
+    }
+
+    /// XXIV.1.2 표에 따른 종료 상태(handshake 뒤 연결 감시와 같은 값: 닫힘 69, 정의되지 않은 data 76, 읽기 오류 74).
+    pub fn exit(self) -> crate::exit::Exit {
+        match self {
+            LinkEnd::Closed => crate::exit::UNAVAILABLE,
+            LinkEnd::UnexpectedData => crate::exit::PROTOCOL,
+            LinkEnd::ReadError(_) => crate::exit::IOERR,
+        }
+    }
+}
+
+impl fmt::Display for LinkEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LinkEnd::Closed => f.write_str("Stellar 앱이 연결을 닫았습니다"),
+            LinkEnd::UnexpectedData => {
+                f.write_str("Stellar 앱이 정의되지 않은 IPC 메시지를 보냈습니다")
+            }
+            LinkEnd::ReadError(kind) => write!(f, "Stellar 앱 연결 읽기 오류: {kind:?}"),
+        }
+    }
+}
+
 /// 앱 연결 하나(handshake 뒤 stream).
 #[derive(Debug)]
-pub struct AttachedLink<S> {
-    stream: S,
+pub struct AttachedLink<T> {
+    transport: T,
     next: u64,
     broken: bool,
 }
 
-impl<S: Read + Write> AttachedLink<S> {
+impl<S: Read + Write> AttachedLink<StreamTransport<S>> {
     /// handshake를 마친 stream으로 link를 만듭니다. 요청 id는 1부터 셉니다.
-    pub fn new(stream: S) -> AttachedLink<S> {
+    pub fn new(stream: S) -> AttachedLink<StreamTransport<S>> {
+        AttachedLink::with_transport(StreamTransport(stream))
+    }
+}
+
+impl AttachedLink<WatchedTransport> {
+    /// 연결 감시 스레드를 두는 제품 link를 만듭니다. 스레드가 `stream`의 복제본에서 frame을 읽어 응답은 link에 넘기고,
+    /// 앱이 연결을 닫거나 응답이 아닌 frame을 보내면 `on_end`를 한 번 부릅니다(XIX.1.4). 응답 대기 상한은 `deadline`입니다.
+    pub fn watched<F>(
+        stream: std::os::unix::net::UnixStream,
+        deadline: Duration,
+        on_end: F,
+    ) -> std::io::Result<AttachedLink<WatchedTransport>>
+    where
+        F: FnOnce(LinkEnd) + Send + 'static,
+    {
+        let mut reader = stream.try_clone()?;
+        reader.set_read_timeout(None)?;
+        let (sender, frames) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("stellar-mcp-app-link".into())
+            .spawn(move || {
+                let end = loop {
+                    match read_frame(&mut reader) {
+                        Ok(frame @ Frame::Reply { .. }) => {
+                            if sender.send(frame).is_err() {
+                                return;
+                            }
+                        }
+                        Ok(_) => break LinkEnd::UnexpectedData,
+                        Err(error) => break LinkEnd::of(&error),
+                    }
+                };
+                drop(sender);
+                on_end(end);
+            })?;
+        Ok(AttachedLink::with_transport(WatchedTransport {
+            writer: stream,
+            frames,
+            deadline,
+        }))
+    }
+}
+
+impl<T: LinkTransport> AttachedLink<T> {
+    /// transport로 link를 만듭니다. 요청 id는 1부터 셉니다.
+    pub fn with_transport(transport: T) -> AttachedLink<T> {
         AttachedLink {
-            stream,
+            transport,
             next: 1,
             broken: false,
         }
@@ -142,8 +306,8 @@ impl<S: Read + Write> AttachedLink<S> {
     }
 
     fn exchange(&mut self, frame: Frame, request: u64) -> Result<LinkReply, LinkError> {
-        write_frame(&mut self.stream, &frame).map_err(LinkError::Frame)?;
-        match read_frame(&mut self.stream).map_err(LinkError::Frame)? {
+        self.transport.send(&frame)?;
+        match self.transport.recv()? {
             Frame::Reply {
                 request: found,
                 result,
@@ -207,6 +371,14 @@ impl<S: Read + Write> AttachedLink<S> {
             parse_transaction(args, MAX_COMMANDS)
                 .map_err(|e| fail_text(ResultKind::InvalidArguments, e.message))
                 .and_then(|apply| self.propose(&apply)?.map_err(link_failure))
+        } else if name == COMPLETE_AGENT_EDIT.name {
+            match args.as_object() {
+                Some([]) => self.complete().map_err(link_failure),
+                _ => Err(fail_text(
+                    ResultKind::InvalidArguments,
+                    "document.complete_agent_edit에는 인자가 없습니다",
+                )),
+            }
         } else {
             return None;
         };
@@ -239,7 +411,11 @@ fn frame_kind(error: &FrameError) -> ResultKind {
 }
 
 fn link_failure(error: LinkError) -> RpcError {
-    fail_text(ResultKind::Unavailable, error.to_string())
+    let kind = match error {
+        LinkError::TimedOut => ResultKind::Timeout,
+        _ => ResultKind::Unavailable,
+    };
+    fail_text(kind, error.to_string())
 }
 
 fn reply_result(reply: LinkReply) -> Result<JsonValue, RpcError> {
