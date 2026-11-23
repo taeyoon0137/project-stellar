@@ -553,7 +553,7 @@ pub fn render_markdown(checklist: &Checklist) -> String {
             .lines
             .get(index + 1)
             .map(|l| l.evidence.criterion.group.as_str());
-        if next_group != Some(group.as_str()) {
+        if next_group.is_some_and(|next| next != group) {
             out.push('\n');
         }
     }
