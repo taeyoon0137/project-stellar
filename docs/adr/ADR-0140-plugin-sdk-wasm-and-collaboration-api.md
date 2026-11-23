@@ -61,7 +61,8 @@ Accepted (2026-11-24). 엔진 우선 방향(2026-11-23, UI는 나중에 다시 �
    - `wasm-dom-import`: manifest의 WASM module이 이름(module·field를 단어로 나눈 것)에 DOM 단어(`document`, `window`, `dom`,
      `element`, `html`, `queryselector` 등)가 든 함수를 import합니다. WASM이 DOM을 부르는 경로입니다.
    - `wasm-call-in-loop`: package JS의 반복(`for`·`while`·`do`, `.forEach`·`.map`·`.reduce` 등의 callback) 본문에서
-     `.exports.<이름>(` 호출이 있습니다. 값마다 JS↔WASM을 오가는 호출이며 batch buffer로 바꿉니다.
+     `.exports.<이름>(` 호출이 있습니다. `x = ….exports.<이름>`이나 `{ a, b: c } = ….exports`로 지역 이름에 꺼낸 export를
+     반복에서 부르는 것도 같습니다. 값마다 JS↔WASM을 오가는 호출이며 batch buffer로 바꿉니다.
    - `host-rpc-in-frame-loop`: `requestAnimationFrame` callback 안에서 Host client method 호출(`.<namespace>.<method>(`,
      이름은 생성 IDL method 표)이 있습니다. frame마다 Host RPC를 부르는 경로입니다.
    - `wasm-malformed`: manifest WASM module의 import section을 읽을 수 없습니다.

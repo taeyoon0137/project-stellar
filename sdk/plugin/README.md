@@ -126,7 +126,7 @@ cargo run -p stellar-plugin-host --bin stellar-plugin-lint -- examples/plugins/w
 | rule | 지적 | 고치는 법 |
 |---|---|---|
 | `wasm-dom-import` | WASM module이 DOM 이름의 JS 함수를 import | DOM 조작을 JS로 옮기고 WASM은 값만 돌려줌 |
-| `wasm-call-in-loop` | 반복 본문에서 `.exports.<이름>(` 호출 | batch buffer로 한 번에 넘김 |
+| `wasm-call-in-loop` | 반복 본문에서 `.exports.<이름>(` 호출, 또는 `x = ….exports.<이름>`·`{ … } = ….exports`로 꺼낸 이름의 호출 | batch buffer로 한 번에 넘김 |
 | `host-rpc-in-frame-loop` | `requestAnimationFrame` callback에서 Host client 호출 | frame loop 밖에서 batch로 묶음 |
 
 출력은 한 줄에 JSON 하나이고 지적이 있으면 종료 code 1, package가 유효하지 않으면 2입니다. 주석·문자열은 보지 않습니다.

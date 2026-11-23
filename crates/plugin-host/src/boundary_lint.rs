@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `wasm-dom-import` | manifest WASM module이 DOM 단어([`DOM_WORDS`])가 든 이름의 함수를 import(WASM이 DOM을 부름) |
 //! | `wasm-malformed` | manifest WASM module의 import section을 읽을 수 없음 |
-//! | `wasm-call-in-loop` | JS 반복 본문에서 `.exports.<이름>(` 호출(값마다 JS↔WASM 왕복, batch buffer로 바꿈) |
+//! | `wasm-call-in-loop` | JS 반복 본문에서 `.exports.<이름>(` 호출이나 `x = ….exports.<이름>`·`{ … } = ….exports`로 꺼낸 이름의 호출(값마다 JS↔WASM 왕복, batch buffer로 바꿈) |
 //! | `host-rpc-in-frame-loop` | `requestAnimationFrame` callback에서 Host client method 호출(frame마다 Host RPC) |
 //!
 //! JS는 주석·문자열·template·정규식 literal을 같은 길이 공백으로 지운 뒤 봅니다(줄 번호 보존). 구문 분석기가 아니라
@@ -159,9 +159,13 @@ pub fn lint_js(path: &str, source: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     let line_of = |at: usize| bytes[..at].iter().filter(|b| **b == b'\n').count() + 1;
 
+    let aliases = export_aliases(bytes);
     let mut seen = std::collections::BTreeSet::new();
     for (start, end) in loop_bodies(bytes) {
-        for at in exports_calls(&bytes[start..end]) {
+        let region = &bytes[start..end];
+        let mut calls = exports_calls(region);
+        calls.extend(alias_calls(region, &aliases));
+        for at in calls {
             if seen.insert(start + at) {
                 findings.push(Finding {
                     rule: "wasm-call-in-loop",
@@ -378,6 +382,87 @@ fn exports_calls(region: &[u8]) -> Vec<usize> {
     out
 }
 
+/// export를 지역 이름으로 꺼낸 것들: `name = ….exports.<export>`(호출 아님)와 `{ a, b: c } = ….exports`.
+fn export_aliases(bytes: &[u8]) -> std::collections::BTreeSet<String> {
+    let needle = b".exports";
+    let mut out = std::collections::BTreeSet::new();
+    let mut i = 0;
+    while let Some(p) = bytes[i..].windows(needle.len()).position(|w| w == needle) {
+        let at = i + p;
+        i = at + needle.len();
+        // `.exports` 뒤가 식별자 글자이면(`.exportsFoo`) 다른 이름입니다.
+        if bytes.get(i).is_some_and(|b| ident_byte(*b)) {
+            continue;
+        }
+        // 오른쪽: `.exports.<이름>`이고 호출이 아니어야 합니다(호출은 `exports_calls`가 봄).
+        let mut j = i;
+        let field = if bytes.get(j) == Some(&b'.') {
+            j += 1;
+            let from = j;
+            while j < bytes.len() && ident_byte(bytes[j]) {
+                j += 1;
+            }
+            if j == from || bytes.get(skip_ws(bytes, j)) == Some(&b'(') {
+                continue;
+            }
+            true
+        } else {
+            false
+        };
+        // 왼쪽: 이 식의 시작(식별자·`.`·공백을 거슬러 감) 앞의 `=`, 그 앞의 이름이나 `{…}`.
+        let mut k = at;
+        while k > 0 && (ident_byte(bytes[k - 1]) || bytes[k - 1] == b'.') {
+            k -= 1;
+        }
+        while k > 0 && bytes[k - 1].is_ascii_whitespace() {
+            k -= 1;
+        }
+        if k == 0 || bytes[k - 1] != b'=' || (k >= 2 && b"=!<>".contains(&bytes[k - 2])) {
+            continue;
+        }
+        k -= 1;
+        while k > 0 && bytes[k - 1].is_ascii_whitespace() {
+            k -= 1;
+        }
+        if field {
+            let end = k;
+            while k > 0 && ident_byte(bytes[k - 1]) {
+                k -= 1;
+            }
+            if k < end {
+                out.insert(String::from_utf8_lossy(&bytes[k..end]).into_owned());
+            }
+        } else if k > 0 && bytes[k - 1] == b'}' {
+            let Some(open) = bytes[..k - 1].iter().rposition(|b| *b == b'{') else {
+                continue;
+            };
+            for part in bytes[open + 1..k - 1].split(|b| *b == b',') {
+                // `a`, `a: b`, `a = 기본값`에서 지역 이름.
+                let part = part.split(|b| *b == b'=').next().unwrap_or_default();
+                let local = part.rsplit(|b| *b == b':').next().unwrap_or_default();
+                let local = String::from_utf8_lossy(local).trim().to_owned();
+                if !local.is_empty() && local.bytes().all(ident_byte) {
+                    out.insert(local);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 꺼낸 export 이름의 호출(`name(`, 앞이 `.`가 아님) 위치들.
+fn alias_calls(region: &[u8], aliases: &std::collections::BTreeSet<String>) -> Vec<usize> {
+    let mut out = Vec::new();
+    for alias in aliases {
+        for (at, _, _) in calls_named(region, alias) {
+            if at == 0 || region[at - 1] != b'.' {
+                out.push(at);
+            }
+        }
+    }
+    out
+}
+
 /// Host client method 호출(`.<namespace>.<method>(`, IDL 표의 이름) 위치들.
 fn host_calls(region: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
@@ -427,6 +512,25 @@ mod tests {
         assert!(!masked.contains("exports"));
         assert!(!masked.contains("for"));
         assert!(masked.contains('\n'));
+    }
+
+    #[test]
+    fn finds_loop_calls_through_local_export_names() {
+        let source = "\
+const add = wasm.exports.add;\n\
+const { sum_f32: sum, scale_f32 } = instance.exports;\n\
+const total = sum(p, n);\n\
+for (let i = 0; i < n; i++) {\n\
+  acc = add(acc, 1);\n\
+  obj.add(1);\n\
+}\n\
+values.map((v) => scale_f32(v, n, 2));\n\
+if (a == b.exports.x) { for (;;) x(); }\n";
+        let found: Vec<(&str, usize)> = lint_js("ui/main.js", source)
+            .iter()
+            .map(|f| (f.rule, f.line))
+            .collect();
+        assert_eq!(found, [("wasm-call-in-loop", 5), ("wasm-call-in-loop", 8)]);
     }
 
     #[test]

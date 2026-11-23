@@ -25,7 +25,7 @@
 
 - WASM은 import section만 읽어 함수 import 이름(module·field를 단어로 나눈 것)에 DOM 단어가 있으면 지적합니다.
 - JS는 주석·문자열·template·정규식 literal을 같은 길이 공백으로 지운 뒤 반복 본문(`for`·`while`·`do`, 배열 method
-  callback)의 `.exports.<이름>(` 호출과 `requestAnimationFrame` callback 안 Host client method 호출(IDL method 표의 이름)을
+  callback)의 `.exports.<이름>(` 호출(`x = ….exports.<이름>`·`{ … } = ….exports`로 꺼낸 이름의 호출 포함)과 `requestAnimationFrame` callback 안 Host client method 호출(IDL method 표의 이름)을
   찾습니다. 실행 중 차단은 하지 않습니다.
 - 예제 package는 SDK 사본을 품고(symlink 금지) package 검증과 lint를 지적 0으로 통과하며, 계산 경로가 node에서 돕니다.
 
@@ -43,5 +43,7 @@
 
 ## 남은 위험 / 한계
 
-- 휴리스틱 lint입니다. export를 지역 변수로 꺼내 반복에서 부르는 형태, 다른 이름의 Host client 래퍼는 놓칩니다.
+- 휴리스틱 lint입니다. export를 대입 한 번(`x = ….exports.<이름>`, `{ … } = ….exports`)으로 꺼낸 이름은 잡지만, 함수 인자나
+  다른 module을 거쳐 넘긴 export와 다른 이름의 Host client 래퍼는 놓칩니다. 같은 이름을 다른 값으로 가린(shadowing) 경우는
+  잘못 짚을 수 있습니다.
 - 예제 UI(`ui/main.js`)의 DOM 경로는 WebView가 없어 실행하지 않았습니다. 계산 경로만 node로 실행했습니다.
