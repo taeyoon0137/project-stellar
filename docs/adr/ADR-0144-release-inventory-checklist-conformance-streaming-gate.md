@@ -1,0 +1,129 @@
+# ADR-0144: 초기 릴리스 기능 inventory·수용 기준 체크리스트·파일 형식 conformance runner·스트리밍 부하 게이트
+
+## Status
+
+Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계획서 XVI.11.8, XVI.11.9, XXVIII.2.2, XXIX.6.7의
+엔진 부분을 다룹니다. 보호 경로(`crates/core-types`·`crates/storage`·`crates/ffi`·`schemas`·`config/performance-budgets.yaml`)는
+바꾸지 않습니다. 기존 ADR 본문은 고치지 않습니다.
+
+## Context
+
+- 초기 릴리스 G8(Phase XVI 완료 조건) 앞에 남은 엔진 쪽 검사가 네 가지입니다. (1) 로드맵 기능(아키텍처 §4.2)이 초기 빌드에
+  노출되지 않음, (2) 아키텍처 §41 수용 기준마다 증빙이 연결됨, (3) 파일 형식 corpus(XXVIII.2.1)를 공식 구현으로 판정하는
+  runner와 기대 결과 schema, (4) 에이전트 출력 스트리밍 중 캔버스 인터랙션 계약(§6.2\~§6.4).
+- 사용자 방향(2026-11-23): 엔진·기능만 만들고 Swift UI·셸 FFI는 더하지 않습니다. macOS 셸 UI는 ADR-0098로 지워졌습니다.
+  검증은 Rust 시험·CLI로 합니다.
+- 앱이 코어에 닿는 길은 C ABI(`crates/ffi`, `stellar_ffi.h`)뿐입니다(ADR-0013). 앱이 링크하는 Rust 코어는 `stellar-ffi`
+  release staticlib이고(XVI.9.1), 그 전이 의존에는 `stellar-runtime`을 거쳐 agent·export·codegen crate와 고급 Git core
+  API(`stellar-git-porcelain::advanced`)가 들어 있습니다. terminal·MCP·plugin crate는 들어 있지 않습니다.
+- corpus manifest(`docs/spec/conformance/manifest.yaml`)의 기대 결과는 저장소 밖 임시 도구로 만들었고, 오류 이름은 "기준 구현
+  오류 값의 variant 이름을 바깥부터 `/`로 이은 문자열"입니다(README §5.2). 오류 enum이 바뀌면 manifest를 다시 만들어야 하는데
+  이를 강제하는 저장소 검사가 없었습니다.
+- XXIX.6.6 출력 격리 inventory는 `crates`·`tools`·`apps` 소스에 공급자 출력 형식 표지와 디코더 이름이 agent-host 밖에 없음을
+  검사합니다. 성능 게이트는 xtask(`tools/`)에서 돌아야 하지만 제품 수신처(`SessionOutput`)를 만들려면 디코더 종류를 골라야
+  합니다.
+
+## Decision
+
+### 파일 형식 conformance runner (XXVIII.2.2)
+
+1. **구현 경계와 runner.** `cargo xtask conformance`가 corpus manifest를 기준 제한 YAML loader로 읽고, 기대 결과 schema로
+   검사하고, corpus 무결성(sha256, 복사 원본 byte 동일, 입력·seed 누락, `# expect:` 주석)을 확인한 뒤 모든 항목을 구현으로
+   실행합니다. 구현 경계는 `Implementation::run(target, input) -> Outcome(Accepted{canonical}·Rejected(이름)·Failed)`입니다.
+   공식 구현은 제품 reader·writer를 README §5.1 절차 그대로 부르고 별도 parser를 두지 않습니다. 외부 구현은 실행 파일 규약
+   (`<exe> <target> <입력 파일>` → `ok`[+`canonical:true|false`] 또는 `error:<이름>`)으로 붙입니다(아키텍처 §35 독립 구현
+   상호 검증).
+2. **기대 결과 schema.** 기준은 Rust 검사 하나(`conformance::corpus::parse_manifest`)이고, `--schema`가 같은 상수로 JSON
+   Schema(draft 2020-12, `stellar.conformance-expected-result.v1`)를 냅니다. 규칙: 닫힌 키 집합, `valid` ⇔ `expect: ok`,
+   `canonical`은 받아들임 항목이면서 writer가 있는 대상(`restricted-yaml` 제외)에만 필수, `copied` ⇔ `source`, 상대 경로에
+   `..`·절대 경로 금지, `sha256:` + 소문자 hex 64자, id 유일.
+3. **오류 이름.** 오류 값의 `Debug` 표현에서 하나의 규칙으로 만듭니다: variant·값 타입 이름을 `/`로 잇고, tuple 인자 문자열과
+   `reason`·`path` 문자열 field는 `[...]`, 수만 감싼 값 wrapper(`StableId(…)`)와 그 밖의 문자열·수는 버립니다. 공식 구현은 이름까지
+   같아야 하고(strict), 외부 구현은 받아들임·거부와 canonical만 봅니다(README §5.2: 이름은 형식 계약이 아님).
+4. **기대 결과 갱신.** `--bless`는 공식 구현 결과로 `validity`·`expect`·`canonical`만 다시 쓰고(기준 canonical writer, 다른
+   줄 불변) 바뀐 항목을 보고합니다. corpus 소유 작업이 실행하고 바뀐 줄을 리뷰합니다. 저장소 corpus의
+   `document-definition-trailing`은 Text style 표 도입 뒤 오류 이유가 `trailing bytes`에서 `Text style 표 형식`으로 바뀌어
+   지금 어긋나 있습니다. corpus는 이 lane의 소유 경로가 아니라 고치지 않고, 시험이 이 어긋남을 정확히 하나로 고정합니다.
+
+### release feature inventory (XVI.11.8)
+
+5. **빌드 설정과 inventory.** `docs/release/initial-release-features.yaml`이 초기 릴리스 빌드 설정(release package
+   `stellar-ffi`, profile, target, cargo `--features` 없음, 번들 추가 실행 파일 없음)과 계획서의 일곱 기능(terminal, mcp, agent,
+   export, plugin, codegen, advanced-git-ui)을 적습니다. `exposure`는 `off`만 허용합니다. `cargo xtask release-inventory`가
+   inventory 형식, cargo feature·`default` feature, 번들 기능 실행 파일(`--app`이면 빌드한 번들도), 링크 정책, 셸 경계,
+   고급 Git 쓰기 flag(XXVI.4.2)를 검사합니다.
+6. **링크 정책은 두 가지.** `absent`(terminal·mcp·plugin)는 release package가 기능 crate에 normal·build 의존으로 전이적으로도
+   도달하면 위반입니다(기존 crate graph 해석기 사용). `inert`(agent·export·codegen·advanced-git-ui)는 링크되는 이유를 적고, 셸
+   경계 — C ABI 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 ID(`AppCommand`, 셸 메뉴 명령 이름) — 에 기능 이름 조각이 없어야
+   합니다. 조각은 식별자를 `_`·`.`·대소문자 경계로 나눈 단위입니다. 기능과 무관한 식별자(`fetch_add`)는 이유와 함께
+   `surface_allow`에 두고, 쓰이지 않는 예외와 실제로 링크되지 않는 `inert` 항목은 낡았다고 보고합니다. agent 등 inert crate를
+   앱 링크에서 빼는 구조 변경은 하지 않습니다(runtime이 상태 기계를 보유하고, 노출 여부는 진입점이 정함).
+
+### 수용 기준 체크리스트 (XVI.11.9)
+
+7. **항목은 §41에서 읽습니다.** `cargo xtask release-checklist`가 아키텍처 §41 소제목·목록을 문서에서 직접 읽고,
+   `docs/release/acceptance-evidence.yaml`(원본)의 연결로 `docs/release/initial-release-checklist.md`(생성 결과물)를 만듭니다.
+   §41에 없는 항목·중복·연결 없는 항목은 위반입니다. `--check`는 결과물이 최신이고 위반 0일 때만 통과합니다.
+8. **증빙 종류와 미증빙.** 자동(테스트 artifact: `경로::함수`는 그 파일의 `#[test]` 함수, `경로`는 검사 script 등 파일), 수동
+   (owner 역할·증거 파일·절차가 모두 필요), 보류(ADR 결정 파일과 이유). 링크가 하나라도 무효면 그 항목은 미증빙입니다. 항목마다
+   구현 행 ID를 적고 원장에 있는지 확인하지만, 행 상태는 결과물에 넣지 않습니다(원장은 통합 때마다 바뀌므로 다른 작업의 통합만으로
+   결과물이 낡지 않게). 체크리스트는 연결의 완전성을 판정하고, 테스트 통과와 기준 장비 실행은 G8 release report(XVI.11.7)가
+   판정합니다.
+
+### 스트리밍 부하 성능 게이트 (XXIX.6.7)
+
+9. **부하는 제품 실행기와 제품 수신처.** `stellar_bench_fixtures::agent_stream`이 구독 CLI 테스트 대역(XXIX.2.2)을 제품 실행기
+   (`preflight`·`launch`)로 실행하고, 출력은 제품 수신처 `SessionOutput`(원문 버퍼 8 MiB + 디코더 + 채팅 목록)이 받습니다.
+   출력 내용은 agent-host 디코더 fixture(`normal.jsonl`)를 반복한 것이라 공급자 형식을 새로 쓰지 않습니다. 디코더 종류를 고르는
+   코드는 `benchmarks/fixtures`에 두어 XXIX.6.6 격리 검사 범위(`crates`·`tools`·`apps`) 밖에 있습니다. 이 crate는 제품 crate가
+   아니고 제품 코드가 의존하지 않습니다(ADR-0019). 대역 서명 확인은 정해 둔 결과로 대신합니다.
+10. **측정과 판정.** `cargo xtask release-streaming-gate`가 부하를 시나리오·보기 모드마다 새로 시작하고, 그동안 core replay
+    (XVI.2.2)를 실행합니다. 판정: (a) 재생 결과가 release gate(p50·p95·p99·통제 가능 상한·sample 수)를 통과하고 Hover·Select는
+    §6.4 상한(`hover_limit_us`) 이하, (b) 120 Hz UI 스레드의 frame 일(새 채팅 item·신호·원문 통계 가져오기) 한 번이
+    `thread_occupancy_max_us` 이하, (c) 모든 poll에서 원문 버퍼 길이 ≤ 상한, (d) 출력이 끝나지 않았는데 받은 byte가 100 ms 넘게
+    늘지 않은 구간 0, 측정 끝까지 출력 지속, 디코더 실패 0. 보기 모드는 채팅(`chat`)과 원문 보기 열림(`raw`: worker가 100 ms마다
+    표시 텍스트 준비, ADR-0005 §6)입니다. 기준값은 모두 `config/performance-budgets.yaml`에서 읽습니다. release 근거는 기준 장비
+    (`REF-MAC`) release build 결과뿐이고, 다른 환경의 결과는 관찰입니다.
+
+## Alternatives
+
+- **오류 enum마다 이름 대응표**: 오류 타입 30여 개를 손으로 대응하면 enum 변경을 놓치고 대응표가 두 번째 기준이 됩니다. `Debug`
+  규칙 하나가 어긋남을 바로 드러냅니다.
+- **corpus manifest를 이 lane에서 고침**: 한 줄 갱신이지만 소유 경로 밖이고, 갱신 자체가 리뷰 대상이라 corpus 소유 작업에 둡니다.
+- **기능 crate를 앱 링크에서 제거**(cargo feature로 agent·export 분리): runtime·ops 구조 변경이 크고 사용자가 요청하지 않았습니다.
+  진입점 검사로 노출을 막습니다.
+- **기능 노출 판정을 Xcode project에서 읽기**: 셸이 지워졌고(ADR-0098) 앱 디렉터리를 이 작업에서 참조하지 않습니다. Rust 코어
+  빌드 명령은 XVI.9.1 script가 고정합니다.
+- **체크리스트에 원장 상태 포함**: 통합 때마다 결과물이 낡아 다른 작업의 검사가 실패합니다.
+- **스트리밍 부하를 in-process thread로만 생성**: pipe·reader 스레드·프로세스 경로가 빠집니다. in-process 출처는 시험용으로만 둡니다.
+- **게이트 harness를 xtask에 둠**: 디코더 종류 이름이 `tools/` 소스에 들어가 XXIX.6.6 격리 검사에 걸립니다.
+
+## Consequences
+
+- 긍정: 파일 형식 기대 결과가 저장소 검사가 되고 독립 구현을 같은 runner로 판정할 수 있습니다. 로드맵 기능 노출이 빌드 설정·셸
+  경계 검사로 고정됩니다. §41 항목마다 증빙 연결이 생깁니다. 스트리밍 중 인터랙션 계약을 headless로 잴 수 있습니다.
+- 부정: `cargo xtask conformance`는 corpus가 갱신될 때까지 1개 실패(종료 65)입니다. 연결된 테스트 이름을 바꾸면 체크리스트
+  검사가 실패합니다(의도). 셸 경계 판정은 이름 조각 기반이라 다른 이름의 진입점은 `api_words`에 더해야 잡힙니다.
+- 측정 관찰(DEV-MAC release build, 작업 보고서 XXIX.6.7): 다른 작업 7개가 함께 도는 부하(load average 약 83) 아래에서 측정 20개
+  모두 위반이었습니다(UI poll 최대 45\~242 ms, 인터랙션 p99 3\~270 ms, `raw` 모드 수신 정지 최대 159 ms). 원문 버퍼 상한은 모든
+  poll에서 지켰습니다. 시스템 부하와 코드 원인을 분리하지 않았으므로 판정 근거가 아닙니다. 코드에서 확인한 사실: 원문 보기 표시
+  텍스트 준비(`SessionOutput::raw_display_text`)와 수신 처리(원문 push + 디코드)가 `SessionOutput`의 같은 lock을 잡으므로, 준비하는
+  동안(관찰 91\~233 ms) UI poll과 수신이 기다립니다. lock 밖 준비 같은 수정은 agent-host 작업 몫입니다.
+
+## Compatibility
+
+- 파일 형식·공개 API·FFI 변경 없음. corpus manifest 형식은 그대로이고 schema는 기존 형식을 기술합니다.
+- 새 xtask 명령 4개(`conformance`, `release-inventory`, `release-checklist`, `release-streaming-gate`).
+
+## Performance
+
+- 성능 예산 값은 바꾸지 않습니다. 스트리밍 게이트는 기존 `release_gate`와 예산 key(`thread_occupancy_max_us`, `hover_limit_us`)를 씁니다.
+
+## Security
+
+- 대역 서명 확인 대용(`TestDoubleVerifier`)은 benchmark crate에만 있고 제품 경로에 없습니다. 게이트 결과 JSON은 개수·시간만 담고
+  출력 내용·경로를 담지 않습니다. inventory는 MCP·에이전트 실행 파일이 앱 번들에 들어가지 않음을 검사합니다.
+
+## Migration
+
+- 없음. corpus 기대 결과 갱신은 `cargo xtask conformance --bless`로 corpus 소유 작업이 합니다.
