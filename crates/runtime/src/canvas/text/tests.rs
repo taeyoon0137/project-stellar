@@ -645,6 +645,16 @@ fn letter_spacing_line_height_and_paragraph_strut_reach_the_drawn_text() {
     let (_, _, tall_height) = draw(&tall, &payload).expect("그림");
     assert!((tall_height - 50.).abs() < 0.02, "{tall_height}");
 
+    // 문단 `ParagraphStyle.line_height`가 `Auto`가 아니면 root typography 값보다 문단 값을 씁니다(ADR-0146 결정 6).
+    let mut explicit = tall.clone();
+    explicit
+        .paragraphs
+        .get_mut(&0)
+        .expect("기본 문단 style")
+        .line_height = stellar_document::text::LineHeight::Fixed(FiniteF32::new(30.).unwrap());
+    let (_, _, explicit_height) = draw(&explicit, &payload).expect("그림");
+    assert!((explicit_height - 30.).abs() < 0.02, "{explicit_height}");
+
     // strut: 10px run만 있는 줄도 문단 typography(40px)의 inline box를 최소로 가집니다.
     let mut strut = styles.clone();
     strut
