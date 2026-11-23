@@ -114,8 +114,9 @@ lease 목록으로 같은 판정을 하는 일")와 IX.11.12 보고서 차이 �
 ## Performance
 
 - lease가 없는 프로젝트의 사용자 편집 commit 비용은 조정 디렉터리 `stat` 하나와 빈 목록 복제입니다. lease가 있으면
-  ADR-0093 Performance대로 디렉터리 읽기와 판정 비용이 더해집니다. 인터랙션 frame 경로(포인터 이동마다)에서는 조정자를
-  읽지 않고, preview 갱신은 마지막으로 읽은 목록으로 판정합니다.
+  ADR-0093 Performance대로 디렉터리 읽기와 판정 비용이 더해집니다. 포인터 이동마다 기록하는 경로(캔버스 이동의 `apply_grouped`,
+  속성 연속 조작의 preview 갱신)도 사건마다 같은 관찰기를 거치므로, lease가 없으면 이동마다 `stat` 하나이고 조작 도중
+  잡힌 lease도 다음 사건에서 봅니다. `History`의 preview 갱신 자체는 마지막으로 넣은 목록으로 판정합니다.
 - text 엔진은 strut·letter-spacing이 기본값이면 추가 비용이 없습니다(사본을 만들지 않음). letter-spacing이 있으면
   paragraph당 run glyph 수에 비례하는 사본 하나가 shaping cache에 들어갑니다.
 
