@@ -218,7 +218,7 @@ fn recording_outside_the_project_replays_byte_identically() {
             VariableValue::Value(TypedValue::Boolean(true)),
         )],
     };
-    let hash = subject_hash(&subject_bytes(world.preview(), &subject));
+    let hash = subject_hash(&subject_bytes(world.preview(), &subject, None));
     let recording = record_view(&preview, &world.model, SessionConfig::default(), hash);
     assert_eq!(recording.subject, subject);
     assert_eq!(recording.ticks, 90);
@@ -282,14 +282,14 @@ fn replay_refuses_a_changed_document() {
         view: sid(VIEW),
         assignment: Vec::new(),
     };
-    let hash = subject_hash(&subject_bytes(world.preview(), &subject));
+    let hash = subject_hash(&subject_bytes(world.preview(), &subject, None));
     let recording = record_view(&preview, &world.model, SessionConfig::default(), hash);
 
     // MotionSpec 하나를 지운 문서는 hash가 달라 재생을 거부합니다.
     let mut changed = prototype_common::world();
     let motion = changed.doc.motions.iter().next().unwrap().id();
     changed.doc.motions.remove(motion).unwrap();
-    let current = subject_hash(&subject_bytes(changed.preview(), &subject));
+    let current = subject_hash(&subject_bytes(changed.preview(), &subject, None));
     assert_ne!(current, hash);
     assert!(matches!(
         replay_view(changed.preview(), &recording, current, None).err(),
@@ -308,4 +308,76 @@ fn default_location_is_in_the_user_data_area() {
         RECORDING_EXTENSION,
         stellar_runtime::preview_recording::RECORDING_EXTENSION
     );
+}
+
+#[test]
+fn the_override_context_is_part_of_the_subject_hash() {
+    // Target Profile override Context는 호출자가 만들어 넘깁니다. 그 Context가 바뀌면(profile override 편집) 같은 profile
+    // 이름으로 다시 만들어도 hash가 달라 재생을 거부해야 합니다.
+    use stellar_document::context::overrides::{variant_values, with_overrides};
+    use stellar_document::context::set::ContextKeys;
+    let world = world();
+    let base = PresentationPreview::open_assignment(
+        world.preview(),
+        sid(VIEW),
+        None,
+        alt(true),
+        FixedEnvironment::default(),
+        SessionConfig::default(),
+    )
+    .unwrap();
+    let values = variant_values(base.resolution());
+    let overridden = with_overrides(
+        world.model.context(),
+        &ContextKeys::new(world.model.context()),
+        values.iter().map(|(path, (_, value))| (path, value)),
+    )
+    .unwrap();
+    assert_ne!(
+        &overridden,
+        world.model.context(),
+        "Variant가 provision 값을 바꿉니다"
+    );
+    let fixed = FixedEnvironment {
+        profile: Some("ios-app".to_owned()),
+        context: Some(overridden.clone()),
+        ..FixedEnvironment::default()
+    };
+    let mut preview = PresentationPreview::open_assignment(
+        world.preview(),
+        sid(VIEW),
+        None,
+        alt(true),
+        fixed,
+        SessionConfig::default(),
+    )
+    .unwrap();
+    for inputs in script().into_iter().take(30) {
+        preview.advance(inputs);
+    }
+    let subject = RecordingSubject::View {
+        view: sid(VIEW),
+        assignment: vec![(
+            ViewVariableId::new(sid(ALT)),
+            VariableValue::Value(TypedValue::Boolean(true)),
+        )],
+    };
+    let hash = subject_hash(&subject_bytes(world.preview(), &subject, Some(&overridden)));
+    assert_ne!(
+        hash,
+        subject_hash(&subject_bytes(world.preview(), &subject, None)),
+        "override Context는 문서 Context와 다른 hash입니다"
+    );
+    let recording = record_view(&preview, &world.model, SessionConfig::default(), hash);
+    let parsed = PreviewRecording::parse(&recording.to_text()).unwrap();
+    assert_eq!(parsed.profile.as_deref(), Some("ios-app"));
+    let replayed = replay_view(world.preview(), &parsed, hash, Some(overridden.clone())).unwrap();
+    assert_eq!(replayed.trace_bytes(), preview.trace_bytes());
+    // 다른 Context(override가 빠진 문서 Context)로 다시 만든 hash는 거부합니다.
+    let other = world.model.context().clone();
+    let current = subject_hash(&subject_bytes(world.preview(), &subject, Some(&other)));
+    assert!(matches!(
+        replay_view(world.preview(), &parsed, current, Some(other)).err(),
+        Some(ReplayError::SubjectChanged { .. })
+    ));
 }

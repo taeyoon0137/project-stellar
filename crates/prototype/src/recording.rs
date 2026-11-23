@@ -809,8 +809,8 @@ fn check_hash(recording: &PreviewRecording, current: [u8; 32]) -> Result<(), Rep
     }
 }
 
-/// View presentation 기록을 재생합니다. `current_hash`는 지금 문서의 [`subject_bytes`] SHA-256, `context`는 기록한
-/// profile로 다시 만든 override Context(profile이 없으면 `None`)입니다. 기록한 tick 수만큼 나아간 프리뷰를 돌려줍니다.
+/// View presentation 기록을 재생합니다. `current_hash`는 지금 문서의 [`subject_bytes`] SHA-256(같은 `context`로 계산),
+/// `context`는 기록한 profile로 다시 만든 override Context(profile이 없으면 `None`)입니다. 기록한 tick 수만큼 나아간 프리뷰를 돌려줍니다.
 pub fn replay_view<'a>(
     doc: PreviewDocument<'a>,
     recording: &PreviewRecording,
@@ -916,7 +916,15 @@ pub fn replay_component<'a>(
 
 /// 기록 대상 문서 입력의 canonical bytes(호스트가 SHA-256을 계산해 `subject-hash`로 씁니다). 컴포넌트 library, binding
 /// (id 순), MotionSpec, 토큰(scope·id 순)과 View 대상이면 View 정의 subtree node record·Context·View 변수 model입니다.
-pub fn subject_bytes(doc: PreviewDocument<'_>, subject: &RecordingSubject) -> Vec<u8> {
+///
+/// `context`는 프리뷰가 실제로 쓴 Target Profile override Context([`FixedEnvironment::context`])입니다. 주면 문서 Context
+/// 대신 그 set을 넣습니다. 그래서 profile override가 바뀐 프로젝트에서 같은 profile로 다시 만든 Context도 hash가 달라 재생을
+/// 거부합니다. 없으면(profile 없음) 문서 Context입니다. 컴포넌트 대상은 Context를 쓰지 않으므로 무시합니다.
+pub fn subject_bytes(
+    doc: PreviewDocument<'_>,
+    subject: &RecordingSubject,
+    context: Option<&ContextSet>,
+) -> Vec<u8> {
     let mut out = Vec::new();
     let section = |out: &mut Vec<u8>, bytes: &[u8]| {
         out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
@@ -979,7 +987,16 @@ pub fn subject_bytes(doc: PreviewDocument<'_>, subject: &RecordingSubject) -> Ve
                 stack.extend(doc.model.children_in_order(node).into_iter().rev());
             }
             section(&mut out, &records);
-            section(&mut out, &doc.model.context().encode());
+            match context {
+                Some(set) => {
+                    out.push(0x02);
+                    section(&mut out, &set.encode());
+                }
+                None => {
+                    out.push(0x01);
+                    section(&mut out, &doc.model.context().encode());
+                }
+            }
             section(
                 &mut out,
                 &doc.model

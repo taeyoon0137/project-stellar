@@ -172,7 +172,7 @@ fn fixture_behaves_and_replays_byte_identically() {
         view: sid(VIEW),
         assignment: Vec::new(),
     };
-    let hash = subject_hash(&subject_bytes(world.preview(), &subject));
+    let hash = subject_hash(&subject_bytes(world.preview(), &subject, None));
     let recording = record_view(&preview, &world.model, SessionConfig::default(), hash);
     assert_eq!(recording.ticks, 160);
     let text = recording.to_text();

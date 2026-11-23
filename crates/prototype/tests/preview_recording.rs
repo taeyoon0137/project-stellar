@@ -42,6 +42,7 @@ fn recorded(doc: &stellar_prototype::edit::PrototypeDocument) -> (PreviewRecordi
             motions: &doc.motions,
         },
         &RecordingSubject::Component(toggle()),
+        None,
     );
     let recording = record_component(&s, toggle(), SessionConfig::default(), digest(&bytes));
     (recording, s.trace_bytes().to_vec())

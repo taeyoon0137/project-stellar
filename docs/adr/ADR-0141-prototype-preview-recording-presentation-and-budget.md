@@ -46,7 +46,10 @@ Profile override)을 잇습니다. ADR-0094 본문은 고치지 않습니다. �
    `crates/prototype/src/recording.rs` module 문서가 정합니다.
 3. **대상 hash.** `recording::subject_bytes`(library, binding id 순, MotionSpec, 토큰 scope·id 순, View 대상이면 View subtree
    node record·Context·View 변수 model)의 SHA-256입니다. 계산은 저장소 content hash와 같은 함수
-   (`stellar_storage::hash::ContentHash`)를 쓰는 `stellar_runtime::preview_recording::subject_hash`가 합니다.
+   (`stellar_storage::hash::ContentHash`)를 쓰는 `stellar_runtime::preview_recording::subject_hash`가 합니다. Target
+   Profile override Context를 넘긴 프리뷰는 문서 Context 대신 그 set을 hash에 넣습니다(`subject_bytes`의 `context` 인자).
+   profile id만 기록하므로, profile override가 바뀐 뒤 같은 id로 다시 만든 Context로 재생하면 trace가 달라질 수 있기
+   때문입니다. 이때 hash가 달라 재생을 거부합니다.
 4. **재생.** `replay_view`·`replay_component`는 hash가 같을 때만 기록과 같은 tick 수를 돌립니다. 평가가 tick의 순수
    함수이므로(ADR-0094 결정 6) 값 trace가 byte 단위로 같습니다. Target Profile override를 넣은 Context는 재생하는 쪽이
    기록의 `profile`로 다시 만들어 넘깁니다.
