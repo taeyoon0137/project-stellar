@@ -55,6 +55,10 @@ const NO_EDIT: HostRefusal = HostRefusal::new(ResultKind::NotFound, "no-edit");
 /// 판정 신호가 오지 않아도 상태를 다시 보는 간격(신호를 놓칠 수 없는 구조지만 상한을 둠).
 const RECHECK: Duration = Duration::from_secs(1);
 
+/// 대기 상한에 닿았을 때 이미 승인되어 나눠 적용하는 중인 제안의 완료를 더 기다리는 시간. 최대 제안(10 000 command)도 batch
+/// 20개, 수십 ms라 충분하고, bridge 호출 상한과 앱 대기 상한의 여유 5 s 안입니다.
+const APPLY_GRACE: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Default)]
 struct Open {
     lease: Option<LeaseId>,
@@ -332,6 +336,8 @@ impl AgentFrontEnd {
         frame: Frame,
         deadline: Duration,
     ) -> Result<AgentReply, HostRefusal> {
+        // 승인 대기 상한은 frame을 받은 때부터 잽니다. 첫 접수 job이 늦어도 응답이 bridge 호출 상한 안에 나가게 합니다.
+        let received = std::time::Instant::now();
         let converted = self.convert(connection, frame)?;
         let ticket = self.host.submit(connection, converted.request)?;
         let outcome = wait_reply(ticket, deadline).and_then(|reply| {
@@ -343,7 +349,7 @@ impl AgentFrontEnd {
                 AgentReply::Queued(proposal) => PendingTarget::Proposal(*proposal),
                 _ => return Ok(reply),
             };
-            self.wait_decision(connection, target, deadline)
+            self.wait_decision(connection, target, received, deadline)
         });
         if let Ok(reply) = &outcome {
             self.settle(connection, converted.lease, reply);
@@ -351,12 +357,16 @@ impl AgentFrontEnd {
         outcome
     }
 
-    /// 승인 대기 대상의 판정을 기다립니다(모듈 문서). 판정 신호가 바뀔 때만 상태를 다시 조회하고, 대기 상한이 지나면 대상을
-    /// 거부로 닫습니다. 성공 판정은 `LeaseRequested(Granted)`·`Applied`, 그 밖은 판정 표의 거부입니다.
+    /// 승인 대기 대상의 판정을 기다립니다(모듈 문서). 판정 신호가 바뀔 때만 상태를 다시 조회하고, 대기 상한(`received`부터)이
+    /// 지나면 대상을 거부로 닫습니다. 성공 판정은 `LeaseRequested(Granted)`·`Applied`, 그 밖은 판정 표의 거부입니다.
+    ///
+    /// 상한에 닿았을 때 사용자가 이미 승인해 나눠 적용하는 중인 제안은 닫지 않으므로(`expire_proposal`), 거부라고 답하지 않고
+    /// 적용이 끝날 때까지 [`APPLY_GRACE`]만큼 더 기다립니다(bridge 호출 상한과의 여유 5 s 안).
     fn wait_decision(
         &self,
         connection: AgentConnection,
         target: PendingTarget,
+        received: std::time::Instant,
         deadline: Duration,
     ) -> Result<AgentReply, HostRefusal> {
         let session = self
@@ -367,7 +377,8 @@ impl AgentFrontEnd {
                 ResultKind::NotTrusted,
                 "unbound-connection",
             ))?;
-        let until = std::time::Instant::now() + self.approval_wait;
+        let mut until = received + self.approval_wait;
+        let mut expired = false;
         loop {
             let seen = crate::agent_wait::epoch();
             let status = self.status(
@@ -380,12 +391,22 @@ impl AgentFrontEnd {
             }
             let now = std::time::Instant::now();
             if now >= until {
+                if expired {
+                    // 유예 뒤에도 끝나지 않았으면 닫힌 것으로 답합니다(대기 중 상태는 `approval-expired`).
+                    return decided(target, status);
+                }
                 let status = self.status(
                     connection,
                     AgentRequest::Expire { session, target },
                     deadline,
                 )?;
-                return decided(target, status);
+                if status != PendingStatus::Waiting {
+                    return decided(target, status);
+                }
+                // 닫지 않은 대상: 승인되어 나눠 적용하는 중인 제안입니다.
+                expired = true;
+                until = std::time::Instant::now() + APPLY_GRACE;
+                continue;
             }
             crate::agent_wait::wait_changed(seen, (until - now).min(RECHECK));
         }

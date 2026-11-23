@@ -66,7 +66,12 @@
 - **실측**: 상태 조회 왕복(앞단 → I/O 접수 → document thread job → 응답) 평균 15.5 µs(debug), 5.4 µs(release), 200회
   (`status_round_trip_is_far_below_the_wait_margin`, `--nocapture`).
 - **상한 초과**: 아직 대기 중인 요청만 거부로 닫습니다(lease 요청 해제·세션에서 뗌, 제안 삭제) → `approval-expired`. 상한 직전 승인은
-  승인 판정입니다.
+  승인 판정입니다. 상한은 앞단이 frame을 받은 때부터 잽니다(첫 접수 job이 늦어도 bridge 호출 상한 안에 답하게).
+- **상한에서 적용 중인 제안**: 사용자가 이미 승인해 batch를 나눠 적용하는 중인 제안은 닫지 않으므로, 거부로 답하지 않고 적용이 끝날
+  때까지 최대 2 s(`APPLY_GRACE`, 여유 5 s 안) 더 기다려 `applied`(또는 batch 거부 판정)로 답합니다. 최대 제안 10 000 command도
+  batch 20개, 수십 ms입니다.
+- **gesture 뒤 다시 시도의 겹침**: gesture 때문에 기다리던 lease 요청을 다시 시도해 다른 lease와 겹치면, 사용자 승인 때 겹친
+  경우와 같이 세션에서 떼고 `lease-conflict` 판정을 남깁니다.
 - **세션 종료**: 기다리는 동안 세션이 끝나면 `session-ended`. 종료 절차(ADR-0100)가 lease 요청·제안·확인 요청을 모두 닫습니다.
 - **클라이언트 취소**: bridge는 연결 하나에서 요청 하나만 처리하고 기다리는 동안 stdin을 읽지 않으므로 `notifications/cancelled`는
   응답 뒤에 읽히고 명세(끝난 요청의 취소는 무시 가능)대로 무시합니다. 응답은 대기 상한 안에 반드시 옵니다.
@@ -85,6 +90,8 @@
 | 대기 상한 초과 fixture에서 거부 | `unanswered_requests_are_closed_as_rejected_at_the_wait_limit`: 상한 200 ms에서 lease 요청·제안 모두 `rejected`/`approval-expired`, 상한 뒤 곧 응답, 닫은 뒤 lease 0·제안 0·세션의 진행 중 편집 0, 닫은 제안은 문서에 적용되지 않음 |
 | 세션 종료 후 대기 요청 0 | `session_end_while_waiting_closes_everything_as_rejected`: 기다리는 동안 사용자 중지 → `session-ended`, 대기 제안 0·lease 0·확인 요청 0, 세션 비활성 |
 | 사용자 판정 그대로 | `begin_and_propose_wait_for_the_user_decision`: 승인 → `lease-granted`·`applied`, 거부 → `proposal-rejected`·`lease-denied` |
+| 상한에서 적용 중인 제안(검토 보완) | `approved_proposal_still_applying_at_the_limit_answers_applied`: 상한 300 ms 전에 첫 batch만 적용하고 상한 뒤 나머지를 적용하면 `applied`이고 문서는 마지막 batch 값 |
+| gesture 뒤 겹침(검토 보완) | `gesture_retry_conflict_closes_the_request_as_lease_conflict`: 다시 시도가 겹침이면 상태 `lease-conflict`, 세션의 진행 중 편집 없음 |
 
 ## 차이(작업 지시와 다른 점)
 

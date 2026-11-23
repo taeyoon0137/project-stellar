@@ -352,3 +352,143 @@ fn status_round_trip_is_far_below_the_wait_margin() {
     assert!(per < Duration::from_millis(100), "{per:?}");
     let _ = (front, conn);
 }
+
+#[test]
+fn gesture_retry_conflict_closes_the_request_as_lease_conflict() {
+    // gesture 때문에 기다리던 lease 요청을 gesture 뒤 다시 시도했을 때 다른 lease와 겹치면, 사용자 승인 때 겹친 경우와
+    // 같이 세션에서 떼고 판정 `lease-conflict`를 남깁니다(XIX.4.6, XIX.4.7, XIX.9.5).
+    use crate::window_session::test_fixtures::{identity, window};
+    use crate::window_session::ProjectWindowSession;
+    use stellar_agent_edit::agent_history::SessionOrigin;
+    use stellar_agent_edit::lease::{LeaseServiceError, LeaseTargets};
+    use stellar_commands::lock::coordinator::Gesture;
+    use stellar_commands::lock::lease::{LeaseId, SubtreeLock};
+
+    let project = saved_project("agent-wait-retry-conflict");
+    let locks = TempDir::new("agent-wait-retry-conflict-locks");
+    let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
+    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut w = AgentWindow::new(&mut session, &mut agent);
+    let targets = LeaseTargets {
+        document: sid(1),
+        targets: vec![sid(11)],
+        externals: Vec::new(),
+    };
+    let start = |w: &mut AgentWindow<'_>, n: u64| {
+        let id = AgentSessionId(sid(n));
+        w.start_session(id, SessionOrigin::ExternalClient, "외부", 1)
+            .unwrap();
+        let key = w.permission_key(id);
+        w.agent
+            .permissions_mut(ui())
+            .respond_connection(&key, true)
+            .unwrap();
+        id
+    };
+    let first = start(&mut w, 730);
+    let waiting = LeaseId(sid(931));
+    w.submit_lease(first, waiting, &targets).unwrap();
+    let node = SubtreeLock::capture(w.session().document().unwrap().model(), sid(11)).unwrap();
+    let drag = w
+        .agent()
+        .leases
+        .as_ref()
+        .unwrap()
+        .coordinator()
+        .begin_gesture(Gesture {
+            id: sid(732),
+            nodes: vec![node],
+        })
+        .unwrap();
+    assert!(matches!(
+        w.approve_lease(waiting, ui()),
+        Ok(LeaseState::WaitingForGesture(_))
+    ));
+    assert_eq!(
+        w.pending_status(first, PendingTarget::Lease(waiting)),
+        PendingStatus::Waiting
+    );
+    drag.end().unwrap();
+    // gesture가 끝난 사이 다른 세션이 같은 node를 잠급니다.
+    let second = start(&mut w, 731);
+    let held = LeaseId(sid(932));
+    w.submit_lease(second, held, &targets).unwrap();
+    assert_eq!(w.approve_lease(held, ui()).unwrap(), LeaseState::Granted);
+
+    let retried = w.retry_waiting_leases();
+    assert!(
+        matches!(
+            retried.as_slice(),
+            [(id, Err(LeaseServiceError::Conflict(_)))] if *id == waiting
+        ),
+        "{retried:?}"
+    );
+    assert_eq!(
+        w.pending_status(first, PendingTarget::Lease(waiting)),
+        PendingStatus::Decided(Verdict::LeaseConflict)
+    );
+    assert_eq!(w.agent().sessions().lease(first), None, "세션에서 뗀 요청");
+    assert_eq!(w.agent().sessions().lease(second), Some(held));
+}
+
+#[test]
+fn approved_proposal_still_applying_at_the_limit_answers_applied() {
+    // 대기 상한에 닿았을 때 사용자가 이미 승인해 나눠 적용하는 중인 제안은 닫지 않습니다. 그 사이 남은 batch가 적용되면
+    // 거부(`approval-expired`)가 아니라 `applied`로 답합니다(실제 문서 상태와 같은 판정).
+    let f = app("agent-wait-applying");
+    let limit = Duration::from_millis(300);
+    let (mut front, conn, session) = connected(&f, limit);
+    granted(&f, &mut front, conn, session);
+    let base = on(&f.app, f.window, |w| {
+        project_revision(w.session()).to_string()
+    });
+    // 첫 batch(command 1개)만 적용하고, 상한이 지난 뒤 나머지를 적용합니다.
+    let first = user_later(&f, session, |w, session| {
+        let proposal = (1..10)
+            .map(ProposalId)
+            .find(|p| w.agent().sessions().proposal(session, *p).is_some())?;
+        let chunk = w.apply_proposal_chunk(session, proposal, 1, ui()).unwrap();
+        assert_eq!(chunk.remaining, 1);
+        Some(proposal)
+    });
+    let app = std::sync::Arc::clone(&f.app);
+    let window = f.window;
+    let rest = std::thread::spawn(move || {
+        let proposal = first.join().unwrap();
+        std::thread::sleep(limit + Duration::from_millis(200));
+        on(&app, window, move |w| {
+            w.apply_proposal_chunk(session, proposal, usize::MAX, ui())
+                .unwrap()
+                .remaining
+        })
+    });
+    let commands = [
+        Command::rename_node(sid(11), "첫 batch".to_string()),
+        Command::rename_node(sid(11), "둘째 batch".to_string()),
+    ];
+    let frame = Frame::Propose {
+        request: 2,
+        base_revision: base,
+        document: sid(1),
+        commands: commands
+            .iter()
+            .map(|c| (c.kind().name().to_string(), encode_command(c)))
+            .collect(),
+    };
+    let answered = front.handle(conn, frame, WAIT);
+    assert_eq!(rest.join().unwrap(), 0);
+    assert!(
+        matches!(answered, Ok(AgentReply::Applied(_))),
+        "{answered:?}"
+    );
+    let name = on(&f.app, f.window, |w| {
+        w.session()
+            .document()
+            .unwrap()
+            .model()
+            .record(sid(11))
+            .unwrap()
+            .display_name
+    });
+    assert_eq!(name, "둘째 batch");
+}

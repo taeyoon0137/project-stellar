@@ -366,10 +366,21 @@ impl<'a> AgentWindow<'a> {
         let Some(model) = self.session.document().map(|d| d.model()) else {
             return Vec::new();
         };
-        match self.agent.leases.as_mut() {
+        let retried = match self.agent.leases.as_mut() {
             Some(leases) => leases.retry_waiting(model),
             None => Vec::new(),
+        };
+        // 다시 시도에서 겹쳐 거부된 요청도 `approve_lease`와 같이 세션에서 떼고 판정을 남깁니다(XIX.4.6, XIX.9.5). 그러지
+        // 않으면 세션에 진행 중 편집이 남고 승인 대기 결과가 `lease-conflict` 대신 `lease-denied`가 됩니다.
+        for (lease, result) in &retried {
+            let Err(error) = result else { continue };
+            if let Some(verdict) = stellar_agent_edit::verdict::Verdict::of_lease_error(error) {
+                if let Some(session) = self.agent.sessions.session_of_lease(*lease) {
+                    self.close_lease_request(session, *lease, verdict);
+                }
+            }
         }
+        retried
     }
 
     /// 사용자 승인을 기다리는 제안을 둡니다. 문서는 바뀌지 않습니다.
