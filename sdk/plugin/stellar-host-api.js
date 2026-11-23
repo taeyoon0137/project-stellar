@@ -12,6 +12,8 @@ export const STELLAR_RPC_VERSION = 1;
 export const METHODS = Object.freeze([
   "host.info",
   "document.read_snapshot",
+  "document.watch",
+  "document.changes",
   "query.tree_page",
   "query.node",
   "query.tokens",
@@ -22,6 +24,13 @@ export const METHODS = Object.freeze([
   "file.write",
   "file.list",
   "network.fetch",
+  "session.state",
+]);
+
+/** 모든 event(IDL 순). */
+export const EVENTS = Object.freeze([
+  "document.changed",
+  "session.changed",
 ]);
 
 /** Host가 오류로 답한 호출. */
@@ -34,10 +43,11 @@ export class HostRpcError extends Error {
   }
 }
 
-/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립을 하는 client를 만듭니다. */
+/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립, event 구독을 하는 client를 만듭니다. */
 export function createHostClient(transport) {
   let next = 1;
   const pending = new Map();
+  const listeners = new Map();
 
   const settleWhole = (waiter, text) => {
     const message = JSON.parse(text);
@@ -52,6 +62,13 @@ export function createHostClient(transport) {
 
   const settle = (text) => {
     const message = JSON.parse(text);
+    // Host event(id 없음, ADR-0140 결정 6).
+    if (message.event !== undefined && message.id === undefined) {
+      for (const handler of listeners.get(message.event) ?? []) {
+        handler(message.data);
+      }
+      return;
+    }
     const waiter = pending.get(message.id);
     if (waiter === undefined) {
       return;
@@ -82,18 +99,30 @@ export function createHostClient(transport) {
 
   const call = (method, params) => send({ method, params });
   const batch = (items) => send({ batch: items });
-  return bindNamespaces(call, batch);
+  const on = (event, handler) => {
+    if (!EVENTS.includes(event)) {
+      throw new TypeError("정의되지 않은 event입니다");
+    }
+    const set = listeners.get(event) ?? new Set();
+    set.add(handler);
+    listeners.set(event, set);
+    return () => set.delete(handler);
+  };
+  return bindNamespaces(call, batch, on);
 }
 
-function bindNamespaces(call, batch) {
+function bindNamespaces(call, batch, on) {
   return {
     call,
     batch,
+    on,
     host: {
       info: (params) => call("host.info", params),
     },
     document: {
       readSnapshot: (params) => call("document.read_snapshot", params),
+      watch: (params) => call("document.watch", params),
+      changes: (params) => call("document.changes", params),
     },
     query: {
       treePage: (params) => call("query.tree_page", params),
@@ -114,6 +143,9 @@ function bindNamespaces(call, batch) {
     },
     network: {
       fetch: (params) => call("network.fetch", params),
+    },
+    session: {
+      state: (params) => call("session.state", params),
     },
   };
 }

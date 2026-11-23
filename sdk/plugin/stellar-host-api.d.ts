@@ -183,10 +183,56 @@ export interface NetworkResponse {
   text: string;
 }
 
+export interface DocumentWatch {
+  revision: Revision;
+}
+
+export interface DocumentChanges {
+  base_revision: Revision;
+  revision: Revision;
+  change_count: number;
+  changes: DiffEntry[];
+  truncated: boolean;
+}
+
+export interface CursorState {
+  view: Id;
+  x: number;
+  y: number;
+}
+
+export interface ViewportState {
+  view: Id;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zoom: number;
+}
+
+export interface SessionState {
+  sequence: number;
+  document: Id | null;
+  selection: Id[];
+  selection_total: number;
+  cursor: CursorState | null;
+  viewport: ViewportState | null;
+}
+
+export interface DocumentChangedEvent {
+  revision: Revision;
+}
+
 export interface HostInfoParams {
 }
 
 export interface DocumentReadSnapshotParams {
+}
+
+export interface DocumentWatchParams {
+}
+
+export interface DocumentChangesParams {
 }
 
 export interface QueryTreePageParams {
@@ -234,10 +280,15 @@ export interface NetworkFetchParams {
   url: string;
 }
 
+export interface SessionStateParams {
+}
+
 /** method 이름 → 매개변수·결과 형식. */
 export interface MethodMap {
   "host.info": { params: HostInfoParams; result: HostInfo };
   "document.read_snapshot": { params: DocumentReadSnapshotParams; result: ProjectSnapshot };
+  "document.watch": { params: DocumentWatchParams; result: DocumentWatch };
+  "document.changes": { params: DocumentChangesParams; result: DocumentChanges };
   "query.tree_page": { params: QueryTreePageParams; result: TreePage };
   "query.node": { params: QueryNodeParams; result: NodeDetail };
   "query.tokens": { params: QueryTokensParams; result: DefinitionSet };
@@ -248,6 +299,7 @@ export interface MethodMap {
   "file.write": { params: FileWriteParams; result: FileWritten };
   "file.list": { params: FileListParams; result: FileList };
   "network.fetch": { params: NetworkFetchParams; result: NetworkResponse };
+  "session.state": { params: SessionStateParams; result: SessionState };
 }
 
 /** method 이름. */
@@ -256,15 +308,31 @@ export type MethodName = keyof MethodMap;
 /** 모든 method(IDL 순). */
 export declare const METHODS: readonly MethodName[];
 
+/** event 이름 → payload 형식(ADR-0140 결정 6). */
+export interface EventMap {
+  "document.changed": DocumentChangedEvent;
+  "session.changed": SessionState;
+}
+
+/** event 이름. */
+export type EventName = keyof EventMap;
+
+/** 모든 event(IDL 순). */
+export declare const EVENTS: readonly EventName[];
+
 /** namespace별 호출. */
 export interface HostClient {
   call<M extends MethodName>(method: M, params: MethodMap[M]["params"]): Promise<MethodMap[M]["result"]>;
   batch(items: BatchItem[]): Promise<BatchResult[]>;
+  /** Host event를 구독합니다. 해제 함수를 돌려줍니다. */
+  on<E extends EventName>(event: E, handler: (payload: EventMap[E]) => void): () => void;
   host: {
     info(params: HostInfoParams): Promise<HostInfo>;
   };
   document: {
     readSnapshot(params: DocumentReadSnapshotParams): Promise<ProjectSnapshot>;
+    watch(params: DocumentWatchParams): Promise<DocumentWatch>;
+    changes(params: DocumentChangesParams): Promise<DocumentChanges>;
   };
   query: {
     treePage(params: QueryTreePageParams): Promise<TreePage>;
@@ -285,6 +353,9 @@ export interface HostClient {
   };
   network: {
     fetch(params: NetworkFetchParams): Promise<NetworkResponse>;
+  };
+  session: {
+    state(params: SessionStateParams): Promise<SessionState>;
   };
 }
 
@@ -317,5 +388,5 @@ export interface BatchItem<M extends MethodName = MethodName> {
 /** batch 항목 결과(순서는 요청과 같음). */
 export type BatchResult = { result: Json } | { error: HostError };
 
-/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립을 하는 client를 만듭니다. */
+/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립, event 구독을 하는 client를 만듭니다. */
 export declare function createHostClient(transport: HostTransport): HostClient;

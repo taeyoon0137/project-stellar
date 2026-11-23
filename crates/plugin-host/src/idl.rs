@@ -5,6 +5,8 @@
 //! - 중복 type·namespace·method·field·param 이름, 모르는 type 참조, 모르는 권한 이름
 //! - 고빈도 namespace([`FORBIDDEN_NAMESPACES`]): pointer·render loop 호출은 Host RPC를 지나지 않습니다(XXI.4.3)
 //! - 매개변수 형식이 [`ParamType`] 밖(record 매개변수 없음)
+//! - event(`events`, ADR-0140 결정 6): 이름은 `<namespace>.<이름>`이고 namespace는 정의된 것이어야 하며(고빈도 namespace
+//!   불가), payload는 정의된 record, `min_interval_ms`는 1 이상입니다.
 //!
 //! [`conforms`]는 JSON 값이 IDL type을 따르는지 확인합니다. 결과 형태 drift test가 씁니다.
 
@@ -93,6 +95,8 @@ pub enum TypeRef {
     Revision,
     /// 임의 JSON.
     Json,
+    /// 유한 JSON 숫자(ADR-0140 결정 6).
+    Number,
     /// 이름 붙은 record.
     Record(String),
     /// 배열.
@@ -111,6 +115,7 @@ impl TypeRef {
             "id" => TypeRef::Id,
             "revision" => TypeRef::Revision,
             "json" => TypeRef::Json,
+            "number" => TypeRef::Number,
             other => TypeRef::Record(other.to_owned()),
         }
     }
@@ -173,6 +178,21 @@ pub struct NamespaceDef {
     pub methods: Vec<MethodDef>,
 }
 
+/// Host → 플러그인 event 정의(ADR-0140 결정 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventDef {
+    /// wire 이름(`namespace.name`).
+    pub name: String,
+    /// 받는 데 필요한 권한(`None`이면 권한 없음).
+    pub permission: Option<Permission>,
+    /// payload record 이름.
+    pub payload: String,
+    /// 같은 event를 보내는 최소 간격(ms). 그 사이 알림은 최신 값 하나로 합칩니다.
+    pub min_interval_ms: u32,
+    /// 설명.
+    pub description: String,
+}
+
 /// 해석한 IDL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Idl {
@@ -184,6 +204,8 @@ pub struct Idl {
     pub types: Vec<TypeDef>,
     /// namespace.
     pub namespaces: Vec<NamespaceDef>,
+    /// Host → 플러그인 event(선언 순).
+    pub events: Vec<EventDef>,
 }
 
 /// IDL 오류.
@@ -228,6 +250,81 @@ fn array<'a>(value: &'a JsonValue, key: &str, at: &str) -> Result<&'a [JsonValue
         .ok_or_else(|| IdlError(format!("{at}.{key}는 배열이어야 합니다")))
 }
 
+fn permission_of(value: Option<&JsonValue>, at: &str) -> Result<Option<Permission>, IdlError> {
+    match value {
+        Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(p)) => Permission::from_name(p)
+            .map(Some)
+            .ok_or_else(|| IdlError(format!("{at}: 모르는 권한"))),
+        _ => err(format!("{at}.permission은 문자열 또는 null")),
+    }
+}
+
+/// `events` 절(없으면 빈 목록).
+fn parse_events(
+    root: &JsonValue,
+    namespaces: &BTreeSet<String>,
+    types: &BTreeSet<String>,
+) -> Result<Vec<EventDef>, IdlError> {
+    let Some(items) = root.get("events") else {
+        return Ok(Vec::new());
+    };
+    let items = items
+        .as_array()
+        .ok_or_else(|| IdlError("events는 배열이어야 합니다".to_owned()))?;
+    let mut events = Vec::new();
+    let mut names = BTreeSet::new();
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("events[{i}]");
+        keys(
+            item,
+            &[
+                "name",
+                "permission",
+                "payload",
+                "min_interval_ms",
+                "description",
+            ],
+            &at,
+        )?;
+        let name = text(item, "name", &at)?.to_owned();
+        let Some((ns, short)) = name.split_once('.') else {
+            return err(format!("{at}: event 이름은 namespace.name입니다"));
+        };
+        if !snake(ns) || !snake(short) || !names.insert(name.clone()) {
+            return err(format!(
+                "{at}: event 이름이 snake_case가 아니거나 중복입니다"
+            ));
+        }
+        if FORBIDDEN_NAMESPACES.contains(&ns) {
+            return err(format!(
+                "{at}: 고빈도 namespace는 Host RPC에 둘 수 없습니다"
+            ));
+        }
+        if !namespaces.contains(ns) {
+            return err(format!("{at}: 정의되지 않은 namespace의 event입니다"));
+        }
+        let payload = text(item, "payload", &at)?.to_owned();
+        if !types.contains(&payload) {
+            return err(format!("{at}: payload type이 정의되지 않았습니다"));
+        }
+        let min_interval_ms = item
+            .get("min_interval_ms")
+            .and_then(JsonValue::as_i64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v >= 1)
+            .ok_or_else(|| IdlError(format!("{at}.min_interval_ms는 1 이상의 정수")))?;
+        events.push(EventDef {
+            name,
+            permission: permission_of(item.get("permission"), &at)?,
+            payload,
+            min_interval_ms,
+            description: text(item, "description", &at)?.to_owned(),
+        });
+    }
+    Ok(events)
+}
+
 fn snake(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_lowercase())
@@ -256,6 +353,7 @@ impl Idl {
                 "description",
                 "types",
                 "namespaces",
+                "events",
             ],
             "<root>",
         )?;
@@ -341,14 +439,7 @@ impl Idl {
                         "{mat}: method 이름이 snake_case가 아니거나 중복입니다"
                     ));
                 }
-                let permission = match method.get("permission") {
-                    Some(JsonValue::Null) => None,
-                    Some(JsonValue::String(p)) => Some(
-                        Permission::from_name(p)
-                            .ok_or_else(|| IdlError(format!("{mat}: 모르는 권한")))?,
-                    ),
-                    _ => return err(format!("{mat}.permission은 문자열 또는 null")),
-                };
+                let permission = permission_of(method.get("permission"), &mat)?;
                 let mut params = Vec::new();
                 let mut param_names = BTreeSet::new();
                 for (k, param) in array(method, "params", &mat)?.iter().enumerate() {
@@ -391,11 +482,13 @@ impl Idl {
             });
         }
 
+        let events = parse_events(&root, &ns_names, &type_names)?;
         let idl = Idl {
             idl_version,
             host_api_version,
             types,
             namespaces,
+            events,
         };
         for ty in &idl.types {
             for field in &ty.fields {
@@ -436,6 +529,9 @@ pub fn conforms(idl: &Idl, value: &JsonValue, ty: &TypeRef, at: &str) -> Result<
             matches!(value, JsonValue::Number(n) if n.is_integer() && !n.as_str().starts_with('-'))
         }
         TypeRef::Json => true,
+        TypeRef::Number => {
+            matches!(value, JsonValue::Number(n) if n.as_str().parse::<f64>().is_ok_and(f64::is_finite))
+        }
         TypeRef::List(inner) => {
             let items = value
                 .as_array()
@@ -492,6 +588,16 @@ mod tests {
         assert!(Idl::parse(&base).unwrap_err().0.contains("고빈도"));
         let bad = IDL_SOURCE.replace("\"result\": \"HostInfo\"", "\"result\": \"Nope\"");
         assert!(Idl::parse(&bad).is_err());
+        let event = IDL_SOURCE.replace(
+            "\"name\": \"session.changed\"",
+            "\"name\": \"pointer.moved\"",
+        );
+        assert!(Idl::parse(&event).unwrap_err().0.contains("고빈도"));
+        let payload = IDL_SOURCE.replace(
+            "\"payload\": \"DocumentChangedEvent\"",
+            "\"payload\": \"Nope\"",
+        );
+        assert!(Idl::parse(&payload).is_err());
         let perm = IDL_SOURCE.replace(
             "\"permission\": \"git.read\"",
             "\"permission\": \"git.write\"",

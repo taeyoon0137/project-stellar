@@ -17,6 +17,11 @@
 //!
 //! 권한 변경([`HostSession::set_permissions`])은 아직 시작하지 않은 모든 요청에 바로 적용됩니다(이미 실행 중인 method
 //! 하나만 예전 권한으로 끝납니다). [`HostSession::abort`]는 queue에 남은 요청을 실행하지 않고 `closed`로 답합니다.
+//!
+//! Host → 플러그인 event(ADR-0140 결정 6)는 `{"stellar_rpc":1,"event":"<이름>","data":{…}}`이고 응답과 같은 channel로
+//! 나갑니다. 앱이 [`HostSession::notify_document_changed`]·[`HostSession::notify_session_changed`]를 부르면, 유효 권한이
+//! 있을 때만, event마다 IDL `min_interval_ms`에 한 번 보냅니다. 그 사이 알림은 최신 값 하나로 합치고
+//! [`HostSession::flush_events`]가 기한이 된 것을 보냅니다. `session.changed` payload는 보내는 순간의 상태입니다.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,10 +30,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::generated::host_api::Event;
 use crate::host::Dispatcher;
 use crate::json::{parse, write, JsonLimits, JsonNumber, JsonValue as J};
 use crate::permission::Permission;
 use crate::rpc::{RpcError, RpcLimits};
+use crate::session_state::SharedSessionState;
+use stellar_ops::revision::ProjectRevision;
 
 /// envelope version.
 pub const STELLAR_RPC_VERSION: i64 = 1;
@@ -90,6 +98,44 @@ struct Admission {
     recent: VecDeque<Duration>,
 }
 
+/// 보낼 event payload. `SessionState`는 보내는 순간 읽습니다(합친 알림이 늘 최신 상태).
+#[derive(Debug, Clone)]
+enum Payload {
+    Data(J),
+    SessionState,
+}
+
+/// event 권한·간격·합치기 상태.
+struct EventGate {
+    /// manifest가 선언한 권한.
+    declared: BTreeSet<Permission>,
+    /// 지금 유효 권한(선언 ∩ 승인).
+    effective: BTreeSet<Permission>,
+    /// event별 마지막 송신 시각.
+    last_sent: std::collections::BTreeMap<Event, Duration>,
+    /// event별 보내지 않은 최신 payload.
+    pending: std::collections::BTreeMap<Event, Payload>,
+}
+
+impl EventGate {
+    fn allowed(&self, event: Event) -> bool {
+        event
+            .permission()
+            .is_none_or(|p| self.effective.contains(&p))
+    }
+
+    fn due(&self, event: Event, now: Duration) -> Option<Duration> {
+        let interval = Duration::from_millis(event.min_interval_ms());
+        match self.last_sent.get(&event) {
+            None => None,
+            Some(last) => {
+                let at = *last + interval;
+                (at > now).then(|| at - now)
+            }
+        }
+    }
+}
+
 /// 한 플러그인 session.
 pub struct HostSession {
     jobs: Option<Sender<Job>>,
@@ -102,6 +148,8 @@ pub struct HostSession {
     clock: Arc<dyn Clock>,
     limits: RpcLimits,
     worker: Option<JoinHandle<()>>,
+    events: Mutex<EventGate>,
+    session_state: SharedSessionState,
 }
 
 impl std::fmt::Debug for HostSession {
@@ -181,6 +229,17 @@ impl HostSession {
         let aborted = Arc::new(AtomicBool::new(false));
         let worker_aborted = Arc::clone(&aborted);
         let chunk_bytes = limits.chunk_bytes;
+        let declared: BTreeSet<Permission> = Permission::ALL
+            .into_iter()
+            .filter(|p| dispatcher.plugin().manifest().declares(*p))
+            .collect();
+        let events = Mutex::new(EventGate {
+            effective: dispatcher.permissions().clone(),
+            declared,
+            last_sent: Default::default(),
+            pending: Default::default(),
+        });
+        let session_state = dispatcher.session_state().clone();
         let worker = std::thread::Builder::new()
             .name("stellar-plugin-host".to_owned())
             .spawn(move || {
@@ -234,7 +293,14 @@ impl HostSession {
             clock,
             limits,
             worker: Some(worker),
+            events,
+            session_state,
         }
+    }
+
+    /// 이 session이 읽는 앱 편집 session 상태. 앱은 여기에 쓰고 [`Self::notify_session_changed`]를 부릅니다.
+    pub fn session_state(&self) -> &SharedSessionState {
+        &self.session_state
     }
 
     /// 상한.
@@ -415,7 +481,99 @@ impl HostSession {
 
     /// 유효 권한을 바꿉니다(승인·철회). 아직 시작하지 않은 요청(queue에 있는 요청 포함)부터 새 권한으로 검사합니다.
     pub fn set_permissions(&self, granted: BTreeSet<Permission>) {
+        {
+            // event는 바로 새 권한으로 거릅니다. 철회한 권한의 보류 event는 버립니다.
+            let mut gate = self.events.lock().expect("event lock");
+            gate.effective = granted
+                .iter()
+                .copied()
+                .filter(|p| gate.declared.contains(p))
+                .collect();
+            let allowed: Vec<Event> = Event::ALL
+                .into_iter()
+                .filter(|e| gate.allowed(*e))
+                .collect();
+            gate.pending.retain(|e, _| allowed.contains(e));
+        }
         *self.permissions.lock().expect("permission lock") = Some(granted);
+    }
+
+    /// 프로젝트 revision이 바뀌었다고 알립니다(`document.changed`). 앱이 저장·외부 변경을 본 뒤 부릅니다.
+    pub fn notify_document_changed(&self, revision: ProjectRevision) {
+        self.notify(
+            Event::DocumentChanged,
+            Payload::Data(J::object(vec![(
+                "revision",
+                J::string(revision.to_string()),
+            )])),
+        );
+    }
+
+    /// 편집 session 상태가 바뀌었다고 알립니다(`session.changed`). 상태는 `SharedSessionState`에 먼저 씁니다.
+    pub fn notify_session_changed(&self) {
+        self.notify(Event::SessionChanged, Payload::SessionState);
+    }
+
+    fn notify(&self, event: Event, payload: Payload) {
+        if self.jobs.is_none() {
+            return;
+        }
+        {
+            let mut gate = self.events.lock().expect("event lock");
+            if !gate.allowed(event) {
+                return;
+            }
+            gate.pending.insert(event, payload);
+        }
+        self.flush_events();
+    }
+
+    /// 기한이 된 보류 event를 보내고 보낸 수를 돌려줍니다. 앱은 [`Self::next_event_due`] 뒤에 부릅니다.
+    pub fn flush_events(&self) -> usize {
+        if self.jobs.is_none() {
+            return 0;
+        }
+        let now = self.clock.now();
+        let mut gate = self.events.lock().expect("event lock");
+        let ready: Vec<Event> = gate
+            .pending
+            .keys()
+            .copied()
+            .filter(|e| gate.due(*e, now).is_none())
+            .collect();
+        let mut sent = 0;
+        for event in ready {
+            let Some(payload) = gate.pending.remove(&event) else {
+                continue;
+            };
+            if !gate.allowed(event) {
+                continue;
+            }
+            let data = match payload {
+                Payload::Data(data) => data,
+                Payload::SessionState => self.session_state.to_json(),
+            };
+            let message = write(&J::object(vec![
+                ("stellar_rpc", J::int(STELLAR_RPC_VERSION)),
+                ("event", J::string(event.name())),
+                ("data", data),
+            ]));
+            if self.reply.send(message).is_ok() {
+                gate.last_sent.insert(event, now);
+                sent += 1;
+            }
+        }
+        sent
+    }
+
+    /// 다음 보류 event가 보낼 수 있게 될 때까지 남은 시간(보류가 없으면 `None`, 지금 보낼 수 있으면 0).
+    pub fn next_event_due(&self) -> Option<Duration> {
+        let now = self.clock.now();
+        let gate = self.events.lock().expect("event lock");
+        gate.pending
+            .keys()
+            .map(|e| gate.due(*e, now).unwrap_or(Duration::ZERO))
+            .min()
     }
 
     /// 응답 하나를 기다립니다.

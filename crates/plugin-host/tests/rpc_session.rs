@@ -12,25 +12,10 @@ use stellar_plugin_host::host::{Dispatcher, HostConfig, NetworkPort};
 use stellar_plugin_host::json::JsonValue;
 use stellar_plugin_host::permission::Permission;
 use stellar_plugin_host::rpc::RpcLimits;
-use stellar_plugin_host::session::{Clock, HostSession, Submitted};
-use support::{json, Fixture};
+use stellar_plugin_host::session::{HostSession, Submitted};
+use support::{json, Fixture, ManualClock};
 
 const WAIT: Duration = Duration::from_secs(20);
-
-#[derive(Default)]
-struct ManualClock(Mutex<Duration>);
-
-impl ManualClock {
-    fn advance(&self, by: Duration) {
-        *self.0.lock().unwrap() += by;
-    }
-}
-
-impl Clock for ManualClock {
-    fn now(&self) -> Duration {
-        *self.0.lock().unwrap()
-    }
-}
 
 fn session(fx: &Fixture, clock: Arc<ManualClock>) -> HostSession {
     HostSession::spawn(fx.dispatcher(&Permission::ALL), clock)
@@ -203,6 +188,7 @@ fn in_flight_limit_rejects_until_worker_catches_up() {
     let config = HostConfig {
         lock: fx.config().lock,
         network: Some(Box::new(BlockingNetwork(Mutex::new(wait)))),
+        session: Default::default(),
     };
     let granted: BTreeSet<Permission> = Permission::ALL.into_iter().collect();
     let dispatcher = Dispatcher::new(
@@ -320,6 +306,7 @@ fn blocked_session(fx: &Fixture) -> (HostSession, Sender<()>) {
             started: Mutex::new(started_tx),
             wait: Mutex::new(wait),
         })),
+        session: Default::default(),
     };
     let granted: BTreeSet<Permission> = Permission::ALL.into_iter().collect();
     let dispatcher = Dispatcher::new(

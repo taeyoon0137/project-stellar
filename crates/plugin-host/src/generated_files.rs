@@ -12,7 +12,7 @@
 pub const SDK_COMPUTE_WASM: &str = "sdk/plugin/examples/compute.wasm";
 
 /// 손으로 쓰는 SDK 파일(이름, 내용). 빌드에 포함해 사본과 비교합니다.
-pub const SDK_SOURCES: [(&str, &[u8]); 6] = [
+pub const SDK_SOURCES: [(&str, &[u8]); 8] = [
     ("wasm.js", include_bytes!("../../../sdk/plugin/wasm.js")),
     ("wasm.d.ts", include_bytes!("../../../sdk/plugin/wasm.d.ts")),
     ("memory.js", include_bytes!("../../../sdk/plugin/memory.js")),
@@ -24,6 +24,11 @@ pub const SDK_SOURCES: [(&str, &[u8]); 6] = [
     (
         "batch.d.ts",
         include_bytes!("../../../sdk/plugin/batch.d.ts"),
+    ),
+    ("collab.js", include_bytes!("../../../sdk/plugin/collab.js")),
+    (
+        "collab.d.ts",
+        include_bytes!("../../../sdk/plugin/collab.d.ts"),
     ),
 ];
 

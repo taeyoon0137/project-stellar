@@ -187,7 +187,80 @@ pub fn render_rust(idl: &Idl) -> String {
     out.push_str(
         "    /// wire 이름으로 찾습니다.\n    pub fn from_name(name: &str) -> Option<Method> {\n        Method::ALL.into_iter().find(|m| m.name() == name)\n    }\n}\n",
     );
+    render_rust_events(idl, &mut out);
     out
+}
+
+fn event_variant(name: &str) -> String {
+    name.split('.').map(pascal).collect()
+}
+
+/// Host → 플러그인 event 표(ADR-0140 결정 6).
+fn render_rust_events(idl: &Idl, out: &mut String) {
+    out.push_str("\n/// Host → 플러그인 event.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]\npub enum Event {\n");
+    for e in &idl.events {
+        let _ = writeln!(
+            out,
+            "    /// `{}`: {}\n    {},",
+            e.name,
+            e.description,
+            event_variant(&e.name)
+        );
+    }
+    out.push_str("}\n\nimpl Event {\n    /// 모든 event(IDL 순).\n");
+    let _ = writeln!(
+        out,
+        "    pub const ALL: [Event; {}] = [{}];\n",
+        idl.events.len(),
+        idl.events
+            .iter()
+            .map(|e| format!("Event::{}", event_variant(&e.name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let arm =
+        |out: &mut String, doc: &str, sig: &str, f: &dyn Fn(&crate::idl::EventDef) -> String| {
+            let _ = writeln!(
+                out,
+                "    /// {doc}\n    pub fn {sig} {{\n        match self {{"
+            );
+            for e in &idl.events {
+                let _ = writeln!(
+                    out,
+                    "            Event::{} => {},",
+                    event_variant(&e.name),
+                    f(e)
+                );
+            }
+            out.push_str("        }\n    }\n\n");
+        };
+    arm(out, "wire 이름.", "name(self) -> &'static str", &|e| {
+        format!("\"{}\"", e.name)
+    });
+    arm(
+        out,
+        "받는 데 필요한 권한(`None`이면 권한 없음).",
+        "permission(self) -> Option<Permission>",
+        &|e| match e.permission {
+            None => "None".to_owned(),
+            Some(p) => format!("Some(Permission::{p:?})"),
+        },
+    );
+    arm(
+        out,
+        "payload record 이름.",
+        "payload_type(self) -> &'static str",
+        &|e| format!("\"{}\"", e.payload),
+    );
+    arm(
+        out,
+        "같은 event를 보내는 최소 간격(ms).",
+        "min_interval_ms(self) -> u64",
+        &|e| e.min_interval_ms.to_string(),
+    );
+    out.push_str(
+        "    /// wire 이름으로 찾습니다.\n    pub fn from_name(name: &str) -> Option<Event> {\n        Event::ALL.into_iter().find(|e| e.name() == name)\n    }\n}\n",
+    );
 }
 
 fn ts_type(ty: &TypeRef) -> String {
@@ -198,6 +271,7 @@ fn ts_type(ty: &TypeRef) -> String {
         TypeRef::Id => "Id".to_owned(),
         TypeRef::Revision => "Revision".to_owned(),
         TypeRef::Json => "Json".to_owned(),
+        TypeRef::Number => "number".to_owned(),
         TypeRef::Record(name) => name.clone(),
         TypeRef::List(inner) => format!("{}[]", ts_type(inner)),
     }
@@ -244,7 +318,7 @@ export interface BatchItem<M extends MethodName = MethodName> {
 /** batch 항목 결과(순서는 요청과 같음). */
 export type BatchResult = { result: Json } | { error: HostError };
 
-/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립을 하는 client를 만듭니다. */
+/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립, event 구독을 하는 client를 만듭니다. */
 export declare function createHostClient(transport: HostTransport): HostClient;
 "#;
 
@@ -259,10 +333,11 @@ export class HostRpcError extends Error {
   }
 }
 
-/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립을 하는 client를 만듭니다. */
+/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립, event 구독을 하는 client를 만듭니다. */
 export function createHostClient(transport) {
   let next = 1;
   const pending = new Map();
+  const listeners = new Map();
 
   const settleWhole = (waiter, text) => {
     const message = JSON.parse(text);
@@ -277,6 +352,13 @@ export function createHostClient(transport) {
 
   const settle = (text) => {
     const message = JSON.parse(text);
+    // Host event(id 없음, ADR-0140 결정 6).
+    if (message.event !== undefined && message.id === undefined) {
+      for (const handler of listeners.get(message.event) ?? []) {
+        handler(message.data);
+      }
+      return;
+    }
     const waiter = pending.get(message.id);
     if (waiter === undefined) {
       return;
@@ -307,7 +389,16 @@ export function createHostClient(transport) {
 
   const call = (method, params) => send({ method, params });
   const batch = (items) => send({ batch: items });
-  return bindNamespaces(call, batch);
+  const on = (event, handler) => {
+    if (!EVENTS.includes(event)) {
+      throw new TypeError("정의되지 않은 event입니다");
+    }
+    const set = listeners.get(event) ?? new Set();
+    set.add(handler);
+    listeners.set(event, set);
+    return () => set.delete(handler);
+  };
+  return bindNamespaces(call, batch, on);
 }
 "#;
 
@@ -360,9 +451,20 @@ pub fn render_dts(idl: &Idl) -> String {
     out.push_str(
         "/** 모든 method(IDL 순). */\nexport declare const METHODS: readonly MethodName[];\n\n",
     );
+    out.push_str(
+        "/** event 이름 → payload 형식(ADR-0140 결정 6). */\nexport interface EventMap {\n",
+    );
+    for e in &idl.events {
+        let _ = writeln!(out, "  \"{}\": {};", e.name, e.payload);
+    }
+    out.push_str("}\n\n/** event 이름. */\nexport type EventName = keyof EventMap;\n\n");
+    out.push_str(
+        "/** 모든 event(IDL 순). */\nexport declare const EVENTS: readonly EventName[];\n\n",
+    );
     out.push_str("/** namespace별 호출. */\nexport interface HostClient {\n");
     out.push_str("  call<M extends MethodName>(method: M, params: MethodMap[M][\"params\"]): Promise<MethodMap[M][\"result\"]>;\n");
     out.push_str("  batch(items: BatchItem[]): Promise<BatchResult[]>;\n");
+    out.push_str("  /** Host event를 구독합니다. 해제 함수를 돌려줍니다. */\n  on<E extends EventName>(event: E, handler: (payload: EventMap[E]) => void): () => void;\n");
     for ns in &idl.namespaces {
         let _ = writeln!(out, "  {}: {{", camel(&ns.name));
         for m in &ns.methods {
@@ -397,9 +499,13 @@ pub fn render_js(idl: &Idl) -> String {
     for (ns, m) in idl.methods() {
         let _ = writeln!(out, "  \"{}.{}\",", ns.name, m.name);
     }
+    out.push_str("]);\n\n/** 모든 event(IDL 순). */\nexport const EVENTS = Object.freeze([\n");
+    for e in &idl.events {
+        let _ = writeln!(out, "  \"{}\",", e.name);
+    }
     out.push_str("]);\n");
     out.push_str(JS_RUNTIME);
-    out.push_str("\nfunction bindNamespaces(call, batch) {\n  return {\n    call,\n    batch,\n");
+    out.push_str("\nfunction bindNamespaces(call, batch, on) {\n  return {\n    call,\n    batch,\n    on,\n");
     for ns in &idl.namespaces {
         let _ = writeln!(out, "    {}: {{", camel(&ns.name));
         for m in &ns.methods {

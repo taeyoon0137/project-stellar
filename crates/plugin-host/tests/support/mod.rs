@@ -86,6 +86,7 @@ impl Fixture {
                 dir: self.locks.clone(),
             },
             network: Some(Box::new(FakeNetwork)),
+            session: Default::default(),
         }
     }
 
@@ -108,6 +109,22 @@ impl Fixture {
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
+    }
+}
+
+/// test가 직접 움직이는 시계.
+#[derive(Default)]
+pub struct ManualClock(std::sync::Mutex<std::time::Duration>);
+
+impl ManualClock {
+    pub fn advance(&self, by: std::time::Duration) {
+        *self.0.lock().unwrap() += by;
+    }
+}
+
+impl stellar_plugin_host::session::Clock for ManualClock {
+    fn now(&self) -> std::time::Duration {
+        *self.0.lock().unwrap()
     }
 }
 

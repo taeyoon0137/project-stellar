@@ -1,4 +1,4 @@
-//! Host API dispatcher (XXI.4.2, ADR-0097 결정 5·6·9·10).
+//! Host API dispatcher (XXI.4.2, ADR-0097 결정 5·6·9·10, ADR-0140 결정 6).
 //!
 //! method 하나를 실행하는 단일 진입점 [`Dispatcher::call`]입니다. 순서는 항상 같습니다.
 //!
@@ -12,12 +12,15 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use stellar_git_porcelain::trust::{GatedGitRunner, GitTrust};
 use stellar_ops::apply::{apply, ApplyError, ApplyMode, ApplyRequest, MAX_COMMANDS};
+use stellar_ops::candidate::SemanticSnapshot;
 use stellar_ops::core_types::ids::StableId;
-use stellar_ops::diff::{DiffEntry, DiffPosition};
+use stellar_ops::diff::{
+    diff_snapshots, project_snapshot_of, DiffEntry, DiffPosition, DocumentSource,
+};
 use stellar_ops::git::{
     change_id_text, system_git_runner, GitError, GitSession, HeadState, StatusArea, StatusRequest,
 };
@@ -28,6 +31,7 @@ use stellar_ops::query::{
     TreeCursor, ViewOutline, DEFAULT_PAGE_LIMIT,
 };
 use stellar_ops::revision::ProjectRevision;
+use stellar_ops::snapshot::ProjectSnapshot;
 use stellar_ops::trusted::{TrustedProject, TrustedReadError};
 
 use crate::admission::AdmittedPlugin;
@@ -37,6 +41,7 @@ use crate::json::{JsonNumber, JsonValue as J};
 use crate::permission::Permission;
 use crate::plugin_data::{PluginData, PluginDataError};
 use crate::rpc::RpcError;
+use crate::session_state::SharedSessionState;
 
 /// 한 응답에 싣는 diff 항목 상한(넘으면 `truncated`).
 pub const MAX_CHANGE_ENTRIES: usize = 500;
@@ -53,6 +58,8 @@ pub struct HostConfig {
     pub lock: LockPolicy,
     /// network port.
     pub network: Option<Box<dyn NetworkPort>>,
+    /// 앱 편집 session 상태(`session.state`, ADR-0140 결정 6). 앱이 쓰고 플러그인 session들이 함께 봅니다.
+    pub session: SharedSessionState,
 }
 
 impl std::fmt::Debug for HostConfig {
@@ -60,6 +67,7 @@ impl std::fmt::Debug for HostConfig {
         f.debug_struct("HostConfig")
             .field("lock", &self.lock)
             .field("network", &self.network.is_some())
+            .field("session", &self.session.get().0)
             .finish()
     }
 }
@@ -75,6 +83,39 @@ pub struct Dispatcher {
     /// [`TrustedProject::check`]로 같은 실제 경로인지 확인하므로, file·apply·Git이 root만 얻으려고 snapshot 전체를
     /// 다시 열지 않습니다.
     root: OnceLock<PathBuf>,
+    /// `document.watch`가 잡은 semantic 기준점(ADR-0140 결정 6).
+    baseline: Mutex<Option<Baseline>>,
+}
+
+/// semantic 기준점: 그 revision의 프로젝트 범위 semantic snapshot.
+struct Baseline {
+    revision: ProjectRevision,
+    semantic: SemanticSnapshot,
+}
+
+impl std::fmt::Debug for Baseline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Baseline")
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 프로젝트 범위 semantic snapshot. `stellar diff`(`ops::compare`)와 같은 조립입니다: 문서마다 레코드·Context, 프로젝트
+/// 컴포넌트 library, 그 위의 Context 목록(`diff::project_snapshot_of`).
+fn project_semantic(snapshot: &ProjectSnapshot) -> Result<SemanticSnapshot, RpcError> {
+    let unavailable = || RpcError::new("unavailable", "프로젝트를 읽을 수 없습니다");
+    let mut documents = Vec::with_capacity(snapshot.documents().len());
+    for definition in snapshot.documents() {
+        let model = snapshot
+            .document_model(definition.id)
+            .map_err(|_| unavailable())?;
+        documents.push(DocumentSource::of_model(&model).map_err(|_| unavailable())?);
+    }
+    let (library, _) =
+        stellar_ops::component_source::project_library(snapshot).map_err(|_| unavailable())?;
+    let inputs: Vec<_> = documents.iter().map(DocumentSource::input).collect();
+    project_snapshot_of(&inputs, &library).map_err(|_| unavailable())
 }
 
 fn count(n: usize) -> J {
@@ -98,8 +139,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// f32를 Rust 최단 왕복 표기의 JSON 숫자로 둡니다(JSON 숫자는 원문 문자열을 보존하므로 손실 없음). 유한하지 않은
-/// 값은 `null`입니다. `stellar` CLI·MCP의 값 표기와 같습니다.
-fn float(value: f32) -> J {
+/// 값은 `null`입니다. `stellar` CLI·MCP의 값 표기와 같습니다. session 상태 좌표도 이 표기입니다.
+pub(crate) fn float(value: f32) -> J {
     crate::json::parse(&value.to_string(), crate::json::JsonLimits::default()).unwrap_or(J::Null)
 }
 
@@ -404,6 +445,7 @@ impl Dispatcher {
             permissions,
             config,
             root: OnceLock::new(),
+            baseline: Mutex::new(None),
         }
     }
 
@@ -415,6 +457,11 @@ impl Dispatcher {
     /// 적재된 플러그인.
     pub fn plugin(&self) -> &AdmittedPlugin {
         &self.plugin
+    }
+
+    /// 앱 편집 session 상태(`session.state`·`session.changed`가 읽음).
+    pub fn session_state(&self) -> &SharedSessionState {
+        &self.config.session
     }
 
     /// 유효 권한을 바꿉니다(승인·철회 반영). 선언하지 않은 권한은 무시합니다.
@@ -551,6 +598,9 @@ impl Dispatcher {
                 let snapshot = self.project.snapshot().map_err(trust_failure)?;
                 Ok(definition_set(&query::components(&snapshot)))
             }
+            Method::DocumentWatch => self.watch(),
+            Method::DocumentChanges => self.changes(),
+            Method::SessionState => Ok(self.config.session.to_json()),
             Method::CommandApply => self.apply(&args),
             Method::GitStatus => self.git_status(&args),
             Method::FileRead => {
@@ -638,6 +688,68 @@ impl Dispatcher {
         Ok(PluginData::new(&self.root()?, &self.plugin.manifest().id))
     }
 
+    fn watch(&self) -> Result<J, RpcError> {
+        let snapshot = self.project.snapshot().map_err(trust_failure)?;
+        let revision = snapshot.revision();
+        let semantic = project_semantic(&snapshot)?;
+        *self.baseline.lock().expect("baseline lock") = Some(Baseline { revision, semantic });
+        Ok(J::object(vec![("revision", rev(revision))]))
+    }
+
+    fn changes(&self) -> Result<J, RpcError> {
+        let mut baseline = self.baseline.lock().expect("baseline lock");
+        let Some(base) = baseline.as_ref() else {
+            return Err(RpcError::new(
+                "not-watching",
+                "document.watch로 기준점을 먼저 잡으세요",
+            ));
+        };
+        let base_revision = base.revision;
+        let snapshot = self.project.snapshot().map_err(trust_failure)?;
+        let revision = snapshot.revision();
+        let changes = |entries: &[DiffEntry]| {
+            let shown = entries.len().min(MAX_CHANGE_ENTRIES);
+            J::object(vec![
+                ("base_revision", rev(base_revision)),
+                ("revision", rev(revision)),
+                ("change_count", count(entries.len())),
+                (
+                    "changes",
+                    J::Array(entries[..shown].iter().map(diff_entry).collect()),
+                ),
+                ("truncated", J::Bool(shown < entries.len())),
+            ])
+        };
+        if revision == base_revision {
+            return Ok(changes(&[]));
+        }
+        let semantic = project_semantic(&snapshot)?;
+        let report = diff_snapshots(&base.semantic, &semantic);
+        *baseline = Some(Baseline { revision, semantic });
+        Ok(changes(&report.entries))
+    }
+
+    /// 이 session의 쓰기가 기준점 revision에서 시작해 성공했으면 기준점을 적용 뒤로 옮깁니다(echo 방지). 그 사이 다른
+    /// writer가 끼었으면(지금 revision이 적용 결과와 다르면) 옮기지 않습니다.
+    fn advance_baseline(&self, from: ProjectRevision, to: ProjectRevision) {
+        let mut baseline = self.baseline.lock().expect("baseline lock");
+        if baseline.as_ref().is_none_or(|b| b.revision != from) {
+            return;
+        }
+        let Ok(snapshot) = self.project.snapshot() else {
+            return;
+        };
+        if snapshot.revision() != to {
+            return;
+        }
+        if let Ok(semantic) = project_semantic(&snapshot) {
+            *baseline = Some(Baseline {
+                revision: to,
+                semantic,
+            });
+        }
+    }
+
     fn apply(&self, args: &Args<'_>) -> Result<J, RpcError> {
         let base_revision = args
             .text("base_revision")
@@ -672,6 +784,9 @@ impl Dispatcher {
         let root = self.root()?;
         let outcome =
             apply(&root, &request, mode, &self.config.lock).map_err(|e| apply_failure(&e))?;
+        if outcome.mode == ApplyMode::Write && outcome.revision != outcome.base_revision {
+            self.advance_baseline(outcome.base_revision, outcome.revision);
+        }
         let entries = &outcome.diff.entries;
         let shown = entries.len().min(MAX_CHANGE_ENTRIES);
         Ok(J::object(vec![

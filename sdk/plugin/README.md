@@ -10,6 +10,7 @@ sdk/plugin/
 ├── wasm.js / .d.ts               WASM loader
 ├── memory.js / .d.ts             WebAssembly.Memory view helper
 ├── batch.js / .d.ts              batch buffer
+├── collab.js / .d.ts             협업 session(semantic 변경·원격 적용·session 상태 event)
 └── examples/
     ├── compute.wasm              예제 계산 module(생성)
     └── batch-sum.js / .d.ts      batch buffer 예제
@@ -77,6 +78,42 @@ const scaled = batch.read(slot);                  // 한 번에 읽기
 - `write`는 i32 주소 범위를 넘는 묶음을 `too-large`로, module이 자리를 못 주면 `reserve-failed`로 거부합니다.
 - `view(slot)`은 복사 없는 view이고 다음 WASM 호출 뒤에는 낡을 수 있습니다. 오래 쓸 값은 `read`로 복사합니다.
 - 예제: `examples/batch-sum.js`의 `scaleAndSum`. 피해야 할 형태는 `for` 안에서 `exports.add_f32(acc, v)`를 값마다 부르는 것입니다.
+
+## 협업 확장점
+
+협업 provider는 문서 snapshot, semantic diff, 검증된 command 적용, 선택·커서·viewport session 상태를 씁니다. Stellar 공식 협업
+service는 없습니다. 원격 전달은 provider가 자기 service(`network` 권한)로 합니다.
+
+| Host API | 권한 | 뜻 |
+|---|---|---|
+| `document.read_snapshot` | `document.read` | 문서·페이지·View 개요와 revision |
+| `document.watch` | `document.read` | 지금 프로젝트를 semantic 기준점으로 잡음 |
+| `document.changes` | `document.read` | 기준점 뒤 semantic diff(`stellar diff`와 같은 투영, 최대 500개)를 주고 기준점을 옮김 |
+| `command.apply` | `document.apply` | `stellar apply`와 같은 적용. 기준점 revision에서 시작한 이 session의 적용은 기준점에 반영(echo 없음) |
+| `session.state` | `document.read` | 현재 문서, 선택(최대 1,000개와 전체 수), 커서, viewport |
+| event `document.changed` | `document.read` | revision이 바뀜. 내용은 `document.changes`로 가져옴 |
+| event `session.changed` | `document.read` | session 상태가 바뀜. 100ms에 한 번 이하, 최신 값 |
+
+event 메시지는 `{"stellar_rpc":1,"event":"<이름>","data":{…}}`이고 id가 없습니다. `client.on(event, handler)`는 해제 함수를
+돌려줍니다.
+
+```js
+import { createHostClient } from "./sdk/stellar-host-api.js";
+import { createCollaborationSession } from "./sdk/collab.js";
+
+const client = createHostClient(globalThis.stellarHostTransport);
+const session = createCollaborationSession(client, {
+  onLocalChanges: (changes) => relay.send(toCommands(changes)), // provider가 원격에 보냄
+  onSessionState: (state) => relay.presence(state),
+});
+await session.start();
+relay.onMessage((message) => session.applyRemote(message.document, message.commands));
+```
+
+- `applyRemote`는 먼저 local 변경을 가져와(`onLocalChanges`) 기준점을 지금 revision에 맞춘 뒤 그 revision으로 적용합니다.
+  `stale`이면 한 번 다시 시도합니다. pull과 적용은 하나씩 순서대로 실행합니다.
+- `truncated`가 `true`면 변경이 500개를 넘은 것입니다. snapshot부터 다시 맞춥니다.
+- `globalThis.stellarHostTransport`는 WebView 연결이 주입할 transport 이름입니다(ADR-0140 결정 6).
 
 ## 책임 경계: DOM은 JS, 계산은 WASM
 
