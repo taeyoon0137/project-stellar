@@ -347,3 +347,131 @@ fn ten_approved_batches_are_one_window_history_entry() {
         .display_name;
     assert_eq!(name, original, "Undo 한 번이 10개 batch 전체를 되돌림");
 }
+
+#[test]
+fn library_read_only_refusal_is_the_same_for_user_command_and_approved_batch() {
+    // 검증 기준(XIX.5.4): 사전 검사 거부도 사용자 command와 같습니다. 저장된 참조의 외부 library에 없는 property override를
+    // 같은 instance에 거는 편집은 사용자 경로(`ProjectWindowSession::apply`)와 승인 batch 경로 모두 같은 `check_libraries`
+    // 거부이고, 승인 batch는 문서를 바꾸지 않고 제안을 `library-read-only` 판정으로 닫습니다.
+    use stellar_core_types::reference::ComponentRef;
+    use stellar_core_types::typed_value::TypedValue;
+    use stellar_document::component::definition::ComponentPropertyId;
+    use stellar_document::component::instance::OverrideKey;
+    use stellar_ops::commands::swap::SwapInstance;
+    use stellar_ops::library_fixture as lib;
+    use stellar_ops::library_materialize::{
+        add, AddRequest, DependencyName, LibraryTools, RefName, Repository, Selector,
+    };
+    use stellar_project::identity::{parse_project_id, ProjectIdentity};
+
+    if !lib::has_git() {
+        eprintln!("시스템 Git 없음: 건너뜀");
+        return;
+    }
+    const SPACE: u64 = 9;
+    let dir = stellar_ops::test_support::TempDir::new("agent-path-library-refusal");
+    let card = lib::sid(SPACE, 1);
+    let instance = lib::sid(SPACE, 100);
+    let document = lib::sid(SPACE, 900);
+    let project = lib::using_project(
+        &dir.path,
+        lib::document(SPACE, &[(instance, lib::instance_of(card))]),
+    );
+    let repo = lib::LibraryRepo::init(&dir.path.join("libraries"), "ds", 92);
+    repo.release(
+        SPACE,
+        lib::components(&[(card, lib::sid(SPACE, 501), "Card")]),
+        "v1",
+    );
+    let app_data = dir.path.join("app-data");
+    let mut tools = LibraryTools::in_app_data(&app_data).unwrap();
+    add(
+        &project,
+        &mut tools,
+        &AddRequest {
+            name: DependencyName::new("ds").unwrap(),
+            repository: Repository::new(&repo.url).unwrap(),
+            version: Selector::Tag(RefName::new("v1").unwrap()),
+            components: [ComponentRef::new(card)].into(),
+        },
+        1,
+    )
+    .unwrap();
+
+    let id = parse_project_id(&lib::library_id_text(93)).unwrap();
+    let mut session =
+        ProjectWindowSession::load(ProjectIdentity::new(id, &project).unwrap(), window(1)).unwrap();
+    session.set_libraries(crate::library::WindowLibraries::open_in_app_data(
+        &project, &app_data,
+    ));
+    let mut payload = lib::instance_of(card);
+    payload.set_property_override(
+        OverrideKey::direct(ComponentPropertyId::new(lib::sid(SPACE, 77))),
+        TypedValue::String("x".into()),
+    );
+    let swap = Command::SwapInstance(SwapInstance {
+        node: instance,
+        payload,
+    });
+
+    // 사용자 command 경로의 거부.
+    let state = session.document().unwrap();
+    let user = CommandTransaction::new(id_n(120), stellar_commands::id::CommandOrigin::User)
+        .with_command(state.revision(), swap.clone());
+    let user_refusal = session.apply(&user, 0).unwrap_err();
+    assert!(
+        matches!(
+            user_refusal,
+            crate::window_session::WindowSessionEditError::Library(_)
+        ),
+        "{user_refusal:?}"
+    );
+
+    // 승인 batch 경로의 거부.
+    let locks = TempDir::new("agent-path-library-refusal-locks");
+    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut w = AgentWindow::new(&mut session, &mut agent);
+    w.start_session(session_id(), SessionOrigin::ExternalClient, "외부", 1)
+        .unwrap();
+    let key = w.permission_key(session_id());
+    w.agent
+        .permissions_mut(ui())
+        .respond_connection(&key, true)
+        .unwrap();
+    let targets = LeaseTargets {
+        document,
+        targets: vec![instance],
+        externals: Vec::new(),
+    };
+    w.submit_lease(session_id(), lease(), &targets).unwrap();
+    assert_eq!(w.approve_lease(lease(), ui()).unwrap(), LeaseState::Granted);
+    let revision = w.session().revision();
+    let transaction = agent_transaction(
+        w.session().document().unwrap().revision(),
+        lease(),
+        id_n(121),
+        vec![swap],
+    );
+    let proposal = w.queue_proposal(session_id(), transaction).unwrap();
+    let refused = w.apply_proposal(session_id(), proposal, ui()).unwrap_err();
+    match &refused {
+        AgentEditError::Window(error) => assert_eq!(error, &user_refusal, "같은 판정"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(w.session().revision(), revision, "문서 그대로");
+    assert!(w.agent().provenance().batches().is_empty(), "적용 batch 0");
+    assert_eq!(
+        w.agent().sessions().proposal_status(session_id(), proposal),
+        stellar_agent_edit::agent_history::ProposalStatus::Closed(
+            stellar_agent_edit::verdict::Verdict::LibraryReadOnly
+        )
+    );
+    assert_eq!(
+        crate::agent_attached::refusal(&crate::agent_io::AgentIoError::Edit(refused)).code,
+        "library-read-only"
+    );
+}
+
+fn id_n(n: u64) -> CommandId {
+    id(n)
+}

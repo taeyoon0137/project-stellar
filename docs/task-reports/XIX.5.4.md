@@ -44,11 +44,12 @@
 | user command와 trace 경로 동일 | `approved_batch_reaches_autosave_like_a_user_command`: 두 편집 모두 상태 게시(dirty) → 자동 저장 trace `saved` 하나 → generation +1. 흔적 값이 같고 디스크에 두 변경이 모두 저장됨 |
 | scene 무효화 동일 | `approved_batch_and_user_command_invalidate_the_scene_the_same_way`: 두 경로 모두 revision이 올라 창 cache가 새 scene을 만들고, 바뀌지 않으면 같은 scene을 다시 씀 |
 | 사전 검사 동일 | `library_guard_is_the_same_pre_check_for_both_paths`: 같은 `check_libraries`가 사용자 transaction과 대기 제안 transaction을 판정 |
+| 사전 검사 거부 동일 | `library_read_only_refusal_is_the_same_for_user_command_and_approved_batch`: 실제 Git library를 lock·cache에 받은 프로젝트에서 library에 없는 property override를 거는 `SwapInstance`가 사용자 경로(`ProjectWindowSession::apply`)와 승인 batch 경로 모두 같은 `WindowSessionEditError::Library` 값으로 거부됨. 승인 batch는 문서 revision 그대로, 적용 batch 0, 제안은 `library-read-only` 판정으로 닫힘, 결과 code `library-read-only` |
 
 ## 차이(작업 지시와 다른 점)
 
-- 외부 library 읽기 전용 거부를 실제로 일으키는 fixture(외부 library lock·cache를 갖춘 프로젝트)는 만들지 않았습니다. 거부 경로는
-  사용자 command와 같은 함수 호출이고 거부 결과의 변환(`AgentEditError::Window` → `library-read-only`)만 더했습니다.
+- 검토 보완: 처음 구현에는 외부 library 읽기 전용 거부를 실제로 일으키는 fixture가 없었습니다. 검토에서 실제 Git library
+  fixture(`stellar_ops::library_fixture`)로 거부 경로 test를 더했습니다.
 
 ## 남은 위험 / 한계
 
