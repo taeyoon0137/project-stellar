@@ -591,9 +591,15 @@ impl<'a> PreviewSession<'a> {
         self.instances.keys()
     }
 
-    /// 세션의 고정 환경.
+    /// 세션을 연 순간의 고정 환경. 세션 중 `reduced_motion` 변경은 여기 반영하지 않고
+    /// [`PreviewSession::motion_preference_log`]와 [`PreviewSession::reduced_motion`]이 답합니다.
     pub fn environment(&self) -> &EvaluationEnvironment {
         &self.environment
+    }
+
+    /// 지금 `reduced_motion` 값(열 때 값 + 세션 중 변경).
+    pub fn reduced_motion(&self) -> bool {
+        self.config.reduced_motion
     }
 
     /// 펄스 연결 규칙을 바꿉니다(기본은 [`ParentRouter`]).
@@ -641,13 +647,8 @@ impl<'a> PreviewSession<'a> {
     /// `instant`인 것은 끝값으로 바로 바꿉니다.
     pub fn set_reduced_motion(&mut self, on: bool) -> usize {
         self.motion_log.push((self.clock.tick(), on));
+        // 여는 순간의 환경(`environment`)은 그대로 둡니다. 기록은 그 값을 환경 줄로, 이 변경은 로그로 적습니다.
         self.config.reduced_motion = on;
-        if let Ok(next) = self
-            .environment
-            .with(REDUCED_MOTION, TypedValue::Boolean(on))
-        {
-            self.environment = next;
-        }
         if on {
             let motions = &self.motions;
             let instant: Vec<(PropertyPath, TypedValue)> = self

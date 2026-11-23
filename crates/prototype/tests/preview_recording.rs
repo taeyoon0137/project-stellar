@@ -258,3 +258,38 @@ fn reduced_motion_changes_during_the_session_are_recorded() {
     );
     assert!(PreviewRecording::parse(&bad).is_err());
 }
+
+#[test]
+fn a_mid_session_change_does_not_rewrite_the_opening_environment() {
+    // 열 때 꺼져 있던 reduced motion을 세션 중에 켜도, 기록의 환경 줄은 여는 순간의 값(꺼짐)이어야 합니다. 그렇지 않으면
+    // 재생이 첫 tick부터 켜진 상태로 돌아 trace가 달라집니다.
+    let doc = document();
+    let mut s = session(&doc, SessionConfig::default());
+    for (i, inputs) in script().into_iter().enumerate() {
+        s.advance(inputs);
+        if i == 11 {
+            s.set_reduced_motion(true);
+        }
+    }
+    assert_eq!(
+        s.environment().value(REDUCED_MOTION),
+        Some(TypedValue::Boolean(false)),
+        "세션의 고정 환경은 여는 순간의 값입니다"
+    );
+    let recording = record_component(&s, toggle(), SessionConfig::default(), [5; 32]);
+    assert_eq!(
+        recording.environment,
+        vec![(REDUCED_MOTION, TypedValue::Boolean(false))]
+    );
+    let parsed = PreviewRecording::parse(&recording.to_text()).unwrap();
+    let replayed = replay_component(
+        &doc.library,
+        &doc.tokens,
+        &doc.bindings,
+        &doc.motions,
+        &parsed,
+        [5; 32],
+    )
+    .unwrap();
+    assert_eq!(replayed.trace_bytes(), s.trace_bytes());
+}
