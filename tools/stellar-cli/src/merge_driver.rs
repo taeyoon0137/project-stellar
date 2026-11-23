@@ -21,7 +21,8 @@ use stellar_ops::candidate::file_merge::{merge_semantic_file, FileMergeError, Fi
 use stellar_ops::candidate::git_port::GatedMergeGit;
 use stellar_ops::candidate::install::{install_driver, InstallError};
 use stellar_ops::candidate::session::{parse_resolution, ConflictSession, PlanError};
-use stellar_ops::merge_text::{design_relative, is_text_source_path, merge_text_file};
+use stellar_ops::git_merge_sources::{is_unit_source_path, merge_source_file};
+use stellar_ops::merge_text::{design_relative, is_text_source_path};
 use stellar_ops::trusted::TrustedProject;
 
 use crate::exit::ExitStatus;
@@ -417,8 +418,10 @@ fn merge_text_path(
         .ok_or_else(|| fail("merge-failed", "텍스트 원본 경로가 아닙니다".into()))?;
     let context = stellar_ops::merge_text::read_context(&root)
         .map_err(|e| fail("merge-input", format!("작업 트리 텍스트 원본: {e}")))?;
-    Ok(merge_text_file(&context, &design_path, base, ours, theirs)
-        .map_err(|e| FileMergeError::Merge(e.to_string())))
+    Ok(
+        merge_source_file(&context, &design_path, base, ours, theirs)
+            .map_err(|e| FileMergeError::Merge(e.to_string())),
+    )
 }
 
 /// driver 실행(`%O %A %B %P`).
@@ -433,7 +436,7 @@ fn drive(args: &[String]) -> Result<Success, CliError> {
     let ours_bytes = read_side(Path::new(ours), "ours(%A)")?;
     let theirs_bytes = read_side(Path::new(theirs), "theirs(%B)")?;
     let path_json = JsonValue::string(path.as_str());
-    let outcome = if is_text_source_path(relative) {
+    let outcome = if is_text_source_path(relative) || is_unit_source_path(relative) {
         merge_text_path(relative, &base_bytes, &ours_bytes, &theirs_bytes)?
     } else {
         merge_semantic_file(relative, &base_bytes, &ours_bytes, &theirs_bytes)

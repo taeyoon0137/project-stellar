@@ -75,6 +75,8 @@ pub mod git;
 
 /// Git 밖 chunk cache 관리 명령: 상태·다시 만들기·GC·옛 배치 migration (V.10.7, ADR-0122).
 pub mod git_cache;
+/// merge driver의 컴포넌트 interface·추가 root 문서 원본 3-way 의미 병합(ADR-0145 결정 4).
+pub mod git_merge_sources;
 
 /// 저장 스키마 migration (XXIV.1.3).
 pub mod migrate;

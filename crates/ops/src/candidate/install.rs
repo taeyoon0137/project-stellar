@@ -63,11 +63,12 @@ pub fn attributes_line() -> String {
     format!("{COMPONENT_SOURCE_PATTERN} merge={DRIVER_NAME}")
 }
 
-/// 프로젝트 `.gitattributes`에 더하는 줄 전체: 텍스트 원본 경로(ADR-0113 결정 5)와 컴포넌트 원본 줄. 컴포넌트 줄이
-/// 마지막입니다.
+/// 프로젝트 `.gitattributes`에 더하는 줄 전체: 텍스트 원본 경로(ADR-0113 결정 5), 컴포넌트 interface·추가 root 문서
+/// 경로(ADR-0145 결정 4)와 컴포넌트 원본 줄. 컴포넌트 줄이 마지막입니다.
 pub fn attributes_lines() -> Vec<String> {
     crate::merge_text::ATTRIBUTE_PATTERNS
         .iter()
+        .chain(&crate::git_merge_sources::ATTRIBUTE_PATTERNS)
         .map(|pattern| format!("{pattern} merge={DRIVER_NAME}"))
         .chain(std::iter::once(attributes_line()))
         .collect()
