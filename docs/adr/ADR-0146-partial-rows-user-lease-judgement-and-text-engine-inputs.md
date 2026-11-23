@@ -86,6 +86,21 @@ lease 목록으로 같은 판정을 하는 일")와 IX.11.12 보고서 차이 �
 - 전역 resource(token·component definition·asset) 쓰기 경로의 `check_external` 연결(XIX.4.4)은 이 결정 범위가 아닙니다.
   사용자 편집 command(`CommandKind`)에는 이 resource를 바꾸는 갈래가 없습니다.
 - 앱 그리기 경로가 `letter-spacing`과 `line-height`가 있는 Text를 그립니다.
+- 이 작업이 훑은 부분 완료 행과 판정은 아래와 같습니다. 이 결정 밖의 행은 시험·재측정·보고서 확인만 했습니다. 작업 정의의
+  대상은 Phase I\~XVII이지만, Phase XIX의 lease 판정 행(XIX.4.3·XIX.4.5·XIX.4.7)과 XIX.6.8은 엔진만으로 끝나고 다른 작업과
+  겹치지 않아 함께 처리했습니다.
+
+| 묶음 | 행 | 이 작업의 처리 |
+|---|---|---|
+| 남은 범위를 끝냄(선행도 `[x]`) | XIX.4.3, XIX.4.5, IX.9.1, XII.10.6, X.10.4, X.3.6 | 구현 또는 시험·재측정 뒤 보고서 갱신 |
+| 남은 범위를 끝냄(선행이 `[~]`) | XIX.4.7(XII.3.7), IX.11.12(IX.11.11·IX.11.21), IX.11.25(IX.11.6), IX.11.27(IX.11.25), XIX.6.8(XIX.5.5 사슬) | 같음. 선행이 풀리면 통합 때 `[x]` |
+| 선행만 남음 | V.10.5, V.10.6, V.10.10, IX.11.6, IX.11.26, IX.11.29, IX.11.30, IX.11.31, IX.10.4, IX.10.9, IX.10.10, XI.11.3, XII.10.26, XII.10.40, XIII.8.4, XIII.8.7, XVI.1.3\~XVI.1.5, XVI.2.1, XVI.2.2, XVI.4.1\~XVI.4.5, XVI.8.1\~XVI.8.6, XVI.11.3, XVI.11.5 | 손대지 않음(통합 때 원장이 선행으로 판정) |
+| 셸 UI·셸 FFI가 남음 | II.5.1, XII.3.5, XII.3.7, XII.6.3, XII.10.9\~XII.10.11, XII.10.14, XII.10.16, XII.10.17, XII.10.19\~XII.10.21, XII.10.24, XII.10.33\~XII.10.38, XII.10.41, XIII.8.3, XVI.1.1, XVI.1.2, XVI.2.6 | 사용자 방향(2026-11-23)으로 제외 |
+| Windows | VIII.4.6, VIII.9.3, X.10.7, XIV.14.1, XVI.11.1 | ADR-0006으로 제외 |
+| 기준 장비·GPU·배포 | V.10.7, XI.7.4, XI.8.2, XII.10.43, XVI.9.2, XVI.9.4, XVI.9.5 | REF-MAC 실측·실제 창·clean machine·서명이 남아 제외 |
+| 소유 밖 경로가 필요 | IX.10.3(crate 간선·`docs/spec`), XIII.5.5(commands → assets 간선), IX.11.8(속성 모델 문서·`config/dependencies.yaml`), XVI.3.3(`benchmarks/fixtures`), XVI.2.5(`tools/xtask` 재생), IX.11.20(export → document 간선) | 제외 |
+| 큰 선행 기능이 필요 | IX.11.9, IX.11.10, IX.11.11, IX.11.21(첫 제품 schema step 1→2와 Frame payload 4변 교체, FFI 영향), XII.10.12·XII.10.13·XII.10.44(IX.11.9·IX.11.10 결과), IX.9.2(drilling 값 평가기), XI.2.4(Variant 값 → payload 쓰기 함수), X.11.2(IX.9.2와 resolver adapter), IX.11.19(Apple·Android capability 항목) | 제외 |
+| 다른 작업과 겹침 | XVI.11.4(Git·라이브러리 후속), XIX.5.4·XIX.5.5(MCP attached) | 제외 |
 
 ## Compatibility
 
