@@ -27,12 +27,13 @@
 - **셸 경계 API·명령·메뉴**: 앱이 코어에 닿는 길은 C ABI뿐입니다(ADR-0013). 헤더(`stellar_ffi.h`) 식별자, FFI 소스(`crates/ffi/src/**`) 식별자, 셸 공유 명령 이름(`AppCommand::ALL`의 `edit.undo` 등, 셸 메뉴 명령 ID)을 모아 기능 이름 조각(`agent`, `export`, `stash`, `sparse_checkout` 등)이 있으면 위반입니다. 주석·문자열은 빼고, 식별자를 `_`·`.`·대소문자 경계로 나눈 조각 단위로 비교합니다(`release`는 `lease`가 아님). 기능과 무관한 예외(`fetch_add`)는 inventory `surface_allow`에 이유와 함께 적고, 쓰이지 않는 예외는 낡았다고 보고합니다.
 - **고급 Git 쓰기 flag**: `AdvancedFeatureFlags::default()`에서 모든 쓰기 기능이 꺼져 있고 승인된 구현 작업이 없습니다(XXVI.4.2). 시스템 Git 사용 자체는 막지 않습니다.
 - **앱 번들**: `--app <Stellar.app>`이면 번들 안 파일 이름에 기능 실행 파일이 없음을 확인합니다(번들 allowlist는 XVI.9.2 `bundle_check.sh`).
+- **기능 실행 파일 목록의 완전성**: 기능 crate가 만드는 실행 파일(`[[bin]]` 표, `src/main.rs`)이 모두 그 기능의 `executables`에 있어야 합니다. 빠지면 `inventory-stale`이고, 기능 crate manifest를 찾지 못하면 위반입니다. release package manifest를 읽지 못하면 `default` feature 검사를 건너뛰지 않고 위반으로 둡니다. 비판적 검토에서 plugin의 `stellar-plugin-bindgen`이 목록에 빠져 있던 것을 이 검사로 찾아 더했습니다.
 
 ## 실행한 명령 / 검증 (`DEV-MAC`)
 
 | 명령 | 결과 |
 |---|---|
-| `cargo test -p xtask --lib release_inventory` | 11 passed, 0 failed |
+| `cargo test -p xtask --lib release_inventory` | 12 passed, 0 failed |
 | `cargo clippy -p xtask --all-targets -- -D warnings` | 경고 0 |
 | `cargo xtask release-inventory` | 기능 7개 off, absent 3개 링크 없음, inert 4개 링크(진입점 0), 셸 경계 이름 4,303개 검사, 위반 0, 종료 0 |
 | 최종 검증(`check-core` 등) | lane 결과 보고에 기록 |
@@ -50,6 +51,7 @@
 - `build_settings_reject_features_and_bundled_feature_executables`(cargo feature, `stellar-mcp` 번들, `default` feature 해석).
 - `link_policy_catches_absent_crate_reach_and_stale_inert`(runtime 경유 terminal 도달 경로 보고, dev 의존 제외, 낡은 inert 보고).
 - `entry_points_on_shell_surface_are_rejected`(헤더 export 함수, FFI 소스 agent 경로, `git.stash` 명령 위반; `stellar_window_canvas_png`는 통과), `surface_allow_is_exact_name`.
+- `feature_crate_binaries_must_be_listed_as_executables`(`[[bin]]` 해석, 저장소 기능 crate 실행 파일 전부 적힘, `stellar-plugin-bindgen`을 빼면 위반, manifest 없음 위반).
 - `identifier_parts_and_words`, `code_identifiers_skip_comments_and_strings`, `advanced_git_write_flags_are_off`, `app_bundle_scan_finds_feature_executables`.
 
 ## 성능

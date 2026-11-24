@@ -17,7 +17,8 @@
 //! 4. **셸 경계 API·명령**: C ABI 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 이름(`AppCommand`, 메뉴 명령 ID)에 기능
 //!    이름 조각이 없습니다. 앱이 코어에 닿는 길은 이 셋뿐이므로(ADR-0013) 진입점이 없으면 기능이 꺼져 있습니다.
 //! 5. **고급 Git 쓰기 flag**: 모든 쓰기 기능이 기본 비활성이고 승인된 구현이 없습니다(XXVI.4.2).
-//! 6. `--app`이면 빌드한 앱 번들에 기능 실행 파일 이름이 없습니다.
+//! 6. `--app`이면 빌드한 앱 번들에 기능 실행 파일 이름이 없습니다. 기능 crate가 만드는 실행 파일(`[[bin]]`,
+//!    `src/main.rs`)은 모두 그 기능의 `executables`에 있어야 합니다(번들 검사가 빠뜨리지 않게).
 //!
 //! 종료 코드: 0 통과, 65 위반, 64 입력 오류.
 
@@ -757,6 +758,104 @@ pub fn check_advanced_git_flags() -> Vec<Violation> {
     out
 }
 
+/// Cargo package가 만드는 실행 파일 이름(`[[bin]]` 표의 `name`, `src/main.rs`가 있으면 package 이름).
+pub fn package_binaries(manifest: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(manifest).unwrap_or_default();
+    let mut out = binaries_in_manifest(&text);
+    let has_main = manifest
+        .parent()
+        .is_some_and(|dir| dir.join("src/main.rs").is_file());
+    if has_main {
+        if let Some(name) = package_name(&text) {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// manifest 텍스트의 `[[bin]]` 표 `name` 값.
+pub fn binaries_in_manifest(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_bin = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_bin = line == "[[bin]]";
+            continue;
+        }
+        if in_bin {
+            if let Some(value) = toml_string_value(line, "name") {
+                out.push(value);
+                in_bin = false;
+            }
+        }
+    }
+    out
+}
+
+fn package_name(text: &str) -> Option<String> {
+    let mut in_package = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if in_package {
+            if let Some(value) = toml_string_value(line, "name") {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn toml_string_value(line: &str, key: &str) -> Option<String> {
+    let rest = line.strip_prefix(key)?.trim_start();
+    let value = rest.strip_prefix('=')?.trim();
+    let value = value.strip_prefix('"')?;
+    value.split('"').next().map(str::to_owned)
+}
+
+/// 기능 crate가 만드는 실행 파일이 모두 그 기능의 `executables`에 있는지(번들 검사가 빠뜨리지 않게).
+///
+/// `binaries`는 package 이름으로 실행 파일 목록을 돌려줍니다(manifest를 찾지 못하면 `None` → 위반).
+pub fn check_feature_executables(
+    inventory: &Inventory,
+    binaries: impl Fn(&str) -> Option<Vec<String>>,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for feature in &inventory.features {
+        for name in &feature.crates {
+            match binaries(name) {
+                Some(bins) => {
+                    for bin in bins {
+                        if !feature.executables.contains(&bin) {
+                            out.push(violation(
+                                "inventory-stale",
+                                format!(
+                                    "{}: 기능 crate `{name}`의 실행 파일 `{bin}`이 executables에 없습니다",
+                                    feature.id
+                                ),
+                            ));
+                        }
+                    }
+                }
+                None => out.push(violation(
+                    "unknown-crate",
+                    format!(
+                        "{}: 기능 crate `{name}`의 Cargo.toml을 찾지 못했습니다",
+                        feature.id
+                    ),
+                )),
+            }
+        }
+    }
+    out
+}
+
 /// 앱 번들 안 파일 이름에 기능 실행 파일이 있는지.
 pub fn check_app_bundle(inventory: &Inventory, app: &Path) -> Vec<Violation> {
     let mut files = Vec::new();
@@ -812,13 +911,27 @@ pub fn run_inventory(repo_root: &Path, app: Option<&Path>) -> Result<InventoryRe
         .map_err(|e| format!("{INVENTORY_PATH}: {e}"))?;
     let inventory = parse_inventory(&text).map_err(|v| v.to_string())?;
     let graph = scan_workspace(repo_root).map_err(|e| format!("{e:?}"))?;
-    let package_dir = graph_package_manifest(repo_root, &inventory.build.package);
-    let package_manifest = package_dir
-        .as_ref()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default();
     let mut violations = check_inventory_rules(&inventory, &graph);
+    // release package manifest를 읽지 못하면 `default` feature 검사를 건너뛰지 않고 위반으로 둡니다(닫힌 쪽 실패).
+    let package_manifest = match graph_package_manifest(repo_root, &inventory.build.package)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+    {
+        Some(text) => text,
+        None => {
+            violations.push(violation(
+                "build-setting",
+                format!(
+                    "release package `{}`의 Cargo.toml을 읽지 못해 default feature를 확인할 수 없습니다",
+                    inventory.build.package
+                ),
+            ));
+            String::new()
+        }
+    };
     violations.extend(check_build_settings(&inventory, &graph, &package_manifest));
+    violations.extend(check_feature_executables(&inventory, |name| {
+        graph_package_manifest(repo_root, name).map(|manifest| package_binaries(&manifest))
+    }));
     violations.extend(check_link_policy(&inventory, &graph));
     let surface = shell_surface(repo_root)?;
     violations.extend(check_surface(&inventory, &surface));

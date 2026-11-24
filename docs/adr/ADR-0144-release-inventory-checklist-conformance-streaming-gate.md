@@ -51,7 +51,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
    `stellar-ffi`, profile, target, cargo `--features` 없음, 번들 추가 실행 파일 없음)과 계획서의 일곱 기능(terminal, mcp, agent,
    export, plugin, codegen, advanced-git-ui)을 적습니다. `exposure`는 `off`만 허용합니다. `cargo xtask release-inventory`가
    inventory 형식, cargo feature·`default` feature, 번들 기능 실행 파일(`--app`이면 빌드한 번들도), 링크 정책, 셸 경계,
-   고급 Git 쓰기 flag(XXVI.4.2)를 검사합니다.
+   고급 Git 쓰기 flag(XXVI.4.2)를 검사합니다. 기능 crate가 만드는 실행 파일(`[[bin]]`, `src/main.rs`)은 모두 그 기능의
+   `executables`에 있어야 하고, release package manifest를 읽지 못하면 검사를 건너뛰지 않고 위반입니다(닫힌 쪽 실패).
 6. **링크 정책은 두 가지.** `absent`(terminal·mcp·plugin)는 release package가 기능 crate에 normal·build 의존으로 전이적으로도
    도달하면 위반입니다(기존 crate graph 해석기 사용). `inert`(agent·export·codegen·advanced-git-ui)는 링크되는 이유를 적고, 셸
    경계 — C ABI 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 ID(`AppCommand`, 셸 메뉴 명령 이름) — 에 기능 이름 조각이 없어야

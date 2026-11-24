@@ -220,3 +220,26 @@ fn app_bundle_scan_finds_feature_executables() {
     assert!(v[0].message.contains("Contents/Helpers/stellar-mcp"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 기능 crate가 만드는 실행 파일이 executables에 빠지면 낡은 inventory입니다(번들 검사가 그 파일을 못 잡음).
+#[test]
+fn feature_crate_binaries_must_be_listed_as_executables() {
+    let manifest = "[package]\nname = \"stellar-plugin-host\"\n\n[[bin]]\n# 주석\nname = \"stellar-plugin-bindgen\"\npath = \"src/bindgen_cli.rs\"\n\n[lints]\nworkspace = true\n";
+    assert_eq!(binaries_in_manifest(manifest), ["stellar-plugin-bindgen"]);
+    let root = repo_root();
+    // 저장소: 기능 crate의 실행 파일(stellar-mcp, stellar-agent-host-test-cli, stellar-plugin-bindgen)이 모두 적혀 있음.
+    let real = |name: &str| graph_package_manifest(&root, name).map(|m| package_binaries(&m));
+    assert_eq!(real("stellar-mcp"), Some(vec!["stellar-mcp".to_owned()]));
+    assert!(check_feature_executables(&inventory(), real).is_empty());
+    let mut missing = inventory();
+    for feature in &mut missing.features {
+        feature
+            .executables
+            .retain(|e| e != "stellar-plugin-bindgen");
+    }
+    let v = check_feature_executables(&missing, real);
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0].message.contains("stellar-plugin-bindgen"));
+    let v = check_feature_executables(&inventory(), |_| None);
+    assert!(v.iter().all(|v| v.code == "unknown-crate") && !v.is_empty());
+}
