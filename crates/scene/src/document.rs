@@ -147,10 +147,12 @@ pub struct DocumentSceneSource {
     /// Boolean operand의 조상 → 그 operand를 읽는 host(정렬·중복 없음). 조상 이동이 host를 dirty로 만드는 데
     /// 씁니다. dirty node마다 operand 전체를 훑지 않도록 조상 쪽으로 뒤집어 둡니다.
     ancestor_hosts: HashMap<StableId, Vec<StableId>>,
-    /// skip 기록 → 그 기록을 만든 변환의 node(자신, 펼친 instance, operand를 읽은 host). 그 node를 다시 변환하거나
-    /// source에서 뺄 때 이 표로 이전 기록만 지웁니다(skip 기록 전체를 훑지 않음, ADR-0155 결정 4).
-    skip_owner: HashMap<SceneKey, StableId>,
-    /// [`Self::skip_owner`]의 역색인(node → 그 node가 만든 기록 key).
+    /// skip 기록 key → 그 key에 기록을 쓴 변환의 node(자신, 펼친 instance, operand를 읽은 host)와 이유. 여러 host가
+    /// 한 operand를 읽으면 host마다 기록을 쓰고, 전체 변환 순서(문서 pre-order)에서 마지막 node의 기록이 이깁니다. 그
+    /// node를 다시 변환하거나 source에서 뺄 때 그 node의 기록만 빼고 남은 기록으로 다시 정합니다(skip 기록 전체를 훑지
+    /// 않음, ADR-0155 결정 4).
+    skip_writers: HashMap<SceneKey, Vec<(StableId, SkipReason)>>,
+    /// [`Self::skip_writers`]의 역색인(node → 그 node가 기록을 쓴 key).
     owned_skips: HashMap<StableId, Vec<SceneKey>>,
     /// 마지막 변환에서 layout 상자를 읽지 않은 source node(배치 규칙이 Layout이 아님). layout 결과 상자만 바뀐 node 중
     /// 이 집합에 있는 node는 다시 변환하지 않습니다(ADR-0155 결정 3).
@@ -319,29 +321,65 @@ impl DocumentSceneSource {
         })
     }
 
-    /// `owner` 변환이 만든 skip 기록을 지웁니다(다른 node가 덮어쓴 기록은 그대로).
-    fn drop_owned(&mut self, owner: StableId) {
+    /// `owner` 변환이 쓴 skip 기록을 뺍니다. 같은 key에 다른 node가 쓴 기록은 남고, 남은 기록으로 다시 정할 key를
+    /// `dirty`에 넣습니다([`Self::settle_records`]).
+    fn drop_owned(&mut self, owner: StableId, dirty: &mut Vec<SceneKey>) {
         let Some(keys) = self.owned_skips.remove(&owner) else {
             return;
         };
         for key in keys {
-            if self.skip_owner.get(&key) == Some(&owner) {
-                self.skip_owner.remove(&key);
-                self.skipped.remove(&key);
+            if let Some(writers) = self.skip_writers.get_mut(&key) {
+                writers.retain(|(writer, _)| *writer != owner);
+                dirty.push(key);
             }
         }
     }
 
-    /// 변환이 만든 skip 기록을 순서대로 넣습니다(같은 key는 나중 기록이 이김, 전체 변환과 같은 규칙).
-    fn absorb_records(&mut self, records: Vec<(SceneKey, SkipReason, StableId)>) {
+    /// 변환이 만든 skip 기록을 넣습니다. 한 node가 같은 key에 여러 번 쓰면 나중 기록이 이깁니다(전체 변환과 같은 규칙).
+    fn absorb_records(
+        &mut self,
+        records: Vec<(SceneKey, SkipReason, StableId)>,
+        dirty: &mut Vec<SceneKey>,
+    ) {
         for (key, reason, owner) in records {
-            self.skipped.insert(key, reason);
-            if let Some(previous) = self.skip_owner.insert(key, owner) {
-                if previous == owner {
-                    continue;
+            let writers = self.skip_writers.entry(key).or_default();
+            match writers.iter_mut().find(|(writer, _)| *writer == owner) {
+                Some(entry) => entry.1 = reason,
+                None => {
+                    writers.push((owner, reason));
+                    self.owned_skips.entry(owner).or_default().push(key);
                 }
             }
-            self.owned_skips.entry(owner).or_default().push(key);
+            dirty.push(key);
+        }
+    }
+
+    /// `dirty` key의 skip 기록을 남은 기록으로 정합니다. 기록을 쓴 node가 여럿이면 전체 변환 순서(문서 pre-order)에서
+    /// 마지막 node의 기록이 이깁니다. 전체 변환은 node를 pre-order로 변환하며 나중 기록으로 덮어쓰기 때문입니다.
+    fn settle_records(&mut self, model: &DocumentModel, mut dirty: Vec<SceneKey>) {
+        dirty.sort_unstable();
+        dirty.dedup();
+        for key in dirty {
+            let Some(writers) = self.skip_writers.get(&key) else {
+                continue;
+            };
+            let reason = match writers.as_slice() {
+                [] => None,
+                [(_, reason)] => Some(*reason),
+                many => many
+                    .iter()
+                    .max_by_key(|(writer, _)| document_path(model, *writer))
+                    .map(|(_, reason)| *reason),
+            };
+            match reason {
+                Some(reason) => {
+                    self.skipped.insert(key, reason);
+                }
+                None => {
+                    self.skip_writers.remove(&key);
+                    self.skipped.remove(&key);
+                }
+            }
         }
     }
 
@@ -466,14 +504,16 @@ fn convert_with_layout<'a>(
         root,
         members,
         ancestor_hosts: HashMap::new(),
-        skip_owner: HashMap::new(),
+        skip_writers: HashMap::new(),
         owned_skips: HashMap::new(),
         layout_free: HashSet::new(),
         variant_visible: visibility,
         layout,
         last: SceneEditStats::default(),
     };
-    built.absorb_records(records);
+    let mut dirty = Vec::new();
+    built.absorb_records(records, &mut dirty);
+    built.settle_records(model, dirty);
     built.absorb_free(free);
     refresh_operands(model, &mut built, &BTreeSet::new(), true);
     Ok(built)
@@ -1814,28 +1854,32 @@ pub fn scene_edits<'a>(
             edits.push(SourceEdit::Remove(key));
         }
     }
-    // 9. skip 기록: 다시 변환한 node와 빠진 node(와 그 자식)의 이전 기록을 지우고 이번 기록을 넣습니다.
+    // 9. skip 기록: 다시 변환한 node(이번에 기록을 쓴 node 포함)와 빠진 node(와 그 자식)의 이전 기록을 빼고 이번
+    //    기록을 넣은 뒤, 바뀐 key를 남은 기록으로 정합니다.
     for key in &gone_set {
         if source.get(*key).is_some() && !upserts.contains_key(key) {
             dropped.push(key.id());
         }
     }
+    reconverted.extend(converted_records.iter().map(|(_, _, owner)| *owner));
     current.layout = layout;
+    let mut dirty = Vec::new();
     for id in reconverted {
-        current.drop_owned(id);
+        current.drop_owned(id, &mut dirty);
     }
     for id in dropped {
-        current.drop_owned(id);
+        current.drop_owned(id, &mut dirty);
         current.layout_free.remove(&id);
         if model.contains(id) {
             for child in model.children_in_order(id) {
                 if !present.get(&child).copied().unwrap_or(false) {
-                    current.drop_owned(child);
+                    current.drop_owned(child, &mut dirty);
                 }
             }
         }
     }
-    current.absorb_records(converted_records);
+    current.absorb_records(converted_records, &mut dirty);
+    current.settle_records(model, dirty);
     current.absorb_free(free);
     current.source.apply(&edits)?;
     refresh_operands(
@@ -1894,10 +1938,12 @@ fn rebuild_all<'a>(
         edits.push(SourceEdit::SetRoots(roots));
     }
     current.skipped.clear();
-    current.skip_owner.clear();
+    current.skip_writers.clear();
     current.owned_skips.clear();
     current.layout_free.clear();
-    current.absorb_records(records);
+    let mut dirty = Vec::new();
+    current.absorb_records(records, &mut dirty);
+    current.settle_records(model, dirty);
     current.absorb_free(free);
     current.source.apply(&edits)?;
     refresh_operands(model, current, old_operands, true);

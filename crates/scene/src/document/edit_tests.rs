@@ -848,3 +848,81 @@ fn a_skipped_node_moved_under_a_skipped_parent_loses_its_skip_record() {
     );
     assert!(!built.skipped.contains_key(&SceneKey::node(sid(33))));
 }
+
+/// Boolean modifier 항목(host마다 id 하나).
+fn boolean_modifier(host: StableId, operands: &[u64]) -> ModifierEntry {
+    ModifierEntry {
+        id: ModifierId::new(sid(host_modifier(host))),
+        order: OrderKey::from_bytes(vec![0x60]).unwrap(),
+        kind: ModifierKind::Boolean,
+        enabled: true,
+        payload: ModifierPayload::Boolean {
+            op: BooleanOp::Subtract,
+            operands: operands.iter().map(|n| NodeRef::new(sid(*n))).collect(),
+        },
+    }
+}
+
+/// command 하나를 실행하고 scene_edits를 부른 뒤 처음부터 변환한 결과와 비교합니다.
+fn apply_and_compare(
+    state: &mut DocumentState,
+    built: &mut DocumentSceneSource,
+    library: &ComponentLibrary,
+    variant: &VariantOverrideSet,
+    command: Command,
+    step: u64,
+) -> SceneEditStats {
+    let changes = run(state, command.clone(), step).unwrap_or_else(|| panic!("{command:?}"));
+    scene_edits(state.model(), built, &changes, options(library, variant)).unwrap();
+    let fresh = document_scene_source(state.model(), sid(10), options(library, variant)).unwrap();
+    assert_eq!(built.source, fresh.source, "step {step}: source");
+    assert_eq!(built.skipped, fresh.skipped, "step {step}: skipped");
+    assert_eq!(
+        built.operand_hosts, fresh.operand_hosts,
+        "step {step}: operand"
+    );
+    assert_eq!(built.members, fresh.members, "step {step}: members");
+    built.last_edit_stats()
+}
+
+#[test]
+fn a_shared_operand_keeps_the_record_written_by_the_remaining_host() {
+    // Frame 32는 geometry가 없는 operand라 그 operand를 읽는 host(30·31)마다 같은 skip 기록을 씁니다. 한 host의
+    // Boolean을 지워도 다른 host가 쓴 기록은 남아야 합니다(전체 변환과 같음).
+    let (library, component) = library();
+    let variant = VariantOverrideSet::new();
+    let mut state = DocumentState::new(world(component));
+    let mut built =
+        document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+    let mut step = 0;
+    let mut apply = |state: &mut DocumentState, built: &mut DocumentSceneSource, command| {
+        step += 1;
+        apply_and_compare(state, built, &library, &variant, command, step);
+    };
+    for host in [30u64, 31] {
+        apply(
+            &mut state,
+            &mut built,
+            Command::InsertModifier(InsertModifier {
+                node: sid(host),
+                entry: boolean_modifier(sid(host), &[32]),
+            }),
+        );
+    }
+    assert_eq!(
+        built.skipped.get(&SceneKey::node(sid(32))),
+        Some(&SkipReason::UnsupportedModifiers)
+    );
+    // 기록을 마지막으로 쓴 host(31)와 먼저 쓴 host(30)를 차례로 지웁니다.
+    for host in [31u64, 30] {
+        apply(
+            &mut state,
+            &mut built,
+            Command::RemoveModifier(RemoveModifier {
+                node: sid(host),
+                modifier: boolean_modifier(sid(host), &[]).id,
+            }),
+        );
+    }
+    assert!(!built.skipped.contains_key(&SceneKey::node(sid(32))));
+}
