@@ -216,3 +216,43 @@ fn check_project_names_the_file_line_and_column_of_semantic_errors() {
         "{message}"
     );
 }
+
+/// 읽지 못한 원본 파일도 `check-project`가 경로를 냅니다(ADR-0149 결정 5). 고치기 전에는 원인이 I/O면 위치를
+/// 버려 `텍스트 원본 I/O: PermissionDenied`만 나왔습니다.
+#[cfg(unix)]
+#[test]
+fn check_project_names_the_file_it_could_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = TempDir::new("text-check-unreadable");
+    let root = fixture.path.join("project");
+    let home = fixture.path.join("home");
+    fs::create_dir(&home).unwrap();
+    scaffold_project(&root);
+    save_documents(&root, &[&large_document(4)]);
+    assert_eq!(stellar(&root, &home, &["text-source", "adopt", "."]).0, 0);
+    let view = view_file(&root);
+    let relative = view
+        .strip_prefix(root.join("design"))
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    fs::set_permissions(&view, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&view).is_ok() {
+        // 권한 검사를 받지 않는 사용자(root)는 재현할 수 없습니다.
+        fs::set_permissions(&view, fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    let (exit, json) = stellar(&root, &home, &["text-source", "check-project", "design"]);
+    fs::set_permissions(&view, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(exit, 77, "{json:?}");
+    let error = json.get("error").unwrap();
+    assert_eq!(
+        error.get("code"),
+        Some(&JsonValue::string("text-source-io"))
+    );
+    let message = error.get("message").unwrap().as_str().unwrap();
+    assert!(
+        message.contains(&format!("{relative}: PermissionDenied")),
+        "{message}"
+    );
+}

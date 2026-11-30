@@ -43,6 +43,14 @@ pub enum TextSourceOperationError {
     Changed,
     /// 파일 접근 실패. 경로는 출력 계층이 별도로 다룹니다.
     Io(ErrorKind),
+    /// 텍스트 원본 파일 하나를 읽지 못함. `place`는 `design/` 기준 경로(줄·열을 알면 함께)입니다(ADR-0149 결정 5).
+    /// 종료 코드 등 분류는 [`TextSourceOperationError::Io`]와 같습니다.
+    SourceIo {
+        /// `경로[:줄[:열]]`.
+        place: String,
+        /// 원인 종류.
+        kind: ErrorKind,
+    },
     /// 기존 command 검증·실행·저장 잠금 오류.
     Apply(ApplyError),
 }
@@ -56,6 +64,7 @@ impl fmt::Display for TextSourceOperationError {
             Self::Invalid(message) => write!(f, "텍스트 원본 검증: {message}"),
             Self::Changed => f.write_str("작업 중 텍스트 원본이 변경되었습니다"),
             Self::Io(kind) => write!(f, "텍스트 원본 I/O: {kind:?}"),
+            Self::SourceIo { place, kind } => write!(f, "텍스트 원본 I/O: {place}: {kind:?}"),
             Self::Apply(error) => write!(f, "{error}"),
         }
     }
@@ -86,6 +95,10 @@ impl From<TextSourceError> for TextSourceOperationError {
                     TextSourceError::Unsupported(message) => {
                         Self::Unsupported(format!("{place}: {message}"))
                     }
+                    TextSourceError::Io(error) => Self::SourceIo {
+                        place,
+                        kind: error.kind(),
+                    },
                     other => Self::from(other),
                 }
             }
@@ -327,6 +340,31 @@ mod tests {
         export(&dir.path, &output).unwrap();
         assert_eq!(check(&output).unwrap().node_count, 4);
         assert_eq!(file_digest(&dir.path), before);
+    }
+
+    #[test]
+    fn located_io_errors_keep_the_source_path() {
+        // 고치기 전에는 원인이 I/O면 위치를 버려 `텍스트 원본 I/O: PermissionDenied`만 남았습니다.
+        let located = TextSourceError::from(std::io::Error::from(ErrorKind::PermissionDenied)).at(
+            "pages/p/v.stellar.yaml",
+            None,
+            None,
+        );
+        let error = TextSourceOperationError::from(located);
+        assert!(
+            matches!(
+                &error,
+                TextSourceOperationError::SourceIo {
+                    place,
+                    kind: ErrorKind::PermissionDenied
+                } if place == "pages/p/v.stellar.yaml"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "텍스트 원본 I/O: pages/p/v.stellar.yaml: PermissionDenied"
+        );
     }
 
     #[test]

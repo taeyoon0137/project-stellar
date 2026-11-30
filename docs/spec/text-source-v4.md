@@ -335,6 +335,7 @@ text-styles:                 # 문서 StableId 오름차순, 각 항목은 위 T
 | 제한 YAML 문법 오류(중복 키, anchor, tag 등) | loader가 가리킨 곳 | `yaml-syntax` |
 | 남은 Git 병합 충돌 표시(줄 맨 앞 `<<<<<<<`·`\|\|\|\|\|\|\|`·`>>>>>>>`, 줄 전체 `=======`) | 경로 순서로 첫 파일의 첫 표시 줄, 열 1. 다른 원인보다 먼저 알림 | `merge-conflict` |
 | 파일 하나 1 MiB 초과, 원본 전체 상한 초과 | 그 파일 | `file-too-large` |
+| 파일을 읽지 못함(권한 등 I/O) | 그 파일(줄 없음). `check-project` 종료 코드는 I/O 종류를 따름 | `io` |
 | UTF-8이 아님 | 첫 잘못된 byte의 줄·열 | `invalid-source` |
 | `nodes` 항목의 모르는 키 | 그 키. 같은 이름의 정상 키가 함께 있어 어느 쪽인지 정할 수 없으면 그 항목의 `-` | `unsupported-source` |
 | `nodes` 항목의 빠진 키, 값 정규형 위반, 모르는 node 종류, 순서 위반, 부모 위치 위반 | 그 항목의 `-`(메시지에 `node <id>`) | `invalid-source` 또는 `unsupported-source` |

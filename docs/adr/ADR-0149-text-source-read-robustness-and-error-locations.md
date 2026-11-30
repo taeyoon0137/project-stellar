@@ -74,12 +74,13 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
    - validator 위반은 첫 위반의 보고 위치(`ViolationLocation`)를 원본으로 옮깁니다. reader가 `records.nodes` 순서대로
      원본 위치(파일, 항목 번호)를 기록하므로 node index로 정확히 짚습니다. View·페이지·문서 위반은 그 정의 위치입니다.
      id 중복이면 먼저 나온 곳도 메시지에 적습니다.
-   - 디스크 읽기(`read_dir`)의 실패는 그 파일 경로를 붙입니다. 파일 하나 1 MiB 초과와 원본 전체 상한 초과는
+   - 디스크 읽기(`read_dir`)의 실패(권한 등 I/O 포함)는 그 파일 경로를 붙입니다. 파일 하나 1 MiB 초과와 원본 전체 상한 초과는
      `file-too-large` code의 Invalid(dataerr, exit 65)이고, UTF-8이 아니면 첫 잘못된 byte의 줄·열입니다.
    - `diagnose`는 위치가 있으면 그대로 진단으로 옮깁니다. 그래서 열기·외부 변경·`stellar query`·앱이 같은 위치를
      보여 주고, "바뀐 파일" 추정에 기대지 않습니다. 위치가 없는 오류(다른 읽기 경로)만 예전 규칙을 씁니다.
    - `stellar text-source check-project`는 같은 위치를 오류 메시지 앞 `경로:줄:열`로 냅니다(`TextSourceOperationError`
-     변환). 추가 root 문서 폴더의 오류는 `documents/<slug>/` 기준 경로로 옮깁니다.
+     변환). 원인이 I/O면 `TextSourceOperationError::SourceIo`(경로와 `ErrorKind`)로 옮겨 경로를 남기고, 종료 코드와
+     `text-source-io` code는 `Io`와 같습니다. 추가 root 문서 폴더의 오류는 `documents/<slug>/` 기준 경로로 옮깁니다.
 6. **남은 Git 병합 충돌 표시를 먼저 알립니다.** 다중 파일 원본을 읽지 못했을 때 어떤 파일에 줄 맨 앞 `<<<<<<<`·
    `|||||||`·`>>>>>>>`(뒤가 줄 끝이나 공백)나 줄 전체 `=======`가 있으면, 다른 원인 대신 그 파일의 첫 표시 줄(열 1)을
    `merge-conflict` code로 알리고 "`stellar merge-driver resolve`로 해결하거나 표시를 지우세요"라고 안내합니다. 위치 없는
@@ -122,6 +123,7 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 - 다른 구현이 corpus로 판정받을 때 BOM을 받아들여야 합니다. 오류 이름의 `@줄:열`은 형식 계약이 아니라 영향이 없습니다.
 - `TextSourceError`를 변형 단위로 `match`하는 코드는 `Located`를 다뤄야 합니다. `library_exports`는 `cause()`로 종류만
   보고, `ops::text_source`(CLI 오류)와 `external_change::source::diagnose`(진단)는 위치를 옮깁니다.
+  `TextSourceOperationError`를 변형 단위로 `match`하는 코드는 `SourceIo`도 다뤄야 합니다(CLI `operation_error`).
 - 허용 이름을 모르는 파일(catalog·컴포넌트·token·interface·Context)에서 같은 이름이 직접 키와 안쪽 키로 함께 있거나 안쪽에
   여러 번 있으면, 모르는 키 오류는 줄 없이 파일만 가리킵니다.
 - 1 MiB 초과 원본은 Io(exit 74)에서 Invalid(exit 65, `file-too-large`)로 바뀌었습니다. library export 읽기에서는 `Io`
