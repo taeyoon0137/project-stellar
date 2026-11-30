@@ -1040,7 +1040,7 @@ impl fmt::Debug for LockDir {
 ///
 /// 위치(`<저장 잠금 디렉터리>/agent-leases`, identity key)는 처음 쓸 때 한 번 정합니다. 판정용 읽기는 조정 디렉터리가
 /// 없으면 만들지 않고 빈 목록으로 판정합니다(`stellar apply`와 같은 규칙, 결정 3). 조정 디렉터리는 조작 표시(gesture)를 쓸
-/// 때와 에이전트가 lease를 요청할 때만 만듭니다.
+/// 때와 이 창의 에이전트 편집 상태가 조정자를 열 때(lease 요청, 세션 종료 절차)만 만듭니다.
 #[derive(Debug, Default)]
 struct LeaseLink {
     /// 조정자 위치. 바깥 `None`은 아직 정하지 않음, 안쪽 `None`은 OS 사용자 데이터 위치가 없어 참여할 조정자가 없음.

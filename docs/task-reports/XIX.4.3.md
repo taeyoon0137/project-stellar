@@ -89,3 +89,22 @@
 - 행 범위(사용자 command validator 거부, 조회·선택 허용)와 검증 열(operation matrix)을 앱 창·CLI 경로까지 채웠습니다. 셸 UI가
   거부를 어떻게 보이는지는 UI 재설계 때 정합니다.
 - 이 보고서를 담은 `Task(XIX.4.3)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.
+
+## 수정 (2026-11-30, 에이전트 lease 교차 검토)
+
+- 결정: [ADR-0146](../adr/ADR-0146-partial-rows-user-lease-judgement-and-text-engine-inputs.md) 개정 2·3.
+- 판정용 읽기(`refresh_leases`)는 조정 디렉터리가 없으면 만들지 않고 빈 목록으로 판정합니다(`stellar apply`와 같은 규칙).
+  이전에는 모든 사용자 편집이 처음 한 번 디렉터리를 만들고, 만들거나 읽지 못하면 편집을 거부했습니다. 디렉터리가 있는데
+  읽지 못하면 이전처럼 거부합니다.
+- stale 두 선택지의 "이 창 버전으로 저장"이 판정 없이 최신 디스크 문서 전체를 덮던 경로를 막았습니다. 쓰기 전에 최신 디스크
+  문서에서 이 창 문서로 가는 차이를 같은 `execute_leased_as`로 사용자 편집으로 판정하고, lease 안이면
+  `StaleResolveError::Leased`로 거부합니다.
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-runtime --lib lease_tests` | 5 passed |
+
+| 검사 | 결과 |
+|---|---|
+| 사용자 편집·Undo·Redo는 조정 디렉터리를 만들지 않고, 조작 표시는 만들며, 디렉터리의 손상 항목은 편집 거부(`user_edits_read_leases_without_creating_the_coordination_directory`) | 통과. 읽기가 디렉터리를 만들게 되돌리면 실패 |
+| 다른 창 자동 저장의 lease 안 에이전트 변경을 이 창 버전으로 덮지 않고, lease가 끝나면 같은 선택이 씀(`use_current_window_does_not_write_over_a_leased_agent_change_saved_by_another_window`) | 통과. 판정을 빼면 실패 |

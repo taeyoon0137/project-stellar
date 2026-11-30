@@ -67,7 +67,7 @@ features:
     architecture: "§4.2, §31, ADR-0005 §4"
     exposure: "off"
     link: inert
-    reason: "stellar-runtime이 창 session의 에이전트 편집·관찰 상태 기계(XXIX.3)를 보유해 agent crate가 링크됩니다. 세션 시작·연결은 셸 경계 API로만 열리며 초기 빌드에는 그 API가 없습니다."
+    reason: "stellar-runtime이 창 session의 에이전트 편집·관찰 상태 기계(XXIX.3)를 보유해 agent crate가 링크됩니다. 세션 시작·연결은 셸 경계 API로만 열리며 초기 빌드에는 그 API가 없습니다. 사용자 편집은 commit 전에 이 프로젝트의 에이전트 lease 조정 디렉터리(저장 잠금 디렉터리 아래 agent-leases)를 읽어 판정합니다(ADR-0146). 그 디렉터리가 없으면 만들지 않고 빈 목록으로 판정하고, 있는데 읽지 못하면 편집을 거부합니다. 디렉터리는 속성 연속 조작(scrub)이 사용자 조작 표시를 쓸 때만 만듭니다."
     crates:
       - stellar-agent-host
       - stellar-agent-edit

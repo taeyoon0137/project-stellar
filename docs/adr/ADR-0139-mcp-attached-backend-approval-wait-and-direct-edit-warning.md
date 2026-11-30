@@ -157,3 +157,23 @@ Accepted (2026-11-24). engine lane `mcp-attached`의 결정입니다. 계획 XIX
 ## Migration
 
 - 없음. 새 실행 방식은 선택이며 기존 client 등록 정보(`--headless --project`)는 그대로 동작합니다.
+
+## 개정(2026-11-30, 에이전트 lease 교차 검토)
+
+통합 뒤 교차 검토 결과입니다. 결정 3·5 본문은 그대로 두고 이 절이 우선합니다.
+
+1. **직접 파일 편집 경고는 writer가 외부일 때만 셉니다(결정 3 수정).** 셈의 기준은 창 session의 stale 판정과 같은 writer
+   결과(ADR-0142 결정 5의 generation 사슬과 원본 digest)입니다. 같은 프로세스의 다른 앱 창이 저장한 generation과 이 창
+   자신의 저장은 lease 판정을 거친 사용자 편집이므로 세지 않습니다. 이전에는 `sync_external`의 clean 경로가 writer를 보지
+   않고 셌고, 문서 밖 의미 비교도 이 창·다른 앱 창의 저장으로 바뀐 asset 기록까지 셌습니다.
+2. **세는 곳은 반영하는 자리 하나입니다(결정 3 수정).** `sync_external` clean 경로와 reconciliation은 판정한 writer로
+   `note_external`을, 문서 밖 의미 받기(`adopt_library_change`)는 새 원본 digest의 writer로 `note_write`를 부릅니다. 문서 밖
+   의미 비교(`respond_library`)는 lease 전역 resource 겹침으로 세션을 끝내는 일만 하고 세지 않습니다. 그 비교는 writer를 알
+   수 없기 때문입니다. 그래서 lease가 없는 세션도 문서 밖 의미 파일만 바뀐 외부 변경을 세고, 문서 원본과 문서 밖 의미가
+   함께 바뀐 외부 변경은 하나로 셉니다.
+3. **직접 편집 시험의 흉내를 바꿉니다.** `stellar apply`는 ADR-0146 결정 3으로 쓰기 전에 같은 조정자에서 lease를 읽어
+   거부하므로 lease 우회 흉내가 아닙니다. 시험은 텍스트 원본 파일을 직접 고쳐 쓰는 writer(편집기·Git과 같은 경로)로 흉내
+   내고, 창·에이전트·CLI가 같은 잠금 디렉터리를 씁니다. 같은 시험이 `stellar apply`의 lease 거부도 확인합니다.
+4. **상태 조회는 gesture 대기 lease 요청을 다시 시도합니다(결정 5 보완).** 다른 창·다른 프로세스에서 끝난 gesture 때문에
+   기다리던 요청이 대기 상한에서 닫히지 않게, 상태 조회와 상한 닫기가 조정자를 다시 봅니다(ADR-0146 개정 4). 문서는 바뀌지
+   않고, 상태 조회 job은 여전히 판정 신호를 깨우지 않습니다.
