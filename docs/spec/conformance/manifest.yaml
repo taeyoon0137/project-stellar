@@ -4,7 +4,7 @@ license:
   status: undecided
   note: "저장소에 라이선스가 없고 corpus 라이선스는 정하지 않았습니다. 공개 전에 product owner 결정이 필요합니다."
 content: synthetic
-baseline_commit: ef0a622
+baseline_commit: 7b98892
 entries:
   -
     id: chunk-file-golden
@@ -698,7 +698,7 @@ entries:
     validity: valid
     expect: ok
     canonical: "false"
-    spec: "stellar-format.md §14.5"
+    spec: "stellar-format.md §14.1, §14.5"
     description: "선행 BOM + 기본 stellar.yaml"
     origin: generated
     sha256: "sha256:e30fc75174d34ce7290194ff09a88303ed6b9375ff44e9b1300774614760067b"

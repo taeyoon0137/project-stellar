@@ -5,7 +5,8 @@
 - WBS: XXVIII.2.1
 - 초기 기준 commit은 `24728e3`입니다. tag 7 ComponentInstance의 유효·오류 fixture는 현재 문서 codec으로 왕복·거부를 검사합니다.
   문서 정의 뒤 Text style 표 항목을 더한 기준은 `d966736`, DocumentManifest schema 2·3 payload 항목을 더하고 모든 항목의
-  기대 결과를 다시 확인한 기준은 `ef0a622`입니다(manifest `baseline_commit`).
+  기대 결과를 다시 확인한 기준은 `ef0a622`, 제한 loader 오류 열을 1부터 세고 맨 앞 BOM을 건너뛰게 바꾼(ADR-0149 결정
+  1·2) 기준은 `7b98892`입니다(manifest `baseline_commit`).
 - 공개 상태: **공개 전**. 라이선스가 정해지지 않았습니다(§6).
 - 관련 명세: [`../stellar-format.md`](../stellar-format.md)(형식 명세),
   [`../stellar-semantic-model.md`](../stellar-semantic-model.md)(의미 레코드 §2),
