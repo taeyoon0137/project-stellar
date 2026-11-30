@@ -1,11 +1,16 @@
-//! Rust·C 소스 토큰 (XVI.11.8·XVI.11.9, ADR-0144 개정).
+//! Rust·C 소스 토큰과 Rust 항목 구조 (XVI.11.8·XVI.11.9, ADR-0144 개정).
 //!
 //! release 검사가 소스 코드를 읽는 하나뿐인 lexer입니다. 셸 경계 식별자 수집
-//! ([`crate::release_inventory::code_identifiers`])이 씁니다.
+//! ([`crate::release_inventory::code_identifiers`])과 수용 기준 체크리스트의 시험 링크 검사
+//! ([`crate::release_checklist::check_test_link`])가 씁니다.
 //!
-//! [`tokenize`]는 주석(Rust는 중첩 block 주석)·문자열(basic·raw·byte·C string)·문자 literal·수 literal을 구분해
-//! 식별자·lifetime·literal·구두점 토큰으로 나눕니다. 주석은 버리고, 문자열 토큰은 escape를 푼 값을 담습니다. 닫히지
-//! 않은 주석·문자열·문자 literal은 오류입니다(fail closed). 문법(항목·표현식)은 해석하지 않습니다.
+//! - [`tokenize`]: 주석(Rust는 중첩 block 주석)·문자열(basic·raw·byte·C string)·문자 literal·수 literal을 구분해
+//!   식별자·lifetime·literal·구두점 토큰으로 나눕니다. 주석은 버리고, 문자열 토큰은 escape를 푼 값을 담습니다.
+//! - [`scan_items`]: 토큰에서 속성(`#[..]`·`#![..]`), module 선언(`mod x;`)·inline module, 함수 항목을 찾습니다.
+//!   함수 본문·`impl`·macro 안 항목은 module 범위가 아니라고 표시합니다. 표현식·타입은 해석하지 않습니다.
+//! - [`parse_meta`]·[`parse_cfg`]: 속성 하나를 경로와 인자로, `cfg` 조건을 `all`·`any`·`not` 식으로 읽습니다.
+//!
+//! 닫히지 않은 주석·문자열·문자 literal·괄호와 형식이 다른 속성·`cfg`는 오류입니다(fail closed).
 
 /// 소스 언어. C는 block 주석이 중첩되지 않고 문자열 접두어(`r`·`b`·`c`)와 lifetime이 없습니다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +346,337 @@ impl Lexer<'_> {
     }
 }
 
+/// 속성 하나(`#[..]` 또는 `#![..]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attr {
+    /// `#![..]`(감싼 module·파일에 붙는 속성)인지.
+    pub inner: bool,
+    /// `[` `]` 안 토큰.
+    pub tokens: Vec<Token>,
+    /// 원문(`#[cfg(test)]`).
+    pub text: String,
+}
+
+/// module 항목: 선언(`mod x;`) 또는 inline module(`mod x { .. }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModItem {
+    pub name: String,
+    /// 바깥 속성(`#[..]`).
+    pub attrs: Vec<Attr>,
+    /// inline module 안 첫머리 속성(`#![..]`).
+    pub inner_attrs: Vec<Attr>,
+    pub inline: bool,
+    /// 감싼 inline module([`SourceItems::mods`] index). 파일 최상위면 `None`.
+    pub parent: Option<usize>,
+    /// 파일과 inline module만 거쳐 닿는 위치인지(함수 본문·`impl`·`macro_rules!` 등 안이면 `false`).
+    pub module_scope: bool,
+}
+
+/// 함수 항목(`fn 이름`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnItem {
+    pub name: String,
+    /// 바깥 속성(`#[..]`).
+    pub attrs: Vec<Attr>,
+    /// 감싼 inline module([`SourceItems::mods`] index). 파일 최상위면 `None`.
+    pub parent: Option<usize>,
+    /// [`ModItem::module_scope`]와 같습니다.
+    pub module_scope: bool,
+}
+
+/// Rust 소스 파일의 속성·module·함수 항목.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceItems {
+    /// 파일 첫머리 속성(`#![..]`).
+    pub inner_attrs: Vec<Attr>,
+    pub mods: Vec<ModItem>,
+    pub fns: Vec<FnItem>,
+}
+
+/// 감싼 구간. 중괄호마다 하나입니다.
+enum Frame {
+    Mod(usize),
+    Other,
+}
+
+/// Rust 소스에서 속성과 module·함수 항목을 찾습니다.
+///
+/// 바깥 속성은 다음 `fn 이름`·`mod 이름`에 붙고, 그 전에 `;`·`{`·`}`가 오면(다른 항목) 버립니다. 그 사이의
+/// 한정어(`pub(crate)`, `async`, `unsafe`, `extern "C"`)는 속성을 끊지 않습니다. 줄바꿈·빈 줄·주석은 Rust처럼 무시합니다.
+/// 중괄호가 맞지 않거나 module 범위의 `mod 이름` 뒤에 `;`·`{`가 없으면 오류입니다.
+pub fn scan_items(source: &str) -> Result<SourceItems, SourceError> {
+    let tokens = tokenize(source, Dialect::Rust)?;
+    let error = |offset: usize, message: &str| SourceError {
+        line: source[..offset].matches('\n').count() + 1,
+        message: message.to_owned(),
+    };
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut pending: Vec<Attr> = Vec::new();
+    let mut items = SourceItems::default();
+    let mut i = 0;
+    while let Some(token) = tokens.get(i) {
+        if token.is_punct('#') {
+            let inner = tokens.get(i + 1).is_some_and(|t| t.is_punct('!'));
+            let open = if inner { i + 2 } else { i + 1 };
+            if tokens.get(open).is_some_and(|t| t.is_punct('[')) {
+                let close = matching_close(&tokens, open)
+                    .filter(|&close| tokens[close].is_punct(']'))
+                    .ok_or_else(|| error(token.start, "닫히지 않은 속성"))?;
+                let attr = Attr {
+                    inner,
+                    tokens: tokens[open + 1..close].to_vec(),
+                    text: source[token.start..tokens[close].end].to_owned(),
+                };
+                match (inner, frames.last()) {
+                    (false, _) => pending.push(attr),
+                    (true, None) => items.inner_attrs.push(attr),
+                    (true, Some(Frame::Mod(index))) => items.mods[*index].inner_attrs.push(attr),
+                    (true, Some(Frame::Other)) => {}
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        let keyword = token.is_ident("mod") || token.is_ident("fn");
+        let name = tokens
+            .get(i + 1)
+            .filter(|t| matches!(t.kind, TokenKind::Ident | TokenKind::RawIdent));
+        if let (true, Some(name)) = (keyword, name) {
+            let module_scope = frames.iter().all(|f| matches!(f, Frame::Mod(_)));
+            let parent = frames.iter().rev().find_map(|f| match f {
+                Frame::Mod(index) => Some(*index),
+                Frame::Other => None,
+            });
+            let attrs = std::mem::take(&mut pending);
+            if token.is_ident("fn") {
+                items.fns.push(FnItem {
+                    name: name.text.clone(),
+                    attrs,
+                    parent,
+                    module_scope,
+                });
+                i += 2;
+                continue;
+            }
+            let inline = match tokens.get(i + 2) {
+                Some(t) if t.is_punct(';') => false,
+                Some(t) if t.is_punct('{') => true,
+                _ if module_scope => {
+                    return Err(error(token.start, "`mod 이름` 뒤에 `;`나 `{`가 없습니다"))
+                }
+                // macro 본문 등 module 범위 밖의 `mod` 조각은 항목이 아닙니다.
+                _ => {
+                    i += 2;
+                    continue;
+                }
+            };
+            items.mods.push(ModItem {
+                name: name.text.clone(),
+                attrs,
+                inner_attrs: Vec::new(),
+                inline,
+                parent,
+                module_scope,
+            });
+            if inline {
+                frames.push(Frame::Mod(items.mods.len() - 1));
+            }
+            i += 3;
+            continue;
+        }
+        if token.is_punct('{') {
+            frames.push(Frame::Other);
+            pending.clear();
+        } else if token.is_punct('}') {
+            frames
+                .pop()
+                .ok_or_else(|| error(token.start, "짝이 없는 `}`"))?;
+            pending.clear();
+        } else if token.is_punct(';') {
+            pending.clear();
+        }
+        i += 1;
+    }
+    if !frames.is_empty() {
+        return Err(error(source.len(), "닫히지 않은 `{`"));
+    }
+    Ok(items)
+}
+
+fn is_open(token: &Token) -> bool {
+    token.is_punct('(') || token.is_punct('[') || token.is_punct('{')
+}
+
+fn is_close(token: &Token) -> bool {
+    token.is_punct(')') || token.is_punct(']') || token.is_punct('}')
+}
+
+/// `open`의 여는 괄호와 짝인 닫는 괄호 index(괄호 종류는 섞여도 깊이로 셈). 닫히지 않으면 `None`.
+fn matching_close(tokens: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        if is_open(token) {
+            depth += 1;
+        } else if is_close(token) {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+/// 괄호 밖 `,`로 나눈 조각(마지막 쉼표 뒤 빈 조각은 버림).
+pub fn split_commas(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        if is_open(token) {
+            depth += 1;
+        } else if is_close(token) {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && token.is_punct(',') {
+            parts.push(&tokens[start..index]);
+            start = index + 1;
+        }
+    }
+    if start < tokens.len() {
+        parts.push(&tokens[start..]);
+    }
+    parts
+}
+
+/// 속성 내용 하나: 경로와 인자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meta<'a> {
+    /// `::`로 이은 경로(`test`, `cfg_attr`, `tokio::test`).
+    pub path: Vec<&'a str>,
+    pub args: MetaArgs<'a>,
+}
+
+/// 속성 인자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaArgs<'a> {
+    /// `#[test]`
+    None,
+    /// `#[cfg(..)]`의 괄호 안 토큰.
+    List(&'a [Token]),
+    /// `#[ignore = ".."]`의 `=` 뒤 토큰.
+    Value(&'a [Token]),
+}
+
+/// 속성 내용(`[`·`]` 안 토큰)을 경로와 인자로 읽습니다. 형식이 다르면 오류입니다.
+pub fn parse_meta(tokens: &[Token]) -> Result<Meta<'_>, String> {
+    let leading = tokens.first().is_some_and(|t| t.is_punct(':'))
+        && tokens.get(1).is_some_and(|t| t.is_punct(':'));
+    let mut i = if leading { 2 } else { 0 };
+    let mut path = Vec::new();
+    loop {
+        match tokens.get(i) {
+            Some(t) if matches!(t.kind, TokenKind::Ident | TokenKind::RawIdent) => {
+                path.push(t.text.as_str());
+                i += 1;
+            }
+            _ => return Err("속성 경로가 없습니다".to_owned()),
+        }
+        if tokens.get(i).is_some_and(|t| t.is_punct(':'))
+            && tokens.get(i + 1).is_some_and(|t| t.is_punct(':'))
+        {
+            i += 2;
+            continue;
+        }
+        break;
+    }
+    let args = match tokens.get(i) {
+        None => MetaArgs::None,
+        Some(t) if t.is_punct('(') && matching_close(tokens, i) == Some(tokens.len() - 1) => {
+            MetaArgs::List(&tokens[i + 1..tokens.len() - 1])
+        }
+        Some(t) if t.is_punct('=') && i + 1 < tokens.len() => MetaArgs::Value(&tokens[i + 1..]),
+        _ => return Err("속성 인자 형식이 아닙니다".to_owned()),
+    };
+    Ok(Meta { path, args })
+}
+
+/// `cfg` 조건.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cfg {
+    Bool(bool),
+    /// `unix`, `test`
+    Name(String),
+    /// `feature = "x"`, `target_os = "macos"`
+    KeyValue(String, String),
+    All(Vec<Cfg>),
+    Any(Vec<Cfg>),
+    Not(Box<Cfg>),
+}
+
+/// cfg 조건 중첩 상한(입력 길이와 별도로 재귀 깊이를 묶음).
+const MAX_CFG_DEPTH: usize = 64;
+
+impl Cfg {
+    /// 조건을 `env`(이름, 값) → 참·거짓으로 판정합니다.
+    pub fn eval(&self, env: &dyn Fn(&str, Option<&str>) -> bool) -> bool {
+        match self {
+            Cfg::Bool(value) => *value,
+            Cfg::Name(name) => env(name, None),
+            Cfg::KeyValue(name, value) => env(name, Some(value)),
+            Cfg::All(items) => items.iter().all(|c| c.eval(env)),
+            Cfg::Any(items) => items.iter().any(|c| c.eval(env)),
+            Cfg::Not(item) => !item.eval(env),
+        }
+    }
+}
+
+/// `cfg(..)` 괄호 안 조건 하나를 읽습니다(`all`·`any`·`not`, `이름`, `이름 = "값"`, `true`·`false`). 형식이 다르면
+/// 오류입니다.
+pub fn parse_cfg(tokens: &[Token]) -> Result<Cfg, String> {
+    parse_cfg_at(tokens, 0)
+}
+
+fn parse_cfg_at(tokens: &[Token], depth: usize) -> Result<Cfg, String> {
+    if depth > MAX_CFG_DEPTH {
+        return Err("cfg 조건 중첩이 너무 깊습니다".to_owned());
+    }
+    let invalid = || "cfg 조건 형식이 아닙니다".to_owned();
+    let [first, rest @ ..] = tokens else {
+        return Err("빈 cfg 조건".to_owned());
+    };
+    if first.kind != TokenKind::Ident {
+        return Err(invalid());
+    }
+    match rest {
+        [] => Ok(match first.text.as_str() {
+            "true" => Cfg::Bool(true),
+            "false" => Cfg::Bool(false),
+            name => Cfg::Name(name.to_owned()),
+        }),
+        [eq, value] if eq.is_punct('=') && value.kind == TokenKind::Str => {
+            Ok(Cfg::KeyValue(first.text.clone(), value.text.clone()))
+        }
+        [open, inner @ .., _]
+            if open.is_punct('(') && matching_close(tokens, 1) == Some(tokens.len() - 1) =>
+        {
+            let items = split_commas(inner)
+                .into_iter()
+                .map(|part| parse_cfg_at(part, depth + 1))
+                .collect::<Result<Vec<_>, _>>()?;
+            match (first.text.as_str(), items.len()) {
+                ("all", _) => Ok(Cfg::All(items)),
+                ("any", _) => Ok(Cfg::Any(items)),
+                ("not", 1) => {
+                    let item = items.into_iter().next().ok_or_else(invalid)?;
+                    Ok(Cfg::Not(Box::new(item)))
+                }
+                _ => Err(invalid()),
+            }
+        }
+        _ => Err(invalid()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,6 +760,138 @@ mod tests {
     fn unterminated_literals_and_comments_fail_closed() {
         for source in ["\"open", "/* open", "r#\"open\"", "'\\", "b\"x", "/* /* */"] {
             assert!(tokenize(source, Dialect::Rust).is_err(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn items_attach_attributes_like_rust() {
+        let source = "#![cfg(unix)]\n\
+                      #[cfg(test)]\n\
+                      mod tests;\n\
+                      #[test]\n\n// 주석\n#[cfg_attr(\n    not(feature = \"x\"),\n    ignore\n)]\n\
+                      pub(crate) async unsafe fn spaced() {}\n\
+                      #[test]\nstruct S;\nfn plain() {}\n\
+                      #[cfg(feature = \"slow\")]\nmod slow {\n    #![cfg(unix)]\n    #[test]\n    fn inner() {}\n}\n\
+                      impl S {\n    #[test]\n    fn in_impl() {}\n}\n\
+                      macro_rules! m { ($n:ident) => { mod $n { fn x() {} } }; }\n";
+        let items = scan_items(source).unwrap();
+        assert_eq!(items.inner_attrs.len(), 1);
+        assert_eq!(items.inner_attrs[0].text, "#![cfg(unix)]");
+        let mods: Vec<(&str, bool, usize, usize, bool)> = items
+            .mods
+            .iter()
+            .map(|m| {
+                (
+                    m.name.as_str(),
+                    m.inline,
+                    m.attrs.len(),
+                    m.inner_attrs.len(),
+                    m.module_scope,
+                )
+            })
+            .collect();
+        assert_eq!(
+            mods,
+            [("tests", false, 1, 0, true), ("slow", true, 1, 1, true)]
+        );
+        let fns: Vec<(&str, Vec<&str>, Option<usize>, bool)> = items
+            .fns
+            .iter()
+            .map(|f| {
+                (
+                    f.name.as_str(),
+                    f.attrs.iter().map(|a| a.text.as_str()).collect(),
+                    f.parent,
+                    f.module_scope,
+                )
+            })
+            .collect();
+        assert_eq!(
+            fns,
+            [
+                (
+                    "spaced",
+                    vec![
+                        "#[test]",
+                        "#[cfg_attr(\n    not(feature = \"x\"),\n    ignore\n)]"
+                    ],
+                    None,
+                    true
+                ),
+                ("plain", vec![], None, true),
+                ("inner", vec!["#[test]"], Some(1), true),
+                ("in_impl", vec!["#[test]"], None, false),
+                ("x", vec![], None, false),
+            ]
+        );
+        for bad in ["fn a() {", "}", "mod a b", "#[test fn a() {}"] {
+            assert!(scan_items(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    fn attr_tokens(text: &str) -> Vec<Token> {
+        let items = scan_items(&format!("{text}\nfn f() {{}}")).unwrap();
+        items.fns[0].attrs[0].tokens.clone()
+    }
+
+    #[test]
+    fn meta_and_cfg_forms() {
+        let tokens = attr_tokens("#[test]");
+        assert_eq!(
+            parse_meta(&tokens).unwrap(),
+            Meta {
+                path: vec!["test"],
+                args: MetaArgs::None
+            }
+        );
+        let tokens = attr_tokens("#[ignore = \"느림\"]");
+        let meta = parse_meta(&tokens).unwrap();
+        assert_eq!(meta.path, ["ignore"]);
+        assert!(matches!(meta.args, MetaArgs::Value([t]) if t.text == "느림"));
+        let tokens = attr_tokens("#[::tokio::test(flavor = \"x\")]");
+        let meta = parse_meta(&tokens).unwrap();
+        assert_eq!(meta.path, ["tokio", "test"]);
+        assert!(matches!(meta.args, MetaArgs::List(_)));
+        for bad in ["#[= 1]", "#[a b]", "#[a(b) c]", "#[a =]"] {
+            assert!(parse_meta(&attr_tokens(bad)).is_err(), "{bad}");
+        }
+        let env = |name: &str, value: Option<&str>| {
+            matches!((name, value), ("unix", None) | ("target_os", Some("macos")))
+        };
+        let cfg = |text: &str| {
+            let tokens = attr_tokens(&format!("#[cfg({text})]"));
+            let MetaArgs::List(inner) = parse_meta(&tokens).unwrap().args else {
+                panic!("{text}");
+            };
+            parse_cfg(inner).map(|c| c.eval(&env))
+        };
+        for (text, want) in [
+            ("unix", true),
+            ("windows", false),
+            ("target_os = \"macos\"", true),
+            ("feature = \"x\"", false),
+            ("not(feature = \"x\")", true),
+            ("all(unix, not(windows),)", true),
+            ("all()", true),
+            ("any()", false),
+            ("any(windows, target_os = \"macos\")", true),
+            ("all(unix, feature = \"x\")", false),
+            ("true", true),
+            ("false", false),
+        ] {
+            assert_eq!(cfg(text), Ok(want), "{text}");
+        }
+        for bad in [
+            "",
+            "not(a, b)",
+            "not()",
+            "feature = x",
+            "foo(a)",
+            "\"s\"",
+            "a = \"x\" b",
+            "any(a b)",
+        ] {
+            assert!(cfg(bad).is_err(), "{bad}");
         }
     }
 

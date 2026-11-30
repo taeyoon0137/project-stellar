@@ -7,7 +7,9 @@
 # 없는 항목이나 §41에서 빠진 항목은 검사 실패입니다.
 #
 # 증빙 종류(하나 이상):
-#   tests:    테스트 artifact. `경로::함수`는 그 파일에 #[test] 함수가 있어야 하고(#[ignore] 시험은 증빙이 아님),
+#   tests:    테스트 artifact. `경로::함수`는 기본 시험 실행(macOS arm64에서 cargo feature 없이 돌린 cargo test)에서
+#             실제로 도는 #[test] 함수여야 합니다(#[ignore]·cfg_attr(.., ignore), 그 환경에서 거짓인 cfg, required-features·
+#             test = false·harness = false target, 어느 target에도 컴파일되지 않는 파일의 시험은 증빙이 아님).
 #             `경로`만 쓰면 그 파일(검사 script 등)이 있어야 합니다.
 #   manual:   자동 테스트로 확인할 수 없는 절차. owner(책임 역할), evidence(기록 위치, 저장소 경로), procedure(절차)가
 #             모두 있어야 합니다.

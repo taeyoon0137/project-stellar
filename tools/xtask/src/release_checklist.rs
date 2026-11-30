@@ -6,9 +6,9 @@
 //!
 //! - 항목: 아키텍처 §41(`docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`)의 소제목과 목록을 그대로 읽습니다.
 //! - 증빙: `docs/release/acceptance-evidence.yaml`이 항목마다 테스트 artifact, 수동 절차(owner·증거·절차), 보류 결정을
-//!   연결합니다. 링크는 실제로 있어야 합니다(`경로::함수`는 그 파일의 `#[ignore]`가 아닌 `#[test]`
-//!   함수, `경로`는 파일). 테스트 링크·수동 증거·보류 결정 경로는 모두 저장소 root 기준 상대 경로이고, 보류
-//!   결정은 ADR(`docs/adr/ADR-*`) 파일입니다.
+//!   연결합니다. 링크는 실제로 있어야 합니다(`경로::함수`는 기본 시험 실행 — macOS arm64, cargo feature 없는
+//!   `cargo test` — 에서 실제로 도는 `#[test]` 함수, [`test_link`]. `경로`는 파일). 테스트 링크·수동 증거·보류 결정
+//!   경로는 모두 저장소 root 기준 상대 경로이고, 보류 결정은 ADR(`docs/adr/ADR-*`) 파일입니다.
 //! - 연결 행: 계획서 행 ID를 적고 원장(`planning/task-status.yaml`)에 있는지 확인합니다. 없는 행 ID는 위반입니다.
 //!   원장 상태는 통합 때마다 바뀌므로 결과물에 넣지 않고, verified가 아닌 행을 표준 출력에 씁니다.
 //! - 출력: `docs/release/initial-release-checklist.md`(생성 결과물). `--check`면 쓰지 않고 최신인지 확인합니다.
@@ -22,6 +22,10 @@ use std::path::Path;
 use stellar_project::yaml::{load_restricted, YamlValue};
 
 use crate::task_status::decode::decode_collection;
+
+pub mod test_link;
+
+pub use test_link::{check_test_link, default_run_cfg};
 
 /// 아키텍처 문서(저장소 root 기준).
 pub const ARCHITECTURE: &str = "docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md";
@@ -250,60 +254,6 @@ pub const ADR_PREFIX: &str = "docs/adr/ADR-";
 /// 저장소 root 기준 상대 경로(`..`·절대 경로 없음)이고 파일이 있는지.
 fn repo_file(repo_root: &Path, path: &str) -> bool {
     crate::conformance::corpus::is_contained_relative(path) && repo_root.join(path).is_file()
-}
-
-/// 테스트 artifact 링크가 유효한지(`경로::함수`는 `#[test]` 함수, `경로`는 파일).
-pub fn check_test_link(repo_root: &Path, link: &str) -> Result<(), String> {
-    let (path, function) = match link.split_once("::") {
-        Some((path, function)) => (path, Some(function)),
-        None => (link, None),
-    };
-    if !crate::conformance::corpus::is_contained_relative(path) {
-        return Err(format!("`{link}`: 저장소 root 기준 상대 경로가 아닙니다"));
-    }
-    let full = repo_root.join(path);
-    if !full.is_file() {
-        return Err(format!("`{link}`: 파일이 없습니다"));
-    }
-    let Some(function) = function else {
-        return Ok(());
-    };
-    let text = std::fs::read_to_string(&full).map_err(|e| format!("`{link}`: {e}"))?;
-    let lines: Vec<&str> = text.lines().collect();
-    let needle = format!("fn {function}(");
-    // 함수 바로 위에 이어진 속성·주석 줄. `#[ignore]` 시험은 기본 시험 실행에서 돌지 않으므로 증빙이 아닙니다.
-    let attributes = |i: usize| {
-        lines[..i]
-            .iter()
-            .rev()
-            .map(|l| l.trim())
-            .take_while(|l| l.starts_with("#[") || l.starts_with("//"))
-            .collect::<Vec<_>>()
-    };
-    let mut ignored = false;
-    for (i, line) in lines.iter().enumerate() {
-        if !line.trim_start().starts_with(&needle) {
-            continue;
-        }
-        let attributes = attributes(i);
-        if !attributes.contains(&"#[test]") {
-            continue;
-        }
-        if attributes.iter().any(|l| l.starts_with("#[ignore")) {
-            ignored = true;
-            continue;
-        }
-        return Ok(());
-    }
-    if ignored {
-        Err(format!(
-            "`{link}`: #[ignore] 시험은 기본 시험 실행에서 돌지 않아 증빙이 아닙니다"
-        ))
-    } else {
-        Err(format!(
-            "`{link}`: 그 파일에 #[test] 함수 `{function}`이 없습니다"
-        ))
-    }
 }
 
 /// 항목 판정.

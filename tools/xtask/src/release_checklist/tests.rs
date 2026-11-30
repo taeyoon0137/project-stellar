@@ -211,24 +211,198 @@ fn test_links_require_a_test_function() {
     .is_err());
     assert!(check_test_link(&root, "../outside.rs").is_err());
     assert!(check_test_link(&root, "scripts/macos/release_build.sh").is_ok());
+    // 저장소의 required-features 시험 target(git-porcelain `fixture_harness`)은 cargo feature 없는 기본 실행에서
+    // 빌드되지 않습니다.
+    let err = check_test_link(
+        &root,
+        "crates/git-porcelain/tests/fixture_harness.rs::standard_scenario_tree_has_only_platform_neutral_entries",
+    )
+    .unwrap_err();
+    assert!(err.contains("required-features(test-support)"), "{err}");
 }
 
-/// `#[ignore]` 시험은 기본 시험 실행에서 돌지 않으므로 증빙 링크가 아닙니다. 속성은 함수 바로 위에 이어진 줄만 봅니다.
+/// 시험이 끝나면 지우는 임시 Cargo package(저장소 root 역할).
+struct TempPackage(PathBuf);
+
+impl TempPackage {
+    fn new(tag: &str, manifest_tail: &str, files: &[(&str, &str)]) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "stellar-checklist-link-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{manifest_tail}"),
+        )
+        .unwrap();
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        TempPackage(dir)
+    }
+}
+
+impl Drop for TempPackage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 함수 속성 판정 fixture(`src/unit.rs`).
+const UNIT: &str = r#"#[test]
+#[ignore = "측정"]
+fn slow() {}
+
 #[test]
-fn ignored_tests_and_detached_attributes_are_not_evidence() {
-    let dir = std::env::temp_dir().join(format!("stellar-checklist-link-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("t.rs"),
-        "#[test]\n#[ignore = \"측정\"]\nfn slow() {}\n\n#[test]\n// 설명\nfn fast() {}\n\n#[test]\n\nfn detached() {}\n\n// #[test]\nfn commented() {}\n",
-    )
-    .unwrap();
-    let slow = check_test_link(&dir, "t.rs::slow").unwrap_err();
-    assert!(slow.contains("#[ignore]"), "{slow}");
-    assert!(check_test_link(&dir, "t.rs::fast").is_ok());
-    assert!(check_test_link(&dir, "t.rs::detached").is_err());
-    assert!(check_test_link(&dir, "t.rs::commented").is_err());
-    let _ = std::fs::remove_dir_all(&dir);
+// 설명
+fn fast() {}
+
+#[test]
+
+fn blank_line() {}
+
+// #[test]
+fn commented() {}
+
+#[test]
+fn other() {}
+fn plain() {}
+
+#[cfg(feature = "x")]
+#[test]
+fn feature_gated() {}
+
+#[test]
+#[cfg_attr(not(feature = "x"), ignore)]
+fn ignored_without_feature() {}
+
+#[test]
+#[cfg_attr(feature = "x", ignore)]
+fn ignored_only_with_feature() {}
+
+#[cfg_attr(
+    not(feature = "x"),
+    ignore = "느림"
+)]
+#[test]
+fn multi_line_ignore() {}
+
+#[cfg(unix)]
+#[test]
+fn unix_only() {}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_only() {}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn not_windows() {}
+
+#[cfg(windows)]
+#[test]
+fn windows_only() {}
+
+#[cfg_attr(unix, test)]
+fn test_on_unix() {}
+
+#[cfg(feature = "x")]
+mod gated {
+    #[test]
+    fn in_gated_inline() {}
+}
+
+mod inline_ok {
+    #![cfg(unix)]
+    #[test]
+    fn in_inline() {}
+}
+
+struct S;
+impl S {
+    #[test]
+    fn in_impl() {}
+}
+
+#[cfg(feature = )]
+#[test]
+fn bad_cfg() {}
+"#;
+
+/// 기본 시험 실행(macOS arm64, cargo feature 없는 `cargo test`)에서 돌지 않는 시험은 증빙이 아닙니다. 이전 검사는
+/// 함수 바로 위 줄의 `#[ignore]`만 걸러, 아래 거부 항목(`#[cfg(feature)]`·`#[cfg(windows)]`, `cfg_attr(.., ignore)`, 여러
+/// 줄 속성, feature로 끈 module·파일·`mod` 선언, `#[path]`·선언 없는 파일, `impl` 안 함수, required-features·
+/// `harness = false` 시험 target)을 모두 증빙으로 받았습니다. macOS에서 도는 cfg(`unix`, `target_os = "macos"`)는 받습니다.
+#[test]
+fn tests_outside_the_default_run_are_not_evidence() {
+    let package = TempPackage::new(
+        "default-run",
+        "[features]\nx = []\n\n[[test]]\nname = \"needs\"\nrequired-features = [\"x\"]\n\n[[test]]\nname = \"noharness\"\nharness = false\n",
+        &[
+            (
+                "src/lib.rs",
+                "#[cfg(test)]\nmod unit;\n#[cfg(feature = \"x\")]\nmod gated_mod;\n#[cfg(all(test, unix))]\nmod nested;\n#[cfg_attr(windows, path = \"win.rs\")]\nmod imp;\n#[path = \"elsewhere.rs\"]\nmod moved;\n",
+            ),
+            ("src/unit.rs", UNIT),
+            ("src/gated_mod.rs", "#[test]\nfn in_gated_module() {}\n"),
+            ("src/nested.rs", "#[cfg(test)]\nmod deep;\n"),
+            ("src/nested/deep.rs", "#[test]\nfn deep_ok() {}\n"),
+            ("src/imp.rs", "#[test]\nfn imp_ok() {}\n"),
+            ("src/moved.rs", "#[test]\nfn moved() {}\n"),
+            ("src/orphan.rs", "#[test]\nfn orphan() {}\n"),
+            ("tests/it.rs", "#[test]\nfn integration_ok() {}\n"),
+            (
+                "tests/gated_file.rs",
+                "#![cfg(feature = \"x\")]\n#[test]\nfn gated_file() {}\n",
+            ),
+            ("tests/needs.rs", "#[test]\nfn needs_feature() {}\n"),
+            ("tests/noharness.rs", "#[test]\nfn no_harness() {}\nfn main() {}\n"),
+        ],
+    );
+    let check = |link: &str| check_test_link(&package.0, link);
+    for ok in [
+        "src/unit.rs::fast",
+        "src/unit.rs::blank_line",
+        "src/unit.rs::ignored_only_with_feature",
+        "src/unit.rs::unix_only",
+        "src/unit.rs::macos_only",
+        "src/unit.rs::not_windows",
+        "src/unit.rs::test_on_unix",
+        "src/unit.rs::in_inline",
+        "src/nested/deep.rs::deep_ok",
+        "src/imp.rs::imp_ok",
+        "tests/it.rs::integration_ok",
+    ] {
+        assert_eq!(check(ok), Ok(()), "{ok}");
+    }
+    for (bad, reason) in [
+        ("src/unit.rs::slow", "#[ignore]"),
+        ("src/unit.rs::commented", "#[test] 함수"),
+        ("src/unit.rs::plain", "#[test] 함수"),
+        ("src/unit.rs::feature_gated", "#[cfg(feature = \"x\")]"),
+        ("src/unit.rs::ignored_without_feature", "#[ignore]"),
+        ("src/unit.rs::multi_line_ignore", "#[ignore]"),
+        ("src/unit.rs::windows_only", "#[cfg(windows)]"),
+        ("src/unit.rs::in_gated_inline", "#[cfg(feature = \"x\")]"),
+        ("src/unit.rs::in_impl", "#[test] 함수"),
+        ("src/unit.rs::bad_cfg", "cfg 조건"),
+        ("src/gated_mod.rs::in_gated_module", "`mod gated_mod;` 속성"),
+        ("src/moved.rs::moved", "#[path]"),
+        ("src/orphan.rs::orphan", "빌드되지 않습니다"),
+        ("tests/gated_file.rs::gated_file", "파일 속성"),
+        ("tests/needs.rs::needs_feature", "required-features(x)"),
+        ("tests/noharness.rs::no_harness", "harness = false"),
+    ] {
+        let err = check(bad).unwrap_err();
+        assert!(err.contains(reason), "{bad}: {err}");
+    }
 }
 
 #[test]

@@ -7,7 +7,9 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 바꾸지 않습니다. 기존 ADR 본문은 고치지 않습니다.
 
 - 개정(2026-11-30): 결정 5의 manifest 읽기를 crate graph 검사의 제한 TOML 해석기 하나로 합칩니다. release inventory가
-  따로 두던 줄 단위 manifest 읽기(`default` feature, `[[bin]]` 이름)는 지웁니다.
+  따로 두던 줄 단위 manifest 읽기(`default` feature, `[[bin]]` 이름)는 지웁니다. 결정 8의 자동 증빙(`경로::함수`)을 기본
+  시험 실행(macOS arm64, cargo feature 없는 `cargo test`)에서 실제로 도는 시험으로 좁히고, 소스는 xtask 공용 소스
+  lexer 하나로 읽습니다.
 
 ## Context
 
@@ -78,11 +80,24 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 7. **항목은 §41에서 읽습니다.** `cargo xtask release-checklist`가 아키텍처 §41 소제목·목록을 문서에서 직접 읽고,
    `docs/release/acceptance-evidence.yaml`(원본)의 연결로 `docs/release/initial-release-checklist.md`(생성 결과물)를 만듭니다.
    §41에 없는 항목·중복·연결 없는 항목은 위반입니다. `--check`는 결과물이 최신이고 위반 0일 때만 통과합니다.
-8. **증빙 종류와 미증빙.** 자동(테스트 artifact: `경로::함수`는 그 파일의 `#[test]` 함수이고 `#[ignore]`가 아님, `경로`는 검사 script 등 파일), 수동
-   (owner 역할·증거 파일·절차가 모두 필요), 보류(ADR 결정 파일과 이유). 링크가 하나라도 무효면 그 항목은 미증빙입니다. 항목마다
-   구현 행 ID를 적고 원장에 있는지 확인하지만, 행 상태는 결과물에 넣지 않습니다(원장은 통합 때마다 바뀌므로 다른 작업의 통합만으로
-   결과물이 낡지 않게). 체크리스트는 연결의 완전성을 판정하고, 테스트 통과와 기준 장비 실행은 G8 release report(XVI.11.7)가
-   판정합니다.
+8. **증빙 종류와 미증빙.** 자동(테스트 artifact: `경로::함수`는 기본 시험 실행에서 실제로 도는 `#[test]` 함수, `경로`는 검사
+   script 등 파일), 수동(owner 역할·증거 파일·절차가 모두 필요), 보류(ADR 결정 파일과 이유). 링크가 하나라도 무효면 그 항목은
+   미증빙입니다. 항목마다 구현 행 ID를 적고 원장에 있는지 확인하지만, 행 상태는 결과물에 넣지 않습니다(원장은 통합 때마다
+   바뀌므로 다른 작업의 통합만으로 결과물이 낡지 않게). 체크리스트는 연결의 완전성을 판정하고, 테스트 통과와 기준 장비 실행은
+   G8 release report(XVI.11.7)가 판정합니다.
+   - 기본 시험 실행은 실행 환경 `DEV-MAC`·`CI-MAC`·`REF-MAC`(macOS arm64)에서 cargo feature 없이 돌린 `cargo test`(test
+     profile)입니다. `cfg` 값은 `unix`·`test`·`debug_assertions`·`target_os = "macos"`·`target_arch = "aarch64"` 등이 참이고
+     `feature = ..`·`windows`와 모르는 이름은 거짓입니다.
+   - 판정은 xtask 공용 소스 lexer(`rust_source`)와 crate graph manifest 해석기·target 규칙(결정 5)으로 합니다. (a) 함수가 그
+     파일 module 범위(파일·inline module 안, 함수 본문·`impl`·macro 밖)에 있고, `cfg_attr`를 그 환경으로 펼친 속성에
+     `#[test]`가 있고 `#[ignore]`가 없습니다(`#[cfg_attr(.., ignore)]` 포함, 여러 줄 속성과 빈 줄은 Rust처럼 읽음). (b) 함수,
+     감싼 inline module, 파일 첫머리 `#![cfg]`, 그 파일을 선언한 `mod 이름;`의 `cfg`가 모두 참입니다. (c) 파일이 Rust module
+     경로 규칙대로 `mod` 선언을 거쳐 lib·bin·test target 루트에 닿고, 그 target에 `required-features`·`test = false`·
+     `harness = false`가 없습니다.
+   - workspace 전체 실행에서 다른 crate의 dev 의존이 feature를 켜 주는 시험(git-porcelain `fixture_harness`의
+     `test-support`)도 세지 않습니다. 그 feature는 다른 crate의 선언에 따라 바뀌고 package 단독 실행(`cargo test -p`)에서는
+     돌지 않습니다. `#[path]` module, inline module 안의 `mod` 선언, macro가 만든 시험, 해석할 수 없는 소스·속성·`cfg`·
+     manifest는 증빙으로 세지 않습니다(닫힌 쪽 실패).
 
 ### 스트리밍 부하 성능 게이트 (XXIX.6.7)
 
@@ -118,6 +133,10 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
   됩니다. ADR-0098 뒤에도 빈 창 셸의 Xcode project가 Rust 코어를 빌드하므로, 그 build phase 스크립트를 읽어 대조합니다(앱
   디렉터리는 읽기만 하고 바꾸지 않습니다). `scripts/macos/rust_core_phase_check.sh`는 그 phase가 실행되는지만 보고 cargo
   인자를 판정하지 않습니다.
+- **함수 바로 위 줄만 보는 속성 검사**: 여러 줄 속성, 감싼 module·파일·`mod` 선언의 `cfg`, `impl` 안 함수, 어느 target에도
+  컴파일되지 않는 파일, required-features 시험 target을 구분하지 못합니다. Rust 항목 구조를 소스 lexer 하나로 읽습니다.
+- **workspace 전체 실행의 feature 통합을 참으로 봄**: `cargo test --workspace`에서는 다른 crate의 dev 의존이 feature를 켜 주지만,
+  그 값은 다른 crate 선언에 따라 바뀌고 package 단독 실행에서는 돌지 않아 증빙이 흔들립니다.
 - **체크리스트에 원장 상태 포함**: 통합 때마다 결과물이 낡아 다른 작업의 검사가 실패합니다.
 - **스트리밍 부하를 in-process thread로만 생성**: pipe·reader 스레드·프로세스 경로가 빠집니다. in-process 출처는 시험용으로만 둡니다.
 - **게이트 harness를 xtask에 둠**: 디코더 종류 이름이 `tools/` 소스에 들어가 XXIX.6.6 격리 검사에 걸립니다.
@@ -126,7 +145,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 
 - 긍정: 파일 형식 기대 결과가 저장소 검사가 되고 독립 구현을 같은 runner로 판정할 수 있습니다. 로드맵 기능 노출이 빌드 설정·셸
   경계 검사로 고정됩니다. §41 항목마다 증빙 연결이 생깁니다. 스트리밍 중 인터랙션 계약을 headless로 잴 수 있습니다.
-- 부정: Cargo target 규칙은 bench·example target을 찾지 않고 edition 2015 legacy 경로(`src/<name>.rs`)를 추론하지 않습니다
+- 부정: `#[path]` module과 macro가 만든 시험은 링크할 수 없고, 링크 파일의 package가 workspace member인지는 보지 않습니다.
+  Cargo target 규칙은 bench·example target을 찾지 않고 edition 2015 legacy 경로(`src/<name>.rs`)를 추론하지 않습니다
   (그런 선언은 오류로 둡니다). `cargo xtask conformance`는 corpus가 갱신될 때까지 1개 실패(종료 65)입니다. 연결된 테스트 이름을 바꾸면 체크리스트
   검사가 실패합니다(의도). 셸 경계 판정은 이름 조각 기반이라 다른 이름의 진입점은 `api_words`에 더해야 잡힙니다.
 - 측정 관찰(DEV-MAC release build, 작업 보고서 XXIX.6.7, 수신 정지를 reader 쪽에서 재도록 고친 뒤): 다른 작업이 함께 도는 부하
