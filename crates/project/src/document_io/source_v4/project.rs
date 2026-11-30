@@ -4,22 +4,24 @@
 //!
 //! ```text
 //! design/
-//!   document.stellar.yaml                       문서·페이지·View 목록과 참조
-//!   pages/<page>/<view>.stellar.yaml            View 하나와 node
-//!   pages/<page>/<view>/<frame>.stellar.yaml    큰 Frame 하위 파일($ref)
-//!   components/<이름>-<hash12>.stellar.yaml     컴포넌트 정의 하나
-//!   tokens/<set>.stellar.yaml                   token set 하나
-//!   assets/catalog.stellar.yaml                 이미지·글꼴·Text style 표
-//!   context.stellar.yaml                        Component Context(있을 때만, XXX.7·ADR-0099)
+//!   document.stellar.yaml                                 문서·페이지·View 목록과 참조
+//!   pages/<page>/<view>.stellar.yaml                      View 하나와 node
+//!   pages/<page>/<view>/<frame>-<hash12>.stellar.yaml     큰 Frame 하위 파일($ref, ADR-0147)
+//!   pages/<page>/<view>/<부모>.part-<hash12>.stellar.yaml  형제 묶음 파일($ref, ADR-0147)
+//!   components/<이름>-<hash12>.stellar.yaml               컴포넌트 정의 하나
+//!   tokens/<set>.stellar.yaml                             token set 하나
+//!   assets/catalog.stellar.yaml                           이미지·글꼴·Text style 표
+//!   context.stellar.yaml                                  Component Context(있을 때만, XXX.7·ADR-0099)
 //! ```
 //!
 //! Frame 가이드·레이아웃 그리드는 그 Frame node 항목의 `guides` 목록, View 변수·Variant는 View 파일 `view` mapping의
 //! `variables`·`variants`입니다(ADR-0126, [`super::view_data`]).
 //!
 //! 파일 이름은 slug이고 정체성은 파일 안의 StableId입니다. 결과는 모델만의 함수라 같은 프로젝트는 같은 파일
-//! 집합·bytes가 됩니다. reader는 참조하지 않은 파일, 두 번 참조한 파일, 모르는 경로를 거부합니다.
+//! 집합·bytes가 됩니다. reader는 참조하지 않은 파일, 두 번 참조한 파일, 모르는 경로를 거부합니다. 분할 배치는
+//! `ViewLayout::plan`입니다.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path};
 
@@ -31,7 +33,8 @@ use stellar_document::layout_record::LayoutRecord;
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::ModifierStack;
 use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
-use stellar_document::validate::validate_document;
+use stellar_document::validate::{validate_document, MAX_NODE_DEPTH};
+use stellar_storage::hash::ContentHash;
 use stellar_storage::source_file;
 
 use super::super::component_source::ComponentSource;
@@ -40,7 +43,7 @@ use super::super::text_source::TextSourceError;
 use super::catalog::{self, AssetCatalog, CATALOG_PATH};
 use super::context::{self, CONTEXT_PATH};
 use super::css::{self, invalid, unsupported};
-use super::slug::unique_slugs;
+use super::slug::{id_suffix, slug, unique_slugs};
 use super::span::{node_spans, SpanTable};
 use super::token::{self, TokenSetSource};
 use super::{documents, interface, node, VERSION};
@@ -49,12 +52,14 @@ use crate::yaml::{load_restricted, write_canonical, write_canonical_checked, Yam
 
 /// 문서 파일 경로(`design/` 기준).
 pub const DOCUMENT_PATH: &str = "document.stellar.yaml";
-/// 직계 자식이 이 수를 넘는 Frame은 하위 파일로 나눕니다.
-pub const SPLIT_CHILD_THRESHOLD: usize = 2_000;
-/// 파일 하나의 상한(bytes). 넘으면 큰 Frame부터 하위 파일로 나눕니다.
+/// 파일 하나의 상한(bytes). 쓰기는 이 상한 안에 들도록 Frame 하위 파일과 묶음 파일로 나눕니다.
 pub const SPLIT_FILE_BYTES: usize = MAX_INPUT_BYTES;
-/// 1 MiB 상한 때문에 나누는 Frame의 하위 tree 최소 크기. 작은 Frame을 하나씩 떼어 내 파일이 폭증하지 않게 합니다.
-pub const MIN_SPLIT_SUBTREE_BYTES: usize = 64 * 1024;
+/// 하위 tree 크기(그 Frame과 모든 자손의 node 크기 합)가 이 값 이상인 Frame(View root 제외)은 자기 하위 파일이
+/// 됩니다(ADR-0147 결정 1). 순위가 아니라 Frame마다 따로 정하므로 다른 Frame의 편집이 이 Frame의 파일을 바꾸지
+/// 않습니다.
+pub const SPLIT_FRAME_BYTES: usize = 64 * 1024;
+/// 묶음(part) 파일 하나의 평균 크기 목표(ADR-0147 결정 2). 형제 하나가 새 묶음을 시작할 확률이 `크기 / 이 값`입니다.
+pub const PART_TARGET_BYTES: usize = 256 * 1024;
 /// 다중 파일 원본 전체 읽기 상한.
 pub const MAX_PROJECT_BYTES: u64 = 64 * 1024 * 1024;
 /// 다중 파일 원본 파일 수 상한.
@@ -62,6 +67,13 @@ pub const MAX_PROJECT_FILES: usize = 4_096;
 
 const EXT: &str = ".stellar.yaml";
 const REF: &str = "$ref";
+/// 하위 파일(Frame·묶음) 형식 이름.
+const FRAME_FORMAT: &str = "stellar-frame";
+const PART_FORMAT: &str = "stellar-part";
+/// 파일 머리(형식·버전·`frame`·`parent` 줄)와 크기 어림의 여유(bytes).
+const FILE_MARGIN: usize = 1024;
+/// `$ref` 항목 하나의 bytes 상한. 경로는 View slug(최대 77자)와 하위 파일 이름(최대 95자)이라 이 안에 듭니다.
+const REF_BYTES: usize = 256;
 
 /// 텍스트 원본이 담는 프로젝트 전체 의미.
 #[derive(Debug)]
@@ -199,94 +211,275 @@ impl ViewLayout<'_> {
         )
     }
 
-    /// file root `root`가 담는 node(나뉜 하위 Frame과 그 아래는 제외), StableId 순.
-    fn members(&self, root: StableId, splits: &BTreeSet<StableId>) -> Vec<StableId> {
-        let mut out = Vec::new();
-        let mut pending = vec![root];
+    /// View 하나의 파일 배치(ADR-0147). 모델만의 함수이고 node 수에 대해 선형(자식 정렬만 n log n)입니다.
+    ///
+    /// 1. View root 아래 node만 봅니다(다른 View의 node는 그 View가 나눕니다).
+    /// 2. 하위 tree 크기가 [`SPLIT_FRAME_BYTES`] 이상인 Frame은 자기 하위 파일입니다.
+    /// 3. 아래에서 위로 각 node가 들어갈 파일에 차지할 크기(나뉜 Frame은 `$ref` 한 줄)를 셉니다. 한 node의 몫이 파일
+    ///    상한을 넘으면 그 node의 나뉘지 않은 자식 목록을 묶음 파일로 나눕니다([`partition`]).
+    ///
+    /// `header_bytes`는 View 파일 머리(View 변수·Variant 포함)의 크기이고 `view_path`는 오류 문장에 씁니다.
+    fn plan(
+        &self,
+        view_root: StableId,
+        view_path: &str,
+        header_bytes: usize,
+    ) -> Result<ViewPlan, TextSourceError> {
+        let limit = SPLIT_FILE_BYTES - FILE_MARGIN;
+        if header_bytes >= limit {
+            return Err(unsupported(format!(
+                "{view_path}: View 파일 머리(View 변수·Variant)가 약 {header_bytes} bytes로 1 MiB 파일 상한을 넘습니다"
+            )));
+        }
+        let mut order = Vec::new();
+        let mut kids: HashMap<StableId, Vec<StableId>> = HashMap::new();
+        let mut pending = vec![view_root];
         while let Some(id) = pending.pop() {
-            out.push(id);
-            for child in self.children.get(&id).into_iter().flatten() {
-                if !splits.contains(child) {
-                    pending.push(*child);
-                }
-            }
+            order.push(id);
+            let mut children = self.children.get(&id).cloned().unwrap_or_default();
+            children.sort();
+            pending.extend(children.iter().copied());
+            kids.insert(id, children);
         }
-        out.sort();
-        out
-    }
-
-    /// file root 아래에서 바로 나뉜 하위 Frame.
-    fn nested_splits(&self, root: StableId, splits: &BTreeSet<StableId>) -> Vec<StableId> {
-        let mut out = Vec::new();
-        for member in self.members(root, splits) {
-            for child in self.children.get(&member).into_iter().flatten() {
-                if splits.contains(child) {
-                    out.push(*child);
-                }
-            }
+        // 전위 순서를 거꾸로 돌면 자식이 부모보다 먼저 나옵니다.
+        let mut subtree: HashMap<StableId, usize> = HashMap::with_capacity(order.len());
+        for id in order.iter().rev() {
+            let below: usize = kids[id].iter().map(|child| subtree[child]).sum();
+            subtree.insert(*id, self.sizes[id] + below);
         }
-        out.sort();
-        out
-    }
-
-    fn file_bytes(&self, root: StableId, splits: &BTreeSet<StableId>) -> usize {
-        self.members(root, splits)
+        let frames: BTreeSet<StableId> = order
             .iter()
-            .map(|id| self.sizes[id])
-            .sum::<usize>()
-            + self.nested_splits(root, splits).len() * 128
-            + 512
+            .filter(|id| {
+                **id != view_root
+                    && matches!(self.records[*id].payload, NodePayload::Frame(_))
+                    && subtree[*id] >= SPLIT_FRAME_BYTES
+            })
+            .copied()
+            .collect();
+        let mut weight: HashMap<StableId, usize> = HashMap::with_capacity(order.len());
+        let mut parts = BTreeMap::new();
+        for id in order.iter().rev() {
+            let budget = if *id == view_root {
+                limit.saturating_sub(header_bytes)
+            } else {
+                limit
+            };
+            let (split, local): (Vec<StableId>, Vec<StableId>) = kids[id]
+                .iter()
+                .copied()
+                .partition(|child| frames.contains(child));
+            let own = self.sizes[id] + split.len() * REF_BYTES;
+            let mut bytes = own + local.iter().map(|child| weight[child]).sum::<usize>();
+            if bytes > budget && !local.is_empty() {
+                let groups = partition(&local, |child| weight[child], limit);
+                bytes = own + groups.len() * REF_BYTES;
+                parts.insert(*id, groups);
+            }
+            if bytes > budget {
+                return Err(self.too_large(view_path, *id, kids[id].len(), bytes, budget));
+            }
+            weight.insert(*id, bytes);
+        }
+        Ok(ViewPlan {
+            root: view_root,
+            kids,
+            frames,
+            parts,
+        })
     }
 
-    /// 파일 상한을 지키는 분할 Frame 집합(모델만의 함수).
-    fn splits(&self, view_root: StableId) -> Result<BTreeSet<StableId>, TextSourceError> {
-        let mut splits: BTreeSet<StableId> = self
-            .records
-            .values()
-            .filter(|record| {
-                record.id != view_root
-                    && matches!(record.payload, NodePayload::Frame(_))
-                    && self
-                        .children
-                        .get(&record.id)
-                        .is_some_and(|c| c.len() > SPLIT_CHILD_THRESHOLD)
-            })
-            .map(|record| record.id)
-            .collect();
-        loop {
-            let roots: Vec<StableId> = std::iter::once(view_root)
-                .chain(splits.iter().copied())
-                .collect();
-            let Some(&over) = roots
-                .iter()
-                .find(|root| self.file_bytes(**root, &splits) > SPLIT_FILE_BYTES)
-            else {
-                return Ok(splits);
-            };
-            // 그 파일 안에서 하위 tree가 가장 큰 Frame을 나눕니다(같으면 작은 StableId).
-            let members = self.members(over, &splits);
-            let candidate = members
-                .iter()
-                .filter(|id| **id != over)
-                .filter(|id| matches!(self.records[id].payload, NodePayload::Frame(_)))
-                .map(|id| {
-                    let size: usize = self
-                        .members(*id, &splits)
-                        .iter()
-                        .map(|m| self.sizes[m])
-                        .sum();
-                    (std::cmp::Reverse(size), *id)
-                })
-                .filter(|(std::cmp::Reverse(size), _)| *size >= MIN_SPLIT_SUBTREE_BYTES)
-                .min();
-            let Some((_, id)) = candidate else {
-                return Err(unsupported(
-                    "64 KiB 이상인 하위 Frame이 없어 파일 하나가 1 MiB 상한을 넘습니다",
-                ));
-            };
-            splits.insert(id);
-        }
+    /// 나눌 수 없는 내용의 진단: View 파일, 원인 node(StableId·이름), 직계 자식 수, 어림 크기.
+    fn too_large(
+        &self,
+        view_path: &str,
+        id: StableId,
+        children: usize,
+        bytes: usize,
+        budget: usize,
+    ) -> TextSourceError {
+        let record = self.records[&id];
+        let reason = if children == 0 {
+            "node 하나가 파일 상한보다 큽니다"
+        } else {
+            "하위 파일 참조만으로 파일 상한을 넘습니다"
+        };
+        unsupported(format!(
+            "{view_path}: {reason}: node {id}(이름 {:?}, 직계 자식 {children}개)의 몫이 약 {bytes} bytes로 파일 \
+             하나에 쓸 수 있는 {budget} bytes(1 MiB 상한)를 넘습니다",
+            record.display_name
+        ))
     }
+
+    /// 파일 하나의 node(StableId 순)와 그 파일이 참조할 하위 파일.
+    fn file_nodes(&self, plan: &ViewPlan, starts: &[StableId]) -> (Vec<StableId>, Vec<SubFile>) {
+        let mut members = Vec::new();
+        let mut refs = Vec::new();
+        let mut pending = starts.to_vec();
+        while let Some(id) = pending.pop() {
+            members.push(id);
+            let kids = &plan.kids[&id];
+            refs.extend(
+                kids.iter()
+                    .filter(|child| plan.frames.contains(*child))
+                    .map(|child| SubFile::Frame(*child)),
+            );
+            match plan.parts.get(&id) {
+                Some(groups) => {
+                    refs.extend((0..groups.len()).map(|index| SubFile::Part(id, index)))
+                }
+                None => pending.extend(kids.iter().filter(|child| !plan.frames.contains(*child))),
+            }
+        }
+        members.sort();
+        (members, refs)
+    }
+
+    /// View 하나의 파일(View 파일, Frame 하위 파일, 묶음 파일)을 `files`에 더합니다. `head`는 View 파일의 `nodes`
+    /// 앞 항목입니다.
+    fn write_view(
+        &self,
+        view_root: StableId,
+        view_path: &str,
+        view_dir: &str,
+        head: Vec<(YamlValue, YamlValue)>,
+        files: &mut BTreeMap<String, String>,
+    ) -> Result<(), TextSourceError> {
+        let head_bytes = write_canonical(&YamlValue::Mapping(head.clone())).len();
+        let plan = self.plan(view_root, view_path, head_bytes)?;
+        let path_of = |file: SubFile| -> String {
+            match file {
+                SubFile::Frame(id) => join(
+                    view_dir,
+                    &format!("{}{EXT}", frame_file_name(self.records[&id])),
+                ),
+                // 첫 묶음은 부모, 나머지는 시작 자식의 StableId 접미사입니다. 첫 자식을 지우거나 더 작은 StableId의
+                // 자식이 들어와도 첫 묶음 이름은 그대로입니다.
+                SubFile::Part(owner, index) => join(
+                    view_dir,
+                    &format!(
+                        "{}.part-{}{EXT}",
+                        slug(&self.records[&owner].display_name, "node"),
+                        id_suffix(if index == 0 {
+                            owner
+                        } else {
+                            plan.parts[&owner][index][0]
+                        })
+                    ),
+                ),
+            }
+        };
+        let mut pending = vec![(view_path.to_owned(), None)];
+        while let Some((path, file)) = pending.pop() {
+            let (members, refs, mut content) = match file {
+                None => {
+                    let (members, refs) = self.file_nodes(&plan, &[plan.root]);
+                    (members, refs, head.clone())
+                }
+                Some(SubFile::Frame(id)) => {
+                    let (members, refs) = self.file_nodes(&plan, &[id]);
+                    let mut content = header(FRAME_FORMAT);
+                    content.push((scalar("frame"), line(css::id(id))));
+                    (members, refs, content)
+                }
+                Some(SubFile::Part(owner, index)) => {
+                    let (members, refs) = self.file_nodes(&plan, &plan.parts[&owner][index]);
+                    let mut content = header(PART_FORMAT);
+                    content.push((scalar("parent"), line(css::id(owner))));
+                    (members, refs, content)
+                }
+            };
+            let mut items = members
+                .into_iter()
+                .map(|id| self.node_value(id))
+                .collect::<Result<Vec<_>, _>>()?;
+            let prefix = format!("{}/", parent_dir(&path));
+            let mut targets: Vec<(String, SubFile)> =
+                refs.into_iter().map(|sub| (path_of(sub), sub)).collect();
+            targets.sort();
+            items.extend(targets.iter().map(|(target, _)| {
+                let relative = target
+                    .strip_prefix(&prefix)
+                    .expect("하위 파일은 참조 파일 아래에 있습니다");
+                YamlValue::Mapping(vec![(scalar(REF), line(relative))])
+            }));
+            content.push((scalar("nodes"), YamlValue::Sequence(items)));
+            if files.insert(path.clone(), file_text(content)?).is_some() {
+                return Err(invalid(format!("두 파일의 경로가 같습니다: {path}")));
+            }
+            pending.extend(targets.into_iter().map(|(target, sub)| (target, Some(sub))));
+        }
+        Ok(())
+    }
+}
+
+/// View 하나의 파일 배치.
+struct ViewPlan {
+    root: StableId,
+    /// node → 자식(StableId 순).
+    kids: HashMap<StableId, Vec<StableId>>,
+    /// 자기 하위 파일이 되는 Frame.
+    frames: BTreeSet<StableId>,
+    /// 자식 목록을 묶음 파일로 나눈 node → 묶음마다 자식(StableId 순).
+    parts: BTreeMap<StableId, Vec<Vec<StableId>>>,
+}
+
+/// View 파일이 아닌 하위 파일.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SubFile {
+    /// Frame 하나와 그 아래(`stellar-frame`).
+    Frame(StableId),
+    /// node 하나의 자식 묶음 하나(`stellar-part`): 부모와 묶음 순번.
+    Part(StableId, usize),
+}
+
+/// 나뉜 Frame 하위 파일 이름(확장자 제외): 표시 이름 slug와 StableId 접미사(ADR-0147 결정 4).
+fn frame_file_name(record: &NodeRecord) -> String {
+    format!(
+        "{}-{}",
+        slug(&record.display_name, "frame"),
+        id_suffix(record.id)
+    )
+}
+
+/// 묶음 경계 hash의 입력 접두(파일 이름 접미사 hash와 겹치지 않게 나눕니다).
+const PART_BOUNDARY_DOMAIN: &[u8] = b"stellar/part-boundary/v1\0";
+
+/// 자식 `id`(몫 `bytes`)가 새 묶음을 시작하는지. `PART_BOUNDARY_DOMAIN`과 StableId 16 bytes를 이은 SHA-256의 앞
+/// 8 bytes를 big-endian 수 `u`로 읽어 `u / 2^64 < bytes / PART_TARGET_BYTES`이면 시작합니다. 그 자식의 StableId와
+/// 크기만 보므로 다른 형제의 편집이 경계를 옮기지 않습니다.
+fn starts_part(id: StableId, bytes: usize) -> bool {
+    let mut input = PART_BOUNDARY_DOMAIN.to_vec();
+    input.extend_from_slice(&id.to_bytes());
+    let digest = ContentHash::compute(&input);
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest.digest()[..8]);
+    let point = u128::from(u64::from_be_bytes(head)) * (PART_TARGET_BYTES as u128);
+    point < (bytes as u128) << 64
+}
+
+/// 자식 목록(StableId 순)을 묶음으로 나눕니다(ADR-0147 결정 2). 경계는 [`starts_part`]가 정하고, 묶음이 `limit`를
+/// 넘게 되면 그 앞에서 한 번 더 자릅니다. 다음 [`starts_part`] 경계부터는 다시 같은 묶음이 됩니다.
+fn partition(
+    children: &[StableId],
+    bytes: impl Fn(&StableId) -> usize,
+    limit: usize,
+) -> Vec<Vec<StableId>> {
+    let mut groups = Vec::new();
+    let mut current = Vec::new();
+    let mut total = 0;
+    for child in children {
+        let size = bytes(child);
+        if !current.is_empty() && (starts_part(*child, size) || total + size > limit) {
+            groups.push(std::mem::take(&mut current));
+            total = 0;
+        }
+        current.push(*child);
+        total += size;
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
 }
 
 fn file_text(fields_: Vec<(YamlValue, YamlValue)>) -> Result<String, TextSourceError> {
@@ -361,69 +554,24 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
         for view in &page.views {
             let view_path = join(&page_dir, &format!("{}{EXT}", view_slugs[&view.id]));
             let view_dir = join(&page_dir, &view_slugs[&view.id]);
-            let splits = layout.splits(view.root_frame)?;
-            let frame_slugs = unique_slugs(
-                splits
-                    .iter()
-                    .map(|id| (*id, by_id[id].display_name.as_str())),
-                "frame",
+            let mut head = header("stellar-view");
+            let mut view_fields = vec![
+                (scalar("id"), line(css::id(view.id))),
+                (scalar("display_name"), line(view.display_name())),
+                (scalar("root_frame"), line(css::id(view.root_frame))),
+            ];
+            view_fields.extend(
+                super::view_data::variant_fields(
+                    records
+                        .view_variants
+                        .iter()
+                        .find(|m| m.variables().view() == view.id),
+                )
+                .into_iter()
+                .map(|(k, v)| (scalar(k), v)),
             );
-            let path_of = |root: StableId| -> String {
-                if root == view.root_frame {
-                    view_path.clone()
-                } else {
-                    join(&view_dir, &format!("{}{EXT}", frame_slugs[&root]))
-                }
-            };
-            for root in std::iter::once(view.root_frame).chain(splits.iter().copied()) {
-                let path = path_of(root);
-                let mut items = layout
-                    .members(root, &splits)
-                    .into_iter()
-                    .map(|id| layout.node_value(id))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut refs: Vec<String> = layout
-                    .nested_splits(root, &splits)
-                    .into_iter()
-                    .map(|child| {
-                        path_of(child)
-                            .strip_prefix(&format!("{}/", parent_dir(&path)))
-                            .expect("하위 파일은 참조 파일 아래에 있습니다")
-                            .to_owned()
-                    })
-                    .collect();
-                refs.sort();
-                items.extend(
-                    refs.into_iter()
-                        .map(|target| YamlValue::Mapping(vec![(scalar(REF), line(target))])),
-                );
-                let mut content = if root == view.root_frame {
-                    let mut fields_ = header("stellar-view");
-                    let mut view_fields = vec![
-                        (scalar("id"), line(css::id(view.id))),
-                        (scalar("display_name"), line(view.display_name())),
-                        (scalar("root_frame"), line(css::id(view.root_frame))),
-                    ];
-                    view_fields.extend(
-                        super::view_data::variant_fields(
-                            records
-                                .view_variants
-                                .iter()
-                                .find(|m| m.variables().view() == view.id),
-                        )
-                        .into_iter()
-                        .map(|(k, v)| (scalar(k), v)),
-                    );
-                    fields_.push((scalar("view"), YamlValue::Mapping(view_fields)));
-                    fields_
-                } else {
-                    let mut fields_ = header("stellar-frame");
-                    fields_.push((scalar("frame"), line(css::id(root))));
-                    fields_
-                };
-                content.push((scalar("nodes"), YamlValue::Sequence(items)));
-                files.insert(path, file_text(content)?);
-            }
+            head.push((scalar("view"), YamlValue::Mapping(view_fields)));
+            layout.write_view(view.root_frame, &view_path, &view_dir, head, &mut files)?;
             view_refs.push(line(view_path));
         }
         pages.push(mapping([
@@ -515,6 +663,13 @@ pub fn spans(files: &BTreeMap<String, String>) -> SpanTable {
 
 // --- 읽기 ---
 
+/// 읽는 파일의 root: View·Frame 파일은 root node, 묶음 파일은 자식들의 부모(참조한 파일에 있음).
+#[derive(Debug, Clone, Copy)]
+enum FileRoot {
+    Node(StableId),
+    Part(StableId),
+}
+
 struct Reader<'a> {
     files: &'a BTreeMap<String, String>,
     used: BTreeSet<String>,
@@ -533,14 +688,23 @@ impl Reader<'_> {
         load_restricted(source).map_err(|e| invalid(format!("{path}: {e}")))
     }
 
-    /// View 또는 Frame 파일의 `nodes`를 읽습니다. `root`의 부모는 참조한 파일에 있어야 합니다.
+    /// View·Frame·묶음 파일의 `nodes`를 읽습니다. View·Frame 파일은 root node의 부모가, 묶음 파일은 `parent`가
+    /// 참조한 파일(`outer`)에 있어야 합니다. `depth`는 View 파일에서 몇 번 `$ref`를 따라왔는지입니다.
     fn nodes(
         &mut self,
         path: &str,
         value: &YamlValue,
-        root: StableId,
+        root: FileRoot,
         outer: &BTreeSet<StableId>,
+        depth: u32,
     ) -> Result<(), TextSourceError> {
+        // 하위 파일 root(또는 묶음의 자식)는 참조한 파일 node의 자식이라 한 번 따라갈 때마다 node 깊이가 하나 이상
+        // 늘어납니다. 문서 깊이 상한보다 깊은 참조는 올바른 문서가 아니므로 재귀 전에 거부합니다.
+        if depth > MAX_NODE_DEPTH + 1 {
+            return Err(invalid(format!(
+                "{path}: $ref를 {depth}번 따라왔습니다(문서 깊이 상한 {MAX_NODE_DEPTH})"
+            )));
+        }
         let mut ids = BTreeSet::new();
         let mut refs = Vec::new();
         let mut parents = Vec::new();
@@ -566,14 +730,29 @@ impl Reader<'_> {
             self.records.layout_records.extend(layout);
             self.records.node_guides.extend(guides);
         }
-        if !ids.contains(&root) {
-            return Err(invalid(format!("{path}: 파일 root node가 없습니다")));
+        match root {
+            FileRoot::Node(root) if !ids.contains(&root) => {
+                return Err(invalid(format!("{path}: 파일 root node가 없습니다")));
+            }
+            FileRoot::Part(owner) => {
+                if !outer.contains(&owner) || ids.contains(&owner) {
+                    return Err(invalid(format!(
+                        "{path}: 묶음 파일의 parent {owner}는 참조한 파일에 있어야 합니다"
+                    )));
+                }
+                if !parents.iter().any(|(_, parent)| *parent == Some(owner)) {
+                    return Err(invalid(format!(
+                        "{path}: 묶음 파일에 parent {owner}의 자식이 없습니다"
+                    )));
+                }
+            }
+            FileRoot::Node(_) => {}
         }
         for (id, parent) in parents {
-            let ok = if id == root {
-                parent.is_none_or(|p| outer.contains(&p))
-            } else {
-                parent.is_some_and(|p| ids.contains(&p))
+            let ok = match root {
+                FileRoot::Node(root) if id == root => parent.is_none_or(|p| outer.contains(&p)),
+                FileRoot::Part(owner) if parent == Some(owner) => true,
+                _ => parent.is_some_and(|p| ids.contains(&p)),
             };
             if !ok {
                 return Err(invalid(format!(
@@ -586,10 +765,24 @@ impl Reader<'_> {
         }
         for target in refs {
             let value = self.load(&target)?;
-            fields(&value, &["format", "schema_version", "frame", "nodes"])?;
-            check_header(&value, "stellar-frame")?;
-            let frame = css::parse_id(get(&value, "frame")?)?;
-            self.nodes(&target, &value, frame, &ids)?;
+            let root = match get(&value, "format")? {
+                FRAME_FORMAT => {
+                    fields(&value, &["format", "schema_version", "frame", "nodes"])?;
+                    check_header(&value, FRAME_FORMAT)?;
+                    FileRoot::Node(css::parse_id(get(&value, "frame")?)?)
+                }
+                PART_FORMAT => {
+                    fields(&value, &["format", "schema_version", "parent", "nodes"])?;
+                    check_header(&value, PART_FORMAT)?;
+                    FileRoot::Part(css::parse_id(get(&value, "parent")?)?)
+                }
+                other => {
+                    return Err(unsupported(format!(
+                        "{target}: 하위 파일 형식(stellar-frame·stellar-part)이 아닙니다: {other}"
+                    )))
+                }
+            };
+            self.nodes(&target, &value, root, &ids, depth + 1)?;
         }
         Ok(())
     }
@@ -671,7 +864,7 @@ pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourc
                 .records
                 .view_variants
                 .extend(super::view_data::parse_variant_fields(view, view_id)?);
-            reader.nodes(&path, &value, root, &BTreeSet::new())?;
+            reader.nodes(&path, &value, FileRoot::Node(root), &BTreeSet::new(), 0)?;
         }
         definition.add_page(page_definition).map_err(invalid)?;
     }
@@ -893,7 +1086,6 @@ pub fn from_saved_documents(
     use stellar_storage::chunk::kinds::{KIND_ASSET_METADATA, KIND_COMPONENT_LIBRARY};
     use stellar_storage::chunk::pointer::ChunkPointer;
     use stellar_storage::generation::lazy::NoopRecorder;
-    use stellar_storage::hash::ContentHash;
 
     let manifest = saved.manifest();
     let ids: Vec<StableId> = documents.iter().map(DocumentModel::document_id).collect();

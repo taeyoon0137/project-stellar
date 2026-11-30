@@ -1,0 +1,205 @@
+# ADR-0147: 텍스트 원본 분할 배치를 View별·크기 임계값·묶음 파일로 바꾸고, 이름을 다 담지 못하는 파일에 처음부터 StableId 접미사를 붙인다
+
+## Status
+
+Accepted (2026-12-01). 저장 구조 점검(2026-12-01)에서 재현까지 마친 지적 S00·S05·I01·P03·P05·I07·S13·S04의
+결정입니다. [ADR-0077](ADR-0077-text-source-full-semantics-and-migration-registry.md) 결정 1의 분할 규칙("직계 자식 2,000개
+또는 파일 1 MiB, 큰 Frame부터")과 파일 이름 규칙 일부를 대체합니다. ADR-0077 본문은 고치지 않고 개정 절에 이 ADR을
+가리킵니다. 크기 한도는 [ADR-0148](ADR-0148-text-source-size-limits-for-read-and-write.md)이 정합니다.
+
+## Context
+
+ADR-0077 결정 1의 다중 파일 원본은 View마다 파일 하나에 node를 쓰고, 다음 규칙으로 하위 파일을 나눴습니다.
+
+- 직계 자식이 2,000개를 넘는 Frame은 항상 하위 파일입니다.
+- 파일이 1 MiB를 넘으면 그 파일 안에서 하위 tree가 가장 큰 Frame(64 KiB 이상)부터 나눕니다. 그런 Frame이 없으면 쓰기를
+  거부합니다.
+- 페이지·View·분할 Frame·token set 파일 이름은 표시 이름의 ASCII slug이고, 비면 종류 이름, 같은 폴더에서 겹칠 때만
+  겹친 항목 모두에 StableId 접미사를 붙입니다.
+
+점검에서 다음 문제를 재현했습니다(이 ADR과 함께 넣은 `crates/project/tests/text_project_layout.rs`가 같은 모양을 시험합니다).
+
+1. **View가 둘 이상이면 저장 전체가 실패(S00).** 처음 나눌 후보를 그 View가 아니라 문서 전체 node에서 골랐습니다.
+   다른 View의 큰 Frame이 이 View 폴더에 하위 파일로 쓰였고, 그 파일을 가리키는 `$ref`가 없어 encode 끝의 검증 decode가
+   "어디서도 참조하지 않은 파일: pages/page-1/view-2/grid.stellar.yaml"로 거부했습니다.
+2. **잎 자식이 많은 부모는 저장할 수 없음(S05·I01·P03).** 나눌 수 있는 단위가 64 KiB 이상인 하위 Frame뿐이라, 한 부모 아래
+   잎 node가 많아 파일이 1 MiB를 넘으면 거부했습니다. View root 아래 Rectangle 2,400개, 잎 Frame 1,150개, 하위 Frame 하나 아래
+   잎 Frame 1,900개, 상호작용 성능 기준 fixture(`visible_nodes`, root 자식 4,002개)가 모두 저장되지 않았습니다. 앱의 자동
+   저장도 계속 실패했습니다.
+3. **분할 계획이 제곱 시간(P05·I07).** 분할 하나를 정할 때마다 모든 파일 root의 node를 DFS와 정렬로 다시 모으고 후보마다
+   하위 크기를 다시 셌습니다. View 하나에 node를 몰아 넣은 문서의 encode가 12.5k 955 ms, 25k 2,129 ms, 50k 5,067 ms, 100k
+   15,044 ms였습니다(아래 Performance).
+4. **작은 편집이 분할 배치를 흔듦(S13).** 어느 Frame을 떼어 낼지가 bytes 크기 순위로 정해져서, 크기가 비슷한 Frame이 많으면
+   이름 한 글자로 순위가 바뀌었습니다. Rectangle 이름 하나를 바꾸자 View 파일과 분할 파일 둘이 바뀌고 `group-00` 대신
+   `group-12`가 분할 파일이 됐습니다. 다른 브랜치와 거의 항상 충돌합니다.
+5. **ASCII가 아닌 이름이 같은 파일 이름으로 모임(S04).** 한국어 이름은 모두 `view`·`page`가 되었습니다. 두 브랜치가 각각
+   한국어 View를 더하면 둘 다 `pages/<page>/view.stellar.yaml`이 되어 add/add 충돌이 나고, 문서 파일의 View 목록 줄은 양쪽이
+   같아 Git이 한 줄로 합쳤습니다. `--ours`로 풀면 검증을 통과한 채 한쪽 View가 사라졌습니다. 같은 폴더에 두 번째 항목이
+   생기면 기존 파일 이름도 `view-<hash>`로 바뀌었습니다. 분할 Frame 파일도 같은 규칙이라, 기본 이름("Frame")인 서로 다른
+   Frame이 두 브랜치에서 각각 분할되면 같은 일이 생깁니다.
+
+ADR-0077 결정 1의 "결과는 모델만의 함수" 원칙은 유지합니다. 같은 모델은 어느 기기·브랜치에서든 같은 파일 집합과 bytes가
+되어야 합니다. 그래서 이전 배치를 기억하는 이력(hysteresis)은 쓰지 않습니다(Alternatives).
+
+## Decision
+
+### 1. View마다 그 View의 node만 나누고, 하위 tree가 64 KiB 이상인 Frame은 항상 자기 하위 파일이다
+
+- 분할은 View root 아래 node만 봅니다. 다른 View의 node는 그 View가 나눕니다(지적 S00).
+- node 크기는 그 node 하나만 담은 `nodes:` 목록을 canonical writer로 쓴 텍스트의 bytes입니다. 하위 tree 크기는 그 node와
+  모든 자손의 node 크기 합입니다.
+- 하위 tree 크기가 `SPLIT_FRAME_BYTES`(64 KiB) 이상인 Frame(View root 제외)은 자기 하위 파일
+  `pages/<page>/<view>/<frame 이름>.stellar.yaml`(`format: stellar-frame`)입니다. 순위가 아니라 Frame마다 자기 크기로만
+  정하므로, 한 Frame의 편집은 그 Frame과 조상들의 크기만 조금 바꿉니다. 분할 여부가 바뀌는 것은 그중 하나가 64 KiB 경계를
+  넘을 때뿐이고, 그때도 그 Frame 하나의 내용만 파일 사이를 옮깁니다(지적 S13).
+- 직계 자식 수 기준(2,000개)은 없앱니다. node 항목은 공통 키(id·parent·order_key·visible·locked·display_name·kind)만으로
+  약 200 bytes이고(실측: Fragment 261 bytes, 이름 4자), 직계 자식이 2,001개인 Frame의 하위 tree는 약 400 KB 이상이라 위
+  규칙으로 항상 나뉩니다.
+
+### 2. 파일 하나에 다 들어가지 않는 형제 목록은 묶음(part) 파일로 나눈다
+
+- 아래에서 위로 각 node가 들어갈 파일에서 차지할 몫을 셉니다: 자기 node 크기, 나뉜 Frame 자식마다 `$ref` 한 줄,
+  나뉘지 않은 자식들의 몫. 몫이 파일 한 개에 쓸 수 있는 크기(1 MiB에서 머리 여유 1 KiB를 뺀 값, View root는 View 파일
+  머리도 뺌)를 넘으면 그 node의 나뉘지 않은 자식 목록을 묶음 파일로 나눕니다. 그 node의 몫은 자기 크기와 `$ref` 줄들이
+  됩니다. 부모 종류는 가리지 않습니다(Frame, View root, Fragment, Slot content를 가진 인스턴스).
+- 묶음 경계: 자식을 StableId 오름차순으로 늘어놓고, 자식 `c`(몫 `b`)는
+  `SHA-256("stellar/part-boundary/v1\0" + c의 StableId 16 bytes)`의 앞 8 bytes를 big-endian 수 `u`로 읽어
+  `u / 2^64 < b / PART_TARGET_BYTES`(256 KiB)이면 새 묶음을 시작합니다. 첫 자식은 항상 첫 묶음을 시작합니다. 묶음이 파일
+  한 개 크기를 넘게 되면 그 앞에서 한 번 더 자릅니다(다음 경계부터는 다시 같은 규칙). 경계 여부가 그 자식의 StableId와
+  몫만으로 정해지므로, 묶음 안 node의 편집은 그 묶음 파일만 바꾸고, 자식 하나를 더하거나 지우면 많아야 이웃한 묶음 둘과
+  부모 파일의 `$ref` 목록이 바뀝니다. 평균 묶음 크기는 약 256 KiB입니다.
+- 묶음 파일 형식:
+
+  ```yaml
+  format: stellar-part
+  schema_version: "4"
+  parent: "<부모 StableId>"
+  nodes: [...]          # 이 묶음의 자식과 그 아래(나뉜 Frame·묶음은 $ref), StableId 오름차순
+  ```
+
+  `parent`의 자식만 묶음 root이고 `parent` 자신은 그 묶음을 참조한 파일에 있어야 합니다. 그 밖의 node는 부모가 같은
+  파일에 있어야 합니다.
+- 묶음 파일은 그 View의 하위 파일 폴더에 `<부모 이름 slug>.part-<접미사>.stellar.yaml`로 둡니다. 첫 묶음의 접미사는 부모
+  StableId, 나머지는 그 묶음을 시작한 자식 StableId의 SHA-256 앞 12자리입니다. 그래서 첫 자식을 지워도 첫 묶음 이름은 그대로
+  입니다. 묶음 이름에는 `.`이 있어 Frame 하위 파일 이름과 겹치지 않습니다.
+- 그래도 나눌 수 없으면(node 하나가 1 MiB보다 크거나, 나뉜 Frame과 묶음의 `$ref` 줄만으로 넘거나, View 파일 머리가 넘음)
+  쓰기를 거부합니다. 오류 문장에 View 파일 경로, 원인 node의 StableId·이름, 직계 자식 수, 어림 크기를 넣습니다(지적 I01·
+  P03의 진단).
+
+### 3. 분할 계획은 선형 시간이다
+
+- 계획은 View root에서 한 번 전위 순회해 자식 목록(StableId 순)을 만들고, 그 순서를 거꾸로 돌며 하위 tree 크기와 파일 몫을
+  한 번씩 셉니다. 파일마다 node 목록은 그 파일에 속한 node만 한 번 돌아 모읍니다. 비용은 node 수에 선형이고 자식 정렬만
+  `n log n`입니다(지적 P05·I07 (1)).
+- 파일별 다시 읽기 검사, node를 크기용과 파일용으로 두 번 직렬화하는 일(지적 I07 (2)·(3))은 encode 진행 순서를 다루는 저장
+  경로 작업에서 정합니다. 이 ADR은 분할 계획만 바꿉니다.
+
+### 4. 이름을 다 담지 못하는 slug와 분할 Frame 파일은 처음부터 StableId 접미사를 붙인다
+
+- 페이지·View·token set·추가 root 문서 폴더: slug가 비었거나 이름에 ASCII가 아닌 문자·숫자가 있으면(slug가 이름을 다 담지
+  못함) 처음부터 `-<StableId SHA-256 앞 12자리>`를 붙입니다. 예: View "설정" → `view-<hash>`, "설정 1" → `1-<hash>`. 이런
+  항목은 겹침 수에 넣지 않아, 한국어 이름 View를 더해도 다른 항목의 파일 이름이 바뀌지 않습니다. 나머지(ASCII 이름)는
+  ADR-0077 결정 1대로 같은 폴더에서 겹칠 때만 겹친 항목 모두에 접미사를 붙입니다. 접미사 없는 이름이 다른 항목의
+  `<slug>-<접미사>`와 글자까지 같으면 그 항목에도 접미사를 붙입니다.
+- 분할 Frame 하위 파일: 항상 `<slug>-<StableId SHA-256 앞 12자리>`입니다. 분할은 크기로 생기는 파생 배치라 사람이 고른
+  단위가 아니고, 기본 이름이 흔해 브랜치 사이 충돌이 쉽습니다.
+- 결과: 두 브랜치가 한국어 이름 View를 하나씩 더하면 View 파일은 서로 다른 경로이고, 문서 파일의 View 목록이 Git 텍스트
+  충돌로 남습니다. 그 충돌을 한쪽으로 풀면 다른 쪽 View 파일이 참조 없이 남아 원본 읽기가 거부합니다. 한 View가 소리 없이
+  사라지지 않습니다(지적 S04).
+
+### 5. 읽기
+
+- reader는 `$ref` 대상의 `format`으로 Frame 하위 파일(`stellar-frame`, `frame` 키)과 묶음 파일(`stellar-part`, `parent`
+  키)을 가립니다. 그 밖의 형식은 거부합니다.
+- 하위 파일 root(또는 묶음의 자식)는 참조한 파일 node의 자식이라, `$ref`를 한 번 따라갈 때마다 node 깊이가 하나 이상
+  늘어납니다. 문서 깊이 상한(64)보다 깊게 `$ref`를 따라가야 하는 원본은 재귀하기 전에 거부합니다.
+- reader는 배치 규칙(어느 Frame이 나뉘었는지, 묶음 경계)을 검사하지 않습니다. 참조 규칙만 맞으면 옛 배치(ADR-0077 결정 1의
+  큰 Frame 우선 분할, 접미사 없는 이름)도 그대로 읽습니다.
+
+## Alternatives
+
+| 대안 | 판단 |
+|---|---|
+| 첫 후보만 View 아래로 좁히고 "큰 Frame부터" 규칙 유지(지적 S00의 제안) | S00은 고치지만 잎이 많은 부모(S05·P03)와 순위 흔들림(S13)이 남습니다. 미선택 |
+| 이전 배치를 기억해 유지(hysteresis) | 결과가 모델만의 함수가 아니게 되어 같은 모델이 기기·브랜치마다 다른 파일이 되고, 병합한 결과의 배치가 어느 쪽 이력인지 정할 수 없습니다. 미선택 |
+| 묶음 경계를 자식 수 고정 간격(예: 500개마다)으로 | 자식 하나를 앞에 더하면 뒤 묶음의 경계가 모두 밀려 모든 묶음 파일이 바뀝니다. 미선택 |
+| 묶음 경계를 StableId만으로(몫 무시) | 몫이 큰 자식이 몰리면 강제 자르기가 잦아 편집이 이웃 묶음으로 번집니다. 몫에 비례한 경계 확률이 평균 묶음 크기를 일정하게 둡니다. 미선택 |
+| 묶음을 order_key 순서로 | 순서만 바꾸는 편집(order_key 한 줄)이 node를 다른 묶음 파일로 옮깁니다. StableId 순이면 그 한 줄만 바뀝니다. 미선택 |
+| Frame 분할 임계값을 256 KiB로 | 파일 수는 줄지만, 200 KiB짜리 Frame 여럿이 한 부모 아래 있으면 Frame 파일이 아닌 묶음 파일로 나뉘어 이름으로 찾기 어렵습니다. 64 KiB는 ADR-0077이 "따로 떼어 낼 가치가 있는 Frame"으로 이미 쓴 값입니다. 미선택 |
+| 페이지·View 파일에도 항상 StableId 접미사 | 같은 ASCII 이름을 두 브랜치가 따로 더하는 경우까지 막지만, 모든 기존 프로젝트의 파일 이름이 바뀌고 ADR-0077이 읽기 쉬움을 이유로 고르지 않은 규칙입니다. 이름을 다 담지 못하는 경우만 붙입니다. 미선택(Consequences의 남은 위험) |
+| 비ASCII를 punycode 등 ASCII로 옮겨 쓰기 | 읽기 어렵고, 같은 이름이면 여전히 같은 경로입니다. 미선택 |
+
+## Consequences
+
+- 장점: 어떤 모양의 문서든(View 여럿, 잎 자식 수천 개, 상호작용 기준 fixture) 파일 상한 안에서 저장하고 다시 엽니다. 이름
+  하나를 바꾼 저장은 그 node가 있는 파일 한 줄만 바꿉니다. 분할 계획 비용이 node 수에 선형입니다. 한국어 이름 View·페이지가
+  브랜치마다 다른 파일이 됩니다.
+- 단점: 하위 tree가 64 KiB 이상인 Frame은 문서 전체가 1 MiB보다 작아도 자기 파일이 되어, 중간 크기 문서도 파일이 여럿입니다.
+  Frame 하나의 크기가 64 KiB 경계를 넘나들면 그 Frame 내용이 부모 파일과 자기 파일 사이를 옮깁니다. 묶음 파일 이름은
+  StableId 접미사라 사람이 내용으로 짐작하기 어렵습니다(부모 이름 slug는 앞에 둡니다).
+- 남은 위험: 두 브랜치가 같은 페이지에 같은 ASCII 이름의 View를 따로 더하면 여전히 같은 파일 경로입니다. 이때는 그 View
+  파일 자체가 add/add 충돌로 보입니다. 의미 병합은 merge driver가 다룹니다.
+
+## Compatibility
+
+- 파일 포맷: `schema_version`은 `"4"` 그대로입니다. 기존 파일 종류의 키·값 의미는 바뀌지 않았고, 새 파일 종류
+  `stellar-part`(그 형식의 첫 버전 `"4"`)가 생겼습니다. 이 변경 전 reader(앞 commit의 앱·CLI)는 `$ref` 대상의 키 검사에서
+  묶음 파일을 거부하므로(오독 없이 열기 실패), 묶음 파일이 있는 원본은 새 버전으로만 열립니다. 묶음 파일은 한 부모의
+  나뉘지 않은 내용이 파일 한 개를 넘을 때만 생깁니다. 그런 문서는 이 변경 전에는 저장이 실패했고, 예외는 크기 어림 여유가
+  달라진 좁은 범위(이전 어림은 머리 512 bytes·`$ref` 한 줄 128 bytes, 지금은 머리 1 KiB와 View 파일 머리 실측·`$ref` 한 줄
+  256 bytes)뿐입니다.
+- 옛 배치(ADR-0077의 큰 Frame 우선 분할, `view.stellar.yaml` 같은 접미사 없는 한국어 이름, 접미사 없는 분할 Frame 파일)는
+  그대로 읽습니다. 다음 저장이 새 규칙으로 다시 써서 Git에는 파일 이름 바꾸기(rename)와 Frame 내용 이동으로 보입니다. 따로
+  migration step은 없습니다(파일 이름·배치는 의미가 아니고 reader가 식별에 쓰지 않음).
+- 공개 API: `SPLIT_CHILD_THRESHOLD`·`MIN_SPLIT_SUBTREE_BYTES`를 없애고 `SPLIT_FRAME_BYTES`·`PART_TARGET_BYTES`를 더했습니다.
+  CLI·MCP 출력 형식은 바뀌지 않습니다.
+- golden: 추가 root 문서 목록 golden(`documents-v4.stellar.yaml`)의 폴더 이름이 `documents/document/`에서
+  `documents/document-<hash>/`로 바뀌었습니다(이름 없는 문서, 결정 4). 앱 창 session 고정 프로젝트
+  `crates/runtime/tests/fixtures/window-session-project`는 페이지 "페이지"의 폴더가 `pages/page/`에서
+  `pages/page-<hash>/`로 바뀌어 다시 만들었습니다.
+- FFI·보호 경로(`crates/core-types`, `crates/storage`, `crates/ffi`, schemas, 성능 예산)는 바꾸지 않습니다.
+
+## Performance
+
+같은 기계(Apple M3 Max, 메모리 36 GB, 다른 빌드가 함께 돌아 부하 있음)에서 release로 같은 명령을 고치기 전과 후에 실행했습니다.
+
+```text
+cargo test -p stellar-project --release --test text_project_layout measure_encode_scaling -- --ignored --nocapture
+```
+
+View 하나, root 아래 Frame 묶음(묶음마다 Frame 249개)인 문서의 encode 시간(ms). 고치기 전과 후의 시험 binary를 만들어
+두고 번갈아 두 번씩 실행했습니다. 기계 부하(load average 29\~41, 코어 14개)가 커서 절대값은 흔들리고, 고치기 전 첫 값은 부하가
+낮을 때(load average 약 24) 따로 잰 값입니다. 파일 수·bytes는 고치기 전 49·99·199·399개, 고친 뒤 53·103·203·403개입니다
+(64 KiB 이상 Frame마다 파일).
+
+| node | 고치기 전(낮은 부하) | 고치기 전 1·2회 | 고친 뒤 1·2회 |
+|---:|---:|---:|---:|
+| 12,501 | 955 | 1,091 · 1,077 | 832 · 776 |
+| 25,001 | 2,129 | 9,444 · 2,340 | 1,632 · 1,520 |
+| 50,001 | 5,067 | 9,673 · 5,311 | 3,628 · 3,162 |
+| 100,001 | 15,044 | 22,201 · 18,213 | 8,637 · 7,163 |
+
+- node 수가 두 배가 될 때 고치기 전은 2.2\~3.4배, 고친 뒤는 약 2.0\~2.4배로 늡니다.
+- 고친 뒤 encode를 단계별로 한 번 잰 값(임시 시간 출력, commit하지 않음): 100,001 node에서 레코드·node 크기 0.91 s, 분할 계획
+  0.05 s, 파일 쓰기(파일마다 쓰고 다시 읽는 검사 포함) 2.8 s, 끝의 decode 검증 2.2 s입니다. 50,001 node의 분할 계획은 0.02 s
+  입니다. 점검 기록의 표본에서 고치기 전 100k encode의 약 81%가 분할 계획이었습니다. 남은 시간은 결정 3의 둘째 항목입니다.
+- `cargo test -p stellar-runtime --release --lib window_session::source_bench::measure_encode_parts -- --ignored --nocapture`
+  (root 아래 Frame 묶음, 묶음마다 Frame 100·100·250개): 고치기 전 1,011 node 56.7 ms(파일 3개), 10,101 node 762.0 ms(93개),
+  50,201 node 4,949.0 ms(199개). 고친 뒤 73.5 ms(13개), 692.6 ms(103개), 3,754.1 ms(203개). 고친 뒤 측정의 load average는
+  34\~46이었습니다. 작은 문서는 64 KiB 이상 Frame마다 파일이 되어 파일 수가 늘고(파일마다 쓰고 다시 읽는 비용), 큰 문서는
+  분할 계획 비용이 빠져 줄었습니다.
+- 결과 bytes는 배치 규칙이 바뀌어 고치기 전과 다릅니다(의도한 변경). 같은 모델을 두 번 encode하면 같은 bytes인지는 시험
+  (`renaming_one_node_changes_one_line_of_one_file` 등)이 확인합니다.
+
+## Security
+
+- 묶음 파일도 같은 제한 YAML loader(파일당 1 MiB, 중첩 64)로 읽고, `$ref` 규칙(아래쪽 상대 경로, 두 번 참조·참조 없는 파일
+  거부)도 같습니다. `$ref`를 따라가는 깊이를 문서 깊이 상한 + 1로 막아, 파일 수가 많은 원본이 재귀로 stack을 다 쓰지 않게
+  합니다.
+- 전체 크기·파일 수 한도는 ADR-0148입니다.
+
+## Migration
+
+- 기존 텍스트 원본은 그대로 열립니다. 다음 저장이 새 배치로 다시 씁니다(바뀐 파일만 저장 journal 한 거래). 사용자가 할 일은
+  없습니다.
+- 이 변경 전 저장이 실패하던 문서(View 여럿 + 큰 Frame, 잎 자식이 많은 부모)는 이제 저장됩니다.

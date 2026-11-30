@@ -1,0 +1,607 @@
+//! 다중 파일 텍스트 원본의 분할 배치·파일 이름(ADR-0147).
+//!
+//! - View마다 그 View의 node만 나눕니다(View가 둘 이상인 문서).
+//! - 하위 tree가 큰 Frame은 자기 파일, 한 파일에 다 들어가지 않는 형제 목록은 묶음(part) 파일로 나눕니다. 직계 자식이
+//!   많은 Frame·View root·Fragment도 저장됩니다.
+//! - 작은 편집은 그 node가 있는 파일 하나만 바꿉니다(분할 배치가 bytes 순위에 기대지 않음).
+//! - ASCII가 아닌 이름의 View·페이지 파일은 처음부터 StableId 접미사를 붙여 브랜치마다 다른 파일이 됩니다.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+
+use common::TempDir;
+use stellar_core_types::ids::StableId;
+use stellar_core_types::order_key::OrderKey;
+use stellar_core_types::value::Size2;
+use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
+use stellar_document::fragment::FragmentPayload;
+use stellar_document::frame::{CornerRadius, FramePayload};
+use stellar_document::model::DocumentModel;
+use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
+use stellar_document::shape::{RectangleParams, ShapeGeometry};
+use stellar_project::document_io::source_v4::project::{
+    decode, encode, read_dir, TextProject, SPLIT_FILE_BYTES,
+};
+
+fn sid(n: u64) -> StableId {
+    StableId::new_v7(7_000_000 + n, 0, n)
+}
+
+fn frame() -> NodePayload {
+    NodePayload::Frame(FramePayload::default())
+}
+
+fn rectangle() -> NodePayload {
+    NodePayload::Shape(ShapeGeometry::Rectangle(RectangleParams {
+        size: Size2::new(10.0, 10.0).unwrap(),
+        corner_radius: CornerRadius::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    }))
+}
+
+/// 문서 하나를 조립합니다. `views`는 (View id, 이름, root id), node는 (id, parent, 이름, payload)이고 형제 순서 키는
+/// 넣은 순서대로 붙입니다.
+struct Doc {
+    page: (StableId, String),
+    views: Vec<(StableId, String, StableId)>,
+    nodes: Vec<Item>,
+}
+
+/// node 하나: id, parent, 이름, payload, 고정 형제 순서 키(없으면 넣은 순서대로).
+type Item = (
+    StableId,
+    Option<StableId>,
+    String,
+    NodePayload,
+    Option<OrderKey>,
+);
+
+impl Doc {
+    fn new(page: &str) -> Doc {
+        Doc {
+            page: (sid(2), page.into()),
+            views: Vec::new(),
+            nodes: Vec::new(),
+        }
+    }
+
+    fn view(mut self, id: StableId, name: &str, root: StableId) -> Doc {
+        self.views.push((id, name.into(), root));
+        self.nodes
+            .push((root, None, format!("{name} root"), frame(), None));
+        self
+    }
+
+    fn node(mut self, id: StableId, parent: StableId, name: &str, payload: NodePayload) -> Doc {
+        self.nodes
+            .push((id, Some(parent), name.into(), payload, None));
+        self
+    }
+
+    /// 형제 순서 키를 `index`로 고정한 node(다른 형제를 더하거나 지워도 키가 그대로).
+    fn node_at(
+        mut self,
+        id: StableId,
+        parent: StableId,
+        name: &str,
+        payload: NodePayload,
+        index: u64,
+    ) -> Doc {
+        let key =
+            OrderKey::from_bytes(vec![0x10 + (index / 200) as u8, 0x10 + (index % 200) as u8])
+                .unwrap();
+        self.nodes
+            .push((id, Some(parent), name.into(), payload, Some(key)));
+        self
+    }
+
+    fn model(&self) -> DocumentModel {
+        let mut definition = DocumentDefinition::new(sid(1), "Layout".into());
+        let mut page = PageDefinition::new(self.page.0, self.page.1.clone());
+        for (id, name, root) in &self.views {
+            page.add_view(ViewDefinition::new(*id, name.clone(), *root))
+                .unwrap();
+        }
+        definition.add_page(page).unwrap();
+        let mut records = DocumentRecords::new(definition);
+        let mut last: BTreeMap<Option<StableId>, OrderKey> = BTreeMap::new();
+        for (id, parent, name, payload, fixed) in &self.nodes {
+            let key = fixed
+                .clone()
+                .unwrap_or_else(|| OrderKey::between(last.get(parent), None));
+            last.insert(*parent, key.clone());
+            records.nodes.push(NodeRecord {
+                id: *id,
+                parent: *parent,
+                order_key: key,
+                visible: true,
+                locked: false,
+                display_name: name.clone(),
+                payload: payload.clone(),
+            });
+        }
+        DocumentModel::from_records(records).unwrap().0
+    }
+}
+
+fn project(document: DocumentModel) -> TextProject {
+    TextProject {
+        document,
+        components: Default::default(),
+        token_sets: Vec::new(),
+        images: Default::default(),
+    }
+}
+
+/// 인코딩해 파일 상한과 왕복(다시 읽은 의미가 같음)을 확인하고 파일 집합을 돌려줍니다. 같은 모델이 같은 bytes가
+/// 되는지는 같은 모델을 두 번 만들어 비교하는 시험들이 확인합니다.
+fn round_trip(document: DocumentModel) -> BTreeMap<String, String> {
+    let project = project(document);
+    let encoded = match encode(&project) {
+        Ok(encoded) => encoded,
+        Err(error) => panic!("저장되어야 합니다: {error}"),
+    };
+    for (path, text) in &encoded.files {
+        assert!(
+            text.len() <= SPLIT_FILE_BYTES,
+            "{path}: {} bytes",
+            text.len()
+        );
+    }
+    let decoded = decode(&encoded.files).unwrap();
+    assert_eq!(
+        decoded.semantic_key().unwrap(),
+        project.semantic_key().unwrap()
+    );
+    encoded.files
+}
+
+/// 두 파일 집합에서 바뀐 경로(추가·삭제 포함)와, 같은 경로에서 바뀐 줄 수.
+fn changes(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> (Vec<String>, usize) {
+    let mut paths = Vec::new();
+    let mut lines = 0;
+    for path in before.keys().chain(after.keys()) {
+        if paths.contains(path) || before.get(path) == after.get(path) {
+            continue;
+        }
+        paths.push(path.clone());
+        if let (Some(a), Some(b)) = (before.get(path), after.get(path)) {
+            let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+            if a.len() == b.len() {
+                lines += a.iter().zip(&b).filter(|(x, y)| x != y).count();
+            } else {
+                lines += a.len().abs_diff(b.len()).max(1);
+            }
+        }
+    }
+    paths.sort();
+    (paths, lines)
+}
+
+/// View가 둘인 문서에서 한 View에만 직계 자식 2,001개인 Frame이 있어도 저장되고, 다른 View 폴더에는 아무 파일도
+/// 생기지 않습니다(지적 S00).
+#[test]
+fn a_wide_frame_in_one_of_two_views_saves() {
+    let mut doc = Doc::new("Page 1")
+        .view(sid(10), "View 1", sid(11))
+        .view(sid(12), "View 2", sid(13))
+        .node(sid(14), sid(11), "Grid", frame());
+    for n in 0..2_001 {
+        doc = doc.node(
+            sid(100_000 + n),
+            sid(14),
+            "",
+            NodePayload::Fragment(FragmentPayload),
+        );
+    }
+    let files = round_trip(doc.model());
+    assert!(
+        !files
+            .keys()
+            .any(|path| path.starts_with("pages/page-1/view-2/")),
+        "{:?}",
+        files.keys()
+    );
+}
+
+/// 한 부모 아래 잎 node가 많아 파일 하나에 다 들어가지 않으면 형제 목록을 묶음 파일로 나눕니다. View root, 하위 Frame,
+/// Fragment 부모 모두 같습니다(지적 S05·I01·P03의 재현 모양).
+#[test]
+fn wide_child_lists_save_in_part_files() {
+    // View root 아래 Rectangle 2,400개.
+    let mut flat = Doc::new("Page").view(sid(10), "Main", sid(11));
+    for n in 0..2_400 {
+        flat = flat.node(sid(100_000 + n), sid(11), &format!("r{n}"), rectangle());
+    }
+    let files = round_trip(flat.model());
+    assert!(
+        files
+            .values()
+            .any(|text| text.starts_with("format: stellar-part\n")),
+        "{:?}",
+        files.keys()
+    );
+    // View root 아래 잎 Frame 1,150개.
+    let mut wide = Doc::new("Page").view(sid(10), "Main", sid(11));
+    for n in 0..1_150 {
+        wide = wide.node(sid(100_000 + n), sid(11), &format!("f{n}"), frame());
+    }
+    round_trip(wide.model());
+    // 하위 Frame 하나 아래 잎 Frame 1,900개.
+    let mut wrapped =
+        Doc::new("Page")
+            .view(sid(10), "Main", sid(11))
+            .node(sid(12), sid(11), "Wrapper", frame());
+    for n in 0..1_900 {
+        wrapped = wrapped.node(sid(100_000 + n), sid(12), &format!("f{n}"), frame());
+    }
+    round_trip(wrapped.model());
+    // Fragment 아래 Rectangle 3,000개.
+    let mut fragment = Doc::new("Page").view(sid(10), "Main", sid(11)).node(
+        sid(12),
+        sid(11),
+        "Group",
+        NodePayload::Fragment(FragmentPayload),
+    );
+    for n in 0..3_000 {
+        fragment = fragment.node(sid(100_000 + n), sid(12), &format!("r{n}"), rectangle());
+    }
+    round_trip(fragment.model());
+    // 잎 Frame 1,080개 가운데 세 이름이 12,000자.
+    let mut long = Doc::new("Page").view(sid(10), "Main", sid(11));
+    for n in 0..1_080 {
+        let name = if n < 3 {
+            "x".repeat(12_000)
+        } else {
+            format!("f{n}")
+        };
+        long = long.node(sid(100_000 + n), sid(11), &name, frame());
+    }
+    round_trip(long.model());
+}
+
+/// 상호작용 기준 fixture 모양(View root 아래 card 수천 개, card마다 자식 4개)도 저장됩니다. 기준 fixture는 card
+/// 4,000개(약 2만 node)이고, 시험 시간을 줄이려고 같은 모양을 card 2,500개로 만듭니다.
+#[test]
+fn visible_nodes_shape_saves() {
+    let mut doc = Doc::new("Dashboard").view(sid(10), "Viewport", sid(11));
+    for card in 0..2_500 {
+        let id = sid(100_000 + card * 10);
+        doc = doc.node(id, sid(11), "card", frame());
+        for child in 1..5 {
+            doc = doc.node(sid(100_000 + card * 10 + child), id, "", rectangle());
+        }
+    }
+    round_trip(doc.model());
+}
+
+/// 크기가 비슷한 Frame이 많아도 node 하나의 이름을 바꾸면 그 node가 있는 파일 한 줄만 바뀝니다(지적 S13).
+#[test]
+fn renaming_one_node_changes_one_line_of_one_file() {
+    let build = |renamed: &str| {
+        let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+        for group in 0..20 {
+            let id = sid(1_000 + group);
+            doc = doc.node(id, sid(11), &format!("Group {group:02}"), frame());
+            for child in 0..200 {
+                let name = if group == 0 && child == 0 {
+                    renamed.to_owned()
+                } else {
+                    format!("Rect {child:03}")
+                };
+                doc = doc.node(sid(100_000 + group * 1_000 + child), id, &name, rectangle());
+            }
+        }
+        round_trip(doc.model())
+    };
+    let before = build("Rect 000");
+    for renamed in ["R", "Rectangle with a much longer name"] {
+        let (paths, lines) = changes(&before, &build(renamed));
+        assert_eq!(paths.len(), 1, "{renamed}: {paths:?}");
+        assert_eq!(lines, 1, "{renamed}");
+    }
+}
+
+/// 묶음 파일 경계는 bytes 순위가 아니라 각 자식의 StableId와 크기로 정합니다. 그래서 묶음 안의 이름 바꾸기는 파일
+/// 하나, 자식 하나 더하기·지우기는 많아야 파일 두 개만 바꿉니다.
+#[test]
+fn part_boundaries_stay_put_under_small_edits() {
+    let build = |count: u64, skip: Option<u64>, renamed: Option<u64>| {
+        let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+        for n in 0..count {
+            if Some(n) == skip {
+                continue;
+            }
+            let name = if Some(n) == renamed {
+                "renamed".to_owned()
+            } else {
+                format!("r{n:05}")
+            };
+            doc = doc.node_at(sid(100_000 + n), sid(11), &name, rectangle(), n);
+        }
+        round_trip(doc.model())
+    };
+    let before = build(4_000, None, None);
+    let parts = before
+        .values()
+        .filter(|text| text.starts_with("format: stellar-part\n"))
+        .count();
+    assert!(parts >= 3, "{:?}", before.keys());
+    // 자식을 더하거나 지우면 그 자식의 묶음 하나가 바뀝니다. 그 자식이 묶음 경계였으면 이웃 묶음과 합치거나 나뉘어
+    // 묶음 파일 둘과 부모 파일의 `$ref` 목록까지 바뀔 수 있습니다.
+    let bounded = |paths: &[String], case: &str| {
+        let parts = paths.iter().filter(|p| p.contains(".part-")).count();
+        assert!(parts <= 2 && paths.len() <= 3, "{case}: {paths:?}");
+    };
+    for n in [0, 2_345] {
+        let (paths, lines) = changes(&before, &build(4_000, None, Some(n)));
+        assert_eq!((paths.len(), lines), (1, 1), "rename {n}: {paths:?}");
+    }
+    let (paths, _) = changes(&before, &build(4_000, Some(2_345), None));
+    bounded(&paths, "delete");
+    // 첫 자식을 지워도 첫 묶음 이름은 그대로라 파일 하나만 바뀝니다.
+    let (paths, _) = changes(&before, &build(4_000, Some(0), None));
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    let (paths, _) = changes(&before, &build(4_001, None, None));
+    bounded(&paths, "insert");
+}
+
+/// reader는 묶음 파일의 참조 규칙을 지킵니다: `parent`가 참조한 파일에 없거나, 묶음에 `parent` 자신이 있거나, `parent`의
+/// 자식이 없거나, `$ref` 대상 형식을 모르면 거부합니다.
+#[test]
+fn part_files_follow_reference_rules() {
+    let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+    for n in 0..3_000 {
+        doc = doc.node(sid(100_000 + n), sid(11), &format!("r{n}"), rectangle());
+    }
+    let files = round_trip(doc.model());
+    let (part, text) = files
+        .iter()
+        .find(|(_, text)| text.starts_with("format: stellar-part\n"))
+        .map(|(path, text)| (path.clone(), text.clone()))
+        .unwrap();
+    let root = format!("parent: \"{}\"\n", sid(11));
+    assert!(text.contains(&root), "{text}");
+    let broken = |replace: &dyn Fn(&str) -> String| {
+        let mut changed = files.clone();
+        changed.insert(part.clone(), replace(&text));
+        decode(&changed).unwrap_err().to_string()
+    };
+    // parent가 참조한 View 파일에 없는 node.
+    let error = broken(&|t| t.replacen(&root, &format!("parent: \"{}\"\n", sid(999)), 1));
+    assert!(error.contains("parent"), "{error}");
+    // parent의 자식이 없음: 첫 자식의 StableId를 parent로 삼으면 그 자식이 parent 자신입니다.
+    let first = text
+        .lines()
+        .find_map(|line| line.strip_prefix("    id: "))
+        .unwrap()
+        .to_owned();
+    let error = broken(&|t| t.replacen(&root, &format!("parent: {first}\n"), 1));
+    assert!(error.contains("parent"), "{error}");
+    // 모르는 하위 파일 형식.
+    let error = broken(&|t| t.replacen("format: stellar-part\n", "format: stellar-chunk\n", 1));
+    assert!(error.contains("stellar-chunk"), "{error}");
+    // 묶음 파일에 frame 키를 쓰면(옛 하위 파일 형식과 섞음) 거부합니다.
+    let error = broken(&|t| t.replacen(&root, &format!("frame: \"{}\"\n", sid(11)), 1));
+    assert!(!error.is_empty());
+}
+
+/// `$ref`를 문서 깊이 상한(64) + 1보다 깊게 따라가야 하는 원본은 재귀하기 전에 거부합니다.
+#[test]
+fn reference_chains_deeper_than_the_document_depth_are_rejected() {
+    let doc =
+        Doc::new("Page")
+            .view(sid(10), "Main", sid(11))
+            .node(sid(12), sid(11), "Child", frame());
+    let files = encode(&project(doc.model())).unwrap().files;
+    let view_path = "pages/page/main.stellar.yaml";
+    let view = files[view_path].clone();
+    let child = format!("    id: \"{}\"\n", sid(12));
+    let start = view.find(&child).unwrap() - "  -\n".len();
+    let item = view[start..].to_owned();
+    let mut chain = files.clone();
+    chain.insert(
+        view_path.into(),
+        format!(
+            "{}  -\n    \"$ref\": main/c1.stellar.yaml\n",
+            &view[..start]
+        ),
+    );
+    let depth = 80;
+    for level in 1..=depth {
+        let (id, parent) = (
+            sid(1_000 + level),
+            if level == 1 {
+                sid(11)
+            } else {
+                sid(999 + level)
+            },
+        );
+        let node = item
+            .replacen(&child, &format!("    id: \"{id}\"\n"), 1)
+            .replacen(
+                &format!("    parent: \"{}\"\n", sid(11)),
+                &format!("    parent: \"{parent}\"\n"),
+                1,
+            );
+        let next = if level < depth {
+            format!("  -\n    \"$ref\": c{}.stellar.yaml\n", level + 1)
+        } else {
+            String::new()
+        };
+        chain.insert(
+            format!("pages/page/main/c{level}.stellar.yaml"),
+            format!(
+                "format: stellar-frame\nschema_version: \"4\"\nframe: \"{id}\"\nnodes:\n{node}{next}"
+            ),
+        );
+    }
+    let error = decode(&chain).unwrap_err().to_string();
+    assert!(error.contains("$ref를"), "{error}");
+}
+
+/// 이름이 ASCII가 아닌 페이지·View 파일은 처음부터 StableId 접미사가 붙습니다. 그래서 다른 View를 더해도 기존 파일
+/// 이름이 바뀌지 않고, 두 브랜치가 각각 더한 View는 다른 파일입니다(지적 S04).
+#[test]
+fn non_ascii_view_names_get_stable_distinct_paths() {
+    let base = || Doc::new("홈").view(sid(10), "Main", sid(11));
+    let view_paths = |files: &BTreeMap<String, String>| -> Vec<String> {
+        files
+            .keys()
+            .filter(|path| path.starts_with("pages/") && path.matches('/').count() == 2)
+            .cloned()
+            .collect()
+    };
+    let settings = round_trip(base().view(sid(20), "설정", sid(21)).model());
+    let list = round_trip(base().view(sid(30), "목록", sid(31)).model());
+    let both = round_trip(
+        base()
+            .view(sid(20), "설정", sid(21))
+            .view(sid(30), "목록", sid(31))
+            .model(),
+    );
+    let (settings, list, both) = (view_paths(&settings), view_paths(&list), view_paths(&both));
+    assert_eq!(settings.len(), 2);
+    let added_a: Vec<&String> = settings
+        .iter()
+        .filter(|p| !p.ends_with("main.stellar.yaml"))
+        .collect();
+    let added_b: Vec<&String> = list
+        .iter()
+        .filter(|p| !p.ends_with("main.stellar.yaml"))
+        .collect();
+    assert_ne!(added_a, added_b, "두 브랜치의 View 파일이 같은 경로");
+    // 둘을 함께 더해도 각자의 경로가 그대로입니다.
+    assert!(
+        both.contains(added_a[0]) && both.contains(added_b[0]),
+        "{both:?}"
+    );
+    // 페이지 폴더도 ASCII가 아니어서 접미사가 붙습니다.
+    assert!(!added_a[0].starts_with("pages/page/"), "{added_a:?}");
+}
+
+fn git(repo: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap()
+}
+
+fn git_ok(repo: &Path, args: &[&str]) -> String {
+    let out = git(repo, args);
+    assert!(
+        out.status.success(),
+        "{args:?}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// 두 브랜치가 같은 페이지에 한국어 이름 View를 하나씩 더해 병합하면, View 파일은 충돌 없이 둘 다 들어오고 문서
+/// 파일의 View 목록만 충돌합니다. 그 충돌을 한쪽으로 풀면 참조하지 않은 View 파일이 남아 원본 읽기가 거부합니다(한
+/// View가 소리 없이 사라지지 않음).
+#[test]
+fn merging_two_branches_that_add_korean_views_never_loses_one_silently() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = TempDir::new("layout-git-views");
+    let repo = dir.path.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let base = || Doc::new("Page 1").view(sid(10), "View 1", sid(11));
+    let write = |doc: Doc| {
+        let files = encode(&project(doc.model())).unwrap().files;
+        let design = repo.join("design");
+        let _ = std::fs::remove_dir_all(&design);
+        for (path, text) in files {
+            let path = design.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    };
+    write(base());
+    git_ok(&repo, &["init", "-q", "-b", "main"]);
+    git_ok(&repo, &["add", "-A"]);
+    git_ok(&repo, &["commit", "-qm", "base"]);
+    for (branch, name, view, root) in [("a", "설정", 20, 21), ("b", "목록", 30, 31)] {
+        git_ok(&repo, &["switch", "-qc", branch, "main"]);
+        write(base().view(sid(view), name, sid(root)));
+        git_ok(&repo, &["add", "-A"]);
+        git_ok(&repo, &["commit", "-qm", branch]);
+    }
+    git_ok(&repo, &["switch", "-q", "a"]);
+    let merged = git(&repo, &["merge", "--no-edit", "b"]);
+    let unmerged = git_ok(&repo, &["diff", "--name-only", "--diff-filter=U"]);
+    assert!(
+        merged.status.success() || unmerged.trim() == "design/document.stellar.yaml",
+        "View 파일끼리 충돌하면 안 됩니다: {unmerged}"
+    );
+    if !merged.status.success() {
+        git_ok(
+            &repo,
+            &["checkout", "--ours", "design/document.stellar.yaml"],
+        );
+        let files = read_dir(&repo.join("design")).unwrap();
+        let error = decode(&files).unwrap_err().to_string();
+        assert!(error.contains("참조하지 않은 파일"), "{error}");
+    }
+}
+
+/// 분할 계획 비용 실측(지적 P05·I07). View 하나에 node를 몰아 넣은 문서(root 아래 Frame 묶음, 묶음마다 Frame 249개)의
+/// encode·decode 시간을 잽니다. 기본 시험에서는 빼고 release로 실행합니다.
+///
+/// ```text
+/// cargo test -p stellar-project --release --test text_project_layout measure_encode_scaling -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "실측(release로 실행)"]
+fn measure_encode_scaling() {
+    for nodes in [12_500_u64, 25_000, 50_000, 100_000] {
+        let groups = nodes / 250;
+        let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+        for group in 0..groups {
+            let id = sid(1_000 + group);
+            doc = doc.node(id, sid(11), &format!("n{group}"), frame());
+            for child in 0..249 {
+                doc = doc.node(
+                    sid(10_000_000 + group * 1_000 + child),
+                    id,
+                    &format!("n{group}-{child}"),
+                    frame(),
+                );
+            }
+        }
+        let project = project(doc.model());
+        let started = std::time::Instant::now();
+        let encoded = encode(&project).unwrap();
+        let encode_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let started = std::time::Instant::now();
+        decode(&encoded.files).unwrap();
+        let decode_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let bytes: usize = encoded.files.values().map(String::len).sum();
+        println!(
+            "nodes={} files={} bytes={bytes} encode={encode_ms:.0}ms decode={decode_ms:.0}ms",
+            project.document.node_count(),
+            encoded.files.len()
+        );
+    }
+}

@@ -8,5 +8,5 @@ pages:
     id: "00000000-0002-7000-8000-000000000002"
     display_name: "페이지"
     views:
-      - "pages/page/view-4a5747207bc9.stellar.yaml"
-      - "pages/page/view-c806ca06173e.stellar.yaml"
+      - "pages/page-c42b7f5e2092/view-4a5747207bc9.stellar.yaml"
+      - "pages/page-c42b7f5e2092/view-c806ca06173e.stellar.yaml"
