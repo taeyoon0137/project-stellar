@@ -19,7 +19,7 @@
 //!
 //! 파일 이름은 slug이고 정체성은 파일 안의 StableId입니다. 결과는 모델만의 함수라 같은 프로젝트는 같은 파일
 //! 집합·bytes가 됩니다. reader는 참조하지 않은 파일, 두 번 참조한 파일, 모르는 경로를 거부합니다. 분할 배치는
-//! `ViewLayout::plan`입니다.
+//! `ViewLayout::plan`, 전체 크기·파일 수 한도는 [`read_dir`]·[`check_write`](ADR-0148)입니다.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -60,10 +60,11 @@ pub const SPLIT_FILE_BYTES: usize = MAX_INPUT_BYTES;
 pub const SPLIT_FRAME_BYTES: usize = 64 * 1024;
 /// 묶음(part) 파일 하나의 평균 크기 목표(ADR-0147 결정 2). 형제 하나가 새 묶음을 시작할 확률이 `크기 / 이 값`입니다.
 pub const PART_TARGET_BYTES: usize = 256 * 1024;
-/// 다중 파일 원본 전체 읽기 상한.
-pub const MAX_PROJECT_BYTES: u64 = 64 * 1024 * 1024;
-/// 다중 파일 원본 파일 수 상한.
-pub const MAX_PROJECT_FILES: usize = 4_096;
+/// 다중 파일 원본 전체 크기 상한(`design/` 아래 모든 `.stellar.yaml` bytes 합). 읽기와 쓰기가 같은 값을 씁니다
+/// (ADR-0148).
+pub const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
+/// 다중 파일 원본 파일 수 상한(`design/` 아래 모든 `.stellar.yaml`). 읽기와 쓰기가 같은 값을 씁니다(ADR-0148).
+pub const MAX_PROJECT_FILES: usize = 32_768;
 
 const EXT: &str = ".stellar.yaml";
 const REF: &str = "$ref";
@@ -945,12 +946,31 @@ pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourc
 
 // --- 디스크 ---
 
+/// `design/` 아래 `.stellar.yaml` 파일 하나(읽기 전 목록).
+struct SourceEntry {
+    /// `design/` 기준 경로.
+    relative: String,
+    /// 실제 경로.
+    path: std::path::PathBuf,
+    /// 파일 크기(metadata).
+    len: u64,
+}
+
+/// 목록에서 symlink를 만났을 때.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Symlinks {
+    /// 거부합니다(읽기).
+    Reject,
+    /// 세지 않고 건너뜁니다(쓰기 한도 검사: 그런 원본은 읽기가 어차피 거부합니다).
+    Skip,
+}
+
+/// `dir` 아래 `.stellar.yaml` 파일을 내용을 읽지 않고 모읍니다. 읽기는 파일 수 상한을 넘는 순간 멈춥니다.
 fn collect(
-    root: &Path,
     dir: &Path,
     prefix: &str,
-    out: &mut BTreeMap<String, String>,
-    budget: &mut u64,
+    symlinks: Symlinks,
+    out: &mut Vec<SourceEntry>,
 ) -> Result<(), TextSourceError> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|entry| entry.file_name());
@@ -960,40 +980,141 @@ fn collect(
             .into_string()
             .map_err(|_| invalid("UTF-8이 아닌 파일 이름"))?;
         let path = entry.path();
-        let kind = fs::symlink_metadata(&path)?.file_type();
+        let metadata = fs::symlink_metadata(&path)?;
+        let kind = metadata.file_type();
         let relative = join(prefix, &name);
         if kind.is_symlink() {
+            if symlinks == Symlinks::Skip {
+                continue;
+            }
             return Err(invalid(format!(
                 "텍스트 원본 안의 symlink는 따르지 않습니다: {relative}"
             )));
         }
         if kind.is_dir() {
-            collect(root, &path, &relative, out, budget)?;
+            collect(&path, &relative, symlinks, out)?;
         } else if name.ends_with(EXT) {
-            if out.len() == MAX_PROJECT_FILES {
-                return Err(invalid("텍스트 원본 파일 수 상한 초과"));
+            if symlinks == Symlinks::Reject && out.len() == MAX_PROJECT_FILES {
+                return Err(too_large(format!(
+                    "텍스트 원본 파일 수가 상한 {MAX_PROJECT_FILES}개를 넘습니다"
+                )));
             }
-            let bytes = source_file::read(&path, (*budget).min(MAX_INPUT_BYTES as u64))?;
-            *budget -= bytes.len() as u64;
-            out.insert(
+            out.push(SourceEntry {
                 relative,
-                String::from_utf8(bytes).map_err(|_| invalid("UTF-8이 아닌 텍스트 원본"))?,
-            );
+                path,
+                len: metadata.len(),
+            });
         }
     }
-    let _ = root;
     Ok(())
 }
 
-/// `design` 폴더의 `.stellar.yaml` 파일을 모두 읽습니다. symlink는 거부합니다.
+/// 원본 크기: `design/` 아래 `.stellar.yaml` 파일 수와 bytes 합. 읽기와 쓰기가 같은 한도로 검사합니다(ADR-0148).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SourceSize {
+    /// 파일 수.
+    pub files: usize,
+    /// bytes 합.
+    pub bytes: u64,
+}
+
+impl SourceSize {
+    /// [`MAX_PROJECT_FILES`]·[`MAX_PROJECT_BYTES`] 안인지 검사합니다.
+    pub fn check(self) -> Result<(), TextSourceError> {
+        if self.files > MAX_PROJECT_FILES {
+            return Err(too_large(format!(
+                "텍스트 원본 파일 수 {}개가 상한 {MAX_PROJECT_FILES}개를 넘습니다",
+                self.files
+            )));
+        }
+        if self.bytes > MAX_PROJECT_BYTES {
+            return Err(too_large(format!(
+                "텍스트 원본 전체 크기 {} bytes가 전체 상한 {MAX_PROJECT_BYTES} bytes(512 MiB)를 넘습니다",
+                self.bytes
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn too_large(message: String) -> TextSourceError {
+    TextSourceError::Io(std::io::Error::new(
+        std::io::ErrorKind::FileTooLarge,
+        message,
+    ))
+}
+
+fn file_too_large(path: &str, len: u64) -> TextSourceError {
+    too_large(format!(
+        "{path}: 파일 크기 {len} bytes가 파일 하나의 상한 {MAX_INPUT_BYTES} bytes(1 MiB)를 넘습니다"
+    ))
+}
+
+/// `design` 폴더의 `.stellar.yaml` 파일을 모두 읽습니다. symlink는 거부합니다. 내용을 읽기 전에 파일 수·파일 하나의
+/// 크기·전체 크기 상한을 먼저 검사하므로, 상한을 넘는 폴더는 읽지 않고 어느 상한인지 알립니다.
 pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceError> {
     if fs::symlink_metadata(design)?.file_type().is_symlink() {
         return Err(invalid("design 폴더가 symlink입니다"));
     }
-    let mut files = BTreeMap::new();
+    let mut entries = Vec::new();
+    collect(design, "", Symlinks::Reject, &mut entries)?;
+    if let Some(entry) = entries.iter().find(|e| e.len > MAX_INPUT_BYTES as u64) {
+        return Err(file_too_large(&entry.relative, entry.len));
+    }
+    SourceSize {
+        files: entries.len(),
+        bytes: entries.iter().map(|e| e.len).sum(),
+    }
+    .check()?;
     let mut budget = MAX_PROJECT_BYTES;
-    collect(design, design, "", &mut files, &mut budget)?;
+    let mut files = BTreeMap::new();
+    for entry in entries {
+        // 목록 뒤에 파일이 커졌으면 storage의 크기 검사가 거부합니다.
+        let bytes = source_file::read(&entry.path, budget.min(MAX_INPUT_BYTES as u64))?;
+        budget -= bytes.len() as u64;
+        files.insert(
+            entry.relative,
+            String::from_utf8(bytes).map_err(|_| invalid("UTF-8이 아닌 텍스트 원본"))?,
+        );
+    }
     Ok(files)
+}
+
+/// `design` 폴더에 `files`(`design/` 기준 경로 → 내용)를 쓰고 `removed`를 지운 뒤 [`read_dir`]가 볼 원본이 읽기 한도
+/// 안인지 검사합니다(ADR-0148). 디스크에 남는 다른 `.stellar.yaml`(기본값 세트·추가 root 문서 등 읽기가 세는 파일)도
+/// 셉니다. 새 파일 하나가 1 MiB를 넘어도 오류입니다. 저장(`session::commit_files`)과 export([`write_new`])가 쓰기 전에
+/// 부릅니다.
+pub fn check_write(
+    design: &Path,
+    files: &BTreeMap<String, String>,
+    removed: &BTreeSet<String>,
+) -> Result<SourceSize, TextSourceError> {
+    let mut size = SourceSize::default();
+    for (path, text) in files {
+        let len = text.len() as u64;
+        if len > MAX_INPUT_BYTES as u64 {
+            return Err(file_too_large(path, len));
+        }
+        size.files += 1;
+        size.bytes += len;
+    }
+    match fs::symlink_metadata(design) {
+        Ok(metadata) if metadata.is_dir() => {
+            let mut entries = Vec::new();
+            collect(design, "", Symlinks::Skip, &mut entries)?;
+            for entry in entries {
+                if !files.contains_key(&entry.relative) && !removed.contains(&entry.relative) {
+                    size.files += 1;
+                    size.bytes += entry.len;
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    size.check()?;
+    Ok(size)
 }
 
 /// 다중 파일 원본을 읽고 검증합니다.
@@ -1011,6 +1132,7 @@ pub fn write_new(design: &Path, encoded: &EncodedProject) -> Result<(), TextSour
     if fs::symlink_metadata(design).is_ok() {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
     }
+    check_write(design, &encoded.files, &BTreeSet::new())?;
     fs::create_dir_all(design)?;
     for (relative, text) in &encoded.files {
         let relative_path = Path::new(relative);

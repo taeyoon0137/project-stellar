@@ -177,3 +177,9 @@ Accepted (2026-11-23). 엔진 lane `text-source-codec`(V.10.3·V.10.4·IX.11.21�
 2. **파일 이름.** 결정 1의 slug 규칙에 더해, slug가 이름을 다 담지 못하면(비었거나 ASCII가 아닌 문자·숫자가 있음) 처음부터
    StableId 접미사를 붙이고, 분할 Frame 하위 파일은 항상 접미사를 붙입니다(ADR-0147 결정 4). Alternatives의 "파일 이름에 항상
    StableId 접미사"는 페이지·View·token set에는 여전히 고르지 않습니다.
+
+## 개정(2026-12-01, 크기 한도)
+
+1. Security의 "다중 파일 원본 전체 읽기는 64 MiB, 파일 4,096개"는
+   [ADR-0148](ADR-0148-text-source-size-limits-for-read-and-write.md)이 대체합니다. 전체 512 MiB, 파일 32,768개이고, 쓰기(원본
+   저장·export)도 쓰기 전에 같은 한도를 검사합니다.

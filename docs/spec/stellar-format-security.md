@@ -126,6 +126,27 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
   검사합니다. 1 MiB 상한은 parser 비용의 상한이지 읽기 메모리의 상한이 아닙니다. UTF-8이 아닌 파일은
   `ManifestRead`(읽기 실패)입니다.
 
+### 4.1 다중 파일 텍스트 원본 크기 한도
+
+근거: `project::document_io::source_v4::project`(`read_dir`, `check_write`, `SourceSize`),
+`project::document_io::session::commit_files`. 결정: ADR-0148(한도), ADR-0147(`$ref` 깊이).
+
+| 한도 | 값 | 판정 | 오류 |
+|---|---|---|---|
+| 파일 하나 | 1,048,576 byte(1 MiB, `MAX_INPUT_BYTES`) | metadata 크기 > 상한이면 거부. 정확히 1 MiB는 허용 | I/O `FileTooLarge`, 경로와 크기 |
+| 파일 수 `MAX_PROJECT_FILES` | 32,768 | `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 수 > 상한이면 거부 | I/O `FileTooLarge`, 파일 수와 상한 |
+| 전체 크기 `MAX_PROJECT_BYTES` | 536,870,912 byte(512 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 512 MiB는 허용 | I/O `FileTooLarge`, 합계와 상한 |
+| `$ref` 깊이 | 문서 깊이 상한(64) + 1 | View 파일에서 `$ref`를 따라온 횟수가 넘으면 그 파일을 해석하기 전에 거부 | `Invalid` |
+
+- 읽기(`read_dir`)는 파일 목록과 metadata 크기만 먼저 모아 위 세 크기 한도를 판정하고, 통과할 때만 내용을 읽습니다. 목록은
+  파일 수 상한을 넘는 순간 멈춥니다. 목록 뒤에 파일이 커지면 남은 예산을 상한으로 다시 막습니다(`storage::source_file::read`).
+  symlink(폴더·파일)는 따르지 않고 거부합니다.
+- 쓰기도 같은 한도를 씁니다. 원본 저장(`commit_files`)은 저장 journal을 쓰기 전에, export(`write_new`)는 폴더를 만들기 전에
+  `check_write`로 쓰기 뒤 읽기가 볼 원본(새 파일 전부 + 디스크에 남는 다른 `.stellar.yaml`)을 셉니다. 넘으면 아무것도 쓰지
+  않습니다. 그래서 저장에 성공한 원본은 같은 한도로 다시 읽힙니다.
+- 1 MiB는 parser 비용의 상한이고 512 MiB는 원본 전체를 메모리에 읽는 양의 상한입니다. 512 MiB는 성능 계약의 활성 문서 규모
+  (200,000 node, 기술 아키텍처 §5.3)를 담도록 정했습니다(ADR-0148 Performance).
+
 ## 5. malformed 입력 동작
 
 각 표의 "효과"는 열기 경로(형식 §12)에서 생기는 결과입니다.

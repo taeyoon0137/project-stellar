@@ -1,10 +1,11 @@
-//! 다중 파일 텍스트 원본의 분할 배치·파일 이름(ADR-0147).
+//! 다중 파일 텍스트 원본의 분할 배치·파일 이름·크기 한도(ADR-0147, ADR-0148).
 //!
 //! - View마다 그 View의 node만 나눕니다(View가 둘 이상인 문서).
 //! - 하위 tree가 큰 Frame은 자기 파일, 한 파일에 다 들어가지 않는 형제 목록은 묶음(part) 파일로 나눕니다. 직계 자식이
 //!   많은 Frame·View root·Fragment도 저장됩니다.
 //! - 작은 편집은 그 node가 있는 파일 하나만 바꿉니다(분할 배치가 bytes 순위에 기대지 않음).
 //! - ASCII가 아닌 이름의 View·페이지 파일은 처음부터 StableId 접미사를 붙여 브랜치마다 다른 파일이 됩니다.
+//! - 쓰기는 읽기와 같은 전체 크기·파일 수 한도를 검사합니다.
 
 mod common;
 
@@ -22,9 +23,12 @@ use stellar_document::frame::{CornerRadius, FramePayload};
 use stellar_document::model::DocumentModel;
 use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
 use stellar_document::shape::{RectangleParams, ShapeGeometry};
+use stellar_project::document_io::session::{commit_files, SourceBase};
 use stellar_project::document_io::source_v4::project::{
-    decode, encode, read_dir, TextProject, SPLIT_FILE_BYTES,
+    decode, encode, read_dir, write_new, EncodedProject, TextProject, MAX_PROJECT_BYTES,
+    MAX_PROJECT_FILES, SPLIT_FILE_BYTES,
 };
+use stellar_project::yaml::loader::MAX_INPUT_BYTES;
 
 fn sid(n: u64) -> StableId {
     StableId::new_v7(7_000_000 + n, 0, n)
@@ -566,6 +570,48 @@ fn merging_two_branches_that_add_korean_views_never_loses_one_silently() {
     }
 }
 
+/// 쓰기는 읽기와 같은 파일 수 한도를 지킵니다. 넘으면 폴더를 만들기 전에 거부합니다.
+#[test]
+fn write_new_refuses_more_files_than_the_reader_accepts() {
+    let dir = TempDir::new("layout-write-limit");
+    let design = dir.path.join("design");
+    let files: BTreeMap<String, String> = (0..=MAX_PROJECT_FILES)
+        .map(|n| (format!("tokens/t{n}.stellar.yaml"), String::new()))
+        .collect();
+    let encoded = EncodedProject {
+        files,
+        spans: Default::default(),
+    };
+    let error = write_new(&design, &encoded).unwrap_err().to_string();
+    assert!(error.contains("파일 수"), "{error}");
+    assert!(!design.exists(), "아무것도 쓰지 않습니다");
+}
+
+/// 원본 저장(commit_files)은 디스크에 남을 다른 원본 파일(기본값 세트 등 읽기가 세는 파일)까지 더해 전체 크기 한도를
+/// 넘으면 아무것도 쓰지 않고 거부합니다. 같은 폴더를 읽으면 남은 예산이 아니라 전체 한도를 넘었다고 알립니다.
+#[test]
+fn saving_past_the_total_read_limit_is_refused_and_reading_names_the_limit() {
+    let dir = TempDir::new("layout-total-limit");
+    let root = dir.path.as_path();
+    let filler = root.join("design/style-defaults");
+    std::fs::create_dir_all(&filler).unwrap();
+    // 1 MiB sparse 파일로 전체 한도를 채웁니다(디스크를 거의 쓰지 않음).
+    let count = (MAX_PROJECT_BYTES / MAX_INPUT_BYTES as u64) + 1;
+    for n in 0..count {
+        let file = std::fs::File::create(filler.join(format!("f{n:04}.stellar.yaml"))).unwrap();
+        file.set_len(MAX_INPUT_BYTES as u64).unwrap();
+    }
+    let doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+    let files = encode(&project(doc.model())).unwrap().files;
+    let error = commit_files(root, &SourceBase::default(), &files)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("전체"), "{error}");
+    assert!(!root.join("design/document.stellar.yaml").exists());
+    let error = read_dir(&root.join("design")).unwrap_err().to_string();
+    assert!(error.contains("전체"), "{error}");
+}
+
 /// 분할 계획 비용 실측(지적 P05·I07). View 하나에 node를 몰아 넣은 문서(root 아래 Frame 묶음, 묶음마다 Frame 249개)의
 /// encode·decode 시간을 잽니다. 기본 시험에서는 빼고 release로 실행합니다.
 ///
@@ -602,6 +648,58 @@ fn measure_encode_scaling() {
             "nodes={} files={} bytes={bytes} encode={encode_ms:.0}ms decode={decode_ms:.0}ms",
             project.document.node_count(),
             encoded.files.len()
+        );
+    }
+}
+
+/// 성능 계약 규모(활성 문서 200,000 node, 아키텍처 §5.3)의 원본이 쓰기·읽기 한도 안에 드는지 실측합니다(ADR-0148).
+/// 기본 node 가운데 가장 큰 Frame만으로 만든 문서와 Rectangle 묶음 문서를 디스크에 쓰고 다시 읽습니다. 기본 시험에서는
+/// 빼고 release로 실행합니다.
+///
+/// ```text
+/// cargo test -p stellar-project --release --test text_project_layout measure_two_hundred_thousand_nodes -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "실측(release로 실행)"]
+fn measure_two_hundred_thousand_nodes() {
+    for (label, groups, per, leaf) in [
+        ("frames", 800_u64, 249_u64, frame as fn() -> NodePayload),
+        ("rectangles", 400, 499, rectangle as fn() -> NodePayload),
+    ] {
+        let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+        for group in 0..groups {
+            let id = sid(1_000 + group);
+            doc = doc.node(id, sid(11), &format!("Group {group}"), frame());
+            for child in 0..per {
+                doc = doc.node(
+                    sid(10_000_000 + group * 1_000 + child),
+                    id,
+                    &format!("Item {child}"),
+                    leaf(),
+                );
+            }
+        }
+        let project = project(doc.model());
+        let nodes = project.document.node_count();
+        let started = std::time::Instant::now();
+        let encoded = encode(&project).unwrap();
+        let encode_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let bytes: usize = encoded.files.values().map(String::len).sum();
+        let dir = TempDir::new("layout-200k");
+        let design = dir.path.join("design");
+        write_new(&design, &encoded).unwrap();
+        let started = std::time::Instant::now();
+        let files = read_dir(&design).unwrap();
+        let read_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let started = std::time::Instant::now();
+        decode(&files).unwrap();
+        let decode_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        assert!(bytes as u64 <= MAX_PROJECT_BYTES && files.len() <= MAX_PROJECT_FILES);
+        println!(
+            "{label}: nodes={nodes} files={} bytes={bytes} ({:.1}% of limit) encode={encode_ms:.0}ms \
+             read_dir={read_ms:.0}ms decode={decode_ms:.0}ms",
+            files.len(),
+            bytes as f64 * 100.0 / MAX_PROJECT_BYTES as f64
         );
     }
 }
