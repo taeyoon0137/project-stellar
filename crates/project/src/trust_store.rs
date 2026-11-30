@@ -6,7 +6,8 @@
 //! Git 설정을 변경하지 않음).
 //!
 //! - 저장 위치: `<data_dir>/trust/trusted-projects.yaml`. `data_dir`은 셸이 정한 Stellar 앱 데이터
-//!   디렉터리이며, OS 기본 위치의 base는 [`os_user_data_base`]로 구합니다.
+//!   디렉터리이며, OS 기본 위치의 base는 [`os_user_data_base`]로 구합니다. 사용자 데이터 위치를 정하는 함수는
+//!   이것 하나이고, 시험 실행은 [`USER_DATA_DIR_ENV`]로 그 base를 바꿉니다(ADR-0028 개정 2026-11-30).
 //! - 형식: 제한 YAML(IV.1)의 canonical writer로 기록합니다. 항목은 canonical target 순으로
 //!   정렬되어 결정론적입니다.
 //! - 기록: 같은 디렉터리의 임시 파일에 쓴 뒤 rename으로 교체하고 부모 디렉터리를 sync합니다(부분
@@ -22,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use stellar_core_types::ids::StableId;
@@ -86,8 +87,17 @@ impl std::fmt::Display for TrustStoreError {
 
 impl std::error::Error for TrustStoreError {}
 
+/// 사용자 데이터 base를 OS 기본 위치 대신 정하는 환경 변수(ADR-0028 개정 2026-11-30).
+///
+/// 저장소 `.cargo/config.toml`의 `[env]`가 cargo가 띄우는 실행(`cargo test`·`cargo run`·`cargo bench`)에만 Git 추적
+/// 밖 `target/test-user-data`를 넣어, 시험이 사용자 실제 데이터 폴더에 잠금·lease·복구본·신뢰 목록을 남기지 않게
+/// 합니다. 값은 실행할 때 환경에서만 읽으므로 빌드 산출물(앱 staticlib, `stellar`, `stellar-mcp`)에 들어가지 않습니다.
+/// 앱 bundle과 배포 실행 파일은 이 변수를 직접 둔 환경에서 띄울 때만 따릅니다.
+pub const USER_DATA_DIR_ENV: &str = "STELLAR_USER_DATA_DIR";
+
 /// OS별 사용자 데이터 영역의 base 디렉터리를 환경 변수로 구합니다.
 ///
+/// - [`USER_DATA_DIR_ENV`]가 있으면 그 값(검증은 [`user_data_base_from`])
 /// - macOS: `$HOME/Library/Application Support`
 /// - Windows: `%APPDATA%`
 /// - 그 밖의 Unix: `$XDG_DATA_HOME`(절대 경로일 때) 또는 `$HOME/.local/share`
@@ -97,8 +107,18 @@ pub fn os_user_data_base() -> Option<PathBuf> {
     user_data_base_from(|key| std::env::var_os(key))
 }
 
-/// [`os_user_data_base`]의 순수 함수 버전(환경 조회 주입).
-fn user_data_base_from(get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+/// 사용자 데이터 base를 정하는 유일한 판정입니다([`os_user_data_base`]는 이 함수에 프로세스 환경을 넘김). 환경 조회를
+/// 주입받으므로 시험과 개발 도구가 다른 환경(예: [`USER_DATA_DIR_ENV`]를 뺀 환경의 OS 기본 위치)을 같은 규칙으로 구합니다.
+///
+/// [`USER_DATA_DIR_ENV`]가 있으면 OS 기본 위치를 보지 않습니다. 값이 빈 값, 상대 경로, `.`·`..` 요소를 담은 경로이거나,
+/// 그 자리에 symlink·디렉터리가 아닌 항목이 있거나 확인할 수 없으면 `None`입니다(fail closed). 잘못된 값이 OS 기본
+/// 위치(사용자 실제 데이터)로 넘어가지 않게 하기 위함입니다. 자리가 아직 없으면 그대로 돌려주고, 만드는 일은 쓰는
+/// 쪽(잠금·복구본·신뢰 저장소)이 합니다. symlink 검사는 마지막 요소만 합니다(상위 경로는 OS 기본 위치의 `$HOME`과 같은
+/// 수준으로 믿음).
+pub fn user_data_base_from(get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if let Some(value) = get(USER_DATA_DIR_ENV) {
+        return checked_user_data_override(PathBuf::from(value));
+    }
     let non_empty = |key: &str| get(key).filter(|v| !v.is_empty()).map(PathBuf::from);
     if cfg!(target_os = "macos") {
         non_empty("HOME").map(|home| home.join("Library").join("Application Support"))
@@ -108,6 +128,26 @@ fn user_data_base_from(get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf
         non_empty("XDG_DATA_HOME")
             .filter(|p| p.is_absolute())
             .or_else(|| non_empty("HOME").map(|home| home.join(".local").join("share")))
+    }
+}
+
+/// [`USER_DATA_DIR_ENV`] 값 검증([`user_data_base_from`] 문서). 통과하지 못하면 `None`입니다.
+fn checked_user_data_override(path: PathBuf) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        return None;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return None;
+    }
+    match std::fs::symlink_metadata(&path) {
+        // symlink 자신의 metadata라 symlink는 디렉터리로 보지 않습니다.
+        Ok(meta) if meta.file_type().is_dir() => Some(path),
+        Ok(_) => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(path),
+        Err(_) => None,
     }
 }
 
@@ -759,6 +799,74 @@ mod tests {
         }
         // 환경 변수가 없으면 None(추측하지 않음).
         assert_eq!(user_data_base_from(env(&[])), None);
+    }
+
+    /// [`USER_DATA_DIR_ENV`]가 있으면 OS 기본 위치 대신 그 값을 쓰고, 잘못된 값은 OS 기본 위치로 넘어가지 않고
+    /// `None`입니다(fail closed).
+    #[test]
+    fn user_data_override_replaces_the_os_default_and_fails_closed() {
+        let dir = TempDir::new();
+        let with = |value: &Path| {
+            let value = value.as_os_str().to_owned();
+            user_data_base_from(move |key| match key {
+                USER_DATA_DIR_ENV => Some(value.clone()),
+                "HOME" | "APPDATA" | "XDG_DATA_HOME" => Some(OsString::from("/home/u")),
+                _ => None,
+            })
+        };
+        // 있는 디렉터리와 아직 없는 자리는 그대로 씁니다(만드는 일은 쓰는 쪽).
+        assert_eq!(with(&dir.path), Some(dir.path.clone()));
+        let missing = dir.path.join("not-yet");
+        assert_eq!(with(&missing), Some(missing.clone()));
+        assert!(!missing.exists(), "판정은 폴더를 만들지 않음");
+        // 빈 값·상대 경로·`..` 요소는 거부합니다.
+        assert_eq!(with(Path::new("")), None);
+        assert_eq!(with(Path::new("target/test-user-data")), None);
+        assert_eq!(with(&dir.path.join("a").join("..").join("b")), None);
+        // 디렉터리가 아닌 항목과 symlink는 따라가지 않고 거부합니다.
+        let file = dir.path.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(with(&file), None);
+        #[cfg(unix)]
+        {
+            let link = dir.path.join("link");
+            std::os::unix::fs::symlink(&dir.path, &link).unwrap();
+            assert_eq!(with(&link), None);
+        }
+    }
+
+    /// 시험 실행은 저장소 `.cargo/config.toml`의 `[env]`가 준 시험 전용 사용자 데이터 위치를 씁니다. 이 값이 없거나
+    /// 사용자 실제 데이터(OS 기본 위치)를 가리키면, 같은 실행의 다른 시험이 그 폴더에 잠금·복구본·신뢰 목록을 남기므로
+    /// 실패합니다. 저장소 안의 위치라면 Git 추적 밖인 `target/` 아래여야 합니다.
+    #[test]
+    fn test_runs_use_the_test_only_user_data_dir() {
+        let configured = std::env::var_os(USER_DATA_DIR_ENV)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                panic!("{USER_DATA_DIR_ENV}가 없습니다. 저장소 안에서 cargo로 시험을 실행하세요")
+            });
+        assert_eq!(os_user_data_base(), Some(configured.clone()));
+        let real = user_data_base_from(|key| {
+            (key != USER_DATA_DIR_ENV)
+                .then(|| std::env::var_os(key))
+                .flatten()
+        });
+        if let Some(real) = real {
+            assert!(
+                !configured.starts_with(&real),
+                "시험 사용자 데이터 {configured:?}가 실제 위치 {real:?} 안에 있음"
+            );
+        }
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        if configured.starts_with(workspace) {
+            assert!(
+                configured.starts_with(workspace.join("target")),
+                "저장소 안의 시험 사용자 데이터 {configured:?}는 target 아래여야 함"
+            );
+        }
     }
 
     /// 서로 다른 project id로 `count`개의 프로젝트 폴더를 만들고 identity를 반환합니다.

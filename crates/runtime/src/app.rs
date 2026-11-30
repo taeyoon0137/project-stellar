@@ -2716,6 +2716,7 @@ mod tests {
         let home = TempDir::new("trust-home");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--test-threads=1"])
+            .env_remove(stellar_project::trust_store::USER_DATA_DIR_ENV)
             .env_remove("XDG_DATA_HOME")
             .env_remove("APPDATA")
             .env("HOME", home.path())

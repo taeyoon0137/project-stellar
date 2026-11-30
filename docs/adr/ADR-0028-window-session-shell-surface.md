@@ -816,3 +816,78 @@ Stage·Unstage는 XIV.13.1·XIV.13.2에서 표시 행 번호가 아닌 변경 ID
 - `fit`은 bit5(Image) 행에서만 의미가 있고 다른 행은 0입니다. runtime `CanvasFrame.image_fit`은 `Option<FitMode>`입니다.
 - SVG exporter는 같은 의미를 `viewBox`·`preserveAspectRatio`(fill `none`, contain `meet`, cover `slice`, none 1:1 viewBox) 선언으로 씁니다. 수치 배치 정의는 `ImageFit::place`가 기준이며 SVG는 브라우저가 같은 결과를 계산하게 하는 선언형 출력입니다.
 
+
+## 개정(2026-11-30, 시험 실행의 사용자 데이터 위치)
+
+시험 실행이 사용자 실제 데이터 폴더(`~/Library/Application Support/xyz.taeyoon.stellar`)의 `locks`, `locks/agent-leases`,
+`recovery`, `trust`에 파일을 남겼습니다(관찰 당시 `locks` 약 57,000개, `agent-leases` 약 2,000개). 저장 잠금(ADR-0005
+쓰기, XXIV.4.5), 에이전트 lease 조정(ADR-0093 결정 5), 복구본(위 비정상 종료 복구 체크포인트, ADR-0120), 신뢰 목록(위
+XVI.7.2)은 모두 `stellar_project::trust_store::os_user_data_base` 하나로 위치를 정합니다. 그런데 `ProjectWindowSession::load`
+(기본 잠금 디렉터리), 앱 runtime 시험, 복구본 시험, 신뢰 저장 시험이 그 실제 위치를 그대로 썼습니다. 위 결정 본문의 위치는
+제품에서 그대로이고, 이 절은 시험 실행의 위치만 정합니다.
+
+1. **위치 판정은 하나입니다.** `stellar_project::trust_store::user_data_base_from`(환경 조회 주입)이 사용자 데이터 base를
+   정하는 유일한 함수이고, `os_user_data_base`는 여기에 프로세스 환경을 넘깁니다. 환경 변수 `STELLAR_USER_DATA_DIR`
+   (`USER_DATA_DIR_ENV`)가 있으면 OS 기본 위치를 보지 않고 그 값을 base로 씁니다. 그 아래 `xyz.taeyoon.stellar/...`는
+   제품과 같습니다.
+2. **값 검증은 fail closed입니다.** 빈 값, 상대 경로, `.`·`..` 요소를 담은 경로, 그 자리에 symlink나 디렉터리가 아닌
+   항목이 있거나 확인할 수 없으면 `None`입니다. 호출자는 사용자 데이터 위치가 없을 때와 같은 오류(`LockError::NoUserDataDir`,
+   복구본·신뢰 저장소 없음)로 끝납니다. 잘못된 값이 OS 기본 위치(사용자 실제 데이터)로 넘어가지 않습니다. 자리가 아직
+   없으면 그대로 돌려주고 만드는 일은 쓰는 쪽이 합니다. symlink 검사는 마지막 요소만 합니다. 상위 경로는 OS 기본 위치의
+   `$HOME`과 같은 수준으로 믿습니다(XXIV.4.5와 같음).
+3. **값은 저장소 cargo 설정이 cargo 실행에만 넣습니다.** `.cargo/config.toml`의 `[env]`에
+   `STELLAR_USER_DATA_DIR = { value = "target/test-user-data", relative = true }`를 둡니다. cargo가 띄우는 실행(`cargo test`,
+   `cargo run`, `cargo bench`, `cargo xtask`)만 이 값을 받고, 값은 `.cargo`를 둔 저장소 root 기준 `target/test-user-data`입니다.
+   `force`를 두지 않아 환경에 이미 값이 있으면 그 값을 씁니다.
+4. **자기 `HOME`으로 격리하는 시험은 이 값을 지웁니다.** 자식 프로세스에 시험 `HOME`을 넘기고 그 아래 위치를 확인하는 runtime
+   시험(신뢰 철회, CLI 잠금과 창 저장)과 프로세스 `HOME`을 바꾸는 종단 시험 harness(`tests/integration/tests/e2e_common`)는
+   변수를 지워 이전처럼 그 `HOME` 아래를 씁니다. `env_clear`로 띄우는 CLI·MCP 시험은 이미 변수를 넘기지 않습니다. 지우는 일을
+   잊은 시험은 실제 위치가 아니라 시험 전용 위치를 씁니다.
+5. **확인 방법은 두 가지입니다.**
+   - guard 시험 `stellar_project::trust_store::tests::test_runs_use_the_test_only_user_data_dir`: 변수가 없거나, 값이 실제 위치
+     (같은 판정 함수에 변수만 뺀 환경을 넘긴 결과) 안이거나, 저장소 안인데 `target/` 밖이면 실패합니다. 저장소 밖에서
+     `--manifest-path`로 cargo를 불러 `.cargo/config.toml`을 읽지 않은 실행(cargo 설정 탐색은 현재 디렉터리 기준)도 여기서
+     드러납니다.
+   - `cargo xtask check-core`의 `test`·`doc-test` 단계: 전·후로 실제 Stellar 폴더(폴더 자신, `locks`, `locks/agent-leases`,
+     `recovery`, `trust`)의 항목 수와 최신 수정 시각(폴더 자신과 직계 항목)을 비교해 바뀌면 65로 실패합니다. 이름 목록과
+     metadata만 읽고 파일 내용은 읽지 않습니다. 실제 위치는 guard 시험과 같은 방법으로 구합니다.
+6. **시험 전용 폴더는 Git 추적 밖입니다.** `<저장소>/target/test-user-data`는 `.gitignore`의 target 규칙(`/target/`, `**/target/`) 대상이고 `cargo clean`으로
+   지워집니다. checkout(worktree)마다 따로라, 이전처럼 여러 checkout의 시험이 한 폴더(사용자 실제 데이터)를 함께 쓰지
+   않습니다. 실제 폴더에 이미 쌓인 항목은 이 변경이 읽거나 지우지 않습니다.
+
+### 제품 실행 파일의 범위
+
+- 값은 실행할 때 `std::env::var_os`로만 읽고 `env!`·`option_env!`로 읽지 않습니다. Xcode build phase는 저장소 root에서
+  `cargo build -p stellar-ffi`를 불러 `[env]` 값이 rustc 환경에 들어가지만, 빌드 산출물(앱 staticlib, `stellar`, `stellar-mcp`)에는
+  변수 이름만 있고 값(`target/test-user-data`)은 없습니다.
+- 앱 bundle은 Finder·Dock·`open`·Xcode Run으로 띄울 때 이 변수가 없어(Xcode scheme에 환경 변수 없음) 사용자 실제 위치를
+  씁니다.
+- 배포 `stellar`(bundle의 Helpers)와 `stellar-mcp`는 사용자가 셸이나 MCP client 설정에 이 변수를 직접 둔 경우에만 그 위치를
+  씁니다. 명시적으로 고른 시험·개발용 우회이며 의도된 범위입니다. 이때 그 프로세스의 저장 잠금·lease·신뢰 목록은 앱과
+  공유되지 않으므로, 같은 프로젝트를 앱과 함께 쓰면 교차 프로세스 저장 잠금이 서로를 막지 못합니다.
+- `cargo run -p stellar-cli`·`cargo run -p stellar-mcp`와 runtime을 in-process로 쓰는 `cargo xtask` 명령은 시험 전용 위치를 씁니다.
+  개발 실행이 사용자 실제 데이터를 바꾸지 않게 하는 의도된 범위입니다. 그 대신 이 실행은 실제 앱의 신뢰 목록·잠금을 보지
+  않으므로, 신뢰가 필요한 명령은 시험 전용 위치에 따로 신뢰를 등록해야 합니다.
+
+### 대안
+
+- **시험 fixture가 모두 위치를 주입(기각).** `ProjectWindowSession::load`, `AppRuntime`(복구본 root·신뢰 저장소),
+  `stellar_ops::trusted`, CLI·MCP 실행 파일처럼 기본 위치를 안에서 구하는 제품 API가 여러 crate에 있습니다. 주입하려면 시험
+  전용 인자·생성자를 공개 API마다 더해야 하고, 새 시험이 주입을 잊으면 다시 실제 위치를 쓰는데 이를 막을 구조가 없습니다.
+  실행 파일 시험은 어차피 환경으로 넘겨야 합니다. 환경 변수는 판정 함수 하나에서 모든 경로를 덮고, 잊은 시험도 실제 위치가
+  아니라 시험 전용 위치로 갑니다.
+- **`[env]`로 `HOME` 자체를 바꾸기(기각).** Git 전역 설정, cargo·rustup 위치처럼 사용자 데이터와 무관한 동작까지 바뀌고,
+  xtask가 띄우는 cargo가 toolchain을 찾지 못할 수 있습니다.
+- **컴파일 때 읽기(`option_env!`, 기각).** Xcode build phase가 저장소 root에서 cargo를 불러 값이 앱 staticlib에 들어갑니다.
+- **debug build에서만 변수를 따르기(기각).** `cargo test --release`·release bench가 다시 실제 위치를 쓰고, 같은 제품 코드가
+  profile에 따라 다른 위치를 쓰는 이중 동작이 됩니다.
+- **check-core 비교를 경고로만 두기(기각).** 경고는 쌓인 로그에 묻힙니다. 같은 시간에 Stellar 앱이나 이 설정이 없는 다른
+  checkout의 시험이 실제 폴더를 써도 실패하므로, 실패 문구가 그 가능성을 알리고 다시 실행하게 합니다.
+
+### 호환성·성능·보안
+
+- 파일 포맷·schema·C ABI 변화는 없습니다. 공개 API: `stellar_project::trust_store::USER_DATA_DIR_ENV`를 더하고
+  `user_data_base_from`을 공개합니다(이전 비공개). 제품 기본 위치는 그대로입니다.
+- 변수가 없을 때(제품) 비용은 환경 조회 하나가 늡니다. 변수가 있을 때는 판정마다 `lstat` 하나가 늡니다.
+- 변수를 둘 수 있는 쪽은 프로세스를 띄우는 같은 사용자이고, `HOME`을 바꾸는 것과 같은 권한 수준이라 새 권한 경계를 만들지
+  않습니다. base 자리의 symlink는 따라가지 않고 거부합니다.
