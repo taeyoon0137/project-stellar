@@ -1,8 +1,9 @@
 //! 저장 View 내보내기의 이미지 asset 해석 위치 시험 (ADR-0160 결정 4·5).
 //!
 //! worker 자리에는 `/bin/sh` 흉내 worker를 둡니다. 정상 응답은 같은 job의 실제 응답 frame([`respond`])을 미리 만들어
-//! 되돌려 주므로 frame codec과 host 해석은 실제 경로입니다. 실제 worker 실행 파일과의 결과 동일성은
-//! `tools/stellar-parser-worker/tests/isolation.rs`가 확인합니다.
+//! 되돌려 주므로 frame codec과 host 해석은 실제 경로입니다. 흉내 worker가 받은 요청 frame(bytes·decoder 상한·메모리
+//! 상한)도 확인합니다. 실제 worker 실행 파일과의 결과 동일성은 `tools/stellar-parser-worker/tests/isolation.rs`가
+//! 확인합니다.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,9 +14,10 @@ use crate::export_svg::{render_view_svg_with, ViewSvgError};
 use crate::parser_isolation::{ParserIsolation, WorkerProcess};
 use crate::snapshot::open_snapshot;
 use crate::test_support::{scaffold_project, TempDir};
-use stellar_assets::isolate::{respond, IsolatedJob, WorkerLimits};
+use stellar_assets::isolate::frame::{read_payload, read_request_header, RequestHeader};
+use stellar_assets::isolate::{respond, IsolatedJob, ParserKind, WorkerLimits};
 use stellar_export::png::{decode_png, DecodeLimits};
-use stellar_parser_worker::png::PngCheckJob;
+use stellar_parser_worker::png::{png_check_memory_bytes, PngCheckJob};
 
 const GREEN: [u8; 4] = [0, 200, 0, 255];
 
@@ -57,7 +59,8 @@ fn shell(script: &str, args: &[&Path], limits: WorkerLimits) -> ParserIsolation 
     })
 }
 
-/// 미리 만든 응답 frame을 돌려주고 불린 횟수를 `count` 파일에 한 줄씩 남기는 흉내 worker.
+/// 미리 만든 응답 frame을 돌려주는 흉내 worker. 불린 횟수를 `count` 파일에 한 줄씩 남기고, 마지막으로 받은 요청 frame을
+/// `request.bin`에 남깁니다([`sent_check`]).
 fn replay_worker(dir: &Path, png: &[u8]) -> (ParserIsolation, PathBuf) {
     let reply = respond::<PngCheckJob>(
         PngCheckJob {
@@ -70,12 +73,36 @@ fn replay_worker(dir: &Path, png: &[u8]) -> (ParserIsolation, PathBuf) {
     let mut file = std::fs::File::create(&reply_path).unwrap();
     reply.write_to(&mut file).unwrap();
     let count = dir.join("calls.txt");
+    let request = dir.join("request.bin");
     let policy = shell(
-        r#"/bin/cat > /dev/null; echo call >> "$1"; /bin/cat "$0""#,
-        &[&reply_path, &count],
+        r#"/bin/cat > "$2"; echo call >> "$1"; /bin/cat "$0""#,
+        &[&reply_path, &count, &request],
         WorkerLimits::default(),
     );
     (policy, count)
+}
+
+/// 흉내 worker가 마지막으로 받은 요청 frame의 header와 PNG 검사 job.
+fn sent_check(count: &Path) -> (RequestHeader, PngCheckJob) {
+    let sent = std::fs::read(count.with_file_name("request.bin")).unwrap();
+    let mut input = &sent[..];
+    let header = read_request_header(&mut input).unwrap();
+    let payload = read_payload(&mut input, header.payload_len, u64::MAX).unwrap();
+    assert!(input.is_empty(), "요청 frame 뒤에 남는 byte");
+    (header, PngCheckJob::decode_request(&payload).unwrap())
+}
+
+/// 호출 지점은 asset 내용 그대로를 렌더 재해석과 같은 decoder 상한으로 보내고, worker 메모리 상한은 그 상한에서 계산한
+/// 검사 상한입니다(ADR-0160 결정 5와 개정).
+fn assert_sent_check(count: &Path, png: &[u8]) {
+    let (header, job) = sent_check(count);
+    assert_eq!(header.kind, ParserKind::PngCheck);
+    assert_eq!(job.bytes, png);
+    assert_eq!(job.limits, DecodeLimits::default());
+    let expected = png_check_memory_bytes(png.len(), DecodeLimits::default())
+        .max(WorkerLimits::default().memory_bytes);
+    assert_eq!(header.memory_limit, expected);
+    assert!(header.memory_limit > WorkerLimits::default().memory_bytes);
 }
 
 fn calls(count: &Path) -> usize {
@@ -110,6 +137,7 @@ fn image_assets_are_checked_once_in_the_worker_and_render_the_same_bytes() {
     assert_eq!(remote.file.bytes(), local.file.bytes());
     // 사전 진단·렌더가 같은 asset을 여러 번 묻지만 worker는 한 번만 띄웁니다.
     assert_eq!(calls(&count), 1);
+    assert_sent_check(&count, &png);
 
     // 파일 저장 경로와 SVG도 같은 정책을 씁니다.
     let saved = export_view_png_with(&snapshot, &request(&dir), &worker).unwrap();
@@ -121,6 +149,7 @@ fn image_assets_are_checked_once_in_the_worker_and_render_the_same_bytes() {
     let svg = render_view_svg_with(&snapshot, &svg_request(&dir, false), &worker).unwrap();
     assert!(svg.document.as_bytes().len() > png.len());
     assert_eq!(calls(&count), 3);
+    assert_sent_check(&count, &png);
 }
 
 /// worker가 결과를 내지 못하면(crash·worker 없음·시간 상한) 내보내기는 거부이고 파일을 쓰지 않습니다. 진단 확인
@@ -192,6 +221,7 @@ fn typed_rejections_are_unreadable_images_in_both_policies() {
     };
     assert_eq!(a, b);
     assert_eq!(calls(&count), 1);
+    assert_sent_check(&count, &png);
     let mut accepted = request(&dir);
     accepted.accept_issues = true;
     let local = render_view_png_with(&snapshot, &accepted, &ParserIsolation::InProcess).unwrap();
@@ -215,6 +245,7 @@ fn views_without_images_never_start_a_worker() {
 }
 
 /// 측정용 프로젝트를 `STELLAR_MEASURE_PROJECT` 폴더에 씁니다(이미지 한 변 `STELLAR_MEASURE_IMAGE_SIZE`, 기본 1024).
+/// `STELLAR_MEASURE_IMAGE_FILE`이 있으면 그 PNG 파일을 이미지 asset으로 씁니다(경계 크기 입력 확인).
 /// `stellar export png` 실행 시간을 정책별로 잴 때 씁니다(ADR-0160 Performance). 판정하지 않습니다.
 #[test]
 #[ignore = "측정 전용"]
@@ -234,6 +265,8 @@ fn write_measurement_project() {
             &root,
             &[&crate::export_png::fixture::document(Variant::Plain)],
         );
+    } else if let Some(file) = std::env::var_os("STELLAR_MEASURE_IMAGE_FILE") {
+        save_image_project(&root, &std::fs::read(file).unwrap());
     } else {
         save_image_project(&root, &solid_png(size, size, GREEN));
     }

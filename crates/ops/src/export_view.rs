@@ -24,6 +24,8 @@
 //!     않습니다. `accept_issues`로도 넘기지 않고, in-process로 대신 해석하지 않습니다.
 //!   - 렌더(CPU target)는 검사를 통과한 같은 bytes를 같은 decoder 상한([`DecodeLimits::default`])으로 앱 안에서 다시
 //!     decode합니다. decoder는 결정론적이므로 worker를 통과한 입력은 같은 경로를 같은 결과로 지납니다.
+//!   - 검사의 worker 메모리 상한은 그 decoder 상한에서 계산합니다(`check_png_isolated`, ADR-0160 개정). 앱 안 재해석이
+//!     decode할 수 있는 입력을 worker 메모리 상한이 먼저 거부하지 않습니다.
 //! - **래스터 경계(SVG)**: headless 도구에는 offscreen rasterizer가 없습니다([`NoRasterizer`]). 래스터 경계가 필요한
 //!   기능(shadow·blur·Normal이 아닌 blend)은 사전 진단이 형식 차단으로 거부합니다([`ViewExportError::Rejected`]).
 //!   CPU target도 그 효과를 그리지 않으므로 근사하지 않습니다(ADR-0142 결정 1).

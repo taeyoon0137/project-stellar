@@ -145,7 +145,11 @@ library가 새로 생깁니다. frame은 같은 build 안에서만 쓰며 판 �
    `decode_png`이고, 결과는 pixel 없는 크기·형식(`PngSummary`)입니다. 거부 값과 payload codec은 PNG decode와 같습니다.
    frame은 같은 build의 host와 worker 사이에서만 쓰므로 판 번호(1)는 올리지 않습니다. 모르는 code를 받은 worker는
    지금처럼 응답 없이 끝납니다(65).
-3. Consequences의 "호출 지점을 연결할 때 decoder 상한과 worker 상한을 함께 정합니다"는 내보내기 이미지 asset에서
-   `DecodeLimits::default()`(앱 안 렌더 재해석과 같은 값)와 `WorkerLimits::default()`로 정했습니다(ADR-0160 결정 3·5).
+3. Consequences의 "호출 지점을 연결할 때 decoder 상한과 worker 상한을 함께 정합니다"는 PNG 검사에서 worker 메모리 상한을
+   decoder 상한에서 계산하는 것으로 정했습니다(ADR-0160 결정 5). 내보내기 이미지 asset은 `DecodeLimits::default()`(앱 안 렌더
+   재해석과 같은 값)로 검사하고, 그 검사의 worker 메모리 상한은 `png_check_memory_bytes`(기본 상한에서 2337 MiB + 입력 × 8)
+   이상입니다. 결정 4의 기본 1 GiB를 그대로 쓰면 이 Consequences가 예로 든 입력(최대 pixel 수의 16-bit RGBA, 8192²)이
+   `MemoryLimitExceeded`였습니다(필요한 상한 1282 MiB). PNG decode job(`PngDecodeJob`)과 font 검사 job은 그대로 결정 4의
+   기본값을 씁니다.
 
 - 호환성: 저장 형식·FFI 변경 없음. worker frame에 종류 값 하나가 늘어납니다.

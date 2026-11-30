@@ -47,7 +47,8 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
      처음 읽을 때 한 번 정합니다.
 3. **worker 위치.** `STELLAR_PARSER_WORKER`에 절대 경로가 있으면 그 파일, 없으면 현재 실행 파일과 같은 폴더의
    `stellar-parser-worker`입니다(`WorkerProcess::locate`). 값이 절대 경로가 아니면 다른 위치를 찾지 않고 실행할 수 없는 빈
-   경로를 둡니다. 상한은 ADR-0143 결정 4의 기본값(10초, 1 GiB, 요청 512 MiB + 4 KiB, 응답 288 MiB)입니다.
+   경로를 둡니다. 상한은 ADR-0143 결정 4의 기본값(10초, 1 GiB, 요청 512 MiB + 4 KiB, 응답 288 MiB)입니다. PNG 검사만
+   메모리 상한을 decoder 상한에서 계산한 값으로 올립니다(결정 5).
 4. **실패 결과(모든 호출 지점 공통).** worker가 결과를 내지 못하면(worker 없음 = `SpawnFailed`, crash, 시간 상한, 메모리
    상한, 잘못된 응답) 그 입력은 쓰지 않습니다. in-process로 대신 해석하지 않습니다. parser의 typed 거부(잘린 PNG,
    SFNT가 아닌 bytes 등)는 두 정책에서 같은 값이고 이전과 같은 결과입니다.
@@ -66,6 +67,20 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
      bytes를 같은 상한(`DecodeLimits::default()`)으로 앱 안에서 다시 decode합니다. decoder는 결정론적이라 worker 상한 안에서
      끝난 입력은 같은 경로를 같은 결과로 지납니다(ADR-0143 결정 5의 글꼴과 같은 근거). 그래서 decode 횟수는 asset 하나에
      세 번에서 두 번(검사 1 + texture 1)으로 줄었습니다.
+   - **검사의 worker 메모리 상한은 decoder 상한에서 계산합니다.** `check_png_isolated`는 worker 정책의 메모리 상한을
+     `png_check_memory_bytes(입력 길이, 검사 상한)` 이상으로 올려 요청합니다. 정책 값이 더 크거나 상한이 없으면(0) 그대로
+     둡니다. 계산은 `decode_png`가 만드는 buffer의 용량 합입니다(worker allocator는 용량을 셉니다).
+     - 해제 data: 길이는 `max_inflated` 이하이고 `9 × max_pixels` 이하입니다(16-bit RGBA는 pixel 하나에 8 byte, 행마다 filter
+       1 byte). 한 byte씩 늘어나므로 용량은 길이 이상의 가장 작은 2의 거듭제곱입니다.
+     - 행 buffer 둘: 각각 `8 × max_pixels`·`max_inflated` 이하(높이 1인 가장 넓은 이미지에서 최대).
+     - RGBA 출력 `4 × max_pixels`, ICC profile 두 벌(다음 `iCCP`를 읽는 동안), 여유 1 MiB.
+     - 입력에서 나온 buffer(요청 payload, job 입력 사본, IDAT 모음, chunk 목록, `tRNS`·`PLTE`, `iCCP` 이름): 입력 길이의 8배.
+     - 기본 decoder 상한에서는 2337 MiB + 입력 × 8입니다(내보내기 asset 입력은 32 MiB 이하).
+   - 이유: 앱 안 재해석이 같은 decoder 상한으로 같은 bytes를 decode하므로, worker 상한이 decoder 최악 사용량보다 낮으면 앱이
+     decode할 수 있는 유효한 이미지를 거부할 뿐 앱을 지키지 못합니다. 고정 1 GiB에서는 최대 pixel 수의 16-bit RGBA(8192²)가
+     메모리 상한으로 끝났습니다(필요한 상한 1282 MiB를 이분 탐색으로 확인). worker 상한은 decoder가 자기 상한보다 많이
+     할당하는 결함을 앱 안 재해석 전에 잡는 마지막 방어선으로 남습니다. 경계 입력(기본 상한의 8192² 16-bit RGBA, 작은
+     상한에서 정사각형·높이 1·입력 buffer 최대 모양)은 worker crate 시험이 검사 상한에서 decode되는지 확인합니다.
    - 진입점: `export_view_png`·`render_view_png`·`prepare_view_png`·`export_view_svg`·`render_view_svg`는 결정 1·2로 정책을
      정하고, 같은 이름의 `_with` 함수는 정책을 받습니다. CLI와 MCP는 바꾸지 않고 ops 기본 진입점으로 연결됩니다.
 6. **글꼴(앱 loader·가져오기).** `project` crate에 검사 interface `fonts::check::FontFaceCheck`를 둡니다. `load_face`·
@@ -94,6 +109,10 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
   interface 하나로 충분해 탈락.
 - **`sfnt::read_font_file`(container probe)도 worker로**: worker crate는 `project`에 닿을 수 없으므로 parser를 `text`로 옮기는
   구조 변경이 필요합니다. 이 결정에서는 하지 않습니다(Consequences).
+- **PNG 검사와 렌더의 decoder 상한을 1 GiB worker에 맞게 낮춤**: 해제 data 용량이 2의 거듭제곱으로 늘어나므로 최대 pixel
+  수의 16-bit RGBA를 받으려면 1 GiB가 해제 data만으로 찹니다. 낮추면 8192² 16-bit RGBA를 신뢰한 프로젝트(in-process)에서도
+  거부하게 되어 기준 commit보다 받는 이미지가 줄고, 렌더의 `DecodeLimits::default()`(export crate)도 바꿔야 해서 탈락.
+- **PNG 검사의 메모리 상한을 없앰(0)**: decoder가 자기 상한보다 많이 할당하는 결함을 앱 안 재해석 전에 잡지 못하므로 탈락.
 - **worker 실패를 새 오류 variant·CLI code로**: `ViewExportError`는 CLI·MCP가 모든 variant를 나눠 처리하므로 바깥 crate
   변경이 커집니다. 진행할 수 없는 준비 결과라는 점에서 기존 `Rejected`와 같아 그 값을 씁니다.
 
@@ -122,7 +141,8 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
 - worker frame: parser 종류 `PngCheck`(code 3)를 더합니다. frame은 같은 build의 host와 worker 사이에서만 쓰므로 판 번호는
   올리지 않습니다(ADR-0143 개정).
 - 공개 API: `stellar_assets::isolate::{IsolationSetting, SETTING_ENV, WORKER_PATH_ENV, FLAG_AUTO, WorkerProcess::locate}`,
-  `stellar_parser_worker::{PngCheckJob, PngSummary, png::check_png_isolated}`, `stellar_ops::parser_isolation`,
+  `stellar_parser_worker::{PngCheckJob, PngSummary, png::check_png_isolated, png::png_check_memory_bytes}`,
+  `stellar_ops::parser_isolation`,
   `stellar_project::fonts::check`가 새로 생깁니다. `ProjectFontRecord::load_face`·`load_document_face`·`import_project_font`는
   검사 인자를 더 받고, `ProjectFaceError::Check`·`ProjectFontImportError::FaceCheck` variant가 생깁니다.
 
@@ -138,7 +158,15 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
   이미지가 없는 View는 27.6 → 27.1 ms(차이 없음, 신뢰 저장소 읽기 포함). in-process가 빨라진 것은 asset당 decode가 세 번에서
   두 번으로 줄었기 때문입니다. 출력 PNG는 세 경우 모두 byte 단위로 같습니다.
 - 메모리: 이미지 검사 응답은 크기·형식만이라 host가 pixel 응답 buffer(최대 288 MiB)를 잡지 않습니다. 앱 안 재해석은 worker가
-  1 GiB 안에서 끝낸 입력에만 일어납니다.
+  검사 상한(결정 5) 안에서 끝낸 입력에만 일어납니다. worker allocator가 센 최대 사용량(release worker, 요청 frame의 상한을
+  이분 탐색, 1 MiB 단위)은 기본 decoder 상한의 경계 입력에서 다음과 같고 모두 검사 상한(이 입력들에서 약 2339\~2341 MiB)
+  안입니다.
+  - 8192² 16-bit RGBA(파일 0.5 MB): 1282 MiB. 고정 1 GiB에서는 메모리 상한 종료였습니다.
+  - 2^26 × 1 16-bit RGBA(행 buffer 최대): 2306 MiB.
+  - 8192² 8-bit RGBA: 769 MiB.
+- 검사 상한을 올려도 시간은 바뀌지 않습니다(상한은 할당 합을 비교하는 값일 뿐입니다). 미신뢰 프로젝트에서 8192² 16-bit RGBA
+  이미지 asset 하나를 debug `stellar`와 release worker로 내보내면 성공(종료 0)이고 23.9초였습니다. release worker의 검사는 약
+  1.3초이고, 나머지는 최적화 없는 build의 앱 안 재해석과 렌더입니다.
 
 ## Security
 

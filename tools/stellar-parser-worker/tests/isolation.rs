@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use stellar_assets::isolate::{
-    run_worker, ParserIsolation, ParserKind, RequestFrame, WorkerExit, WorkerFailure, WorkerLimits,
-    WorkerProcess, MEMORY_LIMIT_EXIT_CODE,
+    run_isolated, run_worker, ParserIsolation, ParserKind, RequestFrame, WorkerExit, WorkerFailure,
+    WorkerLimits, WorkerProcess, MEMORY_LIMIT_EXIT_CODE,
 };
 use stellar_export::png::decode::DecodeLimits;
 use stellar_export::png::zlib::{compress, crc32};
@@ -44,13 +44,30 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 }
 
 fn png(width: u32, height: u32, color_type: u8, idat: &[u8]) -> Vec<u8> {
+    png_with(width, height, 8, color_type, &[], &[idat])
+}
+
+/// `before`의 chunk를 IHDR 뒤에 두고 `idat` 조각마다 IDAT chunk 하나를 쓰는 PNG.
+fn png_with(
+    width: u32,
+    height: u32,
+    depth: u8,
+    color_type: u8,
+    before: &[(&[u8; 4], Vec<u8>)],
+    idat: &[&[u8]],
+) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
     let mut header = Vec::new();
     header.extend_from_slice(&width.to_be_bytes());
     header.extend_from_slice(&height.to_be_bytes());
-    header.extend_from_slice(&[8, color_type, 0, 0, 0]);
+    header.extend_from_slice(&[depth, color_type, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &header);
-    chunk(&mut out, b"IDAT", idat);
+    for (kind, data) in before {
+        chunk(&mut out, kind, data);
+    }
+    for part in idat {
+        chunk(&mut out, b"IDAT", part);
+    }
     chunk(&mut out, b"IEND", &[]);
     out
 }
@@ -95,7 +112,24 @@ impl Bits {
 
 /// `width`×`height` 8-bit gray PNG. 모든 pixel이 0이고, IDAT는 길이 258 반복 match뿐이라 해제 크기의 약 1/160입니다.
 fn compression_bomb_png(width: u32, height: u32) -> Vec<u8> {
-    let total = u64::from(height) * (u64::from(width) + 1);
+    zero_png(width, height, 8, 0)
+}
+
+/// pixel이 모두 0인 PNG(IDAT는 [`zlib_zeros`]).
+fn zero_png(width: u32, height: u32, depth: u8, color_type: u8) -> Vec<u8> {
+    let channels: u64 = match color_type {
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => 1,
+    };
+    let stride = (u64::from(width) * channels * u64::from(depth)).div_ceil(8);
+    let idat = zlib_zeros(u64::from(height) * (stride + 1));
+    png_with(width, height, depth, color_type, &[], &[&idat])
+}
+
+/// 0 byte `total`개의 zlib stream: 고정 Huffman 한 block에 literal 0 하나와 길이 258·거리 1 match 반복.
+fn zlib_zeros(total: u64) -> Vec<u8> {
     let mut bits = Bits {
         out: vec![0x78, 0x01],
         acc: 0,
@@ -121,10 +155,33 @@ fn compression_bomb_png(width: u32, height: u32) -> Vec<u8> {
     if bits.count > 0 {
         bits.out.push(bits.acc as u8);
     }
-    // 0 byte n개의 Adler-32: a = 1, b = n mod 65521.
-    let adler = ((total % 65_521) as u32) << 16 | 1;
-    bits.out.extend_from_slice(&adler.to_be_bytes());
-    png(width, height, 0, &bits.out)
+    bits.out
+        .extend_from_slice(&zeros_adler32(total).to_be_bytes());
+    bits.out
+}
+
+/// 0 byte n개의 Adler-32: a = 1, b = n mod 65521.
+fn zeros_adler32(total: u64) -> u32 {
+    ((total % 65_521) as u32) << 16 | 1
+}
+
+/// 0 byte `total`개를 압축하지 않은 block(stored)으로 담은 zlib stream. 압축 data가 해제 크기와 거의 같습니다.
+fn zlib_stored_zeros(total: u64) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let mut left = total;
+    loop {
+        let len = left.min(65_535) as u16;
+        left -= u64::from(len);
+        out.push(u8::from(left == 0));
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.resize(out.len() + usize::from(len), 0);
+        if left == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&zeros_adler32(total).to_be_bytes());
+    out
 }
 
 #[test]
@@ -234,19 +291,102 @@ fn png_check_matches_decode_in_process_and_in_the_worker() {
     }
 }
 
-/// 압축 폭탄은 PNG 검사에서도 worker 메모리 상한 진단이고 host는 다음 요청을 이어 처리합니다.
+/// PNG 검사의 worker 메모리 상한은 decoder 상한이 정합니다(ADR-0160 개정). 요청 frame의 상한을 넘는 검사는 여전히 worker
+/// 메모리 상한 진단이고 host는 다음 요청을 이어 처리합니다. [`check_png_isolated`]는 상한을 검사 상한까지 올리므로 decoder
+/// 상한 안의 같은 입력(해제 16 MiB)을 통과시킵니다.
 #[test]
-fn png_check_bomb_hits_the_worker_memory_limit() {
+fn png_check_bomb_hits_the_frame_memory_limit_but_not_the_check_limit() {
     let tight = worker(WorkerLimits {
         memory_bytes: 8 << 20,
         ..WorkerLimits::default()
     });
-    let diag =
-        check_png_isolated(&tight, &check_job(compression_bomb_png(2048, 2048))).unwrap_err();
+    let bomb = check_job(compression_bomb_png(2048, 2048));
+    let diag = run_isolated(&tight, &bomb).unwrap_err();
     assert_eq!(diag.failure, WorkerFailure::MemoryLimitExceeded);
     assert_eq!(diag.kind, ParserKind::PngCheck);
     let next = check_png_isolated(&tight, &check_job(valid_png())).unwrap();
     assert_eq!(next.map(|s| (s.width, s.height)), Ok((3, 2)));
+    let checked = check_png_isolated(&tight, &bomb).unwrap();
+    assert_eq!(checked.map(|s| (s.width, s.height)), Ok((2048, 2048)));
+}
+
+/// 기본 decoder 상한의 경계 입력(최대 pixel 수의 16-bit RGBA, 8192²)은 worker 정책의 검사에서 decode됩니다. 기본 worker
+/// 메모리 상한(1 GiB)을 그대로 쓰면 해제 data 용량(1 GiB)과 RGBA 출력(256 MiB)만으로 넘습니다.
+///
+/// 시험 build(최적화 없음)의 decode는 수십 초까지 걸리므로 시간 상한만 늘립니다. release worker는 약 1.3초입니다.
+#[test]
+fn largest_16_bit_png_within_the_default_decode_limits_passes_the_worker_check() {
+    let policy = worker(WorkerLimits {
+        timeout: Duration::from_secs(600),
+        ..WorkerLimits::default()
+    });
+    let job = check_job(zero_png(8192, 8192, 16, 6));
+    assert_eq!(
+        u64::from(8192u32 * 8192),
+        DecodeLimits::default().max_pixels
+    );
+    let summary = check_png_isolated(&policy, &job)
+        .unwrap()
+        .expect("decoder 상한 안의 PNG");
+    assert_eq!(
+        summary,
+        PngSummary {
+            width: 8192,
+            height: 8192,
+            bit_depth: 16,
+            color_type: 6,
+        }
+    );
+    let unraised = run_isolated(&policy, &job).unwrap_err();
+    assert_eq!(unraised.failure, WorkerFailure::MemoryLimitExceeded);
+}
+
+/// 작은 decoder 상한에서 buffer 모양별 경계 입력: 최대 pixel 수의 정사각형, 높이 1인 가장 넓은 이미지(행 buffer 최대),
+/// 압축하지 않은 IDAT를 1 byte chunk로 나누고 `iCCP`(이름은 UTF-8이 아님, profile은 해제 상한 크기)·`tRNS`·`PLTE`를 두
+/// 번씩 둔 이미지(입력에서 나온 buffer 최대). 모두 검사 상한 안에서 decode되어 in-process와 같은 값이고, 요청 frame의
+/// 작은 상한으로는 넘습니다.
+#[test]
+fn boundary_inputs_of_small_decode_limits_fit_the_check_limit() {
+    let limits = DecodeLimits {
+        max_pixels: 1 << 16,
+        max_inflated: 1 << 20,
+    };
+    let tight = worker(WorkerLimits {
+        memory_bytes: 512 << 10,
+        ..WorkerLimits::default()
+    });
+    let raw_len = 256 * (256 * 8 + 1);
+    let stored = zlib_stored_zeros(raw_len);
+    let pieces: Vec<&[u8]> = stored.chunks(1).collect();
+    let mut iccp = vec![0xFF; 4000];
+    iccp.extend_from_slice(&[0, 0]);
+    iccp.extend_from_slice(&zlib_zeros(1 << 20));
+    let metadata: Vec<(&[u8; 4], Vec<u8>)> = vec![
+        (b"PLTE", vec![1; 768]),
+        (b"PLTE", vec![2; 768]),
+        (b"iCCP", iccp.clone()),
+        (b"iCCP", iccp),
+        (b"tRNS", vec![3; 4000]),
+        (b"tRNS", vec![4; 4000]),
+    ];
+    let cases = [
+        ("정사각형", zero_png(256, 256, 16, 6)),
+        ("높이 1", zero_png(1 << 16, 1, 16, 6)),
+        ("입력 buffer", png_with(256, 256, 16, 6, &metadata, &pieces)),
+    ];
+    for (name, bytes) in cases {
+        let job = PngCheckJob { bytes, limits };
+        let local = check_png_isolated(&ParserIsolation::InProcess, &job).unwrap();
+        assert!(local.is_ok(), "{name}: {local:?}");
+        let remote = check_png_isolated(&tight, &job).unwrap();
+        assert_eq!(remote, local, "{name}");
+        let unraised = run_isolated(&tight, &job).unwrap_err();
+        assert_eq!(
+            unraised.failure,
+            WorkerFailure::MemoryLimitExceeded,
+            "{name}"
+        );
+    }
 }
 
 /// 요청 하나당 추가 시간을 잽니다(`cargo test -p stellar-parser-worker --release --test isolation -- --ignored
