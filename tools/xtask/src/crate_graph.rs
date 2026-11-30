@@ -78,6 +78,8 @@ pub fn allowed_edges() -> HashMap<&'static str, Vec<&'static str>> {
         ("stellar-storage", &[core]),
         ("stellar-assets", &["stellar-storage", core]),
         ("stellar-dependencies", &[core]),
+        // `stellar.yaml` Target Profile 절은 target-profile 모델 하나로 읽고 씁니다(ADR-0159 결정 4). 의존성 절이
+        // dependencies 모델을 쓰는 것과 같은 방향입니다.
         (
             "stellar-project",
             &[
@@ -90,6 +92,7 @@ pub fn allowed_edges() -> HashMap<&'static str, Vec<&'static str>> {
                 "stellar-commands",
                 "stellar-history",
                 "stellar-text",
+                "stellar-target-profile",
             ],
         ),
         ("stellar-semantic-diff", &["stellar-document", core]),

@@ -12,7 +12,7 @@ use std::io;
 use std::path::Path;
 
 use crate::lock::{Lockfile, CURRENT_LOCK_SCHEMA_VERSION};
-use crate::manifest::{Manifest, ProjectMeta, CURRENT_SCHEMA_VERSION};
+use crate::manifest::{Manifest, ProjectMeta, ProjectTargetProfiles, CURRENT_SCHEMA_VERSION};
 #[cfg(test)]
 use crate::yaml::write_canonical;
 
@@ -40,7 +40,7 @@ assets/** -text
 /// `.gitattributes`에서 `assets/` 아래 파일의 줄 끝 변환을 끄는 줄(ADR-0159 결정 1).
 pub const ASSETS_ATTRIBUTE_LINE: &str = "assets/** -text";
 
-/// 기본 매니페스트(빈 target_profiles·dependencies).
+/// 기본 매니페스트(빈 target_profiles·dependencies, 기본 Target Profile 없음).
 pub fn default_manifest(project_name: &str, project_id: &str) -> Manifest {
     Manifest {
         schema_version: CURRENT_SCHEMA_VERSION,
@@ -48,7 +48,7 @@ pub fn default_manifest(project_name: &str, project_id: &str) -> Manifest {
             id: project_id.to_string(),
             name: project_name.to_string(),
         },
-        target_profiles: Vec::new(),
+        target_profiles: ProjectTargetProfiles::empty(),
         dependencies: Vec::new(),
         style_defaults: None,
     }

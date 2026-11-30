@@ -668,8 +668,10 @@ document 하나의 매핑·시퀀스·스칼라만 허용합니다. root가 스�
 | `project` | 예 | 매핑, 키 `id`·`name`만 |
 | `project.id` | 예 | 스칼라 |
 | `project.name` | 예 | 스칼라 |
-| `target_profiles` | 예 | 시퀀스 |
-| `target_profiles[i]` | — | 매핑, 키 `id`(필수)·`platform`(필수)·`minimum_os`·`baseline` |
+| `target_profiles` | 예 | 시퀀스. 항목은 현재 형식 profile 또는 옛 형식 항목(아래) |
+| `target_profiles[i]`(현재 형식) | — | 매핑. 머리 `id`·`platform`(`web`·`apple`·`android`)·`profile_schema_version`, registry pin `registry_version`, 종류별 키 두 개(아래 표). 모두 필수 |
+| `target_profiles[i]`(옛 형식) | — | 매핑, 키가 모두 `id`(필수)·`platform`(필수)·`minimum_os`·`baseline` 안에 있는 항목. 값은 자유 문자열 |
+| `default_target_profile` | 현재 형식 profile이 있으면 예 | 스칼라, 현재 형식 profile의 `id` |
 | `dependencies` | 예 | 매핑, 키 = 의존성 logical name(스칼라) |
 | `dependencies.<name>` | — | 매핑, 키 `source`·`library_id`·`repository`·`version` 필수, `local_override`·`components` 선택 |
 | `dependencies.<name>.source` | 예 | 스칼라, `git`만 |
@@ -699,7 +701,7 @@ project crate는 제한 YAML 값을 형식 중립 트리로 1:1 바꿔 그 모�
   `WrongType`, 버전 형식 위반은 `InvalidSchemaVersion`, 값 규칙 위반은 `InvalidValue { path, error }`,
   의존성 절 중첩 깊이가 64를 넘으면 `TooDeep`입니다. 오류 경로는 `dependencies.<name>.<key>` 형태입니다.
 - 키는 어떤 순서로 와도 됩니다. writer는 `schema_version`, `project`(`id`, `name`), `target_profiles`
-  (`id`, `platform`, `minimum_os`, `baseline`), `dependencies`(이름: `source`, `library_id`, `repository`,
+  (항목 순서는 아래 Target Profile 절), `default_target_profile`(있으면), `dependencies`(이름: `source`, `library_id`, `repository`,
   `version`, `local_override`, `components`) 순서로 씁니다. `components`는 비어 있으면 쓰지 않습니다. tag는 스칼라로, branch·commit은 한 키 매핑으로 씁니다. 입력의
   `version: {tag: ...}` 매핑은 스칼라 tag로 정규화됩니다. 숫자로 시작하는 스칼라는 인용되므로 canonical 출력은
   `schema_version: "1"`입니다.
@@ -709,14 +711,34 @@ project crate는 제한 YAML 값을 형식 중립 트리로 1:1 바꿔 그 모�
 - 새 프로젝트의 `schema_version`은 `CURRENT_SCHEMA_VERSION` = `1`입니다.
 - **현재 구현**: `from_yaml`은 `schema_version` 값을 1과 비교하지 않고 모든 `u32`를 받습니다.
   `project.id` 형식도 이 단계에서 검사하지 않습니다(§5.4의 변환은 별도 함수).
-- **target-profile crate의 미연결 초안**: `stellar-target-profile`의 `spec`·`manifest` module(IX.10.2·IX.10.3)은
-  `target_profiles`에 대해 이 표와 다른 형식을 정의합니다. `target_profiles[i]`에는 `profile_schema_version`·
-  `registry_version`과 종류별 키(Apple `apple_platform`·`minimum_os`, Android `api_level`·`ui_system_version`, Web
-  `baseline`(연도)·`capability_set_version`)가 필수입니다. 최상위에는 `default_target_profile`이 있습니다. 두 형식은
-  호환되지 않습니다. profile이 하나라도 있는 파일은 두 파서 중 한쪽에서 `UnknownKey`나 필수 키 누락으로 거부됩니다. 이
-  초안은 아직 파일 형식이 아니며, `stellar.yaml` 형식의 기준은 위 표입니다. 두 형식의 통합(키 이름, 필수 여부,
-  `registry_version`·`profile_schema_version`, `default_target_profile`)과 project → target-profile 연결 방식(crate graph
-  edge 또는 형식 중립 노드)은 ADR로 정해야 합니다(미결). 결정 전까지 IX.10.3·IX.10.4는 `[~]`입니다.
+- **Target Profile 절**(ADR-0159 결정 4): `target_profiles`·`default_target_profile` 두 키의 형식은
+  `stellar-target-profile`의 절 모델(`target_profile::manifest::ProjectTargetProfiles`, 항목은 `target_profile::spec`) 하나이고,
+  project crate는 두 키를 형식 중립 트리로 바꿔 그 모델로 읽고 씁니다(`project::manifest`). 현재 형식 항목의 종류별 키:
+
+  | 종류(`platform`) | 키 | 형식 |
+  |---|---|---|
+  | `apple` | `apple_platform` | `ios`·`ipados`·`macos`·`watchos`·`tvos`·`visionos` |
+  | `apple` | `minimum_os` | `major[.minor[.patch]]`(major 9999·minor 999 이하), canonical `26.0` |
+  | `android` | `api_level` | 1 이상 10진 정수 |
+  | `android` | `ui_system_version` | `major[.minor[.patch]]` |
+  | `web` | `baseline` | Baseline 연도 2000~9999 |
+  | `web` | `capability_set_version` | 1 이상 10진 정수 |
+
+  `profile_schema_version`은 1(지원 범위보다 새 값은 거부), `registry_version`은 1 이상 정수입니다. 다른 종류의 키가 섞이면
+  `UnknownKey`입니다. writer는 항목을 `id`, `platform`, `profile_schema_version`, `registry_version`, 종류별 키 순서로 쓰고,
+  `default_target_profile`은 `target_profiles` 바로 뒤에 씁니다. 규칙: 현재 형식 profile id는 유일하고 옛 형식 항목 id와도
+  겹치지 않으며 최대 64개입니다. 현재 형식 profile이 있으면 `default_target_profile`이 필요하고 그 값은 현재 형식
+  profile의 id여야 합니다(첫 항목을 암시적으로 고르지 않음). 값 규칙·중복·개수·기본 profile 위반은
+  `ManifestError::TargetProfiles`, 누락·종류 불일치·모르는 키는 다른 절과 같은 `MissingField`·`WrongType`·`UnknownKey`입니다.
+- **옛 형식 항목**: ADR-0159 전 writer가 쓰던 `id`·`platform`·`minimum_os`·`baseline`(자유 문자열) 항목은 계속 읽고,
+  값을 바꾸지 않고 `id`, `platform`, `minimum_os`, `baseline` 순서로 다시 씁니다. 종류별 필수 값과 registry pin이 없어
+  profile로 해석하지 않으며 기본 profile이 될 수 없습니다. 옛 형식 항목끼리는 그때처럼 개수·id 중복을 검사하지 않습니다.
+  옛 형식 항목만 있는 파일은 `default_target_profile` 없이 열립니다. 기술 아키텍처 §20.3의 예는 옛 형식입니다.
+- 조회 출력(`stellar inspect`의 `target_profiles`, MCP `stellar://target-profiles`)은 저장 순서의 항목마다 `id`·`platform`·
+  `minimum_os`·`baseline`과 `legacy`·`default`·`profile_schema_version`·`registry_version`·`apple_platform`·`api_level`·
+  `ui_system_version`·`capability_set_version`을 냅니다(해당 없는 값은 null).
+- 내보내기(`web_frame`, `export_view`)는 아직 저장 profile을 해석하지 않으므로 항목이 하나라도 있으면 지금처럼
+  `unsupported-target-profile`·`RegistryUnavailable`로 처리합니다.
 
 canonical 예(새 프로젝트, `project::scaffold::default_manifest`):
 

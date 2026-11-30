@@ -306,7 +306,9 @@ fn is_confusable_keyword(s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::manifest::fixtures::tag_dependency;
-    use crate::manifest::{Manifest, ProjectMeta, TargetProfile, CURRENT_SCHEMA_VERSION};
+    use crate::manifest::{
+        LegacyTargetProfile, Manifest, ProjectMeta, ProjectTargetProfiles, CURRENT_SCHEMA_VERSION,
+    };
     use crate::yaml::load_restricted;
 
     fn sample_tree() -> YamlValue {
@@ -485,7 +487,7 @@ mod tests {
                 id: "0195c530-3acd-7bc1-8414-c213f61cb965".to_string(),
                 name: "Project Stellar".to_string(),
             },
-            target_profiles: Vec::new(),
+            target_profiles: Default::default(),
             dependencies: Vec::new(),
             style_defaults: None,
         }
@@ -498,20 +500,21 @@ mod tests {
                 id: "0195c530-3acd-7bc1-8414-c213f61cb965".to_string(),
                 name: "Project Stellar".to_string(),
             },
-            target_profiles: vec![
-                TargetProfile {
+            target_profiles: ProjectTargetProfiles::from_legacy(vec![
+                LegacyTargetProfile {
                     id: "apple-desktop".to_string(),
                     platform: "apple".to_string(),
                     minimum_os: Some("26.0".to_string()),
                     baseline: None,
                 },
-                TargetProfile {
+                LegacyTargetProfile {
                     id: "web-modern".to_string(),
                     platform: "web".to_string(),
                     minimum_os: None,
                     baseline: Some("modern".to_string()),
                 },
-            ],
+            ])
+            .unwrap(),
             dependencies: vec![tag_dependency(
                 "design-system",
                 1,

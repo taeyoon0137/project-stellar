@@ -37,7 +37,7 @@
 | `stellar-storage` | core-types |
 | `stellar-assets` | storage, core-types |
 | `stellar-dependencies` | core-types |
-| `stellar-project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text |
+| `stellar-project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile |
 | `stellar-semantic-diff` | document, core-types |
 | `stellar-semantic-merge` | semantic-diff |
 | `stellar-git-porcelain` | core-types |
@@ -111,6 +111,7 @@ graph TD
   project --> commands
   project --> history
   project --> text
+  project --> target_profile
   semantic_diff --> document
   semantic_diff --> core_types
   semantic_merge --> semantic_diff
@@ -216,6 +217,7 @@ ADR-0005 §8 crate 배치 표의 "전이적으로도 도달 금지" 열입니다
   `runtime`에서 조합합니다(ADR-0013). `ops`의 직접 의존과 `git-porcelain`·`semantic-diff`의 경계는 유지합니다.
 
 - `document`·`bindings`는 표현식 AST를 저장·평가 입력으로 쓰므로 `expressions`에 의존합니다. `project`는 Command 단위 자동 저장·복구를 위해 `commands`·`history`에 의존하고, 프로젝트·시스템 폰트 등록(XIII.6)을 위해 `text`에 의존합니다(2026-11-14, 순환 없음).
+- `project`는 `stellar.yaml`의 Target Profile 절을 `target-profile`의 절 모델 하나로 읽고 쓰려고 `target-profile`에 의존합니다(ADR-0159 결정 4). `target-profile`은 `core-types`에만 의존하므로 순환이 없습니다.
 - `ops`는 `stellar git` 명령(ADR-0080)의 Git 경로를 위해 `git-porcelain`에 직접 의존합니다(ADR-0005 §8 표 개정, 순환 없음).
 - `codegen`(ADR-0049)은 문서·binding 계층에 의존하지 않고 target-profile·accessibility·layout의 지역 모델로 만든
   IR만 읽습니다. 생성 코드를 되읽는 crate는 없습니다(단방향, 2026-11-14).

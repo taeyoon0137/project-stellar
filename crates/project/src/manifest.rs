@@ -5,8 +5,13 @@
 //! IV.1.2 제한 loader, canonical 기록은 IV.1.5 writer가 담당합니다.
 //!
 //! 필수 최상위 필드: `schema_version`, `project`, `target_profiles`, `dependencies`.
-//! 선택 최상위 필드: `style_defaults`(활성 기본값 세트 이름, ADR-0082 결정 4, ADR-0086). 없으면 `css`입니다.
-//! 알 수 없는 키는 거부합니다(제한 스키마).
+//! 선택 최상위 필드: `default_target_profile`(현재 형식 Target Profile이 있으면 필수), `style_defaults`(활성 기본값 세트
+//! 이름, ADR-0082 결정 4, ADR-0086). `style_defaults`가 없으면 `css`입니다. 알 수 없는 키는 거부합니다(제한 스키마).
+//!
+//! `target_profiles`·`default_target_profile` 절의 형식은 Target Profile 모델(IX.10.3, `stellar-target-profile`의
+//! [`ProjectTargetProfiles`]) 하나입니다(ADR-0159 결정 4). 이 모듈은 두 키를 형식 중립 트리로 바꿔 그 모델로 검증·기록합니다.
+//! ADR-0159 전 형식 항목(`id`·`platform`·`minimum_os`·`baseline` 자유 문자열)은 [`LegacyTargetProfile`]로 읽어 그대로
+//! 다시 씁니다.
 //!
 //! `dependencies` 절의 entry 스키마는 의존성 모델(XV.1.1, `stellar-dependencies`)이 정의합니다:
 //! logical name(매핑 키), `source`(Git), `library_id`, `repository`, `version`(tag 스칼라 또는
@@ -37,11 +42,22 @@ use stellar_dependencies::local_override::{local_overrides, LocalOverrideMap};
 use stellar_dependencies::node::{SchemaError, ValueError};
 use stellar_dependencies::validation::{validate_declarations, DeclarationReport};
 
-use crate::manifest_node::{node_to_yaml, yaml_to_node, NodeConversionError};
+use stellar_target_profile::manifest::{
+    SectionError, KEY_DEFAULT_TARGET_PROFILE, KEY_TARGET_PROFILES,
+};
+use stellar_target_profile::node::{
+    ManifestNode as ProfileNode, SchemaError as ProfileSchemaError,
+};
+
+use crate::manifest_node::{node_to_yaml, yaml_to_node, NodeConversionError, MAX_NODE_DEPTH};
 use crate::yaml::YamlValue;
 
 /// 의존성 선언 entry(XV.1.1 모델). `stellar.yaml` `dependencies` 절의 유일한 표현입니다.
 pub use stellar_dependencies::declaration::DependencyDeclaration as Dependency;
+/// `stellar.yaml` Target Profile 절(ADR-0159 결정 4)과 그 항목.
+pub use stellar_target_profile::manifest::{EntryRef, LegacyTargetProfile, ProjectTargetProfiles};
+/// 현재 형식 Target Profile 항목(IX.10.2).
+pub use stellar_target_profile::spec::TargetProfile;
 
 /// 현재 매니페스트 스키마 버전.
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -88,6 +104,26 @@ pub enum ManifestError {
         /// 원본 값.
         value: String,
     },
+    /// Target Profile 절의 값·규칙 위반(값 형식, id 중복, 개수 상한, 기본 profile). 입력 값은 담지 않습니다.
+    TargetProfiles(SectionError),
+}
+
+impl From<SectionError> for ManifestError {
+    fn from(error: SectionError) -> ManifestError {
+        // 구조 오류는 매니페스트의 다른 절과 같은 종류로 알립니다.
+        match error {
+            SectionError::Schema(ProfileSchemaError::MissingField { path }) => {
+                ManifestError::MissingField { path }
+            }
+            SectionError::Schema(ProfileSchemaError::WrongType { path, expected }) => {
+                ManifestError::WrongType { path, expected }
+            }
+            SectionError::Schema(ProfileSchemaError::UnknownKey { path }) => {
+                ManifestError::UnknownKey { path }
+            }
+            other => ManifestError::TargetProfiles(other),
+        }
+    }
 }
 
 impl From<SchemaError> for ManifestError {
@@ -135,6 +171,7 @@ impl std::fmt::Display for ManifestError {
             ManifestError::InvalidStyleDefaults { value } => {
                 write!(f, "style_defaults 값 {value}은 세트 이름 형식이 아닙니다")
             }
+            ManifestError::TargetProfiles(error) => write!(f, "Target Profile 절 오류: {error}"),
         }
     }
 }
@@ -150,19 +187,6 @@ pub struct ProjectMeta {
     pub name: String,
 }
 
-/// 대상 프로파일. 플랫폼별 선택 필드를 포함합니다.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TargetProfile {
-    /// 프로파일 ID.
-    pub id: String,
-    /// 플랫폼(예: `apple`, `web`).
-    pub platform: String,
-    /// 최소 OS 버전(있으면).
-    pub minimum_os: Option<String>,
-    /// baseline(있으면).
-    pub baseline: Option<String>,
-}
-
 /// `stellar.yaml` 매니페스트.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -170,8 +194,8 @@ pub struct Manifest {
     pub schema_version: u32,
     /// 프로젝트 정보.
     pub project: ProjectMeta,
-    /// 대상 프로파일(저장 순서 보존).
-    pub target_profiles: Vec<TargetProfile>,
+    /// Target Profile 절(`target_profiles`와 `default_target_profile`, 저장 순서 보존, ADR-0159 결정 4).
+    pub target_profiles: ProjectTargetProfiles,
     /// 의존성 선언(저장 순서 보존, XV.1.1 모델).
     pub dependencies: Vec<Dependency>,
     /// 활성 기본값 세트 이름(`style_defaults`). `None`이면 `css`입니다(ADR-0082 결정 4).
@@ -199,16 +223,16 @@ impl Manifest {
                     ),
                 ]),
             ),
-            (
-                YamlValue::scalar("target_profiles"),
-                YamlValue::Sequence(self.target_profiles.iter().map(profile_to_yaml).collect()),
-            ),
-            (
-                YamlValue::scalar("dependencies"),
-                node_to_yaml(&dependencies_to_node(&self.dependencies)),
-            ),
         ];
         let mut top = top;
+        // `target_profiles` 다음에 (있으면) `default_target_profile`.
+        for (key, value) in self.target_profiles.to_entries() {
+            top.push((YamlValue::scalar(key), profile_node_to_yaml(&value)));
+        }
+        top.push((
+            YamlValue::scalar("dependencies"),
+            node_to_yaml(&dependencies_to_node(&self.dependencies)),
+        ));
         if let Some(name) = &self.style_defaults {
             top.push((
                 YamlValue::scalar("style_defaults"),
@@ -250,7 +274,8 @@ impl Manifest {
             &[
                 "schema_version",
                 "project",
-                "target_profiles",
+                KEY_TARGET_PROFILES,
+                KEY_DEFAULT_TARGET_PROFILE,
                 "dependencies",
                 "style_defaults",
             ],
@@ -258,7 +283,8 @@ impl Manifest {
 
         let schema_version = parse_schema_version(require(value, "schema_version")?)?;
         let project = parse_project(require(value, "project")?)?;
-        let target_profiles = parse_target_profiles(require(value, "target_profiles")?)?;
+        require(value, KEY_TARGET_PROFILES)?;
+        let target_profiles = parse_target_profiles(value)?;
         let dependencies = parse_dependencies(require(value, "dependencies")?)?;
         let style_defaults = match value.get("style_defaults") {
             None => None,
@@ -283,30 +309,69 @@ impl Manifest {
     }
 }
 
-fn profile_to_yaml(profile: &TargetProfile) -> YamlValue {
-    let mut pairs: Vec<(YamlValue, YamlValue)> = vec![
-        (
-            YamlValue::scalar("id"),
-            YamlValue::scalar(profile.id.clone()),
+/// Target Profile 절 노드를 YAML 값으로 바꿉니다. 입력은 [`ProjectTargetProfiles::to_entries`]가 만든 고정 깊이(3 이하)
+/// 트리뿐입니다.
+fn profile_node_to_yaml(node: &ProfileNode) -> YamlValue {
+    match node {
+        ProfileNode::Scalar(text) => YamlValue::Scalar(text.clone()),
+        ProfileNode::Sequence(items) => {
+            YamlValue::Sequence(items.iter().map(profile_node_to_yaml).collect())
+        }
+        ProfileNode::Mapping(pairs) => YamlValue::Mapping(
+            pairs
+                .iter()
+                .map(|(key, value)| (YamlValue::scalar(key.clone()), profile_node_to_yaml(value)))
+                .collect(),
         ),
-        (
-            YamlValue::scalar("platform"),
-            YamlValue::scalar(profile.platform.clone()),
-        ),
-    ];
-    if let Some(minimum_os) = &profile.minimum_os {
-        pairs.push((
-            YamlValue::scalar("minimum_os"),
-            YamlValue::scalar(minimum_os.clone()),
-        ));
     }
-    if let Some(baseline) = &profile.baseline {
-        pairs.push((
-            YamlValue::scalar("baseline"),
-            YamlValue::scalar(baseline.clone()),
-        ));
-    }
-    YamlValue::Mapping(pairs)
+}
+
+/// YAML 값을 Target Profile 형식 중립 트리로 1:1 바꿉니다(스칼라는 문자열 그대로, 매핑 키는 스칼라만, 깊이는
+/// [`MAX_NODE_DEPTH`]까지 — 의존성 절 변환([`yaml_to_node`])과 같은 규칙).
+fn yaml_to_profile_node(
+    value: &YamlValue,
+    path: &str,
+    depth: usize,
+) -> Result<ProfileNode, ManifestError> {
+    let enter = || {
+        if depth + 1 > MAX_NODE_DEPTH {
+            Err(ManifestError::TooDeep {
+                path: path.to_string(),
+            })
+        } else {
+            Ok(depth + 1)
+        }
+    };
+    Ok(match value {
+        YamlValue::Scalar(text) => ProfileNode::Scalar(text.clone()),
+        YamlValue::Sequence(items) => {
+            let depth = enter()?;
+            ProfileNode::Sequence(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        yaml_to_profile_node(item, &format!("{path}[{index}]"), depth)
+                    })
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        YamlValue::Mapping(pairs) => {
+            let depth = enter()?;
+            let mut out = Vec::with_capacity(pairs.len());
+            for (key, child) in pairs {
+                let name = key.as_scalar().ok_or_else(|| ManifestError::WrongType {
+                    path: format!("{path} 키"),
+                    expected: "scalar",
+                })?;
+                out.push((
+                    name.to_string(),
+                    yaml_to_profile_node(child, &format!("{path}.{name}"), depth)?,
+                ));
+            }
+            ProfileNode::Mapping(out)
+        }
+    })
 }
 
 fn require<'a>(value: &'a YamlValue, key: &str) -> Result<&'a YamlValue, ManifestError> {
@@ -376,41 +441,17 @@ fn parse_project(value: &YamlValue) -> Result<ProjectMeta, ManifestError> {
     })
 }
 
-fn parse_target_profiles(value: &YamlValue) -> Result<Vec<TargetProfile>, ManifestError> {
-    let items = value
-        .as_sequence()
-        .ok_or_else(|| ManifestError::WrongType {
-            path: "target_profiles".to_string(),
-            expected: "sequence",
-        })?;
-    let mut profiles = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let path = format!("target_profiles[{index}]");
-        let pairs = expect_mapping(item, &path)?;
-        reject_unknown_keys(pairs, &path, &["id", "platform", "minimum_os", "baseline"])?;
-        let id = expect_scalar(
-            item.get("id").ok_or_else(|| ManifestError::MissingField {
-                path: join(&path, "id"),
-            })?,
-            &join(&path, "id"),
-        )?;
-        let platform = expect_scalar(
-            item.get("platform")
-                .ok_or_else(|| ManifestError::MissingField {
-                    path: join(&path, "platform"),
-                })?,
-            &join(&path, "platform"),
-        )?;
-        let minimum_os = optional_scalar(item, "minimum_os", &path)?;
-        let baseline = optional_scalar(item, "baseline", &path)?;
-        profiles.push(TargetProfile {
-            id: id.to_string(),
-            platform: platform.to_string(),
-            minimum_os,
-            baseline,
-        });
+/// 최상위 매핑의 `target_profiles`·`default_target_profile` 두 키를 Target Profile 모델로 읽습니다(ADR-0159 결정 4).
+fn parse_target_profiles(root: &YamlValue) -> Result<ProjectTargetProfiles, ManifestError> {
+    let mut pairs = Vec::new();
+    for key in [KEY_TARGET_PROFILES, KEY_DEFAULT_TARGET_PROFILE] {
+        if let Some(value) = root.get(key) {
+            pairs.push((key.to_string(), yaml_to_profile_node(value, key, 0)?));
+        }
     }
-    Ok(profiles)
+    Ok(ProjectTargetProfiles::from_root(&ProfileNode::Mapping(
+        pairs,
+    ))?)
 }
 
 fn parse_dependencies(value: &YamlValue) -> Result<Vec<Dependency>, ManifestError> {
@@ -418,17 +459,6 @@ fn parse_dependencies(value: &YamlValue) -> Result<Vec<Dependency>, ManifestErro
     // 보존하고 판정은 XV.1.3 validation이 합니다(제한 loader는 중복 키를 이미 거부합니다).
     let node = yaml_to_node(value, "dependencies")?;
     Ok(dependencies_from_node(&node)?)
-}
-
-fn optional_scalar(
-    item: &YamlValue,
-    key: &str,
-    parent: &str,
-) -> Result<Option<String>, ManifestError> {
-    match item.get(key) {
-        None => Ok(None),
-        Some(v) => Ok(Some(expect_scalar(v, &join(parent, key))?.to_string())),
-    }
 }
 
 fn join(parent: &str, child: &str) -> String {
@@ -498,6 +528,25 @@ mod tests {
     use stellar_dependencies::declaration::{CommitId, LogicalName, VersionSelector};
     use stellar_dependencies::validation::ConflictKind;
 
+    /// ADR-0159 전 형식 항목 두 개(옛 형식은 계속 읽고 그대로 씀).
+    fn legacy_profiles() -> ProjectTargetProfiles {
+        ProjectTargetProfiles::from_legacy(vec![
+            LegacyTargetProfile {
+                id: "apple-desktop".to_string(),
+                platform: "apple".to_string(),
+                minimum_os: Some("26.0".to_string()),
+                baseline: None,
+            },
+            LegacyTargetProfile {
+                id: "web-modern".to_string(),
+                platform: "web".to_string(),
+                minimum_os: None,
+                baseline: Some("modern".to_string()),
+            },
+        ])
+        .unwrap()
+    }
+
     fn minimal() -> Manifest {
         Manifest {
             schema_version: CURRENT_SCHEMA_VERSION,
@@ -505,7 +554,7 @@ mod tests {
                 id: "0195c530-3acd-7bc1-8414-c213f61cb965".to_string(),
                 name: "Project Stellar".to_string(),
             },
-            target_profiles: Vec::new(),
+            target_profiles: ProjectTargetProfiles::empty(),
             dependencies: Vec::new(),
             style_defaults: None,
         }
@@ -518,20 +567,7 @@ mod tests {
                 id: "0195c530-3acd-7bc1-8414-c213f61cb965".to_string(),
                 name: "Project Stellar".to_string(),
             },
-            target_profiles: vec![
-                TargetProfile {
-                    id: "apple-desktop".to_string(),
-                    platform: "apple".to_string(),
-                    minimum_os: Some("26.0".to_string()),
-                    baseline: None,
-                },
-                TargetProfile {
-                    id: "web-modern".to_string(),
-                    platform: "web".to_string(),
-                    minimum_os: None,
-                    baseline: Some("modern".to_string()),
-                },
-            ],
+            target_profiles: legacy_profiles(),
             dependencies: vec![tag_dependency(
                 "design-system",
                 1,
@@ -555,15 +591,10 @@ mod tests {
         let restored = Manifest::from_yaml(&manifest.to_yaml()).unwrap();
         assert_eq!(restored, manifest);
         // 선택 필드가 정확히 보존되는지.
-        assert_eq!(
-            restored.target_profiles[0].minimum_os.as_deref(),
-            Some("26.0")
-        );
-        assert_eq!(restored.target_profiles[0].baseline, None);
-        assert_eq!(
-            restored.target_profiles[1].baseline.as_deref(),
-            Some("modern")
-        );
+        let legacy = restored.target_profiles.legacy();
+        assert_eq!(legacy[0].minimum_os.as_deref(), Some("26.0"));
+        assert_eq!(legacy[0].baseline, None);
+        assert_eq!(legacy[1].baseline.as_deref(), Some("modern"));
         assert_eq!(restored.dependencies[0].name.as_str(), "design-system");
     }
 
@@ -639,8 +670,9 @@ mod tests {
         let manifest = Manifest::from_yaml(&value).unwrap();
         assert_eq!(manifest.project.id, "yes"); // 불리언 아님
         assert_eq!(manifest.project.name, "2020-01-01"); // 날짜 아님
-        assert_eq!(manifest.target_profiles[0].id, "010"); // 8진수/정수 아님(원문 보존)
-        assert_eq!(manifest.target_profiles[0].platform, "on"); // 불리언 아님
+        let legacy = &manifest.target_profiles.legacy()[0];
+        assert_eq!(legacy.id, "010"); // 8진수/정수 아님(원문 보존)
+        assert_eq!(legacy.platform, "on"); // 불리언 아님
     }
 
     #[test]
@@ -695,7 +727,7 @@ mod tests {
                 id: "0195c530-3acd-7bc1-8414-c213f61cb965".to_string(),
                 name: "Demo".to_string(),
             },
-            target_profiles: Vec::new(),
+            target_profiles: ProjectTargetProfiles::empty(),
             dependencies: vec![dep("design-system")],
             style_defaults: None,
         };
@@ -973,5 +1005,144 @@ dependencies:
                 assert!(!telemetry.contains(secret), "{telemetry}");
             }
         }
+    }
+
+    /// Target Profile 모델이 만드는 현재 형식 항목.
+    fn current_profiles() -> ProjectTargetProfiles {
+        use stellar_target_profile::profile::TargetProfileId;
+        use stellar_target_profile::registry::ProfileRegistryVersion;
+        use stellar_target_profile::spec::{
+            ApplePlatform, AppleProfile, CapabilitySetVersion, DottedVersion, ProfileSpec,
+            WebBaseline, WebProfile,
+        };
+        let id = |text: &str| TargetProfileId::new(text).unwrap();
+        let v1 = ProfileRegistryVersion::new(1).unwrap();
+        ProjectTargetProfiles::new(
+            vec![
+                TargetProfile::new(
+                    id("web-modern"),
+                    v1,
+                    ProfileSpec::Web(WebProfile {
+                        baseline: WebBaseline::new(2024).unwrap(),
+                        capability_set_version: CapabilitySetVersion::new(1).unwrap(),
+                    }),
+                ),
+                TargetProfile::new(
+                    id("apple-phone"),
+                    v1,
+                    ProfileSpec::Apple(AppleProfile {
+                        platform: ApplePlatform::Ios,
+                        minimum_os: DottedVersion::new(26, 0, 0),
+                    }),
+                ),
+            ],
+            Some(id("apple-phone")),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn current_format_profiles_round_trip_through_stellar_yaml_text() {
+        // S24: target-profile 형식의 profile과 기본 profile을 stellar.yaml에 쓰고 다시 열 수 있어야 합니다.
+        let mut manifest = minimal();
+        manifest.target_profiles = current_profiles();
+        let text = manifest.write().unwrap();
+        assert!(
+            text.contains("default_target_profile: apple-phone\n"),
+            "{text}"
+        );
+        assert!(text.contains("profile_schema_version: \"1\"\n"), "{text}");
+        let reloaded = Manifest::from_yaml(&crate::yaml::load_restricted(&text).unwrap()).unwrap();
+        assert_eq!(reloaded, manifest);
+        assert_eq!(
+            reloaded
+                .target_profiles
+                .default_profile()
+                .map(|p| p.id.as_str()),
+            Some("apple-phone")
+        );
+        // 키 순서: target_profiles 바로 뒤에 default_target_profile, 그 뒤 dependencies.
+        let keys: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with(' ') && !line.starts_with('-'))
+            .map(|line| line.split(':').next().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "schema_version",
+                "project",
+                "target_profiles",
+                "default_target_profile",
+                "dependencies"
+            ]
+        );
+    }
+
+    #[test]
+    fn hand_written_current_format_text_is_accepted() {
+        let text = "schema_version: \"1\"\n\
+                    project:\n  id: x\n  name: y\n\
+                    target_profiles:\n  - id: web-modern\n    platform: web\n    profile_schema_version: \"1\"\n    registry_version: \"1\"\n    baseline: \"2024\"\n    capability_set_version: \"1\"\n\
+                    default_target_profile: web-modern\n\
+                    dependencies: {}\n";
+        let manifest = Manifest::from_yaml(&crate::yaml::load_restricted(text).unwrap()).unwrap();
+        assert_eq!(manifest.target_profiles.profiles().len(), 1);
+        assert!(!manifest.target_profiles.has_legacy());
+    }
+
+    #[test]
+    fn old_format_text_still_reads_and_writes_back_the_same_values() {
+        // ADR-0159 전 파일(옛 형식 항목, 기본 profile 없음)은 계속 열리고 같은 값으로 다시 씁니다.
+        let text = "schema_version: 1\n\
+                    project:\n  id: x\n  name: y\n\
+                    target_profiles:\n  - platform: apple\n    id: apple-desktop\n    minimum_os: \"26.0\"\n  - id: web-modern\n    platform: web\n    baseline: modern\n\
+                    dependencies: {}\n";
+        let manifest = Manifest::from_yaml(&crate::yaml::load_restricted(text).unwrap()).unwrap();
+        assert_eq!(manifest.target_profiles, legacy_profiles());
+        let written = manifest.write().unwrap();
+        assert!(written.contains(
+            "target_profiles:\n  -\n    id: apple-desktop\n    platform: apple\n    minimum_os: \"26.0\"\n  -\n    id: web-modern\n    platform: web\n    baseline: modern\ndependencies: {}\n"
+        ), "{written}");
+        assert!(!written.contains("default_target_profile"));
+    }
+
+    #[test]
+    fn target_profile_rule_violations_are_reported() {
+        let with = |profiles: &str, default: Option<&str>| {
+            let mut text = format!(
+                "schema_version: 1\nproject:\n  id: x\n  name: y\ntarget_profiles:\n{profiles}"
+            );
+            if let Some(default) = default {
+                text.push_str(&format!("default_target_profile: {default}\n"));
+            }
+            text.push_str("dependencies: {}\n");
+            Manifest::from_yaml(&crate::yaml::load_restricted(&text).unwrap())
+        };
+        let web = "  - id: web-modern\n    platform: web\n    profile_schema_version: \"1\"\n    registry_version: \"1\"\n    baseline: \"2024\"\n    capability_set_version: \"1\"\n";
+        assert_eq!(
+            with(web, None),
+            Err(ManifestError::TargetProfiles(SectionError::MissingDefault))
+        );
+        assert_eq!(
+            with(web, Some("other")),
+            Err(ManifestError::TargetProfiles(SectionError::UnknownDefault))
+        );
+        // 다른 종류의 키는 구조 오류(UnknownKey)로 알립니다.
+        let mixed = format!("{web}    minimum_os: \"26.0\"\n");
+        assert_eq!(
+            with(&mixed, Some("web-modern")),
+            Err(ManifestError::UnknownKey {
+                path: "target_profiles[0].minimum_os".to_string()
+            })
+        );
+        // 값 규칙 위반(연도 범위)은 Target Profile 절 오류입니다.
+        let bad_year = web.replace("\"2024\"", "\"1999\"");
+        assert!(matches!(
+            with(&bad_year, Some("web-modern")),
+            Err(ManifestError::TargetProfiles(SectionError::Schema(
+                ProfileSchemaError::InvalidValue { .. }
+            )))
+        ));
     }
 }

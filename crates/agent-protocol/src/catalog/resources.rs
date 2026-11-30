@@ -190,7 +190,7 @@ pub const RESOURCES: &[ResourceDef] = &[
         content_schema: concat!(
             r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["revision","profiles"],"properties":{"revision":"#,
             revision_schema!(),
-            r#","profiles":{"type":"array","items":{"type":"object","required":["id","platform","minimum_os","baseline"]}}}}"#
+            r#","profiles":{"type":"array","items":{"type":"object","required":["id","platform","minimum_os","baseline","legacy","default","profile_schema_version","registry_version","apple_platform","api_level","ui_system_version","capability_set_version"]}}}}"#
         ),
     },
     ResourceDef {

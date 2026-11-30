@@ -148,6 +148,8 @@ ADR-0009).
 | `stellar.yaml` `schema_version` = 2 이상 | 받음(값 비교 없음) |
 | `stellar.lock.yaml` `schema_version`이 1이 아님 | `InvalidValue`(`UnsupportedVersion`, 엄격 정수가 아니면 `InvalidInteger`) |
 | `library_id` 없는 이전 의존성 entry, 6필드 이전 lock entry | `MissingField`(형식 명세 §14.5, §14.6, ADR-0021) |
+| ADR-0159 전 `target_profiles` 항목(`id`·`platform`·`minimum_os`·`baseline` 자유 문자열) | 옛 형식 항목으로 읽고 값을 바꾸지 않고 다시 씀. profile로 해석하지 않음(형식 명세 §14.5, ADR-0159 결정 4) |
+| 현재 형식 `target_profiles` 항목·`default_target_profile`(ADR-0159)을 ADR-0159 전 reader가 읽음 | `UnknownKey`로 열기 실패(값을 잘못 해석하지 않고 거부) |
 
 따라서 YAML에 키를 하나라도 추가하면 기준 commit의 reader는 그 프로젝트를 열지 못합니다. `stellar.yaml`의
 스키마 버전 번호는 현재 호환성 판단에 쓰이지 않고, `stellar.lock.yaml`은 1이 아니면 거부합니다.

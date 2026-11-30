@@ -700,7 +700,7 @@ pub(crate) mod tests {
                 id: id.to_string(),
                 name: "Saved".to_string(),
             },
-            target_profiles: Vec::new(),
+            target_profiles: Default::default(),
             dependencies: Vec::new(),
             style_defaults: None,
         };
