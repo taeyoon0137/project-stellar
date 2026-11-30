@@ -15,6 +15,9 @@ stellar-layout = { path = "../../crates/layout" }
 stellar-assets = { path = "../../crates/assets" }
 stellar-scene = { path = "../../crates/scene" }
 stellar-renderer-core = { path = "../../crates/renderer-core" }
+# 에이전트 출력 스트리밍 부하 harness(XXIX.6.7, ADR-0144): 테스트 대역 실행과 제품 수신처.
+stellar-agent-host = { path = "../../crates/agent-host" }
+stellar-local-ipc = { path = "../../crates/local-ipc" }
 
 [dev-dependencies]
 # export background workload benchmark(XX.5.3, ADR-0142 결정 6): interaction은 `cargo xtask replay`의 core replay runner,
