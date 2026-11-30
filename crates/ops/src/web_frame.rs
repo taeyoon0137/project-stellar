@@ -515,8 +515,11 @@ pub fn export_web_frame_node(
                 for note in notes {
                     result.note_source(&components, note.error, note.code, id, note.message);
                 }
-                child_layout = Some(if instance {
-                    // 인스턴스 안쪽은 scene처럼 흐름 배치를 열지 않고 정의의 저장 배치로 냅니다(ADR-0154 결정 3).
+                // 펼친 정의 node는 인스턴스 root 아래 모든 단계가 `components.sources`에 있습니다.
+                let in_definition = instance || components.sources.contains_key(&id);
+                child_layout = Some(if in_definition {
+                    // 인스턴스 안쪽(정의 subtree 전체)은 scene처럼 흐름 배치를 열지 않고 정의의 저장 배치로
+                    // 냅니다(ADR-0154 결정 3). 손자 이하도 부모 문맥이 흐름 밖입니다.
                     crate::export_css::ParentLayout {
                         context: stellar_commands::arrange::align::FlowParent::Free,
                         ..plan.children

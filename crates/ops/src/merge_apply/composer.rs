@@ -513,7 +513,7 @@ fn write_documents(
             .map_err(|e| ComposerApplyError::Save(format!("{e:?}")))?;
         model.replace_context(wanted[id].context.clone());
         if let Ok(target) = snapshot.document_model(*id) {
-            model.set_style_defaults(target.style_defaults());
+            model.replace_style_defaults(target.style_defaults_state().clone());
         }
         models.push(model);
     }

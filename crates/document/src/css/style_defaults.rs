@@ -545,6 +545,13 @@ pub enum StyleDefaultsError {
         /// 원인.
         error: LayoutValueError,
     },
+    /// 사용자 세트 파일을 읽지 못해 사용자 세트 `name`을 풀 수 없습니다(ADR-0154 결정 2).
+    UnreadableUserSets {
+        /// 고른 세트.
+        name: String,
+        /// 읽기 오류.
+        cause: UserSetsReadError,
+    },
 }
 
 impl fmt::Display for StyleDefaultsError {
@@ -582,6 +589,10 @@ impl fmt::Display for StyleDefaultsError {
                 longhand,
                 error,
             } => write!(f, "세트 {set}의 {longhand}: {error}"),
+            StyleDefaultsError::UnreadableUserSets { name, cause } => write!(
+                f,
+                "사용자 세트 파일을 읽지 못해 세트 {name}을 풀 수 없습니다: {cause}"
+            ),
         }
     }
 }
@@ -600,6 +611,7 @@ impl StyleDefaultsError {
             StyleDefaultsError::DuplicateLonghand { .. } => "style-defaults-duplicate-longhand",
             StyleDefaultsError::UnknownLonghand { .. } => "style-defaults-unknown-longhand",
             StyleDefaultsError::InvalidValue { .. } => "style-defaults-invalid-value",
+            StyleDefaultsError::UnreadableUserSets { .. } => "style-defaults-user-sets-unreadable",
         }
     }
 }
@@ -707,16 +719,34 @@ pub fn builtin_shared(name: &str) -> Option<Arc<FlatSet>> {
         .map(|i| Arc::clone(&sets[i]))
 }
 
+/// `design/style-defaults/` 사용자 세트 파일을 읽지 못한 이유(ADR-0154 결정 2). 파일 형식은 project crate가 알고,
+/// 모델에는 그 진단 code와 문장(파일 경로 포함)만 둡니다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSetsReadError {
+    /// 읽기 오류의 안정 진단 code(`style-defaults-yaml` …).
+    pub code: &'static str,
+    /// 읽기 오류 문장.
+    pub message: String,
+}
+
+impl fmt::Display for UserSetsReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}({})", self.message, self.code)
+    }
+}
+
 /// 문서 모델이 거울로 드는 활성 기본값 세트(ADR-0082 결정 4, ADR-0154 결정 2).
 ///
 /// 원본은 `stellar.yaml`의 `style_defaults`와 `design/style-defaults/` 사용자 세트 파일입니다. 문서를 연 쪽이 이름과
 /// 사용자 세트 원본을 함께 넣고, 이 값이 그 둘로 평탄화한 결과를 들고 있습니다. 그래서 layout·scene·캔버스 편집
 /// 판정·조회·내보내기가 모델 하나에서 같은 세트를 읽습니다. 이름만 바꾸는 `SetStyleDefaults`와 그 undo도 같은 사용자
 /// 세트로 다시 평탄화됩니다. 평탄화하지 못하면(없는 세트, 순환 …) 그 오류를 들고 있고, 다른 세트로 바꾸지 않습니다.
+/// 사용자 세트 파일을 읽지 못했으면 내장 세트는 그대로 풀고, 사용자 세트 이름은 그 읽기 오류를 원인으로 남깁니다.
 #[derive(Debug, Clone)]
 pub struct ActiveStyleDefaults {
     name: String,
     user: Arc<UserSets>,
+    unreadable: Option<UserSetsReadError>,
     flat: Result<Arc<FlatSet>, StyleDefaultsError>,
 }
 
@@ -724,8 +754,48 @@ impl ActiveStyleDefaults {
     /// `name` 세트를 `user` 사용자 세트와 함께 평탄화합니다.
     pub fn new(name: impl Into<String>, user: Arc<UserSets>) -> ActiveStyleDefaults {
         let name = name.into();
-        let flat = flatten_shared(&name, &user);
-        ActiveStyleDefaults { name, user, flat }
+        let flat = flatten_shared(&name, &user, None);
+        ActiveStyleDefaults {
+            name,
+            user,
+            unreadable: None,
+            flat,
+        }
+    }
+
+    /// 사용자 세트 파일을 읽지 못한 프로젝트의 `name` 세트입니다. 내장 세트는 그대로 풀립니다. 사용자 세트 이름은
+    /// [`StyleDefaultsError::UnreadableUserSets`](원인 `cause`)로 풀리지 않습니다. 관계없는 세트 파일 하나 때문에
+    /// 내장 세트 프로젝트가 그리지 못하는 일은 없고, 사용자 세트 프로젝트는 진짜 원인을 진단으로 봅니다.
+    pub fn with_unreadable_user_sets(
+        name: impl Into<String>,
+        cause: UserSetsReadError,
+    ) -> ActiveStyleDefaults {
+        let name = name.into();
+        let user = Arc::<UserSets>::default();
+        let flat = flatten_shared(&name, &user, Some(&cause));
+        ActiveStyleDefaults {
+            name,
+            user,
+            unreadable: Some(cause),
+            flat,
+        }
+    }
+
+    /// 사용자 세트 읽기 결과로 만듭니다. 읽었으면 [`Self::new`], 읽지 못했으면
+    /// [`Self::with_unreadable_user_sets`]입니다.
+    pub fn from_read(
+        name: impl Into<String>,
+        user: Result<Arc<UserSets>, UserSetsReadError>,
+    ) -> ActiveStyleDefaults {
+        match user {
+            Ok(user) => ActiveStyleDefaults::new(name, user),
+            Err(cause) => ActiveStyleDefaults::with_unreadable_user_sets(name, cause),
+        }
+    }
+
+    /// 사용자 세트 파일을 읽지 못했으면 그 이유.
+    pub fn unreadable_user_sets(&self) -> Option<&UserSetsReadError> {
+        self.unreadable.as_ref()
     }
 
     /// 세트 이름.
@@ -752,7 +822,7 @@ impl ActiveStyleDefaults {
     pub fn rename(&mut self, name: impl Into<String>) -> String {
         let name = name.into();
         if name != self.name {
-            self.flat = flatten_shared(&name, &self.user);
+            self.flat = flatten_shared(&name, &self.user, self.unreadable.as_ref());
         }
         std::mem::replace(&mut self.name, name)
     }
@@ -767,14 +837,22 @@ impl Default for ActiveStyleDefaults {
 
 impl PartialEq for ActiveStyleDefaults {
     fn eq(&self, other: &ActiveStyleDefaults) -> bool {
-        self.name == other.name && self.user == other.user
+        self.name == other.name && self.user == other.user && self.unreadable == other.unreadable
     }
 }
 
-fn flatten_shared(name: &str, user: &UserSets) -> Result<Arc<FlatSet>, StyleDefaultsError> {
-    match builtin_shared(name) {
-        Some(set) => Ok(set),
-        None => flatten(name, |n| user.get(n)).map(Arc::new),
+fn flatten_shared(
+    name: &str,
+    user: &UserSets,
+    unreadable: Option<&UserSetsReadError>,
+) -> Result<Arc<FlatSet>, StyleDefaultsError> {
+    match (builtin_shared(name), unreadable) {
+        (Some(set), _) => Ok(set),
+        (None, Some(cause)) => Err(StyleDefaultsError::UnreadableUserSets {
+            name: name.to_owned(),
+            cause: cause.clone(),
+        }),
+        (None, None) => flatten(name, |n| user.get(n)).map(Arc::new),
     }
 }
 
@@ -1488,8 +1566,51 @@ mod tests {
 
     #[test]
     fn single_longhand_resolution_matches_full_resolution_everywhere() {
-        // 배치 판정이 쓰는 한 longhand 해석은 전체 해석과 모든 종류·longhand·세트·record·payload 크기에서 같아야
-        // 합니다(ADR-0154 결정 4).
+        // 배치 판정이 쓰는 한 longhand 해석과 지금의 전체 해석은, 이번 변경 전 전체 해석(아래 `reference`, f678705f의
+        // `resolve_kind` 규칙을 그대로 옮김)과 모든 종류·longhand·세트·record·payload 크기에서 같아야 합니다(ADR-0154
+        // 결정 4). 두 함수가 같은 helper를 쓰므로, 서로가 아니라 독립한 기준식과 비교합니다.
+        fn reference(
+            set: &FlatSet,
+            kind: NodeKind,
+            record: Option<&LayoutRecord>,
+            size: Option<(f32, f32)>,
+        ) -> Option<Vec<(LayoutLonghand, LayoutValue, Option<String>)>> {
+            let class = NodeClass::of(kind)?;
+            Some(
+                LayoutLonghand::ALL
+                    .into_iter()
+                    .map(|longhand| {
+                        let payload_value = match (longhand, size) {
+                            (LayoutLonghand::Width, Some((w, _))) => {
+                                Some(LayoutValue::Length(w + 0.0))
+                            }
+                            (LayoutLonghand::Height, Some((_, h))) => {
+                                Some(LayoutValue::Length(h + 0.0))
+                            }
+                            _ => None,
+                        };
+                        let explicit = payload_value.or_else(|| {
+                            record
+                                .filter(|_| longhand.applies_to(kind))
+                                .and_then(|r| r.get(longhand).cloned())
+                        });
+                        match explicit {
+                            // 이전 출처는 `Explicit` 또는 `Default { set: <세트 이름> }`이었습니다.
+                            Some(value) => (longhand, value, None),
+                            None => (
+                                longhand,
+                                set.value(class, longhand).clone(),
+                                Some(set.name.clone()),
+                            ),
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        let old_source = |source: ValueSource, set: &FlatSet| match source {
+            ValueSource::Explicit => None,
+            ValueSource::Default => Some(set.name().to_owned()),
+        };
         let css = builtin(CSS).unwrap();
         let rn = builtin(REACT_NATIVE).unwrap();
         let sets: UserSets = [user(
@@ -1519,25 +1640,81 @@ mod tests {
             for kind in NodeKind::ALL {
                 for record in [None, Some(&full), Some(&odd)] {
                     for size in [None, Some((12.5, 0.0)), Some((-0.0, 3.0))] {
+                        let expected = reference(set, kind, record, size);
                         let whole = resolve_kind(set, kind, record, size);
-                        for longhand in LayoutLonghand::ALL {
-                            let one = resolve_longhand(set, kind, record, size, longhand);
-                            match &whole {
-                                None => assert!(one.is_none(), "{kind:?} {longhand}"),
-                                Some(whole) => {
-                                    let (value, source) = one.expect("상자가 있는 종류");
-                                    let expected = whole.get(longhand);
-                                    assert_eq!(*value, expected.value, "{kind:?} {longhand}");
-                                    assert_eq!(source, expected.source, "{kind:?} {longhand}");
-                                    compared += 1;
-                                }
+                        assert_eq!(whole.is_none(), expected.is_none(), "{kind:?}");
+                        let Some(expected) = expected else {
+                            for longhand in LayoutLonghand::ALL {
+                                assert!(
+                                    resolve_longhand(set, kind, record, size, longhand).is_none(),
+                                    "{kind:?} {longhand}"
+                                );
                             }
+                            continue;
+                        };
+                        let whole = whole.unwrap();
+                        for (longhand, value, source) in expected {
+                            let (one, one_source) =
+                                resolve_longhand(set, kind, record, size, longhand)
+                                    .expect("상자가 있는 종류");
+                            assert_eq!(*one, value, "{kind:?} {longhand}");
+                            assert_eq!(old_source(one_source, set), source, "{kind:?} {longhand}");
+                            let full = whole.get(longhand);
+                            assert_eq!(full.value, value, "{kind:?} {longhand}");
+                            assert_eq!(old_source(full.source, set), source, "{kind:?} {longhand}");
+                            compared += 1;
                         }
                     }
                 }
             }
         }
         assert_eq!(compared, 3 * 6 * 3 * 3 * LayoutLonghand::ALL.len());
+    }
+
+    #[test]
+    fn unreadable_user_sets_keep_builtin_sets_and_name_the_cause_for_user_sets() {
+        // ADR-0154 결정 2: 사용자 세트 파일을 읽지 못해도 내장 세트는 풀리고, 사용자 세트 이름은 읽기 오류를 원인으로
+        // 남깁니다. 이름만 바꾸는 SetStyleDefaults·undo도 같은 규칙입니다.
+        let cause = UserSetsReadError {
+            code: "style-defaults-unknown-longhand",
+            message: "design/style-defaults/wip.stellar.yaml: not-a-longhand".into(),
+        };
+        let mut state = ActiveStyleDefaults::with_unreadable_user_sets(REACT_NATIVE, cause.clone());
+        assert_eq!(state.set().unwrap(), &builtin(REACT_NATIVE).unwrap());
+        assert_eq!(state.unreadable_user_sets(), Some(&cause));
+        assert_eq!(state.rename("mine"), REACT_NATIVE);
+        let error = state.set().unwrap_err();
+        assert_eq!(error.code(), "style-defaults-user-sets-unreadable");
+        assert_eq!(
+            error,
+            &StyleDefaultsError::UnreadableUserSets {
+                name: "mine".into(),
+                cause: cause.clone(),
+            }
+        );
+        assert!(error.to_string().contains("wip.stellar.yaml"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("style-defaults-unknown-longhand"),
+            "{error}"
+        );
+        state.rename(CSS);
+        assert_eq!(state.set().unwrap(), &builtin(CSS).unwrap());
+        // 읽기 결과로 만드는 길은 두 생성자와 같습니다.
+        assert_eq!(
+            ActiveStyleDefaults::from_read(CSS, Err(cause.clone())),
+            ActiveStyleDefaults::with_unreadable_user_sets(CSS, cause.clone())
+        );
+        assert_eq!(
+            ActiveStyleDefaults::from_read(CSS, Ok(Arc::default())),
+            ActiveStyleDefaults::default()
+        );
+        assert_ne!(
+            ActiveStyleDefaults::with_unreadable_user_sets(CSS, cause),
+            ActiveStyleDefaults::default(),
+            "읽기 오류 유무가 다르면 다른 거울"
+        );
     }
 
     #[test]

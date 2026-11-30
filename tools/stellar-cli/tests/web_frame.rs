@@ -508,3 +508,157 @@ fn two_instances_follow_one_source_and_keep_distinct_dom_ids() {
         include_str!("fixtures/web/view-a.html")
     );
 }
+
+#[test]
+fn instance_grandchildren_keep_stored_positions_in_render_and_export_with_flex_defaults() {
+    // ADR-0154 결정 3: 인스턴스 안쪽(정의 subtree 전체)은 흐름 배치를 열지 않습니다. Frame 기본 display가 flex인
+    // 세트(react-native)에서도 정의 root의 손자는 scene(render SVG)과 export-web 모두 저장 위치입니다. 이전에는
+    // export-web만 손자를 flex 흐름 item으로 내서 브라우저 위치가 scene과 달랐습니다.
+    let dir = TempDir::new("web-instance-grandchildren");
+    scaffold_project(&dir.path);
+    let manifest = dir.path.join("stellar.yaml");
+    let mut yaml = std::fs::read_to_string(&manifest).unwrap();
+    yaml.push_str("style_defaults: react-native\n");
+    std::fs::write(&manifest, yaml).unwrap();
+    save_documents(&dir.path, &[&fixture::placed_components("supported")]);
+    let folder = dir.path.join("design/components");
+    std::fs::create_dir_all(&folder).unwrap();
+    let component = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_stellar"))
+            .arg("component-source")
+            .args(args)
+            .env("HOME", &dir.path)
+            .output()
+            .unwrap();
+        envelope(&output, 0).get("result").unwrap().clone()
+    };
+    let get = |record: &JsonValue, key: &str| record.get(key).unwrap().as_str().unwrap().to_owned();
+    let id = |n| fixture::id(n).to_string();
+    let root = component(&["create", folder.to_str().unwrap(), "Card", &id(70), &id(71)]);
+    let path = get(&root, "file");
+    let mut hash = get(&root, "source_hash");
+    // root(71) → Inset(72) → 손자 73·74.
+    for (parent, child, name, w, h) in [
+        (71, 72, "Inset", "12", "8"),
+        (72, 73, "First", "4", "4"),
+        (72, 74, "Second", "4", "4"),
+    ] {
+        let added = component(&[
+            "add-frame",
+            &path,
+            &hash,
+            &id(parent),
+            &id(child),
+            name,
+            w,
+            h,
+        ]);
+        hash = get(&added, "source_hash");
+    }
+    // node 하나의 payload 줄을 바꿉니다(위치·채우기는 YAML 원본을 직접 고칩니다).
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    for (n, key, value) in [
+        (72, "transform", "\"matrix(1, 0, 0, 1, 2, 3)\""),
+        (72, "background-color", "\"#0000ff\""),
+        (73, "background-color", "\"#ff00ff\""),
+        (74, "transform", "\"matrix(1, 0, 0, 1, 6, 1)\""),
+        (74, "background-color", "\"#00ffff\""),
+    ] {
+        let start = text.find(&format!("id: \"{}\"", id(n))).unwrap();
+        let line = start + text[start..].find(&format!("\n      {key}: ")).unwrap() + 1;
+        let end = line + text[line..].find('\n').unwrap();
+        text.replace_range(line..end, &format!("      {key}: {value}"));
+    }
+    std::fs::write(&path, text).unwrap();
+    component(&["check", folder.to_str().unwrap()]);
+
+    // scene: render SVG의 채운 rect affine(문서 순서, 인스턴스 21 다음 22). View root가 축마다 배율을 두므로 Inset 기준
+    // 상대 이동을 Inset 배율로 나눠 정의 안 좌표로 되돌립니다.
+    let out = TempDir::new("web-instance-grandchildren-out");
+    let svg_path = out.path.join("view.svg");
+    let rendered = Command::new(env!("CARGO_BIN_EXE_stellar"))
+        .args([
+            "render",
+            dir.path.to_str().unwrap(),
+            &id(1),
+            &id(4),
+            "--format",
+            "svg",
+            "--output",
+            svg_path.to_str().unwrap(),
+        ])
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    envelope(&rendered, 0);
+    let svg = std::fs::read_to_string(&svg_path).unwrap();
+    let placed = |fill: &str| -> Vec<[f64; 6]> {
+        svg.split("<rect ")
+            .skip(1)
+            .map(|rect| rect.split_once('>').unwrap().0)
+            .filter(|rect| rect.contains(&format!("fill=\"{fill}\"")))
+            .map(|rect| {
+                let matrix = rect
+                    .split_once("matrix(")
+                    .and_then(|(_, rest)| rest.split_once(')'))
+                    .unwrap_or_else(|| panic!("{rect}\n{svg}"))
+                    .0;
+                let numbers: Vec<f64> = matrix.split(' ').map(|n| n.parse().unwrap()).collect();
+                numbers.try_into().unwrap()
+            })
+            .collect()
+    };
+    let (inset, first, second) = (
+        placed("rgb(0%,0%,100%)"),
+        placed("rgb(100%,0%,100%)"),
+        placed("rgb(0%,100%,100%)"),
+    );
+    assert_eq!((inset.len(), first.len(), second.len()), (2, 2, 2), "{svg}");
+    let local = |child: [f64; 6], parent: [f64; 6]| {
+        (
+            (child[4] - parent[4]) / parent[0],
+            (child[5] - parent[5]) / parent[3],
+        )
+    };
+    for i in 0..2 {
+        assert_eq!(local(first[i], inset[i]), (0.0, 0.0), "{svg}");
+        assert_eq!(
+            local(second[i], inset[i]),
+            (6.0, 1.0),
+            "저장 위치(flex 흐름이면 (6, 5))\n{svg}"
+        );
+    }
+
+    // export-web: 손자도 부모 안 저장 위치의 absolute입니다.
+    let page = export(&dir.path, 4);
+    let page = html(&page);
+    assert!(
+        page.contains("flex-direction: column"),
+        "react-native 기반 규칙"
+    );
+    let dom_id = |n| format!("s-{}", id(n).replace('-', ""));
+    let css = |key: &str| {
+        page.split_once(&format!("#{key} {{"))
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    for n in [21, 22] {
+        for (child, left, top) in [(72, "2", "3"), (73, "0", "0"), (74, "6", "1")] {
+            let rule = css(&format!("{}-{}", dom_id(n), dom_id(child)));
+            assert!(rule.contains("position: absolute"), "{n} {child}: {rule}");
+            assert!(
+                rule.contains(&format!("left: calc({left}px - 0px)")),
+                "{n} {child}: {rule}"
+            );
+            assert!(
+                rule.contains(&format!("top: calc({top}px - 0px)")),
+                "{n} {child}: {rule}"
+            );
+        }
+    }
+}

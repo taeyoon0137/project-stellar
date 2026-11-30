@@ -46,8 +46,10 @@ Accepted (2026-12-01).
      - 풀린 `position`이 `absolute`이면, `position`이나 inset(`top`·`right`·`bottom`·`left`)을 명시했을 때 `inset`,
        아니면 `free`입니다.
    - 흐름 컨테이너는 Fragment를 건너뛴 첫 상자 조상 Frame 중 **풀린** `display`가 `flex`·`grid`인 것입니다
-     (`container_context`, `container_flow`). `display`를 명시했는지는 보지 않습니다. 같은 값은 출처와 관계없이 같은
-     배치를 냅니다(ADR-0082 결정 5: 출처는 표시용입니다). 옛 `layout_mode` Frame은 흐름 컨테이너가 아닙니다.
+     (`container_context`, `container_flow`). `display`를 명시했는지는 보지 않습니다. 같은 `display` 값은 명시했든
+     기본값이든 같은 배치를 냅니다. 그러지 않으면 기본값과 같은 값을 명시하는 것만으로 화면이 달라집니다.
+     출처(명시 여부)로 배치를 가르는 것은 아래의 `position`·inset뿐이고, 이유는 다음 항목입니다. 옛 `layout_mode`
+     Frame은 흐름 컨테이너가 아닙니다.
    - 명시 여부를 보는 것은 `position`과 inset뿐입니다. 이것은 "이 node의 위치를 CSS로 정한다"는 표시이고, IX.11.9
      migration이 Free 자식에 `position: absolute; left; top`을 쓰는 것과 같은 뜻입니다. 그 표시가 없는 자식의 위치
      원본은 아직 저장 transform 이동입니다(`free`).
@@ -72,11 +74,27 @@ Accepted (2026-12-01).
      세트는 공유 평탄화 결과(`builtin_shared`)를 씁니다.
    - 문서를 연 쪽이 이름과 사용자 세트를 함께 넣습니다: ops `ProjectSnapshot::document_model`
      (`model_style_defaults`), 앱 창 session의 디스크 읽기(`read_disk_state`가 `design/style-defaults/`를 읽음).
+   - 사용자 세트 파일을 읽지 못하면(파일 하나라도 형식 오류 …) 거울은 그 읽기 오류(`UserSetsReadError`: 진단 code와
+     파일 경로를 담은 문장)를 함께 듭니다(`ActiveStyleDefaults::with_unreadable_user_sets`, `from_read`).
+     - 내장 세트(`css`·`react-native`)를 고른 프로젝트는 그대로 풀립니다. 관계없는 세트 파일 하나 때문에 그리지 못하는
+       일은 없습니다. 앱 캔버스와 `render`가 같은 결과입니다.
+     - 사용자 세트를 고른 프로젝트는 `StyleDefaultsError::UnreadableUserSets`(code
+       `style-defaults-user-sets-unreadable`)로 풀리지 않고, 문장에 진짜 원인(깨진 파일과 그 code)이 남습니다. 이전처럼
+       빈 표로 풀어 "세트가 없습니다"만 남기지 않습니다. 이름만 바꾸는 `SetStyleDefaults`·undo도 같은 규칙입니다.
+     - 읽기 오류를 세트 이름이 실제로 참조하는 파일로 좁히지는 않습니다. 사용자 세트 파일 읽기(`load_user_sets`)는 CLI·
+       MCP 스냅샷과 같은 함수 하나이고, 사용자 세트 프로젝트에서 깨진 파일을 고칠 때까지 진단으로 보이는 편이 낫습니다.
+   - 모델을 복제하거나 다시 만드는 경로는 이름만이 아니라 거울 전체를 옮깁니다(`replace_style_defaults`): 앱 crash
+     복구(복구 payload에는 세트가 없으므로 창이 디스크에서 연 거울을 그대로 씁니다. 그래서 복구 뒤 저장이
+     `stellar.yaml`을 되쓰지 않습니다), command lease 미리보기, 병합 결과 저장.
    - `model_style_set(model)`은 `Result<&FlatSet, &StyleDefaultsError>`입니다. 풀지 못하면 `css`로 바꾸지 않습니다.
      - scene `DocumentLayout::build`는 이유를 `error`에 남기고, 배치를 정할 수 없어 root 밖 node를
        `layout-not-evaluated`로 뺍니다.
      - 캔버스 편집(이동·크기·정렬·분배·순서·흐름 drag·키보드)은 `style-defaults` 코드로 거부합니다.
-     - `render`(PNG·SVG)는 스냅샷 세트를 풀지 못하면 거부합니다. 내보내기는 이미 `invalid-style-defaults` 오류를 냅니다.
+     - `render`(PNG·SVG)는 scene이 쓰는 모델 거울(`DocumentModel::style_set`)이 풀리지 않을 때만 거부합니다. 스냅샷
+       전체의 세트 파일 상태로 판정하지 않습니다.
+     - 내보내기·조회는 지금처럼 스냅샷의 세트 상태(`ProjectSnapshot::style_defaults`)를 씁니다. 사용자 세트 파일이
+       하나라도 깨졌으면 내장 세트를 골랐어도 파일 오류로 알립니다(내보내기는 `invalid-style-defaults` 진단, 조회는
+       `layout` 대신 그 code의 `error`). 조용히 다른 배치를 내지는 않으므로 이번에 바꾸지 않습니다.
    - 내보내기는 파일을 다시 읽어 평탄화하지 않고 스냅샷이 열 때 평탄화한 세트를 씁니다(ADR-0089 결정 9 개정). scene·
      조회·내보내기가 같은 스냅샷에서 같은 세트를 씁니다.
    - `DocumentLayout::update`는 세트 이름이 아니라 평탄화한 내용으로 전체 다시 계산 여부를 정합니다(ADR-0125 결정 6
@@ -89,8 +107,10 @@ Accepted (2026-12-01).
      늘어날 수 있습니다(정의 root 크기가 내용 크기).
    - scene layout, 조회(값 출처 `explicit`), 내보내기(정의 root 크기)가 같은 크기를 냅니다. 내보내기는 인스턴스의 명시
      `width`·`height`를 지금처럼 `unsupported-layout`으로 거부합니다.
-   - 인스턴스 안쪽(정의 subtree)은 scene처럼 흐름 배치를 열지 않습니다. 내보내기도 안쪽 자식의 부모 문맥을 흐름 밖으로
-     두어 저장 배치(`free`)로 냅니다. 정의 tree layout은 ADR-0125 Consequences대로 후속입니다.
+   - 인스턴스 안쪽(정의 subtree 전체)은 scene처럼 흐름 배치를 열지 않습니다. 내보내기도 인스턴스 root와 그 아래 모든
+     단계(펼친 정의 node)의 자식 부모 문맥을 흐름 밖으로 두어 저장 배치(`free`)로 냅니다. Frame 기본 `display`가
+     `flex`인 세트에서도 정의 root의 손자 이하가 흐름 item이 되지 않습니다. 정의 tree layout은 ADR-0125 Consequences대로
+     후속입니다.
 4. **한 longhand 해석은 할당하지 않습니다.**
    - `ValueSource`는 `explicit`·`default` 두 값의 고정 크기 enum입니다. 어느 세트의 기본값인지는 값을 푼 세트 이름 하나가
      정합니다(`ValueSource::label`). 값마다 세트 이름을 복제하지 않습니다. 조회·MCP 출력 형식(`default(<세트>)`)은
@@ -116,6 +136,9 @@ Accepted (2026-12-01).
 | 모델은 이름만 두고 `SceneSourceOptions`·`LayoutInputs`에 세트를 넘김 | 채택하지 않음. 캔버스 편집 판정·migration·commands 등 모델만 받는 호출자가 많아 세트를 넘기는 자리가 경로마다 생기고, undo가 세트를 함께 되돌리지 못합니다 |
 | 모델이 평탄화 결과만 듦(사용자 세트 원본 없이) | 채택하지 않음. 이름만 바꾸는 `SetStyleDefaults`와 undo가 다시 평탄화할 수 없습니다 |
 | 세트를 풀지 못하면 `css`로 그리고 경고 | 채택하지 않음. 사용자 세트 프로젝트의 배치가 조용히 달라지고 그 상태로 편집 command를 만듭니다(I14) |
+| `render`가 스냅샷의 세트 파일 상태 전체로 거부 판정 | 채택하지 않음. 내장 세트를 고른 프로젝트도 관계없는 파일 하나 때문에 거부되어, 같은 상태에서 그리는 앱 캔버스와 달라집니다 |
+| 사용자 세트 파일을 읽지 못하면 빈 표로 평탄화 | 채택하지 않음. 사용자 세트 프로젝트의 오류가 "세트가 없습니다"가 되어 깨진 파일을 알 수 없습니다 |
+| 고른 세트의 `extends` 사슬이 참조하는 파일만 읽기 실패로 봄 | 이번에는 채택하지 않음. 사용자 세트 파일 읽기(`load_user_sets`)를 CLI·MCP 스냅샷과 나눠야 하고, 사용자 세트 프로젝트에서는 깨진 파일을 바로 알리는 편이 낫습니다 |
 | 판정 결과를 변환마다 node별 표로 미리 계산 | 이번에는 채택하지 않음. 한 longhand 해석으로 판정 비용이 충분히 줄었고(Performance), 표는 증분 갱신마다 무효화 규칙이 하나 더 생깁니다 |
 
 ## Consequences
@@ -123,7 +146,11 @@ Accepted (2026-12-01).
 - 같은 문서가 앱 캔버스, `render`(PNG·SVG), `export-web`·`export-styles`·native 내보내기, 조회·MCP에서 같은 배치와 크기를
   냅니다. 재현 문서(`css`·`react-native`·사용자 세트 `mine`, `display: block` 컨테이너, flex 컨테이너 안 인스턴스)에서
   `mine.svg`가 `react-native` 결과와 byte까지 같고, `display: block` 컨테이너 자식은 SVG와 HTML 모두 저장 위치
-  (`left: 100px`), 인스턴스는 SVG·HTML·조회 모두 60×30입니다.
+  (`left: 100px`), 인스턴스는 SVG·HTML·조회 모두 60×30입니다. `react-native` 세트에서 정의 root의 손자도 SVG와 HTML이
+  같은 저장 위치입니다(CLI 시험 `instance_grandchildren_keep_stored_positions_in_render_and_export_with_flex_defaults`).
+- 관계없는 사용자 세트 파일 하나가 깨진 프로젝트: 내장 세트를 골랐으면 앱 캔버스와 `render`가 그대로 그립니다(기준
+  `f678705f` 바이너리의 `render`와 byte까지 같은 SVG). 사용자 세트를 골랐으면 캔버스 layout 오류·편집 거부·`render` 거부 문장에 깨진
+  파일과 그 code가 남습니다. 앱 crash 복구 뒤에도 세트 거울이 열 때와 같습니다.
 - 내보내기 결과가 바뀌는 경우가 있습니다(결정 1). 기존 golden 중 바뀐 것은 `display: block` 명시 부모의 자식 하나
   (`export_css` fixture node 16)이고, CLI export golden 네 개(`css`·`react-native` × Web·RN)에서 그 요소가
   `position: absolute` + `left`·`top`이 됐습니다. 조회 golden(`query-node.json`, `layout-provenance.json`)에는
@@ -140,8 +167,9 @@ Accepted (2026-12-01).
 - 저장 형식·command codec·FFI 변경은 없습니다.
 - 공개 API:
   - document: `ValueSource::Default`가 필드 없는 값이 되고 `Display` 대신 `label(set)`을 둡니다. `resolve_longhand`,
-    `builtin_shared`, `ActiveStyleDefaults`가 생겼습니다. `DocumentModel::style_set`·`style_defaults_state`·
-    `replace_style_defaults`가 생겼습니다.
+    `builtin_shared`, `ActiveStyleDefaults`(`with_unreadable_user_sets`·`from_read` 포함), `UserSetsReadError`,
+    `StyleDefaultsError::UnreadableUserSets`(code `style-defaults-user-sets-unreadable`)가 생겼습니다.
+    `DocumentModel::style_set`·`style_defaults_state`·`replace_style_defaults`가 생겼습니다.
   - commands: `model_style_set`이 `Result`를 돌려줍니다. `Placement`, `PlacementInput`, `classify`, `placement`,
     `container_context`, `container_flow`, `instance_layout_record`가 생겼습니다.
   - project: `split_frame_position`이 `&FlatSet`을 받습니다(제품 step 목록에는 아직 없음).

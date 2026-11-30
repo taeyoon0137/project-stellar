@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use stellar_document::css::style_defaults::UserSets;
+use stellar_document::css::style_defaults::{ActiveStyleDefaults, UserSets, UserSetsReadError};
 use stellar_document::model::DocumentModel;
 use stellar_project::document_io::load::LoadDocumentError;
 use stellar_project::document_io::session::{
@@ -78,11 +78,17 @@ pub(crate) struct DiskState {
     /// `stellar.yaml`의 활성 기본값 세트 이름(읽지 못하면 내장 기본 세트).
     pub(crate) style_defaults: String,
     /// `design/style-defaults/` 사용자 세트 원본(ADR-0154 결정 2). 모델이 이름과 함께 들고 평탄화합니다. 읽지 못하면
-    /// 빈 표이고, 사용자 세트를 고른 문서는 세트를 풀지 못한 상태(layout 오류, 배치 편집 거부)로 열립니다.
-    pub(crate) user_style_sets: Arc<UserSets>,
+    /// 그 이유(파일·code)이고, 내장 세트는 그대로 풀립니다. 사용자 세트를 고른 문서는 그 이유를 담은 세트 오류(layout
+    /// 오류, 배치 편집 거부)로 열립니다.
+    pub(crate) user_style_sets: Result<Arc<UserSets>, UserSetsReadError>,
 }
 
 impl DiskState {
+    /// 문서 모델에 거울로 넣는 활성 기본값 세트(이름과 사용자 세트 읽기 결과, ADR-0154 결정 2).
+    pub(crate) fn active_style_defaults(&self) -> ActiveStyleDefaults {
+        ActiveStyleDefaults::from_read(self.style_defaults.clone(), self.user_style_sets.clone())
+    }
+
     /// 계획이 열기 뒤 맞춤 쓰기를 요구하는지(원본 전환·cache 다시 만들기).
     pub(crate) fn needs_reconcile(&self) -> bool {
         matches!(self.source, SourceMode::Text { .. })
@@ -114,7 +120,12 @@ pub(crate) fn read_disk_state(
     let root = identity.canonical_target();
     let style_defaults = active_style_defaults(root)
         .unwrap_or_else(|_| stellar_document::css::style_defaults::DEFAULT_SET.to_owned());
-    let user_style_sets = Arc::new(load_user_sets(root).unwrap_or_default());
+    let user_style_sets = load_user_sets(root)
+        .map(Arc::new)
+        .map_err(|error| UserSetsReadError {
+            code: error.code(),
+            message: error.to_string(),
+        });
     if let Some(reason) = chunk_only {
         let disk = read_disk_document(identity, pick)?;
         return Ok(from_generation(
@@ -246,7 +257,7 @@ fn from_generation(
     disk: Option<super::DiskDocument>,
     source: SourceMode,
     style_defaults: String,
-    user_style_sets: Arc<UserSets>,
+    user_style_sets: Result<Arc<UserSets>, UserSetsReadError>,
 ) -> DiskState {
     let (loaded, document) = match disk {
         Some(disk) => (Some(disk.loaded), disk.document),

@@ -378,6 +378,69 @@ fn startup_probe_offers_the_newest_checkpoint_and_both_choices_apply() {
     app.shutdown().unwrap();
 }
 
+/// 창 `a` 작업 문서의 활성 기본값 세트 거울.
+fn style_state(
+    app: &AppRuntime,
+    a: WindowSessionHandle,
+) -> stellar_document::css::style_defaults::ActiveStyleDefaults {
+    app.sender
+        .submit(move |ctx| {
+            ctx.app_sessions().windows[&a]
+                .session
+                .document()
+                .unwrap()
+                .model()
+                .style_defaults_state()
+                .clone()
+        })
+        .unwrap()
+        .wait()
+        .unwrap()
+}
+
+#[test]
+fn restored_checkpoint_keeps_the_style_set_the_window_opened() {
+    // ADR-0154 결정 2: 복구 payload에는 기본값 세트가 없습니다. 복구한 모델은 창이 디스크에서 연 세트 거울(사용자
+    // 세트 포함)을 그대로 씁니다. 이전에는 css로 돌아가 캔버스 layout·편집 판정이 바뀌고, 저장이 `stellar.yaml`의
+    // 세트를 css로 되쓸 수 있었습니다.
+    let project = saved_project("checkpoint-style-set");
+    let sets = project
+        .path()
+        .join(stellar_project::manifest_style_defaults::STYLE_DEFAULTS_DIR);
+    fs::create_dir_all(&sets).unwrap();
+    fs::write(sets.join("brand.stellar.yaml"), "extends: react-native\n").unwrap();
+    stellar_project::manifest_style_defaults::set_active(project.path(), "brand").unwrap();
+    let store_dir = TempDir::new("checkpoint-style-set-store");
+    let store = RecoverySnapshotStore::new(store_dir.path());
+    let id = identity(project.path());
+    crashed_checkpoint(
+        &store,
+        &id,
+        window(84),
+        840,
+        "세트 유지 편집",
+        std::time::SystemTime::now(),
+    );
+    let app = app_with_store(&store_dir);
+    let (a, _, _) = open_window(&app, open_project(&app, project.path()));
+    let opened = style_state(&app, a);
+    assert_eq!(opened.name(), "brand");
+    assert_eq!(opened.set().unwrap().name(), "brand");
+    let before = tree(project.path());
+    let probe = app.recovery_probe(a).unwrap().expect("복구본");
+    let request = app
+        .recover_checkpoint(a, probe.candidate, RecoveryAction::Restore)
+        .unwrap();
+    assert!(matches!(
+        next_event(&app),
+        RuntimeEvent::WindowViewChanged { request: got, .. } if got == request
+    ));
+    assert_eq!(frame_name(&app, a), ("세트 유지 편집".to_string(), true));
+    assert_eq!(style_state(&app, a), opened, "열 때와 같은 세트 거울");
+    assert_eq!(tree(project.path()), before, "복구는 프로젝트 bytes 미변경");
+    app.shutdown().unwrap();
+}
+
 #[test]
 fn later_leaves_the_checkpoint_for_the_next_start() {
     // XIII.8.3: Later는 아무것도 부르지 않습니다. 복구본은 그대로이고 다음 시작에서 다시 제안합니다.

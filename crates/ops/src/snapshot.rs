@@ -49,7 +49,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use stellar_document::context::set::ContextSet;
-use stellar_document::css::style_defaults::{ActiveStyleDefaults, FlatSet, UserSets};
+use stellar_document::css::style_defaults::{
+    ActiveStyleDefaults, FlatSet, UserSets, UserSetsReadError,
+};
 use stellar_document::definitions::DocumentDefinition;
 use stellar_document::model::DocumentModel;
 use stellar_document::records::DocumentRecords;
@@ -274,13 +276,18 @@ impl ProjectSnapshot {
         self.style_defaults.as_ref()
     }
 
-    /// 문서 모델에 거울로 넣는 활성 기본값 세트(이름과 열 때 읽은 사용자 세트, ADR-0154 결정 2). 사용자 세트를 읽지
-    /// 못했으면 사용자 세트 없이 평탄화하므로 사용자 세트 이름은 풀리지 않습니다(그 오류는 [`Self::style_defaults`]).
+    /// 문서 모델에 거울로 넣는 활성 기본값 세트(이름과 열 때 읽은 사용자 세트, ADR-0154 결정 2). 사용자 세트 파일을
+    /// 읽지 못했으면 내장 세트는 그대로 풀리고, 사용자 세트 이름은 그 읽기 오류를 원인으로 풀리지 않습니다.
     pub fn model_style_defaults(&self) -> ActiveStyleDefaults {
-        ActiveStyleDefaults::new(
-            self.style_defaults_name(),
-            Arc::new(self.user_sets.clone().unwrap_or_default()),
-        )
+        let user = match (&self.user_sets, &self.style_defaults) {
+            (Some(sets), _) => Ok(Arc::new(sets.clone())),
+            (None, Err(error)) => Err(UserSetsReadError {
+                code: error.code(),
+                message: error.to_string(),
+            }),
+            (None, Ok(_)) => Ok(Arc::default()),
+        };
+        ActiveStyleDefaults::from_read(self.style_defaults_name(), user)
     }
 
     /// 문서 하나의 런타임 모델을 만듭니다(VI.10.3). cache에서 읽으면 그 문서의 chunk만, 원본에서 읽으면 연 원본의

@@ -127,3 +127,54 @@ fn write_failure_creates_nothing() {
         "디렉터리를 만들지 않음"
     );
 }
+
+#[test]
+fn unrelated_broken_user_set_file_blocks_only_projects_that_pick_a_user_set() {
+    // ADR-0154 결정 2: render는 scene이 쓰는 모델 거울로 판정합니다. 내장 세트를 고른 프로젝트는 관계없는 사용자 세트
+    // 파일이 깨져도 앱 캔버스처럼 그립니다. 사용자 세트를 고른 프로젝트는 깨진 파일을 원인으로 담아 거부합니다.
+    use stellar_project::manifest_style_defaults::set_active;
+    let dir = project("svg-view-broken-set", Variant::Plain);
+    let sets = dir.path.join("design/style-defaults");
+    std::fs::create_dir_all(&sets).unwrap();
+    std::fs::write(sets.join("mine.stellar.yaml"), "extends: react-native\n").unwrap();
+    set_active(&dir.path, "react-native").unwrap();
+    let clean = render_view_svg(&open_snapshot(&dir.path).unwrap(), &request(&dir, 1.0))
+        .unwrap()
+        .document
+        .into_string();
+    std::fs::write(
+        sets.join("wip.stellar.yaml"),
+        "extends: css\nnot-a-longhand: 1px\n",
+    )
+    .unwrap();
+    let snapshot = open_snapshot(&dir.path).unwrap();
+    assert!(
+        snapshot.style_defaults().is_err(),
+        "스냅샷은 파일 오류를 압니다"
+    );
+    let rendered = render_view_svg(&snapshot, &request(&dir, 1.0)).unwrap();
+    assert_eq!(rendered.document.as_str(), clean, "내장 세트는 그대로 그림");
+
+    std::fs::remove_file(sets.join("wip.stellar.yaml")).unwrap();
+    set_active(&dir.path, "mine").unwrap();
+    let mine = render_view_svg(&open_snapshot(&dir.path).unwrap(), &request(&dir, 1.0))
+        .unwrap()
+        .document
+        .into_string();
+    assert_eq!(mine, clean, "mine은 react-native와 같은 배치");
+    std::fs::write(
+        sets.join("wip.stellar.yaml"),
+        "extends: css\nnot-a-longhand: 1px\n",
+    )
+    .unwrap();
+    let error =
+        render_view_svg(&open_snapshot(&dir.path).unwrap(), &request(&dir, 1.0)).unwrap_err();
+    let ViewSvgError::Prepare(ViewExportError::Rejected(message)) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        message.contains("style-defaults-user-sets-unreadable") && message.contains("mine"),
+        "{message}"
+    );
+    assert!(message.contains("wip.stellar.yaml"), "원인 파일: {message}");
+}
