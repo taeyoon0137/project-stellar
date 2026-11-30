@@ -1,7 +1,7 @@
 //! `cargo xtask conformance` — 파일 형식 parser·writer conformance runner (XXVIII.2.2, ADR-0144).
 //!
 //! ```text
-//! cargo xtask conformance [--manifest <manifest.yaml>] [--implementation <실행 파일>]
+//! cargo xtask conformance [--manifest <manifest.yaml>] [--implementation <실행 파일> [--timeout <초>]]
 //! cargo xtask conformance [--manifest <manifest.yaml>] --bless
 //! cargo xtask conformance --schema
 //! ```
@@ -9,7 +9,8 @@
 //! - corpus(`docs/spec/conformance/manifest.yaml`, XXVIII.2.1)를 기대 결과 schema([`corpus`])로 검사하고, corpus
 //!   무결성(파일 hash, 복사 원본 byte 동일, 파일·seed 누락)을 확인한 뒤 모든 항목을 구현으로 실행합니다.
 //! - 구현은 기본이 저장소 공식 reader·writer([`official::Official`])이고, `--implementation`이면 외부 실행 파일
-//!   규약([`external`])으로 붙인 구현입니다.
+//!   규약([`external`])으로 붙인 구현입니다. `--timeout`은 외부 구현의 입력 하나당 시간 제한(초, 1 이상, 기본
+//!   [`external::DEFAULT_TIMEOUT`])이며 넘긴 항목은 실패([`Outcome::TimedOut`])입니다.
 //! - `--schema`는 기대 결과 JSON Schema를 표준 출력에 씁니다.
 //! - `--bless`는 공식 구현 결과로 manifest의 기대 결과(`validity`·`expect`·`canonical`)를 다시 씁니다
 //!   ([`bless_manifest`]). 기준 구현의 오류·writer가 바뀐 뒤 corpus 소유 작업이 실행하고, 바뀐 줄을 리뷰합니다.
@@ -25,6 +26,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use stellar_storage::hash::ContentHash;
 
@@ -66,6 +68,14 @@ impl Report {
             .count()
     }
 
+    /// 시간 제한 안에 끝나지 않은 항목 수(실패 수에 들어 있음).
+    pub fn timed_out(&self) -> usize {
+        self.verdicts
+            .iter()
+            .filter(|v| matches!(v.outcome, Outcome::TimedOut { .. }))
+            .count()
+    }
+
     /// 통과 여부.
     pub fn passed(&self) -> bool {
         self.corpus_errors.is_empty() && self.failed() == 0 && !self.verdicts.is_empty()
@@ -75,8 +85,12 @@ impl Report {
 /// 기대 결과와 구현 결과를 비교합니다.
 pub fn judge(entry: &Entry, outcome: &Outcome, strict_error_names: bool) -> Vec<String> {
     let mut failures = Vec::new();
+    if let Some(reason) = outcome.undecided_reason() {
+        failures.push(reason);
+        return failures;
+    }
     match (&entry.expect, outcome) {
-        (_, Outcome::Failed(reason)) => failures.push(format!("판정 실패: {reason}")),
+        (_, Outcome::Failed(_) | Outcome::TimedOut { .. }) => {}
         (Expect::Ok, Outcome::Accepted { canonical }) => {
             if entry.canonical.is_some() && *canonical != entry.canonical {
                 failures.push(format!(
@@ -281,13 +295,14 @@ pub fn bless_manifest(text: &str, dir: &Path) -> Result<(String, Vec<String>), V
             Ok(input) => Official.run(entry.target, &input),
             Err(e) => Outcome::Failed(e),
         };
-        let (expect, canonical) = match &outcome {
-            Outcome::Accepted { canonical } => (Expect::Ok, *canonical),
-            Outcome::Rejected(name) => (Expect::Error(name.clone()), None),
-            Outcome::Failed(reason) => {
-                errors.push(format!("{}: {reason}", entry.id));
-                continue;
-            }
+        if let Some(reason) = outcome.undecided_reason() {
+            errors.push(format!("{}: {reason}", entry.id));
+            continue;
+        }
+        let (expect, canonical) = match outcome {
+            Outcome::Accepted { canonical } => (Expect::Ok, canonical),
+            Outcome::Rejected(name) => (Expect::Error(name), None),
+            Outcome::Failed(_) | Outcome::TimedOut { .. } => continue,
         };
         if expect == entry.expect && canonical == entry.canonical {
             continue;
@@ -330,7 +345,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
     let usage = || {
         (
             USAGE,
-            "사용법: cargo xtask conformance [--manifest <manifest.yaml>] [--implementation <실행 파일>]\n\
+            "사용법: cargo xtask conformance [--manifest <manifest.yaml>] [--implementation <실행 파일> [--timeout <초>]]\n\
              \x20      cargo xtask conformance [--manifest <manifest.yaml>] --bless\n\
              \x20      cargo xtask conformance --schema"
                 .to_owned(),
@@ -338,6 +353,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
     };
     let mut manifest = repo_root.join(DEFAULT_MANIFEST);
     let mut external = None;
+    let mut timeout = None;
     let mut bless = false;
     let mut i = 0;
     while i < args.len() {
@@ -355,10 +371,25 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 i += 1;
                 external = Some(external::External::new(args.get(i).ok_or_else(usage)?));
             }
+            "--timeout" => {
+                i += 1;
+                let seconds = args
+                    .get(i)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|&s| s > 0)
+                    .ok_or_else(usage)?;
+                timeout = Some(Duration::from_secs(seconds));
+            }
             _ => return Err(usage()),
         }
         i += 1;
     }
+    // 시간 제한은 외부 구현에만 있습니다(공식 구현은 같은 프로세스 안에서 실행).
+    let external = match (external, timeout) {
+        (Some(external), Some(timeout)) => Some(external.with_timeout(timeout)),
+        (None, Some(_)) => return Err(usage()),
+        (external, None) => external,
+    };
     if bless {
         if external.is_some() {
             return Err(usage());
@@ -395,11 +426,12 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
         }
     }
     println!(
-        "conformance {}: {} 항목 중 {} 통과, {} 실패, corpus 오류 {}",
+        "conformance {}: {} 항목 중 {} 통과, {} 실패(시간 제한 초과 {}), corpus 오류 {}",
         implementation.name(),
         report.verdicts.len(),
         report.verdicts.len() - report.failed(),
         report.failed(),
+        report.timed_out(),
         report.corpus_errors.len()
     );
     if report.passed() {

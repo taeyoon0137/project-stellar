@@ -145,3 +145,52 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 ## Migration
 
 - 없음. corpus 기대 결과 갱신은 `cargo xtask conformance --bless`로 corpus 소유 작업이 합니다.
+
+## 개정(2026-11-30, spec-corpus: 문서 정의 뒤 Text style 표)
+
+1. **문서 정의 뒤 Text style 표는 의도한 형식이고, 고칠 쪽은 명세와 corpus입니다.** 결정 4가 남긴
+   `document-definition-trailing` 어긋남을 닫습니다. 근거:
+   - 894f2918(`Feat: 문서 기본 타이포그래피와 스타일 표의 저장 및 속성별 병합 연결`)이 한 commit에서
+     `DocumentDefinition::encode`가 비어 있지 않은 표를 정의 뒤에 붙이고, `decode`가 남은 bytes를 그 표로 읽고, 표가 있는
+     DocumentManifest를 pointer schema 2로 저장하게 했습니다. ADR-0067 §4가 이 저장 상태를 현행 구현 기록으로 적고 있습니다.
+   - 새 프로젝트의 문서는 처음부터 표를 가집니다(`stellar_project::create::initial_document`가
+     `DocumentTextStyles::initial`을 넣음). decoder를 명세 문구대로 고쳐 끝 잔여 bytes를 모두 거부하면 저장된 모든 새 문서를
+     읽지 못합니다.
+   - 의미 명세는 "코드와 이 문서가 다르면 이 문서가 틀린 것"이라고 정합니다. 명세 기준 commit `24728e3`은 894f2918보다
+     앞이라 표를 적지 못했습니다.
+2. **명세.** 의미 명세 §2.5에 `definition = document ‖ text_styles?`와 §2.5.1 `STTS` v1 byte 규칙(필드, 값 규칙, canonical
+   규칙, decode가 보지 않는 것)을 적었습니다. 남은 bytes는 전체가 표 하나여야 하고, 아니면 `Malformed[Text style 표 형식]`,
+   빈 표는 `Malformed[빈 Text style 표 중복 표현]`입니다. decoder는 바꾸지 않았습니다.
+3. **corpus.** 받아들이는 항목 `document-definition-text-styles`(모든 절을 한 번씩 쓰는 표)와 거부 항목 다섯(잘림, 표 뒤
+   잔여 1 byte, version 2, 빈 표, 문단 index 역순)을 더했습니다. 새 항목의 기대 결과는 명세 절에서 정해 적었고, §2.5·§2.5.1
+   규칙을 옮긴 저장소 밖 별도 판정기(scratch)와 기준 구현이 모두 같은 결과를 냈습니다. 낡은 `document-definition-trailing`은 `--bless`로
+   `Malformed[Text style 표 형식]`으로 갱신했고 바뀐 줄은 그 하나입니다. `baseline_commit`은 기대 결과를 다시 확인한
+   `d966736`으로 고쳤습니다(`--bless`는 이 값을 바꾸지 않습니다). 시험의 `KNOWN_DRIFT`는 비었고, `cargo xtask conformance`는
+   68개 항목 모두 통과(종료 0)입니다.
+4. **갱신 절차 보완.** 기준 구현의 동작이 바뀌어 항목이 어긋나면 `--bless` 전에 그 동작을 근거 명세 절이 적고 있는지 봅니다.
+   적고 있지 않으면 명세와 그 동작을 보여 주는 corpus 항목을 함께 고칩니다. 이름만 갱신하면 명세와 기준 구현의 차이가
+   가려지기 때문입니다(corpus README §7).
+
+- 호환성: 파일 형식·공개 API·FFI 변경 없음. 명세가 기존 bytes를 적은 것이고, corpus manifest 형식은 그대로입니다.
+
+## 개정(2026-11-30, spec-corpus: 외부 구현 시간 제한)
+
+1. **외부 구현 실행마다 시간 제한.** 결정 1의 외부 구현 규약은 프로세스가 끝나고 표준 출력이 닫힐 때까지 기다렸습니다
+   (`Command::output`). 판정하지 못하고 멈춘 구현 하나(끝나지 않는 프로세스, 끝났지만 자손이 표준 출력을 잡고 있는 경우)가
+   runner 전체를 멈췄습니다. 이제 입력마다 실행 시작부터 표준 출력이 닫히고 프로세스가 끝날 때까지 시간 제한이 있습니다.
+   기본 10초이고, `--timeout <초>`(1 이상, `--implementation`과만)로 바꿉니다. 넘으면 직접 자식을 강제 종료·회수하고 결과는
+   `Outcome::TimedOut { limit }`입니다. 시계로 마감 시각을 나타낼 수 없을 만큼 긴 제한(예: `--timeout`에 `u64` 최댓값)은
+   제한이 없는 것과 같습니다. 마감 시각 계산이 overflow로 panic하지 않게 합니다.
+2. **결과 종류.** `TimedOut`은 판정에서 항상 실패이고(`시간 제한 <ms> ms 안에 끝나지 않음`), 보고서 요약이 따로 셉니다
+   (`실패(시간 제한 초과 N)`). 판정하지 못한 결과(`TimedOut`·`Failed`)의 이유 문구는 `Outcome::undecided_reason` 한 곳에서
+   만들고 판정과 `--bless`가 함께 씁니다. 공식 구현은 같은 프로세스 안의 함수 호출이라 시간 제한이 없고, `--bless`는 공식
+   구현만 쓰므로 이 결과가 나오지 않습니다(나오면 판정하지 못한 항목과 같이 갱신하지 않고 오류).
+3. **표준 출력 상한.** 표준 출력은 64 KiB까지만 읽고, 넘으면 강제 종료하고 판정 실패(`Failed`)입니다. 규약 출력은 두
+   줄이므로, 끝없이 출력하는 구현이 시간 제한 동안 runner 메모리를 키우지 않게 합니다.
+
+- 대안: 시간 초과를 `Failed`에 넣기. 출력 형식 오류와 원인(느리거나 멈춘 구현)이 달라 제한을 늘릴지 구현을 고칠지 구분할 수
+  없어 따로 둡니다. 자손까지 process group으로 종료하기(`stellar-git-porcelain`의 `cancel`과 같은 방식). 그 구현은 crate 안
+  (`pub(crate)`)의 Git 명령 전용이고, 같은 종료 절차를 xtask에 다시 두지 않으려고 직접 자식만 종료합니다.
+- 한계: 강제 종료 뒤 남은 자손은 스스로 끝날 때까지 남습니다. runner는 그 자손을 기다리지 않고(표준 출력 읽기 스레드만 자손이
+  pipe를 닫을 때 끝남) 다음 항목으로 넘어갑니다.
+- 호환성: 파일 형식·공개 API·FFI 변경 없음. 외부 구현 규약의 출력 형식은 그대로이고, 시간 제한과 출력 상한이 더해졌습니다.

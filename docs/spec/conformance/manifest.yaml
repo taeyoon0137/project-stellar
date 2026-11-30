@@ -4,7 +4,7 @@ license:
   status: undecided
   note: "저장소에 라이선스가 없고 corpus 라이선스는 정하지 않았습니다. 공개 전에 product owner 결정이 필요합니다."
 content: synthetic
-baseline_commit: "24728e3"
+baseline_commit: d966736
 entries:
   -
     id: chunk-file-golden
@@ -408,7 +408,7 @@ entries:
     file: "binary/document_definition_trailing.hex"
     target: document-definition
     validity: invalid
-    expect: "error:Malformed[trailing bytes]"
+    expect: "error:Malformed[Text style 표 형식]"
     spec: "stellar-semantic-model.md §2.5"
     description: "document-definition-minimal 뒤 1 byte"
     origin: generated
@@ -423,6 +423,67 @@ entries:
     description: "문서 이름 byte 0xff"
     origin: generated
     sha256: "sha256:c28d01fa6685f6d5bc39f38e0b532c5622ec009ced3fe0ee59a51e5ae79fd69d"
+  -
+    id: document-definition-text-styles
+    file: "binary/document_definition_text_styles.hex"
+    target: document-definition
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "stellar-semantic-model.md §2.5"
+    description: "document-definition-minimal 뒤 Text style 표: 기본 typography·글자색, typography 1, 글꼴 1(hash·record bytes는 synthetic), 문단 style 1, 문자 style 1"
+    origin: generated
+    sha256: "sha256:f34eaaeb7f965dc2b13d42089154e54c88968dcceb57303f1677cd2dd084ef5d"
+  -
+    id: document-definition-text-styles-truncated
+    file: "binary/document_definition_text_styles_truncated.hex"
+    target: document-definition
+    validity: invalid
+    expect: "error:Malformed[Text style 표 형식]"
+    spec: "stellar-semantic-model.md §2.5"
+    description: "document-definition-text-styles의 마지막 1 byte 없음"
+    origin: generated
+    sha256: "sha256:6902eb381c5e9d2460f0515a00182cd07b3b39c674c37c573f4555873fef6891"
+  -
+    id: document-definition-text-styles-trailing
+    file: "binary/document_definition_text_styles_trailing.hex"
+    target: document-definition
+    validity: invalid
+    expect: "error:Malformed[Text style 표 형식]"
+    spec: "stellar-semantic-model.md §2.5"
+    description: "document-definition-text-styles 뒤 1 byte"
+    origin: generated
+    sha256: "sha256:8c55a162be35ab72101eb9014508b648af60a16b026d39afbdb2b2eb93078710"
+  -
+    id: document-definition-text-styles-bad-version
+    file: "binary/document_definition_text_styles_bad_version.hex"
+    target: document-definition
+    validity: invalid
+    expect: "error:Malformed[Text style 표 형식]"
+    spec: "stellar-semantic-model.md §2.5"
+    description: "document-definition-text-styles의 Text style 표 version 2"
+    origin: generated
+    sha256: "sha256:0a4a1fca4f5daeb0fd0eb3d5577a80bdb7f974b05bfe0b66d471de1d7a972b60"
+  -
+    id: document-definition-text-styles-empty
+    file: "binary/document_definition_text_styles_empty.hex"
+    target: document-definition
+    validity: invalid
+    expect: "error:Malformed[빈 Text style 표 중복 표현]"
+    spec: "stellar-semantic-model.md §2.5"
+    description: "document-definition-minimal 뒤 항목이 하나도 없는 Text style 표"
+    origin: generated
+    sha256: "sha256:b86f619652012aab51e429c82ab104445f8682d70a1341b511189f03caee870f"
+  -
+    id: document-definition-text-styles-unsorted
+    file: "binary/document_definition_text_styles_unsorted.hex"
+    target: document-definition
+    validity: invalid
+    expect: "error:Malformed[Text style 표 형식]"
+    spec: "stellar-semantic-model.md §2.5"
+    description: "document-definition-minimal 뒤 문단 style index가 1, 0 순서인 Text style 표"
+    origin: generated
+    sha256: "sha256:c1732d6db661a55adb271fe57d03eedc973b50df11be98641b8842494812c384"
   -
     id: document-manifest-minimal
     file: "binary/document_manifest_minimal.hex"
