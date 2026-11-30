@@ -5,7 +5,7 @@
 //! | 경로 | 단위 |
 //! |---|---|
 //! | `design/components/*.stellar.yaml` | 컴포넌트 원본 파일 하나(세 stage blob을 codec으로 읽음) |
-//! | 텍스트 원본 `design/{document,pages/**,assets/catalog,context,tokens/*}.stellar.yaml` | 텍스트 원본 문서 하나(그 경로 전체가 한 단위, ADR-0113 결정 5). 세 쪽 원본 파일 집합은 진행 중인 작업의 세 쪽 commit(merge-base·HEAD·MERGE_HEAD 등)의 `design/` 원본입니다(ADR-0153 결정 2). 세 쪽 commit을 정할 수 없는 작업(stash 적용 등)이나 사용자가 원본을 손으로 해결·수정한 뒤에는 작업 트리의 나머지 원본과 unmerged 경로의 stage blob으로 만듭니다 |
+//! | 텍스트 원본 `design/{document,pages/**,assets/catalog,context,tokens/*}.stellar.yaml` | 텍스트 원본 문서 하나(그 경로 전체가 한 단위, ADR-0113 결정 5). 세 쪽 원본 파일 집합은 진행 중인 작업의 세 쪽 commit(merge-base·HEAD·MERGE_HEAD 등)의 `design/` 원본입니다(ADR-0153 결정 2). 세 쪽 commit을 정할 수 없는 작업(stash 적용 등)이거나, index가 세 쪽 commit으로 설명되지 않으면(사용자가 원본을 손으로 해결·수정·stage·삭제함, merge commit의 `-m 2` cherry-pick처럼 Git이 다른 세 쪽으로 병합함, ADR-0153 개정 2) 작업 트리의 나머지 원본과 unmerged 경로의 stage blob으로 만듭니다 |
 //! | 옛 배치 `design/current`(ADR-0122 이전 Git이 추적하던 cache pointer) | 텍스트 원본 프로젝트면 텍스트 원본 단위가 그 경로를 지워 해결합니다(cache는 Git 밖이고 병합 뒤 열기가 원본에서 다시 만듦). 원본이 없는 옛 chunk 프로젝트면 의미 병합하지 않습니다(이유와 함께 보고) |
 //! | 그 밖의 `stellar.yaml`·`design/` 경로 | 의미 병합하지 않는 Stellar 경로(이유와 함께 보고) |
 //! | 그 밖의 경로 | raw Git conflict(XIV.11.4, Semantic Merge로 해석하지 않음) |
@@ -427,9 +427,111 @@ fn sources_changed_by_hand(git: &GatedGitRunner, worktree: &Path) -> Result<bool
         .any(|(_, path)| is_source(path) && !unmerged.contains(path)))
 }
 
+/// `git ls-files --stage -z -- design/`의 `.stellar.yaml` 항목: 경로 → stage 0~3 blob.
+fn index_stages(
+    git: &GatedGitRunner,
+    worktree: &Path,
+) -> Result<BTreeMap<String, [Option<ObjectId>; 4]>, GitPortError> {
+    let (code, stdout) = git_run(
+        git,
+        worktree,
+        &["ls-files", "--stage", "-z", "--", DESIGN_PREFIX],
+    )?;
+    if code != Some(0) {
+        return Err(GitPortError(format!("git ls-files --stage: 종료 {code:?}")));
+    }
+    let mut out: BTreeMap<String, [Option<ObjectId>; 4]> = BTreeMap::new();
+    for record in stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let record = std::str::from_utf8(record)
+            .map_err(|_| GitPortError("UTF-8이 아닌 index 경로".into()))?;
+        let (meta, path) = record
+            .split_once('\t')
+            .ok_or_else(|| GitPortError("ls-files --stage 형식".into()))?;
+        if !path.ends_with(".stellar.yaml") {
+            continue;
+        }
+        let mut fields = meta.split(' ');
+        let (Some(_mode), Some(oid), Some(stage), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(GitPortError("ls-files --stage 형식".into()));
+        };
+        let oid =
+            ObjectId::parse(oid).ok_or_else(|| GitPortError("ls-files --stage oid".into()))?;
+        let stage: usize = match stage {
+            "0" => 0,
+            "1" => 1,
+            "2" => 2,
+            "3" => 3,
+            _ => return Err(GitPortError("ls-files --stage 번호".into())),
+        };
+        out.entry(path.to_owned()).or_default()[stage] = Some(oid);
+    }
+    Ok(out)
+}
+
+/// 두 쪽이 모두 바꿨는데 unmerged가 아닌 경로(Git이 내용을 병합해 stage 0에 둠): 세 쪽 blob과 index blob.
+struct MergedEntry {
+    sides: [Option<ObjectId>; 3],
+    index: ObjectId,
+}
+
+/// index가 세 쪽 commit으로 설명되는지(ADR-0153 개정 2). 설명되지 않으면 `None`이고, 두 쪽이 모두 바꿨는데 Git이
+/// 병합해 둔 경로는 내용으로 다시 확인해야 하므로 돌려줍니다.
+///
+/// - unmerged 경로: stage 1·2·3 blob이 base·ours·theirs commit의 같은 경로 blob과 같아야 합니다. 다르면 Git이 다른 세
+///   쪽으로 병합한 것입니다(merge commit의 `-m 2` cherry-pick·revert, merge base가 여럿일 때의 가상 base, rename).
+/// - 그 밖의 경로: stage 0 blob(없음도 값)이 파일 단위 3-way 결과와 같아야 합니다(두 쪽이 같으면 그 값, 한쪽만
+///   바뀌었으면 그쪽). 다르면 사용자가 손으로 고쳐 stage했거나 지웠거나(`git add`·`git rm`), Git이 다른 세 쪽으로
+///   병합한 것입니다.
+fn index_matches_sides(
+    sides: &[BTreeMap<&str, &ObjectId>; 3],
+    index: &BTreeMap<String, [Option<ObjectId>; 4]>,
+) -> Option<Vec<MergedEntry>> {
+    let paths: BTreeSet<&str> = sides
+        .iter()
+        .flat_map(|side| side.keys().copied())
+        .chain(index.keys().map(String::as_str))
+        .collect();
+    let mut merged = Vec::new();
+    for path in paths {
+        let [b, o, t] = [0, 1, 2].map(|side| sides[side].get(path).copied());
+        let stages = index.get(path);
+        let stage = |n: usize| stages.and_then(|stages| stages[n].as_ref());
+        if (1..4).any(|n| stage(n).is_some()) {
+            if stage(0).is_some() || stage(1) != b || stage(2) != o || stage(3) != t {
+                return None;
+            }
+            continue;
+        }
+        let expected = if o == t || b == t {
+            Some(o)
+        } else if b == o {
+            Some(t)
+        } else {
+            None
+        };
+        match (expected, stage(0)) {
+            (Some(expected), actual) if expected == actual => {}
+            (None, Some(index)) => merged.push(MergedEntry {
+                sides: [b.cloned(), o.cloned(), t.cloned()],
+                index: index.clone(),
+            }),
+            _ => return None,
+        }
+    }
+    Some(merged)
+}
+
 /// 진행 중인 작업의 세 쪽 commit에서 `worktree` 기준 `design/` 아래 `.stellar.yaml` 파일을 읽습니다([`MergeGit::side_files`]
-/// 제품 구현, ADR-0153 결정 2). 파일 수·크기 상한은 작업 트리 원본 읽기와 같습니다. symlink·submodule 항목은 원본으로
-/// 읽지 않고 오류입니다. 세 쪽 commit을 정할 수 없거나 사용자가 원본을 손으로 해결·수정했으면 `None`입니다.
+/// 제품 구현, ADR-0153 결정 2·개정 2). 파일 수·크기 상한은 작업 트리 원본 읽기와 같습니다. symlink·submodule 항목은
+/// 원본으로 읽지 않고 오류입니다. 다음이면 `None`입니다(conflict 세션은 작업 트리 문맥으로 물러섬).
+///
+/// - 세 쪽 commit을 정할 수 없음.
+/// - 사용자가 원본을 손으로 해결·수정함: resolve-undo 기록, 작업 트리가 index와 다름([`sources_changed_by_hand`]).
+/// - index가 세 쪽 commit으로 설명되지 않음([`index_matches_sides`]): stage한 손 편집·`git rm`, Git이 다른 세 쪽으로
+///   병합함. 두 쪽이 모두 바꿨는데 unmerged가 아닌 경로는 index 내용이 세 쪽 blob의 줄 병합 결과(driver 없는 Git이
+///   쓰는 bytes)와 같아야 합니다. driver의 의미 병합 결과도 여기서 다르게 보여 물러섭니다.
 pub fn read_side_files(
     git: &GatedGitRunner,
     worktree: &Path,
@@ -439,6 +541,7 @@ pub fn read_side_files(
     use stellar_git_porcelain::snapshot::blob::{read_blobs_with_limits, BlobLimits};
     use stellar_git_porcelain::snapshot::tree::parse_ls_tree;
     use stellar_project::document_io::source_v4::project::{MAX_PROJECT_BYTES, MAX_PROJECT_FILES};
+    use stellar_semantic_merge::line_merge::merge_lines;
 
     let Some(commits) = side_commits(git, worktree, operation)? else {
         return Ok(None);
@@ -483,18 +586,45 @@ pub fn read_side_files(
         }
         listed.push(files);
     }
+    let index = index_stages(git, worktree)?;
+    let trees = [&listed[0], &listed[1], &listed[2]].map(|files| {
+        files
+            .iter()
+            .map(|(path, oid)| (path.as_str(), oid))
+            .collect::<BTreeMap<&str, &ObjectId>>()
+    });
+    let Some(merged) = index_matches_sides(&trees, &index) else {
+        return Ok(None);
+    };
     let oids: Vec<ObjectId> = listed
         .iter()
         .flatten()
         .map(|(_, oid)| oid.clone())
+        .chain(merged.iter().map(|entry| entry.index.clone()))
         .collect();
     let limits = BlobLimits {
         max_blob_bytes: stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
         max_batch_bytes: MAX_PROJECT_BYTES,
-        max_total_bytes: 3 * MAX_PROJECT_BYTES,
+        max_total_bytes: 4 * MAX_PROJECT_BYTES,
     };
     let blobs = read_blobs_with_limits(git, worktree, &oids, &limits)
         .map_err(|e| GitPortError(e.to_string()))?;
+    let content = |oid: Option<&ObjectId>| -> Result<&[u8], GitPortError> {
+        match oid {
+            None => Ok(&[]),
+            Some(oid) => blobs
+                .get(oid)
+                .map(Vec::as_slice)
+                .ok_or_else(|| GitPortError(format!("blob을 읽지 못했습니다: {oid}"))),
+        }
+    };
+    for entry in &merged {
+        let [b, o, t] = [0, 1, 2].map(|side| entry.sides[side].as_ref());
+        let lines = merge_lines(content(b)?, content(o)?, content(t)?);
+        if lines.clean() != Some(content(Some(&entry.index))?) {
+            return Ok(None);
+        }
+    }
     let mut sides: SideFiles = Default::default();
     for (side, files) in sides.iter_mut().zip(listed) {
         let mut total = 0u64;

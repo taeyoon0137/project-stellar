@@ -291,6 +291,19 @@ mod tree_sides {
         assert!(sides().is_none());
         std::fs::write(&catalog, &original).unwrap();
         assert!(sides().is_some());
+        // 병합하지 않은 원본을 고쳐 stage함(작업 트리 = index). 세 쪽 commit의 파일 단위 3-way 결과와 index가 다릅니다.
+        let relative = "design/assets/catalog.stellar.yaml";
+        std::fs::write(&catalog, &edited).unwrap();
+        fx.git(["add", "--", relative]).unwrap();
+        assert!(sides().is_none(), "stage한 손 편집");
+        std::fs::write(&catalog, &original).unwrap();
+        fx.git(["add", "--", relative]).unwrap();
+        assert!(sides().is_some());
+        // 병합하지 않은 원본을 `git rm`함.
+        fx.git(["rm", "-q", "--", relative]).unwrap();
+        assert!(sides().is_none(), "git rm");
+        fx.git(["checkout", "HEAD", "--", relative]).unwrap();
+        assert!(sides().is_some());
         // unmerged 원본 하나를 손으로 해결.
         let view = unmerged
             .iter()
@@ -299,6 +312,189 @@ mod tree_sides {
         fx.git(["checkout", "--theirs", "--", view]).unwrap();
         fx.git(["add", "--", view]).unwrap();
         assert!(sides().is_none());
+    }
+
+    /// `n`번째(0부터) 자식 node를 `edit`으로 고친 문서.
+    fn edited_node(
+        model: &FixtureDocument,
+        n: usize,
+        edit: impl FnOnce(&mut stellar_document::records::NodeRecord),
+    ) -> FixtureDocument {
+        let mut records = model.to_records().unwrap();
+        let node = records
+            .nodes
+            .iter_mut()
+            .filter(|node| node.parent.is_some())
+            .nth(n)
+            .unwrap();
+        edit(node);
+        let (mut copy, _) = FixtureDocument::from_records(records).unwrap();
+        copy.replace_context(model.context().live(model));
+        copy
+    }
+
+    fn display_name(fx: &GitFixture) -> String {
+        let files = read_source(fx.work()).unwrap().unwrap();
+        decode_source(&files)
+            .unwrap()
+            .document
+            .definition()
+            .display_name()
+            .to_owned()
+    }
+
+    /// 검토가 찾은 경우: driver 없는 병합이 View 파일의 이웃한 두 줄(같은 node의 표시·잠금)에서 멈춘 뒤, 사용자가 충돌
+    /// 없던 문서 원본의 이름을 고쳐 stage했습니다. 세션은 그 손 편집을 되돌리지 않습니다(작업 트리 문맥으로 물러섬).
+    #[test]
+    fn a_staged_hand_edit_of_a_clean_source_survives_the_session() {
+        let (fx, base) = repository("session-tree-staged");
+        commit_on(
+            &fx,
+            "ours",
+            &edited_node(&base, 0, |node| node.visible = false),
+        );
+        commit_on(
+            &fx,
+            "theirs",
+            &edited_node(&base, 0, |node| node.locked = true),
+        );
+        fx.git(["checkout", "-q", "ours"]).unwrap();
+        assert!(fx.git(["merge", "--no-edit", "theirs"]).is_err(), "줄 충돌");
+        let document = fx.work().join("design/document.stellar.yaml");
+        let text = std::fs::read_to_string(&document).unwrap();
+        let renamed = text.replace("display_name: Large", "display_name: \"Hand Renamed\"");
+        assert_ne!(text, renamed);
+        std::fs::write(&document, renamed).unwrap();
+        fx.git(["add", "--", "design/document.stellar.yaml"])
+            .unwrap();
+        assert!(read_side_files(&fx.gated(), fx.work(), GitOperation::Merge)
+            .unwrap()
+            .is_none());
+        let git = GatedMergeGit::new(fx.gated());
+        let session = ConflictSession::open(&git, fx.work()).unwrap();
+        assert!(
+            session.unsupported().is_empty(),
+            "{:?}",
+            session.unsupported()
+        );
+        assert!(session.units()[0].status().writable());
+        apply_session(&git, &session).unwrap();
+        assert!(fx.git(["ls-files", "-u"]).unwrap().stdout.is_empty());
+        assert_eq!(display_name(&fx), "Hand Renamed");
+        let files = read_source(fx.work()).unwrap().unwrap();
+        let model = decode_source(&files).unwrap().document;
+        let records = model.to_records().unwrap();
+        let node = records
+            .nodes
+            .iter()
+            .find(|node| node.parent.is_some())
+            .unwrap();
+        assert!(!node.visible && node.locked, "두 쪽 변경");
+    }
+
+    /// merge commit을 `-m 2`로 cherry-pick하면 Git의 세 쪽은 두 번째 부모·HEAD·그 commit이고, 세션이 정하는 base(첫
+    /// 부모)와 다릅니다. stage blob이 세 쪽 commit과 맞지 않으면 작업 트리 문맥으로 물러서서, Git이 놓은 새 View 파일을
+    /// 지우거나 반대쪽 부모의 변경을 들이지 않습니다.
+    #[test]
+    fn a_mainline_two_cherry_pick_does_not_use_the_first_parent_as_base() {
+        let (fx, base) = repository("session-tree-mainline");
+        commit_on(&fx, "ours", &with_view(&base, 1));
+        commit_on(&fx, "theirs", &with_view(&base, 2));
+        // M = ours(View 1) + theirs(View 2): 병합 상태에서 두 View를 모두 담은 원본을 저장해 commit합니다.
+        fx.git(["checkout", "-q", "ours"]).unwrap();
+        fx.git(["merge", "-q", "--no-commit", "-s", "ours", "theirs"])
+            .unwrap();
+        save_text_document(fx.work(), &with_view(&with_view(&base, 1), 2));
+        fx.commit_all("both views").unwrap();
+        let added: Vec<String> = String::from_utf8(
+            fx.git([
+                "diff",
+                "--name-only",
+                "theirs",
+                "HEAD",
+                "--",
+                "design/pages",
+            ])
+            .unwrap()
+            .stdout,
+        )
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(
+            added.len(),
+            1,
+            "M이 두 번째 부모에 더한 View 1 파일: {added:?}"
+        );
+        // base에서 갈라진 branch에 View 3을 더하고 M을 mainline 2로 cherry-pick합니다(가져올 것은 View 1).
+        fx.git(["checkout", "-q", "-b", "third", "theirs~1"])
+            .unwrap();
+        save_text_document(fx.work(), &with_view(&base, 3));
+        fx.commit_all("third").unwrap();
+        assert!(
+            fx.git(["cherry-pick", "-m", "2", "ours"]).is_err(),
+            "줄 충돌"
+        );
+        assert!(
+            fx.work().join(&added[0]).is_file(),
+            "Git이 View 1 파일을 놓음"
+        );
+        assert!(
+            read_side_files(&fx.gated(), fx.work(), GitOperation::CherryPick)
+                .unwrap()
+                .is_none()
+        );
+        let git = GatedMergeGit::new(fx.gated());
+        let session = ConflictSession::open(&git, fx.work()).unwrap();
+        assert_eq!(session.operation(), GitOperation::CherryPick);
+        if session
+            .units()
+            .first()
+            .is_some_and(|unit| unit.status().writable())
+        {
+            apply_session(&git, &session).unwrap();
+        }
+        assert!(fx.work().join(&added[0]).is_file(), "View 1 파일이 남음");
+    }
+
+    /// merge base가 둘이면 Git은 둘을 합친 가상 base로 병합합니다. conflict 경로의 stage 1이 `git merge-base`가 고른
+    /// base의 blob과 다르면 세 쪽 commit을 쓰지 않습니다.
+    #[test]
+    fn a_virtual_merge_base_falls_back_to_the_working_tree_context() {
+        let (fx, _) = repository("session-tree-criss-cross");
+        let name = |n: usize, text: &'static str| {
+            move |model: &FixtureDocument| {
+                edited_node(model, n, |node| node.display_name = text.into())
+            }
+        };
+        let large = large_document(12);
+        save_text_document(fx.work(), &large);
+        fx.commit_all("large").unwrap();
+        fx.git(["branch", "-f", "ours"]).unwrap();
+        fx.git(["branch", "-f", "theirs"]).unwrap();
+        let a1 = name(1, "a1")(&large);
+        let b1 = name(8, "b1")(&large);
+        commit_on(&fx, "ours", &a1);
+        commit_on(&fx, "theirs", &b1);
+        // 엇갈린 병합: 두 branch가 서로를 병합해 merge base가 둘(ours~, theirs~)이 됩니다.
+        let both = name(8, "b1")(&a1);
+        fx.git(["checkout", "-q", "ours"]).unwrap();
+        fx.git(["merge", "--no-edit", "theirs~0"]).unwrap();
+        fx.git(["checkout", "-q", "theirs"]).unwrap();
+        fx.git(["merge", "--no-edit", "ours~1"]).unwrap();
+        commit_on(&fx, "ours", &name(4, "ours-z")(&both));
+        commit_on(&fx, "theirs", &name(4, "theirs-z")(&both));
+        fx.git(["checkout", "-q", "ours"]).unwrap();
+        let bases = fx.git(["merge-base", "--all", "ours", "theirs"]).unwrap();
+        assert_eq!(String::from_utf8(bases.stdout).unwrap().lines().count(), 2);
+        assert!(fx.git(["merge", "--no-edit", "theirs"]).is_err(), "줄 충돌");
+        assert!(read_side_files(&fx.gated(), fx.work(), GitOperation::Merge)
+            .unwrap()
+            .is_none());
+        let git = GatedMergeGit::new(fx.gated());
+        let session = ConflictSession::open(&git, fx.work()).unwrap();
+        assert_eq!(session.conflicts().len(), 1, "{:?}", session.unsupported());
     }
 
     /// cherry-pick의 세 쪽은 고른 commit의 부모·HEAD·고른 commit입니다.
