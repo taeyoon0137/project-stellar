@@ -21,6 +21,7 @@ pub mod release_checklist;
 pub mod release_inventory;
 pub mod release_streaming;
 pub mod replay;
+pub mod rust_source;
 pub mod storage_fixtures;
 pub mod sync;
 pub mod task_report;

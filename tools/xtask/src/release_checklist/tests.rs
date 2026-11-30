@@ -211,24 +211,348 @@ fn test_links_require_a_test_function() {
     .is_err());
     assert!(check_test_link(&root, "../outside.rs").is_err());
     assert!(check_test_link(&root, "scripts/macos/release_build.sh").is_ok());
+    // 자격 증명이 필요한 release 절차 script는 자동 증빙이 아닙니다(수동 절차에 적음).
+    for script in ["scripts/macos/sign_release.sh", "scripts/macos/notarize.sh"] {
+        let err = check_test_link(&root, script).unwrap_err();
+        assert!(err.contains("자격 증명이 필요한"), "{script}: {err}");
+    }
+    // 저장소의 required-features 시험 target(git-porcelain `fixture_harness`)은 cargo feature 없는 기본 실행에서
+    // 빌드되지 않습니다.
+    let err = check_test_link(
+        &root,
+        "crates/git-porcelain/tests/fixture_harness.rs::standard_scenario_tree_has_only_platform_neutral_entries",
+    )
+    .unwrap_err();
+    assert!(err.contains("required-features(test-support)"), "{err}");
 }
 
-/// `#[ignore]` 시험은 기본 시험 실행에서 돌지 않으므로 증빙 링크가 아닙니다. 속성은 함수 바로 위에 이어진 줄만 봅니다.
+/// 시험이 끝나면 지우는 임시 Cargo package(저장소 root 역할).
+struct TempPackage(PathBuf);
+
+impl TempPackage {
+    fn new(tag: &str, manifest_tail: &str, files: &[(&str, &str)]) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "stellar-checklist-link-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{manifest_tail}"),
+        )
+        .unwrap();
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        TempPackage(dir)
+    }
+}
+
+impl Drop for TempPackage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 함수 속성 판정 fixture(`src/unit.rs`).
+const UNIT: &str = r#"#[test]
+#[ignore = "측정"]
+fn slow() {}
+
 #[test]
-fn ignored_tests_and_detached_attributes_are_not_evidence() {
-    let dir = std::env::temp_dir().join(format!("stellar-checklist-link-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("t.rs"),
-        "#[test]\n#[ignore = \"측정\"]\nfn slow() {}\n\n#[test]\n// 설명\nfn fast() {}\n\n#[test]\n\nfn detached() {}\n\n// #[test]\nfn commented() {}\n",
-    )
-    .unwrap();
-    let slow = check_test_link(&dir, "t.rs::slow").unwrap_err();
-    assert!(slow.contains("#[ignore]"), "{slow}");
-    assert!(check_test_link(&dir, "t.rs::fast").is_ok());
-    assert!(check_test_link(&dir, "t.rs::detached").is_err());
-    assert!(check_test_link(&dir, "t.rs::commented").is_err());
-    let _ = std::fs::remove_dir_all(&dir);
+// 설명
+fn fast() {}
+
+#[test]
+
+fn blank_line() {}
+
+// #[test]
+fn commented() {}
+
+#[test]
+fn other() {}
+fn plain() {}
+
+#[cfg(feature = "x")]
+#[test]
+fn feature_gated() {}
+
+#[test]
+#[cfg_attr(not(feature = "x"), ignore)]
+fn ignored_without_feature() {}
+
+#[test]
+#[cfg_attr(feature = "x", ignore)]
+fn ignored_only_with_feature() {}
+
+#[cfg_attr(
+    not(feature = "x"),
+    ignore = "느림"
+)]
+#[test]
+fn multi_line_ignore() {}
+
+#[cfg(unix)]
+#[test]
+fn unix_only() {}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_only() {}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn not_windows() {}
+
+#[cfg(windows)]
+#[test]
+fn windows_only() {}
+
+#[cfg_attr(unix, test)]
+fn test_on_unix() {}
+
+#[cfg(feature = "x")]
+mod gated {
+    #[test]
+    fn in_gated_inline() {}
+}
+
+mod inline_ok {
+    #![cfg(unix)]
+    #[test]
+    fn in_inline() {}
+}
+
+struct S;
+impl S {
+    #[test]
+    fn in_impl() {}
+}
+
+macro_rules! skip {
+    ($($t:tt)*) => {};
+}
+skip!(
+    #[test]
+    fn in_macro_call() {}
+);
+
+#[cfg(feature = )]
+#[test]
+fn bad_cfg() {}
+"#;
+
+/// 기본 시험 실행(macOS arm64, cargo feature 없는 `cargo test`)에서 돌지 않는 시험은 증빙이 아닙니다. 이전 검사는
+/// 함수 바로 위 줄의 `#[ignore]`만 걸러, 아래 거부 항목(`#[cfg(feature)]`·`#[cfg(windows)]`, `cfg_attr(.., ignore)`, 여러
+/// 줄 속성, feature로 끈 module·파일·`mod` 선언, `#[path]`·선언 없는 파일, `impl`·macro 호출 인자 안 함수,
+/// required-features·`harness = false` 시험 target)을 모두 증빙으로 받았습니다. macOS에서 도는 cfg(`unix`,
+/// `target_os = "macos"`)는 받습니다.
+#[test]
+fn tests_outside_the_default_run_are_not_evidence() {
+    let package = TempPackage::new(
+        "default-run",
+        "[features]\nx = []\n\n[[test]]\nname = \"needs\"\nrequired-features = [\"x\"]\n\n[[test]]\nname = \"noharness\"\nharness = false\n",
+        &[
+            (
+                "src/lib.rs",
+                "#[cfg(test)]\nmod unit;\n#[cfg(feature = \"x\")]\nmod gated_mod;\n#[cfg(all(test, unix))]\nmod nested;\n#[cfg_attr(windows, path = \"win.rs\")]\nmod imp;\n#[path = \"elsewhere.rs\"]\nmod moved;\n",
+            ),
+            ("src/unit.rs", UNIT),
+            ("src/gated_mod.rs", "#[test]\nfn in_gated_module() {}\n"),
+            ("src/nested.rs", "#[cfg(test)]\nmod deep;\n"),
+            ("src/nested/deep.rs", "#[test]\nfn deep_ok() {}\n"),
+            ("src/imp.rs", "#[test]\nfn imp_ok() {}\n"),
+            ("src/moved.rs", "#[test]\nfn moved() {}\n"),
+            ("src/orphan.rs", "#[test]\nfn orphan() {}\n"),
+            ("tests/it.rs", "#[test]\nfn integration_ok() {}\n"),
+            (
+                "tests/gated_file.rs",
+                "#![cfg(feature = \"x\")]\n#[test]\nfn gated_file() {}\n",
+            ),
+            ("tests/needs.rs", "#[test]\nfn needs_feature() {}\n"),
+            ("tests/noharness.rs", "#[test]\nfn no_harness() {}\nfn main() {}\n"),
+        ],
+    );
+    let check = |link: &str| check_test_link(&package.0, link);
+    for (bad, reason) in [
+        ("src/unit.rs::slow", "#[ignore]"),
+        ("src/unit.rs::commented", "#[test] 함수"),
+        ("src/unit.rs::plain", "#[test] 함수"),
+        ("src/unit.rs::feature_gated", "#[cfg(feature = \"x\")]"),
+        ("src/unit.rs::ignored_without_feature", "#[ignore]"),
+        ("src/unit.rs::multi_line_ignore", "#[ignore]"),
+        ("src/unit.rs::windows_only", "#[cfg(windows)]"),
+        ("src/unit.rs::in_gated_inline", "#[cfg(feature = \"x\")]"),
+        ("src/unit.rs::in_impl", "#[test] 함수"),
+        ("src/unit.rs::in_macro_call", "#[test] 함수"),
+        ("src/unit.rs::bad_cfg", "cfg 조건"),
+        ("src/gated_mod.rs::in_gated_module", "`mod gated_mod;` 속성"),
+        ("src/moved.rs::moved", "#[path]"),
+        ("src/orphan.rs::orphan", "빌드되지 않습니다"),
+        ("tests/gated_file.rs::gated_file", "파일 속성"),
+        ("tests/needs.rs::needs_feature", "required-features(x)"),
+        ("tests/noharness.rs::no_harness", "harness = false"),
+    ] {
+        let err = check(bad).unwrap_err();
+        assert!(err.contains(reason), "{bad}: {err}");
+    }
+    // macOS에서 도는 cfg와 Rust가 같은 항목으로 읽는 형태(속성과 함수 사이 빈 줄 등)는 받습니다.
+    for ok in [
+        "src/unit.rs::fast",
+        "src/unit.rs::blank_line",
+        "src/unit.rs::ignored_only_with_feature",
+        "src/unit.rs::unix_only",
+        "src/unit.rs::macos_only",
+        "src/unit.rs::not_windows",
+        "src/unit.rs::test_on_unix",
+        "src/unit.rs::in_inline",
+        "src/nested/deep.rs::deep_ok",
+        "src/imp.rs::imp_ok",
+        "tests/it.rs::integration_ok",
+    ] {
+        assert_eq!(check(ok), Ok(()), "{ok}");
+    }
+}
+
+/// package에 default feature가 있으면 `cargo test`가 그 feature를 켜므로 `feature = ..`를 거짓으로 보는 판정이 맞지
+/// 않습니다(`cfg(not(feature))` 시험은 컴파일되지 않고 `cfg_attr(feature, ignore)` 시험은 무시됨). 그런 package의 시험은
+/// 증빙으로 세지 않고, default feature가 없는 package의 같은 시험은 받습니다.
+#[test]
+fn tests_in_packages_with_default_features_are_not_evidence() {
+    let files = [
+        ("src/lib.rs", "#[cfg(test)]\nmod unit;\n"),
+        (
+            "src/unit.rs",
+            "#[cfg(not(feature = \"x\"))]\n#[test]\nfn without_x() {}\n\n\
+             #[test]\n#[cfg_attr(feature = \"x\", ignore)]\nfn ignored_with_x() {}\n",
+        ),
+    ];
+    let links = ["src/unit.rs::without_x", "src/unit.rs::ignored_with_x"];
+    let with_default = TempPackage::new(
+        "default-feature",
+        "[features]\ndefault = [\"x\"]\nx = []\n",
+        &files,
+    );
+    for link in links {
+        let err = check_test_link(&with_default.0, link).unwrap_err();
+        assert!(err.contains("default feature(x)"), "{link}: {err}");
+    }
+    let without_default = TempPackage::new("no-default-feature", "[features]\nx = []\n", &files);
+    for link in links {
+        assert_eq!(check_test_link(&without_default.0, link), Ok(()), "{link}");
+    }
+}
+
+/// 파일 링크는 머리 주석에 `# 자격 증명: 없음`을 선언한 실행 script이고, 그 script가 부르는 `scripts/` 아래 script도
+/// 모두 `없음`이어야 자동 증빙입니다. 이전 검사는 파일이 있기만 하면 받아, Developer ID 인증서가 있어야 도는
+/// `sign_release.sh`가 "네이티브 설치·서명·업데이트"의 자동 증빙으로 세어졌습니다.
+#[test]
+fn script_links_must_run_without_credentials() {
+    let script = |marker: &str, body: &str| {
+        format!("#!/usr/bin/env bash\n# 설명\n{marker}#\nset -euo pipefail\n{body}")
+    };
+    let none = "# 자격 증명: 없음 — 검사만 합니다.\n";
+    let package = TempPackage::new(
+        "scripts",
+        "",
+        &[
+            (
+                "scripts/a/auto.sh",
+                &script(none, "\"$ROOT/scripts/a/helper.sh\" --check\n"),
+            ),
+            ("scripts/a/helper.sh", &script(none, "true\n")),
+            (
+                "scripts/a/sign.sh",
+                &script("# 자격 증명: 필요 — 서명 인증서.\n", "codesign\n"),
+            ),
+            ("scripts/b/wrapper.sh", &script(none, "scripts/a/sign.sh\n")),
+            (
+                "scripts/b/deep.sh",
+                &script(none, "./scripts/b/wrapper.sh\n"),
+            ),
+            (
+                "scripts/b/commented.sh",
+                &script(none, "# 다음 단계: scripts/a/sign.sh\ntrue\n"),
+            ),
+            ("scripts/b/resign.sh", &script(none, "true\n")),
+            (
+                "scripts/b/boundary.sh",
+                &script(none, "scripts/b/resign.sh\n"),
+            ),
+            ("scripts/b/unmarked.sh", &script("", "true\n")),
+            (
+                "scripts/b/unknown.sh",
+                &script("# 자격 증명: 아마도\n", "true\n"),
+            ),
+            (
+                "scripts/b/twice.sh",
+                &script("# 자격 증명: 없음\n# 자격 증명: 없음\n", "true\n"),
+            ),
+            (
+                "scripts/b/calls_unmarked.sh",
+                &script(none, "unmarked.sh\n"),
+            ),
+            ("docs/note.md", "# 자격 증명: 없음\n"),
+        ],
+    );
+    let check = |link: &str| check_test_link(&package.0, link);
+    for ok in [
+        "scripts/a/auto.sh",
+        "scripts/a/helper.sh",
+        "scripts/b/commented.sh",
+        "scripts/b/boundary.sh",
+    ] {
+        assert_eq!(check(ok), Ok(()), "{ok}");
+    }
+    for (bad, reason) in [
+        ("scripts/a/sign.sh", "자격 증명이 필요한"),
+        ("scripts/b/wrapper.sh", "부르는 script `scripts/a/sign.sh`"),
+        ("scripts/b/deep.sh", "부르는 script `scripts/a/sign.sh`"),
+        ("scripts/b/unmarked.sh", "선언이 없어"),
+        ("scripts/b/unknown.sh", "`없음`이나 `필요`"),
+        ("scripts/b/twice.sh", "두 번"),
+        (
+            "scripts/b/calls_unmarked.sh",
+            "부르는 script `scripts/b/unmarked.sh`",
+        ),
+        ("docs/note.md", "실행 script"),
+    ] {
+        let err = check(bad).unwrap_err();
+        assert!(err.contains(reason), "{bad}: {err}");
+    }
+    // 자격 증명이 필요한 script를 tests에 적은 항목은 링크 위반이고 미증빙입니다(수동 절차가 있어도).
+    let root = repo_root();
+    let criteria = vec![Criterion {
+        group: "G".into(),
+        item: "s".into(),
+    }];
+    let mut ledger = BTreeMap::new();
+    ledger.insert("I.1.1".to_owned(), "verified".to_owned());
+    let mut item = evidence(
+        "s",
+        &[
+            "scripts/macos/release_build.sh",
+            "scripts/macos/sign_release.sh",
+        ],
+    );
+    item.manual = Some(Manual {
+        owner: "product-owner".into(),
+        evidence: "docs/task-reports/XVI.9.4.md".into(),
+        procedure: "절차".into(),
+    });
+    let checklist = build_checklist(&root, &criteria, vec![item], &ledger);
+    assert_eq!(checklist.unproven(), 1);
+    assert!(checklist
+        .violations
+        .iter()
+        .any(|v| v.code == "broken-link" && v.message.contains("sign_release.sh")));
 }
 
 #[test]

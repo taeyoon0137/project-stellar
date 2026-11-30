@@ -15,8 +15,8 @@
 #           없어야 함. reason에 링크되는 이유를 적습니다.
 # api_words는 셸 경계(C ABI 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 이름)에 나오면 안 되는 이름 조각입니다.
 # 조각은 식별자를 `_`·`.`·`-`·대소문자 경계로 나눈 단위로 비교하고, `a_b`는 연속한 두 조각입니다.
-# executables는 앱 번들에 있으면 안 되는 실행 파일 이름입니다. 기능 crate가 만드는 실행 파일([[bin]], src/main.rs)은
-# 모두 적어야 합니다(빠지면 inventory-stale).
+# executables는 앱 번들에 있으면 안 되는 실행 파일 이름입니다. 기능 crate가 만드는 실행 파일(Cargo bin target:
+# [[bin]], src/main.rs, src/bin/*.rs, src/bin/*/main.rs)은 모두 적어야 합니다(빠지면 inventory-stale).
 # surface_allow는 기능 낱말이 들어 있지만 그 기능과 무관한 셸 경계 식별자입니다(예외마다 이유를 적고, 새 식별자는
 # 리뷰 후에만 더합니다. 검사는 닫힌 쪽으로 실패합니다).
 schema_version: "1"
