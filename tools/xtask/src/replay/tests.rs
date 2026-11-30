@@ -216,7 +216,7 @@ fn scenarios_exercise_their_engine_paths() {
 
 #[test]
 fn variant_change_hides_only_cards() {
-    // P22 회귀: Variant는 card 10개 중 1개만 숨깁니다. View root 직계의 숨김 section(1,001 node)·viewport 밖 section은
+    // 회귀(ADR-0158 결정 2): Variant는 card 10개 중 1개만 숨깁니다. View root 직계의 숨김 section(1,001 node)·viewport 밖 section은
     // card가 아니므로 Variant 대상이 아닙니다. 예전에는 root 직계를 10개 간격으로 골라 401번째에 숨김 section이
     // 들어갔고, 단계마다 그 subtree 전체를 다시 변환했습니다.
     let fixture = load_fixture(&SMALL).unwrap();
@@ -234,7 +234,7 @@ fn variant_change_hides_only_cards() {
 
 #[test]
 fn render_draws_only_viewport_candidates() {
-    // P18 culling(ADR-0158): render graph는 공간 인덱스로 고른 viewport 가시 후보만 그립니다. viewport 밖 section은
+    // culling(ADR-0158 결정 4): render graph는 공간 인덱스로 고른 viewport 가시 후보만 그립니다. viewport 밖 section은
     // 후보에 들지 않고, 숨김 section은 후보에서 빠집니다.
     let fixture = load_fixture(&SMALL).unwrap();
     for scenario in [ReplayScenario::Pan, ReplayScenario::Drag] {
@@ -257,7 +257,7 @@ fn render_draws_only_viewport_candidates() {
 
 #[test]
 fn other_fixtures_replay_the_same_scenarios() {
-    // P18 fixture(ADR-0158): 큰 문서(가시 node가 문서의 10분의 1)와 64단 깊이 문서도 같은 시나리오를 재생합니다.
+    // fixture(ADR-0158 결정 1): 큰 문서(가시 node가 문서의 10분의 1)와 64단 깊이 문서도 같은 시나리오를 재생합니다.
     for spec in [
         FixtureSpec {
             name: FixtureName::LargeDocument,
