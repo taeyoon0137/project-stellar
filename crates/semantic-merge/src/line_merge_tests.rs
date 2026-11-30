@@ -141,22 +141,8 @@ impl Rng {
     }
 }
 
-fn lcs_length(a: &[u32], b: &[u32]) -> usize {
-    let mut table = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            table[i][j] = if a[i] == b[j] {
-                table[i + 1][j + 1] + 1
-            } else {
-                table[i + 1][j].max(table[i][j + 1])
-            };
-        }
-    }
-    table[0][0]
-}
-
 #[test]
-fn the_matching_is_a_longest_common_subsequence() {
+fn the_matching_pairs_equal_lines_in_order() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for _ in 0..2000 {
         let a: Vec<u32> = (0..rng.below(14)).map(|_| rng.below(4) as u32).collect();
@@ -177,8 +163,56 @@ fn the_matching_is_a_longest_common_subsequence() {
         for (i, j) in &pairs {
             assert_eq!(a[*i], b[*j], "{a:?} {b:?}");
         }
-        assert_eq!(pairs.len(), lcs_length(&a, &b), "{a:?} {b:?}");
     }
+}
+
+/// 원본 꼴: id 줄만 다르고 나머지 줄이 반복되는 항목 묶음.
+fn blocks(items: &[(u32, &str)]) -> Vec<String> {
+    let mut lines = vec!["nodes:".to_owned()];
+    for (id, width) in items {
+        lines.push("  -".into());
+        lines.push(format!("    id: \"{id:04}\""));
+        lines.push("    locked: \"false\"".into());
+        lines.push("    payload:".into());
+        lines.push(format!("      width: \"{width}\""));
+        lines.push("      height: \"10px\"".into());
+        lines.push("    modifiers: []".into());
+    }
+    lines
+}
+
+/// 한쪽이 지운 항목 안을 다른 쪽이 고치면, 같은 줄이 반복되어도 이웃 항목으로 옮겨 붙지 않고 충돌입니다. 차이를 최소
+/// 편집 거리(Myers)로 구하면 지운 항목을 이웃 항목들이 한 칸씩 당겨진 것으로 맞춰, 고친 줄이 다음 항목에 들어갔습니다
+/// (`git merge-file`의 기본 Myers도 같음). histogram은 한 번만 나오는 id 줄을 기준으로 맞춥니다.
+#[test]
+fn a_change_inside_a_block_deleted_on_the_other_side_conflicts() {
+    let join = |lines: Vec<String>| -> Vec<u8> {
+        lines
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+            .into_bytes()
+    };
+    let base = join(blocks(&[(0, "10px"), (1, "10px"), (2, "10px")]));
+    let ours = join(blocks(&[(0, "14px"), (1, "10px"), (2, "10px")]));
+    let theirs = join(blocks(&[(1, "10px"), (2, "10px"), (9, "10px")]));
+    assert_eq!(merge_lines(&base, &ours, &theirs), LineMerge::Conflict);
+    assert_eq!(merge_lines(&base, &theirs, &ours), LineMerge::Conflict);
+    // 지우지 않은 항목을 고치면 병합됩니다.
+    let edited = join(blocks(&[(0, "10px"), (1, "14px"), (2, "10px")]));
+    assert_eq!(
+        merge_lines(&base, &edited, &theirs),
+        LineMerge::Clean(join(blocks(&[(1, "14px"), (2, "10px"), (9, "10px")])))
+    );
+}
+
+/// 반복되는 줄 사이의 삽입과 삭제가 맞닿으면 Git(histogram)과 같이 충돌입니다. 옛 구현(Myers)은 받아들였습니다.
+#[test]
+fn touching_insert_and_delete_among_repeated_lines_conflict() {
+    assert_eq!(
+        merge_lines(b"l0\nl1\n", b"l0\n", b"l1\nl0\nl0\n"),
+        LineMerge::Conflict
+    );
 }
 
 /// base를 안정 줄로 나눈 영역마다 한쪽만 바꾸면 늘 두 변경이 모두 들어간 결과입니다.
@@ -230,7 +264,7 @@ fn independent_region_edits_always_merge_to_both_edits() {
     }
 }
 
-/// 반복되는 줄 사이에서 두 쪽이 같은 줄 하나를 지우면 한 번만 지웁니다. 두 차이가 같은 변경을 다른 자리에 두면(정규화
+/// 반복되는 줄 사이에서 두 쪽이 같은 줄 하나를 지우면 한 번만 지웁니다. 두 차이가 같은 변경을 다른 자리에 두면(자리 정리
 /// 없이) 사이의 안정 줄 때문에 두 영역으로 나뉘어 두 줄이 지워졌습니다.
 #[test]
 fn the_same_deletion_inside_repeated_lines_is_applied_once() {

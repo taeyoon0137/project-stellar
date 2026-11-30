@@ -1,31 +1,43 @@
 //! 줄 단위 3-way 병합(diff3, ADR-0153 결정 1).
 //!
 //! Git merge driver가 의미 병합 전에 먼저 시도하는 일반 텍스트 병합입니다. driver는 Git을 실행하지 않으므로 이
-//! 병합을 Rust로 둡니다. 결과는 Git 텍스트 병합과 같은 방향입니다: 한쪽만 바꾼 영역은 그쪽을, 두 쪽이 같게 바꾼
-//! 영역은 그 값을 받고, 두 쪽이 다르게 바꾼 영역이 하나라도 있으면 충돌입니다.
+//! 병합을 Rust로 둡니다. 차이 계산은 `git merge`(ort)의 기본값인 histogram 차이와 같은 절차를 따릅니다(Git 소스
+//! `xdiff/xhistogram.c`·`xdiff/xdiffi.c`의 `xdl_change_compact`·`xdiff/xutils.c`의 `xdl_fall_back_diff`를 읽고 옮김).
 //!
 //! 1. 세 bytes를 줄(끝의 `\n` 포함, 마지막 줄은 `\n`이 없을 수 있음)로 나눕니다. 같은 bytes의 줄은 같은 번호입니다.
-//! 2. base↔ours, base↔theirs의 최장 공통 부분열을 Myers 차이(선형 공간 가운데 snake 분할)로 구하고, 바뀐 묶음을 같은 줄이
-//!    이어지는 한 아래로 밀어 자리를 정규화합니다(같은 변경이 두 차이에서 같은 자리에 놓임).
-//! 3. 두 대응 모두에 짝이 있는 base 줄이 **안정 줄**이고, 안정 줄 사이(또는 앞뒤 끝)의 나머지가 **불안정 영역**입니다.
+//! 2. base↔ours, base↔theirs 차이를 histogram 방식으로 구합니다. 영역 안에서 나온 횟수가 가장 적은 줄(원본에서는 id
+//!    줄처럼 한 번만 나오는 줄)을 기준으로 이어지는 같은 줄 묶음을 찾고, 그 앞뒤를 다시 나눕니다. 영역의 공통 줄이 모두
+//!    64번보다 많이 나오면 그 영역은 Myers 차이(선형 공간 가운데 snake 분할)로 구합니다.
+//! 3. 바뀐 묶음의 자리를 Git과 같게 정리합니다(`xdl_change_compact`, indent heuristic 없음). 두 파일 쪽 모두에서 묶음을
+//!    위로 끝까지, 다시 아래로 끝까지 밀며 이웃 묶음과 합치고, 다른 파일의 바뀐 묶음과 맞닿는 가장 아래 자리로 돌아옵니다.
+//!    묶음이 움직였고 다른 파일 쪽 묶음이 비어 있지 않으면 그 두 묶음을 Myers 차이로 다시 나눕니다.
+//! 4. 두 차이 모두에서 바뀌지 않은 base 줄이 **안정 줄**이고, 안정 줄 사이(또는 앞뒤 끝)의 나머지가 **불안정 영역**입니다.
 //!    불안정 영역마다 ours가 base와 같으면 theirs를, theirs가 base와 같으면 ours를, 두 쪽이 같으면 그 값을 받습니다.
-//!    아니면 충돌입니다.
+//!    아니면 충돌입니다. 두 쪽 변경 사이에 안정 줄이 하나도 없으면(바로 이웃한 줄, 같은 자리 삽입) 한 영역이 되어
+//!    충돌입니다.
 //!
-//! 두 쪽 변경 사이에 안정 줄이 하나도 없으면(바로 이웃한 줄, 같은 자리 삽입) 한 영역이 되어 충돌입니다. 일반 Git보다
-//! 넓게 받아들이지 않는 쪽으로 둡니다.
+//! `git merge-file --diff-algorithm=histogram`(Git 2.54)과 임의 입력 수천 쌍을 비교해 충돌 여부와 결과 bytes가 모두
+//! 같았습니다(ADR-0153 개정 1). 다만 Myers 부분(2·3번)은 Git의 근사 탐색 규칙(비용 상한, 짝 없는 줄 미리 버리기)을
+//! 옮기지 않았으므로, 공통 줄이 아주 많이 반복되는 큰 입력에서는 결과가 다를 수 있습니다.
 //!
-//! 차이 계산은 편집 거리 상한([`MAX_EDIT_DISTANCE`])과 작업량 상한([`WORK_BUDGET`])을 넘으면 멈추고 충돌로 답합니다.
-//! 상한은 결과를 바꾸지 않고(멈추면 충돌), 아주 다른 두 큰 파일에서 시간이 커지지 않게 합니다.
+//! 차이 계산은 작업량 상한([`WORK_BUDGET`])과 Myers 탐색 반경 상한([`MAX_EDIT_DISTANCE`])을 넘으면 멈추고 충돌로
+//! 답합니다. 상한은 아주 다른 두 큰 파일에서 시간이 커지지 않게 하고, 멈추면 결과를 내지 않습니다.
 //!
-//! 이 모듈은 의미를 모릅니다. 결과가 원본으로 맞는지는 호출자가 확인합니다.
+//! 이 모듈은 의미를 모릅니다. 충돌 없는 결과도 한쪽 변경이 다른 항목으로 옮겨 붙었을 수 있으므로(일반 Git도 같음),
+//! 결과를 받을지는 호출자가 확인합니다.
 
 use std::collections::HashMap;
 
-/// 한 차이 계산에서 허용하는 편집 거리 상한. 넘으면 계산을 멈추고 충돌로 답합니다.
+/// Myers 탐색 반경 상한. 앞쪽·뒤쪽 탐색이 각각 이 반경까지 가므로 찾을 수 있는 편집 거리는 이 값의 두 배 가까이입니다.
+/// 넘으면 계산을 멈추고 충돌로 답합니다.
 pub const MAX_EDIT_DISTANCE: usize = 20_000;
 
-/// 한 병합에서 허용하는 차이 계산 작업량(대각선 방문 수와 snake 길이의 합) 상한.
+/// 한 병합에서 허용하는 차이 계산 작업량(비교한 줄 수와 탐색 단계 수의 합) 상한.
 pub const WORK_BUDGET: u64 = 200_000_000;
+
+/// histogram 차이가 기준 줄로 쓰는 줄의 최대 출현 횟수(Git `max_chain_length`). 영역의 공통 줄이 모두 이보다 많이
+/// 나오면 그 영역은 Myers 차이로 구합니다.
+const MAX_OCCURRENCES: u32 = 64;
 
 /// 줄 단위 3-way 병합 결과.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,75 +141,378 @@ fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
     lines
 }
 
-/// base 줄 번호마다 대응하는 다른 쪽 줄 번호(최장 공통 부분열). 상한을 넘으면 `None`입니다.
+/// base 줄 번호마다 대응하는 다른 쪽 줄 번호(바뀌지 않은 줄). 상한을 넘으면 `None`입니다.
 fn base_matches(base: &[u32], other: &[u32], budget: &mut u64) -> Option<Vec<Option<usize>>> {
-    let mut pairs = Vec::new();
-    let mut diff = Diff {
-        a: base,
-        b: other,
-        forward: Vec::new(),
-        backward: Vec::new(),
+    let mut base_changed = vec![false; base.len()];
+    let mut other_changed = vec![false; other.len()];
+    histogram(
+        Sides {
+            a: base,
+            b: other,
+            changed_a: &mut base_changed,
+            changed_b: &mut other_changed,
+        },
         budget,
-    };
-    diff.conquer(0, base.len(), 0, other.len(), &mut pairs)?;
+    )?;
+    // Git `xdl_diff`와 같이 두 파일 쪽을 차례로 정리합니다.
+    compact(
+        Sides {
+            a: base,
+            b: other,
+            changed_a: &mut base_changed,
+            changed_b: &mut other_changed,
+        },
+        budget,
+    )?;
+    compact(
+        Sides {
+            a: other,
+            b: base,
+            changed_a: &mut other_changed,
+            changed_b: &mut base_changed,
+        },
+        budget,
+    )?;
     let mut out = vec![None; base.len()];
-    for (i, j) in slide_down(base, other, &pairs) {
+    let mut j = 0;
+    for (i, changed) in base_changed.iter().enumerate() {
+        if *changed {
+            continue;
+        }
+        while other_changed.get(j) == Some(&true) {
+            j += 1;
+        }
+        if j >= other.len() {
+            return None;
+        }
         out[i] = Some(j);
+        j += 1;
     }
     Some(out)
 }
 
-/// 바뀐 묶음(hunk)을 같은 줄이 이어지는 한 아래로 밀어 자리를 정규화합니다. 같은 변경은 base↔ours, base↔theirs 차이에서
-/// 같은 자리에 놓여, 반복되는 줄 사이에서 한 변경이 두 자리로 나뉘어 두 번 들어가지 않습니다. 묶음 `[sa, ea) × [sb, eb)`
-/// 뒤의 대응 쌍 `(ea, eb)`를 묶음 앞으로 옮길 수 있으면(`a[sa] == a[ea]`, `b[sb] == b[eb]`, 빈 쪽은 조건 없음) 옮기고, 뒤
-/// 묶음과 닿으면 합칩니다. 대응 수(최장 공통 부분열 길이)와 순서는 그대로입니다.
-fn slide_down(a: &[u32], b: &[u32], pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut ma = vec![false; a.len()];
-    let mut mb = vec![false; b.len()];
-    for &(i, j) in pairs {
-        ma[i] = true;
-        mb[j] = true;
+fn spend(budget: &mut u64, amount: u64) -> Option<()> {
+    *budget = budget.checked_sub(amount)?;
+    Some(())
+}
+
+/// 두 파일과 줄마다의 "바뀜" 표시.
+struct Sides<'a, 'c> {
+    a: &'a [u32],
+    b: &'a [u32],
+    changed_a: &'c mut [bool],
+    changed_b: &'c mut [bool],
+}
+
+impl Sides<'_, '_> {
+    fn mark(&mut self, a: std::ops::Range<usize>, b: std::ops::Range<usize>) {
+        self.changed_a[a].iter_mut().for_each(|c| *c = true);
+        self.changed_b[b].iter_mut().for_each(|c| *c = true);
     }
-    let next = |flags: &[bool], from: usize| {
-        (from..flags.len())
-            .find(|&k| flags[k])
-            .unwrap_or(flags.len())
-    };
-    let (mut i, mut j) = (0, 0);
-    loop {
-        while i < a.len() && j < b.len() && ma[i] && mb[j] {
-            i += 1;
-            j += 1;
+
+    /// `a[a_lo..a_hi]`·`b[b_lo..b_hi]`를 Myers 차이로 나눠 표시합니다(Git `xdl_fall_back_diff`).
+    fn classic(
+        &mut self,
+        (a_lo, a_hi): (usize, usize),
+        (b_lo, b_hi): (usize, usize),
+        budget: &mut u64,
+    ) -> Option<()> {
+        let mut pairs = Vec::new();
+        let mut diff = Diff {
+            a: self.a,
+            b: self.b,
+            forward: Vec::new(),
+            backward: Vec::new(),
+            budget,
+        };
+        diff.conquer(a_lo, a_hi, b_lo, b_hi, &mut pairs)?;
+        self.mark(a_lo..a_hi, b_lo..b_hi);
+        for (i, j) in pairs {
+            self.changed_a[i] = false;
+            self.changed_b[j] = false;
         }
-        if i >= a.len() && j >= b.len() {
+        Some(())
+    }
+}
+
+/// histogram 차이가 찾은 같은 줄 묶음 `a[begin_a..=end_a]` = `b[begin_b..=end_b]`.
+#[derive(Clone, Copy)]
+struct Run {
+    begin_a: usize,
+    end_a: usize,
+    begin_b: usize,
+    end_b: usize,
+}
+
+/// 한 영역의 기준 묶음 찾기 결과.
+enum Found {
+    Run(Run),
+    /// 공통 줄이 없습니다.
+    Nothing,
+    /// 공통 줄이 모두 [`MAX_OCCURRENCES`]보다 많이 나옵니다(Myers로 물러섬).
+    Classic,
+}
+
+/// histogram 차이: 영역을 기준 묶음으로 나누며 바뀐 줄을 표시합니다(Git `histogram_diff`). 왼쪽 영역은 작업 목록에
+/// 넣고 오른쪽 영역은 바로 이어서 처리합니다(재귀 깊이 없음).
+fn histogram(mut sides: Sides<'_, '_>, budget: &mut u64) -> Option<()> {
+    let mut pending = vec![(0usize, sides.a.len(), 0usize, sides.b.len())];
+    while let Some((mut a_lo, a_hi, mut b_lo, b_hi)) = pending.pop() {
+        loop {
+            if a_lo == a_hi || b_lo == b_hi {
+                sides.mark(a_lo..a_hi, b_lo..b_hi);
+                break;
+            }
+            spend(budget, (a_hi - a_lo + b_hi - b_lo) as u64)?;
+            match find_run(sides.a, sides.b, (a_lo, a_hi), (b_lo, b_hi), budget)? {
+                Found::Classic => {
+                    sides.classic((a_lo, a_hi), (b_lo, b_hi), budget)?;
+                    break;
+                }
+                Found::Nothing => {
+                    sides.mark(a_lo..a_hi, b_lo..b_hi);
+                    break;
+                }
+                Found::Run(run) => {
+                    pending.push((a_lo, run.begin_a, b_lo, run.begin_b));
+                    a_lo = run.end_a + 1;
+                    b_lo = run.end_b + 1;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+/// 영역의 기준 묶음(Git `find_lcs`·`scanA`·`try_lcs`): `a` 영역의 줄마다 출현 횟수를 세고, `b` 영역을 앞에서부터 보며
+/// 같은 줄에서 앞뒤로 이어지는 묶음을 넓힙니다. 묶음 안 줄의 최소 출현 횟수가 더 작거나, 같은 조건에서 더 긴 묶음을
+/// 고릅니다.
+fn find_run(
+    a: &[u32],
+    b: &[u32],
+    (a_lo, a_hi): (usize, usize),
+    (b_lo, b_hi): (usize, usize),
+    budget: &mut u64,
+) -> Option<Found> {
+    const NONE: usize = usize::MAX;
+    let len = a_hi - a_lo;
+    // 같은 줄의 다음 위치(오름차순), 위치 → 줄 기록 번호, 줄 기록(첫 위치, 출현 횟수).
+    let mut next = vec![NONE; len];
+    let mut record_of = vec![0usize; len];
+    let mut records: Vec<(usize, u32)> = Vec::new();
+    let mut table: HashMap<u32, usize> = HashMap::with_capacity(len);
+    for at in (a_lo..a_hi).rev() {
+        match table.get(&a[at]) {
+            Some(&r) => {
+                next[at - a_lo] = records[r].0;
+                records[r].0 = at;
+                records[r].1 = records[r].1.saturating_add(1);
+                record_of[at - a_lo] = r;
+            }
+            None => {
+                table.insert(a[at], records.len());
+                record_of[at - a_lo] = records.len();
+                records.push((at, 1));
+            }
+        }
+    }
+    let count = |at: usize| records[record_of[at - a_lo]].1;
+    let mut lowest = MAX_OCCURRENCES + 1;
+    let mut has_common = false;
+    let mut best: Option<Run> = None;
+    let mut b_at = b_lo;
+    while b_at < b_hi {
+        let mut b_next = b_at + 1;
+        if let Some(&r) = table.get(&b[b_at]) {
+            has_common = true;
+            let (first, occurrences) = records[r];
+            if occurrences <= lowest {
+                let mut a_at = first;
+                loop {
+                    let following = next[a_at - a_lo];
+                    let (mut begin_a, mut begin_b, mut end_a, mut end_b) = (a_at, b_at, a_at, b_at);
+                    let mut run_count = occurrences;
+                    while a_lo < begin_a && b_lo < begin_b && a[begin_a - 1] == b[begin_b - 1] {
+                        begin_a -= 1;
+                        begin_b -= 1;
+                        if 1 < run_count {
+                            run_count = run_count.min(count(begin_a));
+                        }
+                    }
+                    while end_a + 1 < a_hi && end_b + 1 < b_hi && a[end_a + 1] == b[end_b + 1] {
+                        end_a += 1;
+                        end_b += 1;
+                        if 1 < run_count {
+                            run_count = run_count.min(count(end_a));
+                        }
+                    }
+                    spend(budget, (end_a - begin_a) as u64 + 1)?;
+                    if b_next <= end_b {
+                        b_next = end_b + 1;
+                    }
+                    let best_span = best.map_or(0, |run| run.end_a - run.begin_a);
+                    if best_span < end_a - begin_a || run_count < lowest {
+                        best = Some(Run {
+                            begin_a,
+                            end_a,
+                            begin_b,
+                            end_b,
+                        });
+                        lowest = run_count;
+                    }
+                    // 같은 줄의 다음 위치 중 지금 묶음 뒤의 것으로 넘어갑니다.
+                    let mut candidate = following;
+                    while candidate != NONE && candidate <= end_a {
+                        candidate = next[candidate - a_lo];
+                    }
+                    if candidate == NONE {
+                        break;
+                    }
+                    a_at = candidate;
+                }
+            }
+        }
+        b_at = b_next;
+    }
+    Some(if has_common && MAX_OCCURRENCES < lowest {
+        Found::Classic
+    } else {
+        best.map_or(Found::Nothing, Found::Run)
+    })
+}
+
+/// 바뀐 줄 묶음(`start..end`, 빈 묶음은 바뀌지 않은 줄 사이의 자리).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Group {
+    start: usize,
+    end: usize,
+}
+
+impl Group {
+    fn first(changed: &[bool]) -> Group {
+        let mut end = 0;
+        while changed.get(end) == Some(&true) {
+            end += 1;
+        }
+        Group { start: 0, end }
+    }
+
+    fn is_empty(self) -> bool {
+        self.start == self.end
+    }
+
+    fn next(&mut self, changed: &[bool]) -> bool {
+        if self.end == changed.len() {
+            return false;
+        }
+        self.start = self.end + 1;
+        self.end = self.start;
+        while changed.get(self.end) == Some(&true) {
+            self.end += 1;
+        }
+        true
+    }
+
+    fn previous(&mut self, changed: &[bool]) -> bool {
+        if self.start == 0 {
+            return false;
+        }
+        self.end = self.start - 1;
+        self.start = self.end;
+        while self.start > 0 && changed[self.start - 1] {
+            self.start -= 1;
+        }
+        true
+    }
+
+    /// 묶음 첫 줄이 바로 뒤 바뀌지 않은 줄과 같으면 한 줄 아래로 밀고 뒤 묶음과 합칩니다.
+    fn slide_down(&mut self, lines: &[u32], changed: &mut [bool]) -> bool {
+        if self.end < lines.len() && lines[self.start] == lines[self.end] {
+            changed[self.start] = false;
+            changed[self.end] = true;
+            self.start += 1;
+            self.end += 1;
+            while changed.get(self.end) == Some(&true) {
+                self.end += 1;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 묶음 끝 줄이 바로 앞 바뀌지 않은 줄과 같으면 한 줄 위로 밀고 앞 묶음과 합칩니다.
+    fn slide_up(&mut self, lines: &[u32], changed: &mut [bool]) -> bool {
+        if self.start > 0 && lines[self.start - 1] == lines[self.end - 1] {
+            self.start -= 1;
+            changed[self.start] = true;
+            self.end -= 1;
+            changed[self.end] = false;
+            while self.start > 0 && changed[self.start - 1] {
+                self.start -= 1;
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// `sides.a` 쪽 바뀐 묶음의 자리를 정리합니다(Git `xdl_change_compact`, indent heuristic 없음, 모듈 문서 3번).
+/// `sides.b` 쪽 묶음은 같은 순번으로 따라 움직입니다.
+fn compact(mut sides: Sides<'_, '_>, budget: &mut u64) -> Option<()> {
+    let mut g = Group::first(sides.changed_a);
+    let mut other = Group::first(sides.changed_b);
+    loop {
+        if !g.is_empty() {
+            let original = g;
+            let mut earliest_end;
+            let mut matches_other;
+            loop {
+                let size = g.end - g.start;
+                matches_other = false;
+                while g.slide_up(sides.a, sides.changed_a) {
+                    spend(budget, 1)?;
+                    if !other.previous(sides.changed_b) {
+                        return None;
+                    }
+                }
+                earliest_end = g.end;
+                if !other.is_empty() {
+                    matches_other = true;
+                }
+                while g.slide_down(sides.a, sides.changed_a) {
+                    spend(budget, 1)?;
+                    if !other.next(sides.changed_b) {
+                        return None;
+                    }
+                    if !other.is_empty() {
+                        matches_other = true;
+                    }
+                }
+                if size == g.end - g.start {
+                    break;
+                }
+            }
+            if g.end != earliest_end && matches_other {
+                while other.is_empty() {
+                    if !g.slide_up(sides.a, sides.changed_a) || !other.previous(sides.changed_b) {
+                        return None;
+                    }
+                }
+            }
+            if !other.is_empty() && g != original {
+                sides.classic((g.start, g.end), (other.start, other.end), budget)?;
+            }
+        }
+        if !g.next(sides.changed_a) {
             break;
         }
-        let (mut sa, mut sb) = (i, j);
-        let (mut ea, mut eb) = (next(&ma, i), next(&mb, j));
-        while ea < a.len()
-            && eb < b.len()
-            && (sa == ea || a[sa] == a[ea])
-            && (sb == eb || b[sb] == b[eb])
-        {
-            if sa != ea {
-                ma[sa] = true;
-                ma[ea] = false;
-            }
-            if sb != eb {
-                mb[sb] = true;
-                mb[eb] = false;
-            }
-            sa += 1;
-            sb += 1;
-            ea = next(&ma, sa);
-            eb = next(&mb, sb);
+        if !other.next(sides.changed_b) {
+            return None;
         }
-        i = ea;
-        j = eb;
     }
-    let a_matched = (0..a.len()).filter(|&k| ma[k]);
-    let b_matched = (0..b.len()).filter(|&k| mb[k]);
-    a_matched.zip(b_matched).collect()
+    Some(())
 }
 
 /// Myers 차이 계산 상태(선형 공간 가운데 snake 분할).
@@ -259,7 +574,8 @@ impl Diff<'_, '_> {
     }
 
     /// 가운데 snake를 찾습니다. 앞쪽 대각선 `k = x - y`, 뒤쪽은 뒤집은 좌표(`x' = n - x`)의 대각선
-    /// `k' = x' - y'`이며 앞쪽 `k`는 뒤쪽 `delta - k`와 같은 대각선입니다(`delta = n - m`).
+    /// `k' = x' - y'`이며 앞쪽 `k`는 뒤쪽 `delta - k`와 같은 대각선입니다(`delta = n - m`). 두 탐색이 각각 반경
+    /// [`MAX_EDIT_DISTANCE`]까지 갑니다.
     fn middle_snake(
         &mut self,
         a_lo: usize,
