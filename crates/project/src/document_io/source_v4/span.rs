@@ -8,6 +8,7 @@
 //! - 항목 시작 줄은 항목 표시 `-`가 있는 줄입니다(`-`와 첫 내용 사이에는 공백·빈 줄·주석만 올 수 있음). `-`가 없는 flow
 //!   항목은 첫 내용 줄입니다.
 //! - 항목 끝 줄은 다음 항목(또는 목록 다음 token) 앞의 마지막 내용 줄입니다. 빈 줄과 주석만 있는 줄은 넣지 않습니다.
+//!   flow 항목은 닫는 괄호 줄이고, 마지막 값이 block scalar(`|`, `>`)면 `#`로 시작하는 내용 줄도 넣습니다.
 //!
 //! [`canonical_node_spans`]는 writer가 방금 쓴 텍스트 전용의 빠른 줄 스캔입니다. canonical writer는 항목을 `  -` 한 줄로
 //! 시작하고 첫 키 `    id: "<StableId>"`를 쓰며 문자열을 한 줄로 escape하므로, 같은 텍스트에서 [`node_spans`]와 같은
@@ -60,6 +61,58 @@ impl<'a> Lines<'a> {
     fn is_blank(&self, line: usize) -> bool {
         let trimmed = self.line(line).trim();
         trimmed.is_empty() || trimmed.starts_with('#')
+    }
+
+    /// `at` 자리의 문자.
+    fn char_at(&self, at: Position) -> Option<char> {
+        self.line(at.line).chars().nth(at.col.checked_sub(1)?)
+    }
+
+    /// flow collection(`{…}`, `[…]`)인지: 시작·끝 event가 여는·닫는 괄호입니다.
+    fn is_flow(&self, located: &Located) -> bool {
+        let (Located::Sequence { start, end, .. } | Located::Mapping { start, end, .. }) = located
+        else {
+            return false;
+        };
+        matches!(
+            (self.char_at(*start), self.char_at(*end)),
+            (Some('{'), Some('}')) | (Some('['), Some(']'))
+        )
+    }
+
+    /// 항목의 마지막 값이 block scalar(`|`, `>`)면 그 내용의 마지막 줄(`limit`까지). 내용은 부모(키 또는 표시가 있는
+    /// 줄)보다 더 들여쓴 줄과 빈 줄이 이어지는 동안이고, 그 안의 `#`로 시작하는 줄은 주석이 아니라 내용입니다.
+    fn block_scalar_end(&self, item: &Located, limit: usize) -> Option<usize> {
+        let (at, key) = last_scalar(item)?;
+        // 위치 tree의 block scalar 위치는 첫 내용 줄입니다. 표시는 그 위의 첫 공백 아닌 줄 끝에 있습니다.
+        let header = (1..at.line)
+            .rev()
+            .find(|line| !self.line(*line).trim().is_empty())?;
+        let indicator = strip_comment(self.line(header))
+            .split_whitespace()
+            .next_back()?;
+        let mut chars = indicator.chars();
+        if !(matches!(chars.next(), Some('|' | '>'))
+            && chars.all(|c| c == '+' || c == '-' || c.is_ascii_digit()))
+        {
+            return None;
+        }
+        let parent_indent = match key {
+            Some(key) => key.col.saturating_sub(1),
+            None => indent(self.line(header)),
+        };
+        let mut end = header;
+        for line in header + 1..=limit {
+            let text = self.line(line);
+            if text.trim().is_empty() {
+                continue;
+            }
+            if indent(text) <= parent_indent {
+                break;
+            }
+            end = line;
+        }
+        Some(end)
     }
 
     /// `at` 앞(같은 줄)이 공백뿐인지.
@@ -116,15 +169,36 @@ impl<'a> Lines<'a> {
     fn item_lines(&self, item: &Located) -> (usize, usize) {
         let start = self.item_start(item).line;
         let end = match item.end() {
-            // block collection의 끝 event는 다음 token이라 그 앞의 마지막 내용 줄이 끝입니다. flow collection의 끝
-            // event는 닫는 괄호입니다.
+            // flow collection의 끝 event는 닫는 괄호라 그 줄이 끝입니다(괄호만 있는 줄이어도).
+            Some(boundary) if self.is_flow(item) => boundary.line,
+            // block collection의 끝 event는 다음 token이라 그 앞의 마지막 내용 줄이 끝입니다.
             Some(boundary) if self.only_space_before(boundary) => {
-                self.last_content(boundary.line.saturating_sub(1), start)
+                let limit = boundary.line.saturating_sub(1);
+                let content = self.last_content(limit, start);
+                self.block_scalar_end(item, limit)
+                    .map_or(content, |block| content.max(block))
             }
             Some(boundary) => boundary.line,
             None => item.first().line,
         };
         (start, end.max(start))
+    }
+}
+
+/// 줄 앞 공백 수(YAML 들여쓰기).
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// 값 tree에서 문서 순서로 마지막 스칼라(키 포함)의 위치와, mapping 값이면 그 키 위치.
+fn last_scalar(located: &Located) -> Option<(Position, Option<Position>)> {
+    match located {
+        Located::Scalar(at) => Some((*at, None)),
+        Located::Sequence { items, .. } => items.iter().rev().find_map(last_scalar),
+        Located::Mapping { entries, .. } => entries.last().map(|(key, value)| match value {
+            Located::Scalar(at) => (*at, Some(*key)),
+            other => last_scalar(other).unwrap_or((*key, None)),
+        }),
     }
 }
 
@@ -450,6 +524,16 @@ mod tests {
         // flow 표기.
         let text = format!("nodes: [{{id: \"{a}\"}},\n  {{id: \"{b}\",\n   kind: frame}}]\n");
         assert_eq!(lines_of(&text, "f"), vec![(a, 1, 1), (b, 2, 3)]);
+        // 닫는 괄호만 있는 줄도 flow 항목의 끝입니다. 고치기 전에는 그 줄을 빼 한 줄 짧았습니다.
+        let text = format!(
+            "nodes:\n  - {{\n    id: \"{a}\",\n    kind: frame\n    }}\n  - {{id: \"{b}\"\n    }}\nview: none\n"
+        );
+        assert_eq!(lines_of(&text, "f"), vec![(a, 2, 5), (b, 6, 7)]);
+        // 마지막 값이 block scalar면 `#`로 시작하는 내용 줄도 넣고, 그보다 덜 들여쓴 주석 줄은 뺍니다.
+        let text = format!(
+            "nodes:\n  -\n    id: \"{a}\"\n    display_name: |\n      제목\n\n      # 내용\n    # 주석\n  -\n    id: \"{b}\"\n    display_name: >-\n      # 내용\n"
+        );
+        assert_eq!(lines_of(&text, "f"), vec![(a, 2, 7), (b, 9, 12)]);
         // 맨 앞 BOM과 CRLF 줄바꿈, 끝 줄바꿈 없음.
         let text = format!("\u{feff}nodes:\r\n  -\r\n    id: \"{a}\"\r\n    kind: frame");
         assert_eq!(lines_of(&text, "f"), vec![(a, 2, 4)]);
