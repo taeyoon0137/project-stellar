@@ -51,6 +51,7 @@ use crate::permission::{
     AgentSessionId, Confirmation, ConnectionApproval, PermissionKey, PermissionStore, RequestId,
 };
 use crate::provenance::{AgentChangeProvenance, BatchOutcome, ProvenanceError, ProvenanceScope};
+use crate::verdict::Verdict;
 
 /// 외부 변경 batch 판정과 반영 (XIX.7.1~XIX.7.3).
 pub mod external;
@@ -254,6 +255,17 @@ struct PendingProposal {
     applied_chunks: u32,
 }
 
+/// 제안 하나의 상태(XIX.9.5 승인 대기 결과).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalStatus {
+    /// 사용자 승인 대기(또는 나눠 적용하는 중).
+    Pending,
+    /// 판정으로 닫힘(`Verdict::Applied`면 모두 적용, 그 밖은 거부 사유).
+    Closed(Verdict),
+    /// 모르는 제안.
+    Unknown,
+}
+
 /// [`AgentEditSessions::apply_proposal_chunk`] 결과.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChunkApplied {
@@ -283,6 +295,8 @@ struct SessionSlot {
     started_ms: u64,
     lease: Option<LeaseId>,
     proposals: BTreeMap<ProposalId, PendingProposal>,
+    /// 판정으로 닫힌 제안(적용 끝, 거부, 대기 상한). 승인 대기 tool 호출이 결과를 읽습니다(XIX.9.5).
+    closed: BTreeMap<ProposalId, Verdict>,
     next_proposal: u64,
 }
 
@@ -332,6 +346,7 @@ impl AgentEditSessions {
                 started_ms: now_ms,
                 lease: None,
                 proposals: BTreeMap::new(),
+                closed: BTreeMap::new(),
                 next_proposal: 1,
             },
         );
@@ -376,6 +391,32 @@ impl AgentEditSessions {
         self.sessions.get(&id).map_or(0, |s| s.proposals.len())
     }
 
+    /// 제안 상태(승인 대기 결과, XIX.9.5). 끝난 세션의 제안은 [`ProposalStatus::Unknown`]이고 호출자가 세션 종료로 봅니다.
+    pub fn proposal_status(&self, id: AgentSessionId, proposal: ProposalId) -> ProposalStatus {
+        let Some(slot) = self.sessions.get(&id) else {
+            return ProposalStatus::Unknown;
+        };
+        if slot.proposals.contains_key(&proposal) {
+            return ProposalStatus::Pending;
+        }
+        slot.closed
+            .get(&proposal)
+            .map_or(ProposalStatus::Unknown, |v| ProposalStatus::Closed(*v))
+    }
+
+    /// 대기 중인 제안의 남은 transaction(앞 batch를 적용했으면 남은 command만). 앱이 다음 batch를 적용하기 전에 사용자
+    /// command와 같은 사전 검사에 넘깁니다(XIX.5.4, ADR-0139 결정 1).
+    pub fn proposal(
+        &self,
+        id: AgentSessionId,
+        proposal: ProposalId,
+    ) -> Option<&CommandTransaction> {
+        self.sessions
+            .get(&id)
+            .and_then(|s| s.proposals.get(&proposal))
+            .map(|p| &p.transaction)
+    }
+
     /// `BeginAgentEdit`로 요청한 lease를 세션의 진행 중 편집으로 묶습니다(요청은 [`AgentEditLeases::submit`]).
     pub fn begin_edit(&mut self, id: AgentSessionId, lease: LeaseId) -> Result<(), SessionError> {
         let slot = self.slot(id)?;
@@ -409,17 +450,61 @@ impl AgentEditSessions {
         Ok(proposal)
     }
 
-    /// 사용자가 거부한 제안을 버립니다.
+    /// 사용자가 거부한 제안을 버립니다(판정 `proposal-rejected`).
     pub fn reject_proposal(
         &mut self,
         id: AgentSessionId,
         proposal: ProposalId,
     ) -> Result<(), SessionError> {
-        self.slot(id)?
-            .proposals
+        self.close_proposal(id, proposal, Verdict::ProposalRejected)
+    }
+
+    /// 대기 중인 제안을 판정 `verdict`로 닫고 버립니다(사용자 거부, 사전 검사 거부 등).
+    pub fn close_proposal(
+        &mut self,
+        id: AgentSessionId,
+        proposal: ProposalId,
+        verdict: Verdict,
+    ) -> Result<(), SessionError> {
+        let slot = self.slot(id)?;
+        slot.proposals
             .remove(&proposal)
-            .map(|_| ())
-            .ok_or(SessionError::UnknownProposal(proposal))
+            .ok_or(SessionError::UnknownProposal(proposal))?;
+        slot.closed.insert(proposal, verdict);
+        Ok(())
+    }
+
+    /// 대기 상한까지 사용자 응답이 없는 제안을 거부(`approval-expired`)로 닫습니다(XIX.9.5). 아직 아무 batch도 적용하지 않은
+    /// 제안만 닫고 `true`입니다. 이미 판정이 났거나 나눠 적용하는 중이면 그대로 두고 `false`입니다.
+    pub fn expire_proposal(
+        &mut self,
+        id: AgentSessionId,
+        proposal: ProposalId,
+    ) -> Result<bool, SessionError> {
+        let slot = self.slot(id)?;
+        match slot.proposals.get(&proposal) {
+            Some(pending) if pending.applied_chunks == 0 => {
+                slot.proposals.remove(&proposal);
+                slot.closed.insert(proposal, Verdict::ApprovalExpired);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// 아직 잠그지 않은 진행 중 편집 요청을 세션에서 뗍니다(사용자 거부·겹침·대기 상한, XIX.9.5). lease 요청 해제는
+    /// [`AgentEditLeases::release`]가 따로 합니다. 세션의 진행 중 편집이 `lease`가 아니면 `false`입니다.
+    pub fn withdraw_edit(
+        &mut self,
+        id: AgentSessionId,
+        lease: LeaseId,
+    ) -> Result<bool, SessionError> {
+        let slot = self.slot(id)?;
+        if slot.lease != Some(lease) {
+            return Ok(false);
+        }
+        slot.lease = None;
+        Ok(true)
     }
 
     /// 사용자가 승인한 제안을 lease 판정과 함께 한 batch로 적용하고 출처 색인에 기록합니다(XIX.5.2, XIX.6.1, XIX.6.7).
@@ -469,16 +554,28 @@ impl AgentEditSessions {
             requests: std::mem::take(&mut pending.transaction.requests),
         }
         .rebased(state.revision());
-        let applied = apply_approved(state, &chunk, table).map_err(SessionError::Apply)?;
+        let applied = match apply_approved(state, &chunk, table) {
+            Ok(applied) => applied,
+            Err(error) => {
+                // 거부된 batch: 남은 부분은 버리고 판정을 남깁니다(승인 대기 결과, XIX.9.5).
+                let verdict = Verdict::of_edit_error(&error).unwrap_or(Verdict::CommandRejected);
+                if let Some(slot) = self.sessions.get_mut(&id) {
+                    slot.closed.insert(proposal, verdict);
+                }
+                return Err(SessionError::Apply(error));
+            }
+        };
         let batch = provenance
             .record_batch(id, &name, lease, chunk, applied, state.model())
             .map_err(SessionError::Provenance)?;
         let remaining = rest.len();
-        if remaining > 0 {
-            pending.transaction.requests = rest;
-            pending.applied_chunks = pending.applied_chunks.saturating_add(1);
-            if let Some(slot) = self.sessions.get_mut(&id) {
+        if let Some(slot) = self.sessions.get_mut(&id) {
+            if remaining > 0 {
+                pending.transaction.requests = rest;
+                pending.applied_chunks = pending.applied_chunks.saturating_add(1);
                 slot.proposals.insert(proposal, pending);
+            } else {
+                slot.closed.insert(proposal, Verdict::Applied);
             }
         }
         Ok(ChunkApplied { batch, remaining })

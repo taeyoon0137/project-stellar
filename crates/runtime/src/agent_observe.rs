@@ -179,6 +179,10 @@ pub(crate) struct AgentWatch {
     pub(crate) changes: bool,
     /// lease를 쥔 세션이 있어 외부 변경 관찰값을 쌓는지.
     pub(crate) external: bool,
+    /// 활성 에이전트 세션이 있어 외부 변경 반영 수를 세는지(직접 파일 편집 경고, XIX.8.2).
+    pub(crate) sessions: bool,
+    /// 이번 게시 전에 반영한 외부 변경 수.
+    pub(crate) external_writes: u32,
     queue: Vec<Observation>,
     /// lease를 쥔 세션이 있을 때 마지막으로 본 문서 밖 의미.
     library: Option<LibrarySeen>,
@@ -195,11 +199,15 @@ impl AgentWatch {
         }
     }
 
-    /// 외부 변경 관찰값을 넣습니다(켜져 있을 때만). 값은 켜져 있을 때만 만듭니다.
+    /// 외부 변경 관찰값을 넣습니다(켜져 있을 때만). 값은 켜져 있을 때만 만듭니다. 활성 세션이 있으면 lease와 관계없이
+    /// 반영 수를 셉니다(직접 파일 편집 경고, XIX.8.2).
     pub(crate) fn note_external(
         &mut self,
         values: impl FnOnce() -> Option<(DocumentSource, DocumentSource)>,
     ) {
+        if self.sessions {
+            self.external_writes = self.external_writes.saturating_add(1);
+        }
         if self.external {
             if let Some((base, incoming)) = values() {
                 self.queue
@@ -216,6 +224,7 @@ impl AgentWatch {
 /// 창 하나의 관찰 대기열을 비웁니다. 외부 변경으로 끝낸 세션 보고서를 돌려줍니다.
 pub(crate) fn drain(window: &mut AgentWindow<'_>) -> Vec<SessionEndReport> {
     let mut ended = Vec::new();
+    let mut writes = std::mem::take(&mut window.session.agent_watch.external_writes);
     for observation in window.session.agent_watch.take() {
         match observation {
             Observation::Changes { changes, origin } => {
@@ -232,7 +241,16 @@ pub(crate) fn drain(window: &mut AgentWindow<'_>) -> Vec<SessionEndReport> {
             }
         }
     }
-    ended.extend(respond_library(window));
+    let (library_changed, library_ended) = respond_library(window);
+    if library_changed {
+        writes = writes.saturating_add(1);
+    }
+    ended.extend(library_ended);
+    // 직접 파일 편집 경고(XIX.8.2): 외부 변경과 그 때문에 끝낸 세션을 창 상태에 남깁니다.
+    window
+        .agent
+        .direct_edit
+        .record(writes, u32::try_from(ended.len()).unwrap_or(u32::MAX));
     // 앱 시작 세션의 재연결 유예를 확인합니다(ADR-0124 결정 1).
     ended.extend(window.tick_hosted(monotonic_ms()));
     rearm(window.session, window.agent);
@@ -291,24 +309,26 @@ fn respond(
     }
 }
 
-/// 문서 밖 의미 변경에 대응합니다(모듈 문서): 바뀐 resource를 전역 resource로 잠근 이 창 세션을 끝냅니다.
-fn respond_library(window: &mut AgentWindow<'_>) -> Vec<SessionEndReport> {
+/// 문서 밖 의미 변경에 대응합니다(모듈 문서): 바뀐 resource를 전역 resource로 잠근 이 창 세션을 끝냅니다. 의미가
+/// 바뀌었는지와 끝낸 세션 보고서를 돌려줍니다.
+fn respond_library(window: &mut AgentWindow<'_>) -> (bool, Vec<SessionEndReport>) {
     let Some(seen) = window.session.agent_watch.library.take() else {
-        return Vec::new();
+        return (false, Vec::new());
     };
     // 의미 객체가 같으면(같은 `Arc`) 원본 hash 표를 복제하지 않고 바로 끝냅니다(ADR-0132 Performance). 대기열은 모든
     // document thread job 뒤에 비우므로 이 경로가 대부분입니다.
     if let (Some(old), Some(now)) = (&seen.library, window.session.source.library()) {
         if Arc::ptr_eq(old, now) {
             window.session.agent_watch.library = Some(seen);
-            return Vec::new();
+            return (false, Vec::new());
         }
     }
     let current = LibrarySeen::of(window.session);
     let change = library_change(&seen, &current);
     window.session.agent_watch.library = Some(current);
     let now = monotonic_ms();
-    match change {
+    let changed = change != LibraryChange::Unchanged;
+    let ended = match change {
         LibraryChange::Unchanged => Vec::new(),
         LibraryChange::Unknown => match window.agent.lease_table() {
             Ok(table) => end_sessions(window, Some(&table), |externals| !externals.is_empty(), now),
@@ -323,7 +343,8 @@ fn respond_library(window: &mut AgentWindow<'_>) -> Vec<SessionEndReport> {
             ),
             Err(_) => end_sessions(window, None, |_| true, now),
         },
-    }
+    };
+    (changed, ended)
 }
 
 /// lease를 쥔 이 창의 활성 세션 가운데 `pick`(그 lease의 전역 resource)이 고른 세션을 `LeaseConflict` 종료 절차로
@@ -368,6 +389,7 @@ pub(crate) fn rearm(
         .batches()
         .iter()
         .any(|b| b.display().is_shown());
+    session.agent_watch.sessions = agent.sessions.active_len() > 0;
     session.agent_watch.external = agent
         .sessions
         .active_ids()
@@ -383,8 +405,13 @@ pub(crate) fn rearm(
 
 /// 모든 창의 관찰 대기열을 비웁니다(상태 snapshot 게시 앞, document thread).
 pub(crate) fn drain_windows(sessions: &mut crate::app::AppSessions) {
+    let mut ended = false;
     for entry in sessions.windows.values_mut() {
-        drain(&mut AgentWindow::new(&mut entry.session, &mut entry.agent));
+        ended |= !drain(&mut AgentWindow::new(&mut entry.session, &mut entry.agent)).is_empty();
+    }
+    // 외부 변경·재연결 유예로 끝낸 세션을 승인 대기 쪽에 알립니다(XIX.9.5).
+    if ended {
+        crate::agent_wait::notify();
     }
 }
 

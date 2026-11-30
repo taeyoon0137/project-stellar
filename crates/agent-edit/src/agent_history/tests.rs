@@ -443,3 +443,44 @@ fn rejected_batch_drops_the_rest_and_keeps_earlier_batches() {
     assert_eq!(name(&world.history.doc, 13), "안");
     assert!(world.provenance.shown_nodes().contains(&sid(13)));
 }
+
+#[test]
+fn ten_approved_batches_become_one_history_entry() {
+    // 검증 기준(XIX.5.5): 한 lease 동안 승인 batch 10개를 임시 작업 그룹(출처 색인의 진행 중 batch)에 모으고, 정상 완료가
+    // history entry 하나로 확정합니다. 완료 전에는 history에 아무것도 기록하지 않고, Undo 한 번이 10개를 모두 되돌립니다.
+    let mut world = World::new(SessionOrigin::ExternalClient);
+    let baseline = world.history.doc.model().to_records().unwrap();
+    for n in 0..10u64 {
+        let node = [13, 14][(n % 2) as usize];
+        world.apply(
+            200 + n,
+            vec![Command::rename_node(sid(node), format!("batch {n}"))],
+        );
+        assert!(world.history.entries.is_empty(), "완료 전 history 기록 0");
+    }
+    assert_eq!(
+        world.provenance.in_progress(session(S)).len(),
+        10,
+        "임시 작업 그룹 batch 10"
+    );
+    let completed = {
+        let (mut ctx, sessions, history) = world.ctx();
+        sessions
+            .complete(session(S), &mut ctx, history, id(3200))
+            .unwrap()
+    };
+    assert_eq!(completed.batches, 10);
+    assert_eq!(world.history.entries.len(), 1, "10 batch → history 1 entry");
+    assert_eq!(world.history.entries[0].kind, "completed");
+    assert!(world.provenance.in_progress(session(S)).is_empty());
+    assert!(world
+        .provenance
+        .batches()
+        .iter()
+        .all(|b| b.outcome == BatchOutcome::Completed
+            && b.history_sequence == completed.history_sequence));
+    // Undo 한 번이 10개 batch 전체를 되돌립니다.
+    world.history.undo();
+    let restored = world.history.doc.model().to_records().unwrap();
+    assert!(diff_records(&[&baseline], &[&restored]).unwrap().is_empty());
+}

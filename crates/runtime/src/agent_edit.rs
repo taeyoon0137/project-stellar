@@ -69,6 +69,11 @@ pub struct WindowAgentEdit {
     lock_dir: Option<PathBuf>,
     /// 앱이 시작한 세션(agent-host AgentSession)과 편집 세션 id 대응(ADR-0124 결정 1).
     pub(crate) hosted: crate::agent_session::HostedSessions,
+    /// 직접 파일 편집 경고 기록(XIX.8.2, ADR-0139 결정 3).
+    pub(crate) direct_edit: crate::agent_direct_edit::DirectEditState,
+    /// 판정으로 닫힌 lease 요청(사용자 거부, 겹침, 대기 상한). 승인 대기 tool 호출이 결과를 읽습니다(XIX.9.5).
+    pub(crate) lease_outcomes:
+        std::collections::BTreeMap<LeaseId, stellar_agent_edit::verdict::Verdict>,
 }
 
 impl WindowAgentEdit {
@@ -156,6 +161,8 @@ pub enum AgentEditError {
     Provenance(ProvenanceError),
     /// 앱 시작 세션 연결 실패(ADR-0124 결정 1).
     Link(crate::agent_session::LinkError),
+    /// 사용자 command와 같은 창 사전 검사가 batch를 거부했습니다(외부 library 읽기 전용, XIX.5.4).
+    Window(WindowSessionEditError),
 }
 
 impl std::fmt::Display for AgentEditError {
@@ -167,6 +174,7 @@ impl std::fmt::Display for AgentEditError {
             AgentEditError::Revert(e) => write!(f, "{e}"),
             AgentEditError::Provenance(e) => write!(f, "{e}"),
             AgentEditError::Link(e) => write!(f, "{e}"),
+            AgentEditError::Window(e) => write!(f, "{e}"),
         }
     }
 }
@@ -335,10 +343,20 @@ impl<'a> AgentWindow<'a> {
             .document()
             .ok_or(AgentEditError::NoDocument)?
             .model();
-        self.agent
+        let approved = self
+            .agent
             .leases_mut(self.session)?
             .approve(model, lease)
-            .map_err(AgentEditError::Lease)
+            .map_err(AgentEditError::Lease);
+        // 겹쳐 거부된 요청은 이미 버려졌으므로 세션에서도 떼고 판정을 남깁니다(XIX.4.6, XIX.9.5).
+        if let Err(AgentEditError::Lease(error)) = &approved {
+            if let Some(verdict) = stellar_agent_edit::verdict::Verdict::of_lease_error(error) {
+                if let Some(session) = self.agent.sessions.session_of_lease(lease) {
+                    self.close_lease_request(session, lease, verdict);
+                }
+            }
+        }
+        approved
     }
 
     /// gesture 때문에 기다리는 lease 요청을 지금 문서로 다시 시도합니다(gesture가 끝난 뒤, XIX.4.7).
@@ -348,10 +366,21 @@ impl<'a> AgentWindow<'a> {
         let Some(model) = self.session.document().map(|d| d.model()) else {
             return Vec::new();
         };
-        match self.agent.leases.as_mut() {
+        let retried = match self.agent.leases.as_mut() {
             Some(leases) => leases.retry_waiting(model),
             None => Vec::new(),
+        };
+        // 다시 시도에서 겹쳐 거부된 요청도 `approve_lease`와 같이 세션에서 떼고 판정을 남깁니다(XIX.4.6, XIX.9.5). 그러지
+        // 않으면 세션에 진행 중 편집이 남고 승인 대기 결과가 `lease-conflict` 대신 `lease-denied`가 됩니다.
+        for (lease, result) in &retried {
+            let Err(error) = result else { continue };
+            if let Some(verdict) = stellar_agent_edit::verdict::Verdict::of_lease_error(error) {
+                if let Some(session) = self.agent.sessions.session_of_lease(*lease) {
+                    self.close_lease_request(session, *lease, verdict);
+                }
+            }
         }
+        retried
     }
 
     /// 사용자 승인을 기다리는 제안을 둡니다. 문서는 바뀌지 않습니다.
@@ -402,6 +431,7 @@ impl<'a> AgentWindow<'a> {
         _ui: UserUiAction,
     ) -> Result<ChunkApplied, AgentEditError> {
         let table = self.agent.lease_table()?;
+        self.check_chunk(id, proposal, max_commands)?;
         let WindowAgentEdit {
             sessions,
             provenance,
@@ -428,6 +458,36 @@ impl<'a> AgentWindow<'a> {
             provenance.observe(&changes, origin, document.state.model());
         }
         Ok(chunk)
+    }
+
+    /// 다음 batch(제안의 앞 command 최대 `max_commands`개)를 사용자 command와 같은 창 사전 검사
+    /// (`ProjectWindowSession::check_libraries`, 외부 library 읽기 전용)에 넘깁니다(XIX.5.4, ADR-0139 결정 1). 거부되면 그
+    /// batch와 남은 부분을 적용하지 않고 제안을 버립니다(거부 batch 규칙, ADR-0124 결정 6). 문서는 그대로입니다.
+    fn check_chunk(
+        &mut self,
+        id: AgentSessionId,
+        proposal: ProposalId,
+        max_commands: usize,
+    ) -> Result<(), AgentEditError> {
+        let Some(pending) = self.agent.sessions.proposal(id, proposal) else {
+            // 모르는 제안·끝난 세션은 세션 절차가 같은 오류로 거부합니다.
+            return Ok(());
+        };
+        let take = max_commands.max(1).min(pending.requests.len());
+        let chunk = CommandTransaction {
+            id: pending.id,
+            origin: pending.origin,
+            requests: pending.requests[..take].to_vec(),
+        };
+        if let Err(error) = self.session.check_libraries(&chunk) {
+            let _ = self.agent.sessions.close_proposal(
+                id,
+                proposal,
+                stellar_agent_edit::verdict::Verdict::LibraryReadOnly,
+            );
+            return Err(AgentEditError::Window(error));
+        }
+        Ok(())
     }
 
     /// 정상 완료(CompleteAgentEdit, XIX.6.2): 적용 batch를 "에이전트 편집" 항목 하나로 확정하고 lease를 풉니다.
@@ -627,6 +687,7 @@ pub fn monotonic_ms() -> u64 {
 /// 창 session을 닫을 때 부릅니다(창·프로젝트 닫기). 남은 에이전트 세션의 종료 절차를 실행하고 출처 색인을 버립니다.
 pub(crate) fn close_window(entry: &mut crate::app::WindowEntry) {
     AgentWindow::new(&mut entry.session, &mut entry.agent).close(monotonic_ms());
+    crate::agent_wait::notify();
 }
 
 /// [`AppRuntime::with_agent_edit`] 실패.
@@ -664,11 +725,23 @@ impl From<SubmitError> for AgentJobError {
 }
 
 /// document thread에서 창 하나의 [`AgentWindow`]로 `job`을 실행합니다(`options` 우선순위). job 뒤 상태 snapshot을
-/// 게시하므로 job이 바꾼 문서는 자동 저장 예약에 들어갑니다.
+/// 게시하므로 job이 바꾼 문서는 자동 저장 예약에 들어갑니다. job이 끝나면 승인 대기 판정 신호를 깨웁니다
+/// ([`crate::agent_wait`]).
 pub(crate) fn submit_window_job<T: Send + 'static>(
     publisher: &JobPublisher,
     options: SubmitOptions,
     window: WindowSessionHandle,
+    job: impl FnOnce(&mut AgentWindow<'_>) -> T + Send + 'static,
+) -> Result<JobTicket<Result<T, AgentJobError>>, AgentJobError> {
+    submit_window_job_with(publisher, options, window, true, job)
+}
+
+/// [`submit_window_job`]과 같되 `notify`가 거짓이면 판정 신호를 깨우지 않습니다(상태 조회 job).
+pub(crate) fn submit_window_job_with<T: Send + 'static>(
+    publisher: &JobPublisher,
+    options: SubmitOptions,
+    window: WindowSessionHandle,
+    notify: bool,
     job: impl FnOnce(&mut AgentWindow<'_>) -> T + Send + 'static,
 ) -> Result<JobTicket<Result<T, AgentJobError>>, AgentJobError> {
     publisher
@@ -678,10 +751,11 @@ pub(crate) fn submit_window_job<T: Send + 'static>(
                 .windows
                 .get_mut(&window)
                 .ok_or(AgentJobError::UnknownWindow(window))?;
-            Ok(job(&mut AgentWindow::new(
-                &mut entry.session,
-                &mut entry.agent,
-            )))
+            let result = job(&mut AgentWindow::new(&mut entry.session, &mut entry.agent));
+            if notify {
+                crate::agent_wait::notify();
+            }
+            Ok(result)
         })
         .map_err(AgentJobError::from)
 }
@@ -820,3 +894,7 @@ fn submit_batch(publisher: JobPublisher, job: BatchJob) -> Result<(), AgentJobEr
 #[cfg(test)]
 #[path = "agent_edit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "agent_path_tests.rs"]
+mod path_tests;

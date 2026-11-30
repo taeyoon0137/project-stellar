@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use stellar_agent_edit::agent_history::{SessionError, SessionOrigin};
 use stellar_agent_edit::permission::AgentSessionId;
+use stellar_agent_edit::verdict::Verdict;
 use stellar_agent_host::mode::{builtin_tools, grant_route, GrantRoute, ToolRefusal};
 use stellar_agent_host::session::SessionMode;
 use stellar_agent_protocol::catalog::resources::Backend;
@@ -146,15 +147,24 @@ impl AttachedHost for AppAgentHost {
     }
 }
 
-/// 에이전트 요청 실패의 결과 종류와 고정 코드(ADR-0085 결정 7).
+/// Stellar 판정의 거부(결과 종류와 판정 code, XIX.9.5).
+pub fn verdict_refusal(verdict: Verdict) -> HostRefusal {
+    HostRefusal::new(verdict.kind(), verdict.code())
+}
+
+/// 에이전트 요청 실패의 결과 종류와 고정 코드(ADR-0085 결정 7). Stellar 판정(XIX.3·XIX.4)은 판정 표의 code이고, 판정이 아닌
+/// 실패(busy, 앱 멈춤, 입력 형식, 내부 오류)만 이 함수의 code입니다(ADR-0139 결정 5).
 pub fn refusal(error: &AgentIoError) -> HostRefusal {
     match error {
         AgentIoError::Busy => HostRefusal::new(ResultKind::Busy, "busy"),
         AgentIoError::Stopped => HostRefusal::new(ResultKind::Unavailable, "app-stopped"),
         AgentIoError::UnknownWindow(_) => HostRefusal::new(ResultKind::NotFound, "unknown-window"),
-        AgentIoError::Invalid(e) => HostRefusal::new(e.kind(), "invalid-proposal"),
-        AgentIoError::ConnectionNotApproved(_) => {
-            HostRefusal::new(ResultKind::NotTrusted, "connection-not-approved")
+        AgentIoError::Invalid(e) => match Verdict::of_edit_error(e) {
+            Some(verdict) => verdict_refusal(verdict),
+            None => HostRefusal::new(e.kind(), "invalid-proposal"),
+        },
+        AgentIoError::ConnectionNotApproved(state) => {
+            verdict_refusal(Verdict::of_connection(*state).unwrap_or(Verdict::ConnectionPending))
         }
         AgentIoError::Edit(e) => edit_refusal(e),
     }
@@ -163,17 +173,28 @@ pub fn refusal(error: &AgentIoError) -> HostRefusal {
 fn edit_refusal(error: &AgentEditError) -> HostRefusal {
     match error {
         AgentEditError::NoDocument => HostRefusal::new(ResultKind::NotFound, "no-document"),
-        AgentEditError::Lease(e) => HostRefusal::new(e.kind(), "lease"),
-        AgentEditError::Session(SessionError::Apply(e)) => HostRefusal::new(e.kind(), "apply"),
-        AgentEditError::Session(SessionError::Lease(e)) => HostRefusal::new(e.kind(), "lease"),
+        AgentEditError::Lease(e) | AgentEditError::Session(SessionError::Lease(e)) => {
+            match Verdict::of_lease_error(e) {
+                Some(verdict) => verdict_refusal(verdict),
+                None => HostRefusal::new(e.kind(), "lease"),
+            }
+        }
+        AgentEditError::Session(SessionError::Apply(e)) => match Verdict::of_edit_error(e) {
+            Some(verdict) => verdict_refusal(verdict),
+            None => HostRefusal::new(e.kind(), "apply"),
+        },
+        AgentEditError::Session(SessionError::NoEdit) => verdict_refusal(Verdict::NoEdit),
+        AgentEditError::Session(SessionError::EditInProgress(_)) => {
+            verdict_refusal(Verdict::EditInProgress)
+        }
+        AgentEditError::Session(SessionError::Ended(..)) => verdict_refusal(Verdict::SessionEnded),
         AgentEditError::Session(
-            SessionError::UnknownSession(_)
-            | SessionError::UnknownProposal(_)
-            | SessionError::NoEdit,
+            SessionError::UnknownSession(_) | SessionError::UnknownProposal(_),
         ) => HostRefusal::new(ResultKind::NotFound, "session"),
         AgentEditError::Session(_) | AgentEditError::Link(_) => {
             HostRefusal::new(ResultKind::Rejected, "session")
         }
+        AgentEditError::Window(_) => verdict_refusal(Verdict::LibraryReadOnly),
         AgentEditError::Revert(_) | AgentEditError::Provenance(_) => {
             HostRefusal::new(ResultKind::Internal, "internal")
         }
@@ -183,3 +204,7 @@ fn edit_refusal(error: &AgentEditError) -> HostRefusal {
 #[cfg(test)]
 #[path = "agent_attached_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "agent_inventory_tests.rs"]
+mod inventory_tests;

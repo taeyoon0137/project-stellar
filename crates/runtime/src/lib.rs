@@ -66,6 +66,12 @@ pub mod agent_frame;
 /// 사용자 편집·외부 변경을 에이전트 출처 색인에 알리는 관찰 대기열 (XIX.6.7, XIX.7.2, ADR-0124).
 pub(crate) mod agent_observe;
 
+/// 직접 파일 편집 경고 상태 (XIX.8.2, ADR-0139).
+pub mod agent_direct_edit;
+
+/// 승인 대기 결과: 판정 신호, 대기 상한, 대기 요청 닫기 (XIX.9.5, ADR-0139).
+pub mod agent_wait;
+
 /// 열린 창의 외부 변경 semantic reconciliation (XIII.3.4, ADR-0110).
 pub mod reconcile;
 

@@ -38,8 +38,10 @@ use stellar_commands::lock::lease::LeaseId;
 use stellar_ops::apply::ApplyRequest;
 
 use crate::agent_edit::{
-    monotonic_ms, project_revision, submit_window_job, AgentEditError, AgentJobError, AgentWindow,
+    monotonic_ms, project_revision, submit_window_job_with, AgentEditError, AgentJobError,
+    AgentWindow,
 };
+use crate::agent_wait::{PendingStatus, PendingTarget};
 use crate::app::{AppRuntime, JobPublisher, WindowSessionHandle};
 use crate::command_queue::SubmitOptions;
 use crate::document_thread::JobTicket;
@@ -110,6 +112,20 @@ pub enum AgentRequest {
         /// "중단됨" 항목 id.
         entry_id: CommandId,
     },
+    /// 승인 대기 대상의 상태 조회(문서·상태를 바꾸지 않고 판정 신호도 깨우지 않음, XIX.9.5).
+    Status {
+        /// 세션.
+        session: AgentSessionId,
+        /// 대상.
+        target: PendingTarget,
+    },
+    /// 대기 상한까지 사용자 응답이 없는 대상을 거부로 닫음(XIX.9.5). 이미 판정이 났으면 그 판정입니다.
+    Expire {
+        /// 세션.
+        session: AgentSessionId,
+        /// 대상.
+        target: PendingTarget,
+    },
 }
 
 /// document thread가 처리한 결과.
@@ -131,6 +147,10 @@ pub enum AgentReply {
         /// 세션의 진행 중 편집 lease(없으면 `None`).
         lease: Option<LeaseId>,
     },
+    /// 승인 대기 대상의 상태(조회·닫기 결과).
+    Pending(PendingStatus),
+    /// 승인 대기 제안을 모두 적용함(승인 대기 결과, XIX.9.5).
+    Applied(ProposalId),
 }
 
 /// 에이전트 요청 실패. 어느 경우든 문서는 바뀌지 않았습니다.
@@ -218,6 +238,14 @@ enum Prepared {
         reason: EndReason,
         entry_id: CommandId,
     },
+    Status {
+        session: AgentSessionId,
+        target: PendingTarget,
+    },
+    Expire {
+        session: AgentSessionId,
+        target: PendingTarget,
+    },
 }
 
 /// 이 스레드에서 하는 검증: proposal을 닫힌 enum command로 바꿉니다. 문서에 닿지 않습니다.
@@ -266,6 +294,8 @@ fn prepare(request: AgentRequest) -> Result<Prepared, AgentIoError> {
             reason,
             entry_id,
         },
+        AgentRequest::Status { session, target } => Prepared::Status { session, target },
+        AgentRequest::Expire { session, target } => Prepared::Expire { session, target },
     })
 }
 
@@ -383,6 +413,12 @@ fn run(window: &mut AgentWindow<'_>, prepared: Prepared) -> Result<AgentReply, A
             window.notify_host_ended(&report, now);
             Ok(AgentReply::Ended(Some(Box::new(report))))
         }
+        Prepared::Status { session, target } => {
+            Ok(AgentReply::Pending(window.pending_status(session, target)))
+        }
+        Prepared::Expire { session, target } => {
+            Ok(AgentReply::Pending(window.expire_pending(session, target)))
+        }
     }
 }
 
@@ -433,10 +469,13 @@ impl AgentIo {
     ) -> Result<AgentTicket, AgentIoError> {
         let prepared = prepare(request)?;
         let slot = self.reserve().ok_or(AgentIoError::Busy)?;
-        submit_window_job(
+        // 상태 조회는 판정 신호를 깨우지 않습니다(기다리는 쪽이 자기 조회로 깨지 않게, XIX.9.5).
+        let notify = !matches!(prepared, Prepared::Status { .. });
+        submit_window_job_with(
             &self.publisher,
             SubmitOptions::command(),
             window,
+            notify,
             move |agent: &mut AgentWindow<'_>| {
                 let _slot = slot;
                 run(agent, prepared)

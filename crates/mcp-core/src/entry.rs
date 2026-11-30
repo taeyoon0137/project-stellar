@@ -7,6 +7,9 @@
 //! - `--attach [--instance <id>]`(XIX.1.7): MCP 세션을 시작하기 전에 실행 중 앱을 골라 앱 측과 같은
 //!   기준으로 인증하고 handshake합니다([`crate::attach`]). 실패하면 앱에 아무것도 보내지 않고
 //!   XXIV.1.2 표의 종료 코드로 끝납니다.
+//! - `--project <절대 경로> [--instance <id>]`(XIX.9.4): 세션 시작 때 실행 중 앱 endpoint를 실시간으로 검증해 성공하면
+//!   attached backend, 앱이 없거나 검증에 실패하면 headless 읽기 backend로 고르고 고정합니다
+//!   ([`crate::attached_backend`] 선택 표).
 //! - `--connection-info`(XIX.9.8): MCP 서버를 실행하지 않고 client 등록 정보 JSON 한 줄을 stdout에
 //!   쓰고 끝납니다([`crate::connection_info`]). 파일을 만들거나 바꾸지 않습니다.
 //!
@@ -29,12 +32,13 @@ use crate::server;
 /// 프로젝트 루트의 manifest 파일 이름.
 const MANIFEST: &str = "stellar.yaml";
 
-const USAGE: &str = "사용법: stellar-mcp [--attach [--instance <id>] | --headless --project <절대 경로> | --connection-info --project <프로젝트 경로>]\n\n\
+const USAGE: &str = "사용법: stellar-mcp [--attach [--instance <id>] | --project <절대 경로> [--instance <id>] | --headless --project <절대 경로> | --connection-info --project <프로젝트 경로>]\n\n\
     인자 없이 실행하면 stdin/stdout으로 MCP JSON-RPC 2.0 메시지(한 줄에 하나)를 처리합니다.\n\
     stdout에는 protocol 메시지만 쓰고, 로그와 이 도움말은 stderr에 씁니다.\n\
     stdin이 닫히거나 실행한 부모 프로세스가 끝나면 스스로 종료합니다.\n\n\
     --attach           실행 중 Stellar 앱을 인증하고 연결한 뒤 MCP 세션을 시작합니다.\n\
     \x20                  앱이 여러 개이면 --instance <id>(소문자 16진수 16자)로 고릅니다.\n\
+    --project <절대 경로>  실행 중 앱을 실시간으로 검증해 되면 앱에 붙고(편집), 아니면 그 프로젝트의 읽기 세션을 시작합니다.\n\
     --headless --project <절대 경로>  신뢰한 프로젝트 루트 하나로 읽기 세션을 시작합니다.\n\
     --connection-info --project <프로젝트 경로>  MCP client 등록 정보(transport, command, args, env)를 JSON 한 줄로\n\
     \x20                  stdout에 씁니다. 다른 도구의 설정은 바꾸지 않습니다.\n";
@@ -47,6 +51,8 @@ enum Mode {
     Attach(Option<String>),
     /// 실행 인자로 고정한 신뢰 프로젝트 루트의 읽기 전용 세션(ADR-0005 §3).
     Headless(std::path::PathBuf),
+    /// 세션 시작 때 endpoint 실시간 검증으로 attached·headless를 고름(XIX.9.4). 값은 프로젝트와 instance id 원문입니다.
+    Select(std::path::PathBuf, Option<String>),
     /// client 등록 정보 출력(XIX.9.8).
     ConnectionInfo(std::path::PathBuf),
 }
@@ -77,6 +83,10 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<Option<Mode>, ArgError> {
         }
         ["--attach"] => Mode::Attach(None),
         ["--headless", "--project", root] => Mode::Headless(std::path::PathBuf::from(root)),
+        ["--project", root] => Mode::Select(std::path::PathBuf::from(root), None),
+        ["--project", root, "--instance", id] => {
+            Mode::Select(std::path::PathBuf::from(root), Some((*id).to_string()))
+        }
         ["--attach", "--instance", id] => Mode::Attach(Some((*id).to_string())),
         _ => return Err(ArgError::Unknown),
     }))
@@ -117,42 +127,72 @@ fn watch_parent(_log: &mut Logger<io::Stderr>) -> Result<(), Exit> {
     Ok(())
 }
 
-/// 실행 중 앱을 인증하고 연결합니다(XIX.1.7). 연결은 MCP 세션이 끝날 때까지 유지하고, 앱이 연결을
+/// `--instance` 원문을 해석합니다.
+#[cfg(target_os = "macos")]
+fn wanted_instance(
+    instance: Option<&str>,
+    log: &mut Logger<io::Stderr>,
+) -> Result<Option<stellar_local_ipc::registry::InstanceId>, Exit> {
+    use stellar_local_ipc::registry::InstanceId;
+    match instance.map(InstanceId::parse) {
+        None => Ok(None),
+        Some(Some(id)) => Ok(Some(id)),
+        Some(None) => {
+            log.error("--instance는 소문자 16진수 16자여야 합니다");
+            Err(exit::USAGE)
+        }
+    }
+}
+
+/// handshake를 마친 앱 연결로 attached 서버를 만듭니다(XIX.9.4). 연결 감시 스레드가 응답 frame을 넘기고, 앱이 연결을
 /// 닫으면 이 bridge의 하나뿐인 세션도 끝냅니다(XIX.1.4).
+#[cfg(target_os = "macos")]
+fn attached_server(
+    session: &mut stellar_local_ipc::handshake::Session,
+    log: &mut Logger<io::Stderr>,
+) -> Result<server::Server, Exit> {
+    use crate::attached::{AttachedLink, LinkEnd};
+    use crate::attached_backend::AttachedBackend;
+
+    let on_end = |end: LinkEnd| {
+        let status = end.exit();
+        Logger::new(io::stderr()).warn(&format!("{end}: MCP 세션을 끝냅니다({})", status.name));
+        std::process::exit(i32::from(status.code));
+    };
+    let link = session
+        .stream()
+        .try_clone()
+        .and_then(|stream| {
+            AttachedLink::watched(
+                stream,
+                stellar_agent_protocol::limits::CALL_DEADLINE,
+                on_end,
+            )
+        })
+        .map_err(|e| {
+            log.error(&format!("앱 연결 감시를 시작할 수 없습니다: {e}"));
+            exit::SOFTWARE
+        })?;
+    Ok(server::Server::attached(AttachedBackend::new(link)))
+}
+
+/// 실행 중 앱을 인증하고 연결한 뒤 attached 서버를 만듭니다(XIX.1.7, XIX.9.4). 연결은 MCP 세션이 끝날 때까지 유지합니다.
 #[cfg(target_os = "macos")]
 fn attach(
     instance: Option<&str>,
     log: &mut Logger<io::Stderr>,
-) -> Result<stellar_local_ipc::handshake::Session, Exit> {
-    use crate::attach::watch_app_connection;
+) -> Result<(server::Server, stellar_local_ipc::handshake::Session), Exit> {
     use stellar_local_ipc::nonce::NonceLedger;
-    use stellar_local_ipc::registry::InstanceId;
 
-    let wanted = match instance.map(InstanceId::parse) {
-        None => None,
-        Some(Some(id)) => Some(id),
-        Some(None) => {
-            log.error("--instance는 소문자 16진수 16자여야 합니다");
-            return Err(exit::USAGE);
-        }
-    };
+    let wanted = wanted_instance(instance, log)?;
     match crate::attach::attach(wanted.as_ref(), &mut NonceLedger::new()) {
         Ok((endpoint, mut session)) => {
             log.info(&format!(
                 "Stellar 앱 instance {}에 인증 후 연결했습니다",
                 endpoint.instance
             ));
-            let on_end = |end: crate::attach::AppConnectionEnd| {
-                let status = end.exit();
-                Logger::new(io::stderr())
-                    .warn(&format!("{end}: MCP 세션을 끝냅니다({})", status.name));
-                std::process::exit(i32::from(status.code));
-            };
-            if let Err(e) = watch_app_connection(&mut session, on_end) {
-                log.error(&format!("앱 연결 감시를 시작할 수 없습니다: {e}"));
-                return Err(exit::SOFTWARE);
-            }
-            Ok(session)
+            let server = attached_server(&mut session, log)?;
+            Ok((server, session))
         }
         Err(e) => {
             let status = e.exit();
@@ -166,9 +206,78 @@ fn attach(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn attach(_instance: Option<&str>, log: &mut Logger<io::Stderr>) -> Result<(), Exit> {
+fn attach(
+    _instance: Option<&str>,
+    log: &mut Logger<io::Stderr>,
+) -> Result<(server::Server, ()), Exit> {
     log.error("--attach는 macOS에서만 지원합니다(ADR-0006)");
     Err(exit::UNAVAILABLE)
+}
+
+/// 세션 시작 backend 선택(XIX.9.4, [`crate::attached_backend`] 선택 표). 검증한 앱이면 attached, 앱이 없거나 검증에
+/// 실패하면 `project`의 headless 읽기 backend입니다. 앱이 시작한 bridge(결합 token 있음)는 fallback하지 않습니다.
+#[cfg(target_os = "macos")]
+fn select(
+    project: &std::path::Path,
+    instance: Option<&str>,
+    log: &mut Logger<io::Stderr>,
+) -> Result<
+    (
+        server::Server,
+        Option<stellar_local_ipc::handshake::Session>,
+    ),
+    Exit,
+> {
+    use crate::attached_backend::{route, select_with, SelectReason, Selected};
+    use stellar_local_ipc::nonce::NonceLedger;
+
+    let wanted = wanted_instance(instance, log)?;
+    let bound = std::env::var_os(stellar_local_ipc::binding::BINDING_ENV).is_some();
+    let mut ledger = NonceLedger::new();
+    let selected = select_with(
+        || crate::attach::attach(wanted.as_ref(), &mut ledger),
+        route,
+        crate::attach::AttachError::exit,
+        || crate::headless::Headless::select(project),
+        bound,
+    );
+    let (selected, reason) = match selected {
+        Ok(selected) => selected,
+        Err(status) => {
+            log.error(&format!(
+                "backend를 고를 수 없습니다({}): 앱이 여러 개면 --instance로 고르고, 프로젝트는 절대 경로와 신뢰를 확인하세요",
+                status.name
+            ));
+            return Err(status);
+        }
+    };
+    match &reason {
+        SelectReason::Validated => log.info("검증한 Stellar 앱에 붙어 attached 세션을 시작합니다"),
+        SelectReason::NoApp(why) => log.info(&format!(
+            "실행 중 앱이 없어 headless 읽기 세션을 시작합니다: {why}"
+        )),
+        SelectReason::ValidationFailed(why) => log.warn(&format!(
+            "앱 endpoint 검증에 실패해 앱에 아무것도 보내지 않고 headless 읽기 세션을 시작합니다: {why}"
+        )),
+    }
+    match selected {
+        Selected::Attached((_endpoint, mut session)) => {
+            let server = attached_server(&mut session, log)?;
+            Ok((server, Some(session)))
+        }
+        Selected::Headless(backend) => Ok((server::Server::headless(backend), None)),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn select(
+    project: &std::path::Path,
+    _instance: Option<&str>,
+    _log: &mut Logger<io::Stderr>,
+) -> Result<(server::Server, Option<()>), Exit> {
+    // 실행 중 앱 연결은 macOS 전용이므로(ADR-0006) headless만 고릅니다.
+    crate::headless::Headless::select(project)
+        .map(|backend| (server::Server::headless(backend), None))
 }
 
 /// client 등록 정보를 한 줄로 씁니다(XIX.9.8).
@@ -274,7 +383,17 @@ pub fn run<R: BufRead, W: Write>(
             None
         }
         Mode::Attach(instance) => match attach(instance.as_deref(), &mut log) {
-            Ok(session) => Some(session),
+            Ok((server, session)) => {
+                mcp_server = server;
+                Some(session)
+            }
+            Err(status) => return status,
+        },
+        Mode::Select(project, instance) => match select(&project, instance.as_deref(), &mut log) {
+            Ok((server, session)) => {
+                mcp_server = server;
+                session
+            }
             Err(status) => return status,
         },
     };

@@ -8,7 +8,8 @@
 //! 1. `AwaitingInitialize`: `initialize` request와 `ping`만 처리합니다. 다른 request는
 //!    [`codes::SERVER_NOT_INITIALIZED`]로 거부합니다.
 //! 2. `Initialized`: `initialize` 응답 후. client의 `notifications/initialized`를 기다립니다.
-//! 3. `Ready`: 선택된 headless backend의 resource와 검증 tool을 제공하며, 기본·attach 세션은 ping만 제공합니다.
+//! 3. `Ready`: 선택된 headless backend의 resource와 검증 tool, 또는 attached backend의 편집 tool을 제공하며(ADR-0139
+//!    결정 4), backend가 없는 기본 세션은 ping만 제공합니다.
 //!
 //! notification에는 응답하지 않습니다. client가 보낸 response는 서버가 request를 보내지 않으므로
 //! 로그만 남기고 무시합니다.
@@ -64,6 +65,7 @@ pub struct Server {
     phase: Phase,
     protocol: Result<ProtocolConfig, ProtocolConfigError>,
     headless: Option<crate::headless::Headless>,
+    attached: Option<crate::attached_backend::AttachedBackend>,
     limiter: crate::limits::RateLimiter,
     deadline: std::time::Duration,
     max_response: usize,
@@ -85,6 +87,7 @@ impl Server {
             phase: Phase::AwaitingInitialize,
             protocol: ProtocolConfig::builtin(),
             headless: None,
+            attached: None,
             limiter: crate::limits::RateLimiter::default(),
             deadline: limits::CALL_DEADLINE,
             max_response: MAX_MESSAGE_BYTES,
@@ -97,6 +100,7 @@ impl Server {
             phase: Phase::AwaitingInitialize,
             protocol: Ok(config),
             headless: None,
+            attached: None,
             limiter: crate::limits::RateLimiter::default(),
             deadline: limits::CALL_DEADLINE,
             max_response: MAX_MESSAGE_BYTES,
@@ -107,6 +111,14 @@ impl Server {
     pub fn headless(backend: crate::headless::Headless) -> Self {
         Self {
             headless: Some(backend),
+            ..Self::new()
+        }
+    }
+
+    /// 실행 중 앱에 붙은 attached backend로 세션을 시작합니다(XIX.9.4). 이후 backend는 바뀌지 않습니다.
+    pub fn attached(backend: crate::attached_backend::AttachedBackend) -> Self {
+        Self {
+            attached: Some(backend),
             ..Self::new()
         }
     }
@@ -264,6 +276,19 @@ impl Server {
                     _ => backend.list(method, params),
                 }
             }
+            "tools/list" | "tools/call" if self.attached.is_some() => {
+                if self.phase != Phase::Ready {
+                    return Err(RpcError::new(
+                        codes::SERVER_NOT_INITIALIZED,
+                        "initialized notification이 필요합니다",
+                    ));
+                }
+                let backend = self.attached.as_mut().expect("attached 분기");
+                match method {
+                    "tools/call" => backend.call(params),
+                    _ => backend.list(params),
+                }
+            }
             // 오류 data의 method echo도 로그와 같은 길이 상한으로 자릅니다.
             _ => Err(
                 RpcError::new(codes::METHOD_NOT_FOUND, "알 수 없는 method입니다").with_data(
@@ -329,6 +354,8 @@ impl Server {
                         ("resources", JsonValue::Object(Vec::new())),
                         ("tools", JsonValue::Object(Vec::new())),
                     ])
+                } else if self.attached.is_some() {
+                    JsonValue::object(vec![("tools", JsonValue::Object(Vec::new()))])
                 } else {
                     JsonValue::Object(Vec::new())
                 },
@@ -345,6 +372,8 @@ impl Server {
                 "instructions",
                 JsonValue::string(if self.headless.is_some() {
                     instructions::HEADLESS_INSTRUCTIONS
+                } else if self.attached.is_some() {
+                    crate::attached_backend::ATTACHED_INSTRUCTIONS
                 } else {
                     instructions::BRIDGE_INSTRUCTIONS
                 }),
