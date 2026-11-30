@@ -624,7 +624,35 @@ mod tests {
 
     #[test]
     fn failed_create_in_missing_folder_leaves_no_empty_folder() {
-        // chunk 컴포넌트가 있는 프로젝트는 텍스트 원본 create를 거부합니다. 그때 이번에 만든 폴더는 남기지 않습니다.
+        // 폴더를 만든 뒤 단계(폴더 저장 잠금)가 실패하면 이번에 만든 빈 폴더를 지웁니다. 잠금 key는 폴더의 실제 경로라서
+        // 잠그는 동안만 폴더를 두었다가 지웁니다(잠금은 열린 잠금 파일이 쥠).
+        let dir = TempDir::new("component-create-rollback-lock");
+        let root = &dir.path;
+        scaffold_project(root);
+        let folder = root.join("design/components");
+        std::fs::create_dir(&folder).unwrap();
+        let held = SaveLock::try_acquire(&default_lock_dir().unwrap(), StableId::NIL, &folder)
+            .expect("시험이 폴더 잠금을 먼저 잡음");
+        std::fs::remove_dir(&folder).unwrap();
+        let id = |n| StableId::new_v7(15, 0, n);
+        let error = create(&folder, "Chip".into(), id(1), id(2)).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Apply(ApplyError::Lock(crate::lock::LockError::Busy { .. }))
+            ),
+            "{error}"
+        );
+        assert!(!folder.exists(), "이번에 만든 빈 폴더를 지움");
+        drop(held);
+        // 잠금이 풀리면 같은 명령이 폴더를 만들고 성공합니다.
+        create(&folder, "Chip".into(), id(1), id(2)).unwrap();
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn chunk_project_rejects_create_before_making_the_folder() {
+        // chunk 컴포넌트가 있는 프로젝트는 폴더를 만들기 전(프로젝트 잠금 단계)에 텍스트 원본 create를 거부합니다.
         let dir = TempDir::new("component-create-rollback");
         let root = &dir.path;
         scaffold_project(root);
