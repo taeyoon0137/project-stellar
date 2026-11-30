@@ -86,3 +86,58 @@
 - 기술 아키텍처 §19 경로 이름과 구현 경로의 차이는 결정되지 않았습니다(ADR-0010).
 - 새 디렉터리 `docs/spec/`를 README 저장소 구성 tree에 반영하지 않았습니다. 허용 경로 밖
   (`resources/README.preset.md`)이므로 후속 작업이 필요합니다.
+
+## 후속(2026-11-30, DocumentManifest pointer schema 2·3)
+
+- 결함: §9.2·§9.3이 DocumentManifest pointer `schema_version`을 1로만 적었습니다. 구현(`project::document_io::manifest`)은
+  정의에 Text style 표가 있으면 2, View 항목 뒤 context-set 절이 있으면 3을 쓰고, 제품 reader는 `decode_for_schema`로
+  pointer schema가 payload에서 정한 값과 같은지 검사합니다. §9.2 byte 형식에 context-set 절이 없었고, §5.3·§7에
+  context-set chunk의 family 4와 kind `0x80000007`이 없었으며, §16.4는 migration이 모든 chunk pointer schema를 도달한
+  버전으로 바꾼다고 적었습니다(구현은 step이 바꾼 pointer만 바뀜).
+- 판단: 코드는 바꾸지 않고 명세를 구현에 맞췄습니다. 두 schema는 894f2918(Text style 표)과 945af34e(context-set)가
+  각각 encode·decode·serializer와 함께 넣은 의도한 형식이고, ADR-0067 §4와 ADR-0099 결정 2가 적고 있습니다.
+- 변경 파일:
+  - `docs/spec/stellar-format.md` — §9.2 byte 규칙(`context_set_chunk:raw16?`, 남은 bytes 0·16 판정과 그 밖의
+    `Decode(TrailingBytes)`), schema 표(1·2·3의 조건), writer 규칙, reader 3단계 검사(`UnsupportedSchema`)와 그 검사를
+    쓰는 제품 경로. §9.3 표에 pointer schema 열과 context-set chunk, reader의 context-set 읽기. §1 범위 밖에
+    `ContextSet` 내부 형식. §5.3 family 4, §7 `context-set` kind, §16.4 3단계, 부록 A, 머리 기준 commit 줄.
+  - `docs/spec/stellar-format-compatibility.md` — §2 chunk payload 스키마 버전 행(비교 규칙), kind 수, family 값,
+    §4.2 chunk pointer 행, 머리 기준 commit 줄.
+  - `docs/spec/stellar-semantic-model.md` — §2.5.1 끝의 schema 문장에 형식 명세 §9.2 참조.
+  - `docs/spec/conformance/binary/document_manifest_{text_styles,context,context_truncated,context_trailing}.hex`(신규)와
+    `manifest.yaml` — 받아들임 2(schema 2에 해당하는 payload, schema 3에 해당하는 payload), 거부 2(View 항목 뒤 15·17
+    bytes, `error:Decode/TrailingBytes`). 기대 결과는 §9.2에서 정해 적었고, `baseline_commit`을 전 항목을 다시 확인한
+    `ef0a622`로 고쳤습니다.
+  - `docs/spec/conformance/README.md` — 머리 기준 commit 줄, §5.1에 `document-manifest` 대상은 payload만 판정하고
+    pointer schema 대응은 보지 않는다는 설명.
+- corpus 항목 판별 확인: decoder에서 context-set 절 읽기만 끄면(`if false && …`) `document-manifest-context`가
+  `Decode/TrailingBytes`로 거부되어 실패하고, 끝 잔여 검사를 빼고 16 bytes 이상이면 절로 읽게 바꾸면 거부 두 항목이
+  받아들여져 실패했습니다(되돌린 뒤 다시 실행해 통과).
+- 별도 확인(저장소 밖 scratch 실행 파일, `stellar-project` path 의존): corpus 입력과 표+context-set 조합 payload에
+  `decode_for_schema(0..=4)`를 실행해 schema 표·3단계 검사와 같은 결과를 얻었습니다. schema 0·4는 decode 전에
+  `UnsupportedSchema`, 맞지 않는 schema는 decode 뒤 `UnsupportedSchema(<pointer schema>)`, 잘린·잔여 payload는
+  schema 1~3에서 `Decode(TrailingBytes)`입니다.
+
+### 검증(`DEV-MAC`)
+
+| 명령 | 결과 |
+|---|---|
+| `cargo xtask conformance` | `72 항목 중 72 통과, 0 실패(시간 제한 초과 0), corpus 오류 0`, 종료 0 |
+| `cargo test -p xtask --locked` | lib 271 passed, 그 밖 target 모두 통과, 0 failed(`bless_of_current_corpus_is_identity`, `on_disk_corpus_drift_is_exactly_known` 포함) |
+| `cargo test -p stellar-project --locked --test document_round_trip --test document_serialize` | 6 passed, 5 passed |
+| `cargo test -p stellar-project --locked --lib project_source_and_chunk_cache_carry_context` | 1 passed |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | 경고 0, 종료 0 |
+| `cargo fmt --all -- --check` | 종료 0 |
+| `cargo xtask validate-adr --base 10a599db` | 종료 0 |
+| `cargo xtask generate-ffi-header --check` | drift 없음 |
+| `cargo xtask release-inventory` | 통과, 종료 0 |
+| `cargo xtask release-checklist --check` | 미증빙 0, 종료 0 |
+| `git diff --check` | 출력 없음 |
+
+- 남은 한계: conformance 대상 `document-manifest`는 payload만 받으므로 pointer schema 검사는 corpus로 고정되지 않습니다.
+  schema 2의 거부는 `document_round_trip.rs`가 보지만, context-set 절이 있는 payload를 다른 schema로 가리킨 경우의 거부를
+  보는 저장소 시험은 없습니다(이번 작업은 코드를 바꾸지 않았습니다).
+- 범위 밖으로 확인한 낡은 내용: 호환성 문서 §2(storage 문서 스키마 버전 행)·§4.2는 열기에서 generation manifest
+  `schema_version`을 비교하지 않는다고 적지만, 제품 열기 경로(`project::saved_project`)는 migration 정책
+  (`project::migration::decide`)으로 판정합니다. storage 열기 함수(형식 명세 §12) 자체는 여전히 비교하지 않으므로, 어느
+  계층을 기준으로 적을지 정해 따로 고칩니다.

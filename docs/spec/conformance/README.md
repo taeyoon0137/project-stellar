@@ -4,7 +4,8 @@
   아래 파일입니다.
 - WBS: XXVIII.2.1
 - 초기 기준 commit은 `24728e3`입니다. tag 7 ComponentInstance의 유효·오류 fixture는 현재 문서 codec으로 왕복·거부를 검사합니다.
-  문서 정의 뒤 Text style 표 항목을 더하고 기대 결과를 다시 확인한 기준은 `d966736`입니다(manifest `baseline_commit`).
+  문서 정의 뒤 Text style 표 항목을 더한 기준은 `d966736`, DocumentManifest schema 2·3 payload 항목을 더하고 모든 항목의
+  기대 결과를 다시 확인한 기준은 `ef0a622`입니다(manifest `baseline_commit`).
 - 공개 상태: **공개 전**. 라이선스가 정해지지 않았습니다(§6).
 - 관련 명세: [`../stellar-format.md`](../stellar-format.md)(형식 명세),
   [`../stellar-semantic-model.md`](../stellar-semantic-model.md)(의미 레코드 §2),
@@ -114,6 +115,10 @@ runner의 schema 검사이고, `cargo xtask conformance --schema`가 같은 규�
 
 문서 의미 레코드 대상(`document-definition`, `subtree` 등)은 decoder 단계만 봅니다. 문서 validator(의미
 §2.7)는 실행하지 않습니다.
+
+`document-manifest`는 payload만 판정합니다. 입력에 chunk pointer가 없으므로 pointer `schema_version`과 payload의
+대응(형식 §9.2 schema 표와 읽기 검사)은 이 대상이 보지 않습니다. 항목 설명의 "pointer schema N에 해당하는 payload"는
+그 payload를 쓰는 writer가 기록하는 schema입니다.
 
 ### 5.2 오류 표기
 

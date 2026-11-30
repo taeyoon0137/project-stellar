@@ -2,7 +2,8 @@
 
 - 문서 종류: 규범(normative) 명세와 현재 구현 기록.
 - WBS: XXVIII.2.4
-- 기준 commit: `78a574a` 위의 구현(§2·§4.6·§8의 YAML 항목은 `24728e3`에 맞춰 갱신). 형식은 [`stellar-format.md`](stellar-format.md)(이하 "형식 명세"),
+- 기준 commit: `78a574a` 위의 구현(§2·§4.6·§8의 YAML 항목은 `24728e3`, §2·§4.2의 chunk pointer 스키마·kind·문서
+  ChunkId family 항목은 `ef0a622`에 맞춰 갱신). 형식은 [`stellar-format.md`](stellar-format.md)(이하 "형식 명세"),
   보안 한도는 [`stellar-format-security.md`](stellar-format-security.md)(이하 "보안 문서")에 있습니다.
 - 표기: 형식 명세 §0과 같습니다.
 - 이 문서의 정책은 이미 Accepted된 ADR(ADR-0004, ADR-0007, ADR-0008, ADR-0010, ADR-0011, ADR-0012)의
@@ -22,9 +23,9 @@
 | chunk envelope format version | `.starchunk` header | 1 | `storage::chunk::envelope::CHUNK_FORMAT_VERSION` | 정확히 일치. 아니면 `UnsupportedVersion` |
 | generation manifest format version | `.starmanifest` header | 1 | `storage::generation::manifest::MANIFEST_FORMAT_VERSION` | 정확히 일치. 아니면 `UnsupportedVersion` |
 | storage 문서 스키마 버전 | manifest `schema_version` | 최신 2 | `xtask::migration_fixtures::LATEST_SCHEMA` | 열기에서 비교하지 않음(§4.2) |
-| chunk payload 스키마 버전 | chunk pointer `schema_version` | 문서 chunk 1 | `project::document_io::DOCUMENT_CHUNK_SCHEMA_VERSION` | 읽기에서 비교하지 않음(§4.2) |
+| chunk payload 스키마 버전 | chunk pointer `schema_version` | DocumentManifest 1·2·3(payload 내용으로 정함, 형식 명세 §9.2), 그 밖의 문서 chunk 1 | `project::document_io::manifest::DocumentManifestChunk::schema_version`, `project::document_io::DOCUMENT_CHUNK_SCHEMA_VERSION` | DocumentManifest는 payload로 정한 값과 같아야 함. 아니면 `UnsupportedSchema`. 그 밖은 비교하지 않음(§4.2) |
 | content hash 알고리즘 | hash 문자열 prefix | `sha256` | `storage::hash::HashAlgorithm` | 모르는 이름은 `UnknownAlgorithm` |
-| chunk kind code | envelope·pointer `kind` | 초기 6종 | `storage::chunk::kinds::INITIAL_KINDS` | 읽기에서 pointer kind와 envelope kind가 같아야 함. registry 해석은 열기에서 쓰지 않음(§4.3) |
+| chunk kind code | envelope·pointer `kind` | 7종(초기 6종과 `context-set`) | `storage::chunk::kinds::INITIAL_KINDS` | 읽기에서 pointer kind와 envelope kind가 같아야 함. registry 해석은 열기에서 쓰지 않음(§4.3) |
 | 문서 ChunkId 유도 domain | 유도 입력 | `stellar/document-chunk-id/v1\0` | `project::document_io::serialize` | reader는 유도를 가정하지 않음 |
 | `stellar.yaml` 스키마 버전 | `schema_version` | 1 | `project::manifest::CURRENT_SCHEMA_VERSION` | 형식(`parse_u32`)만 검사, 값 비교 없음 |
 | `stellar.lock.yaml` 스키마 버전 | `schema_version` | 1 | `project::lock::CURRENT_LOCK_SCHEMA_VERSION`(= `dependencies::lock::LOCK_SCHEMA_VERSION`) | 정확히 1. 엄격 정수가 아니면 `InvalidValue`(`InvalidInteger`), 다른 값이면 `InvalidValue`(`UnsupportedVersion`)(ADR-0021) |
@@ -37,7 +38,7 @@
 |---|---|---|
 | chunk kind code | 형식 명세 §7 표 | ADR-0010, `storage::chunk::kinds` golden test |
 | tagged field tag(AssetRecord, SourceMetadata) | 형식 명세 §15 표 | `assets::record` |
-| 문서 ChunkId family | 1, 2, 3 | `project::document_io::serialize` |
+| 문서 ChunkId family | 1, 2, 3, 4 | `project::document_io::serialize` |
 | 의미 모델 payload 안의 registry(NodeKind `u16`, `ColorSpace` tag, OrderKey 등) | [`stellar-semantic-model.md`](stellar-semantic-model.md) §2 | `document::node_kind`, ADR-0003, ADR-0008 |
 
 `ErrorCode`, FFI `StellarStatus` 등 ABI 값은 파일 형식이 아니므로 이 문서의 범위 밖입니다(ADR-0007,
@@ -100,7 +101,7 @@ ADR-0009).
 | migration 목표 < 현재 | `NoPath`(다운그레이드 경로 없음) |
 | migration 목표 > 현재, step 경로 있음 | 새 세대로 변환. 원본 불변 |
 | migration 경로 끊김 | `NoPath { stuck_at, target }`, 아무것도 쓰지 않음 |
-| chunk pointer `schema_version` | 읽기에서 비교하지 않습니다. migration step이 바꾸지 않은 pointer의 payload 스키마 버전은 그대로 보존합니다 |
+| chunk pointer `schema_version` | DocumentManifest pointer는 payload로 정한 값(1·2·3)과 같아야 하고, 다르거나 1·2·3이 아니면 `UnsupportedSchema`로 읽기 실패(형식 명세 §9.2). 그 밖의 pointer는 읽기에서 비교하지 않습니다. migration step이 바꾸지 않은 pointer의 payload 스키마 버전은 그대로 보존합니다 |
 
 따라서 현재 구현은 기술 아키텍처 §36의 "새 스키마를 구버전에서 편집 금지"를 강제하지 않습니다(§9).
 

@@ -2,7 +2,8 @@
 
 - 문서 종류: 규범(normative) 명세. 구현된 형식을 코드에서 옮겨 적었습니다.
 - WBS: XXVIII.1.2
-- 기준 commit: `78a574a` 위의 구현(§14.2, §14.4~§14.6은 `24728e3` 구현에 맞춰 갱신). 이 문서의 모든 규칙은 아래 근거 표기에 적은 crate·module과
+- 기준 commit: `78a574a` 위의 구현(§14.2, §14.4~§14.6은 `24728e3`, §5.3·§7·§9.2·§9.3·§16.4는 `ef0a622` 구현에 맞춰
+  갱신). 이 문서의 모든 규칙은 아래 근거 표기에 적은 crate·module과
   일치해야 합니다. 코드와 이 문서가 다르면 이 문서가 틀린 것이며, 문서를 고칩니다.
 - 공개 상태: 내부 명세입니다. 기술 아키텍처 §35의 공개 전 조건(포맷 버전 정책 안정화, 독립 구현,
   conformance CI 등)은 아직 충족되지 않았습니다.
@@ -49,6 +50,8 @@ big-endian입니다.
   `document::record_codec`의 node 레코드·`SubtreeRecords`, `document::modifier`의 `ModifierStack`).
   [`stellar-semantic-model.md`](stellar-semantic-model.md)(XXVIII.1.3) §2에 있습니다. 이 문서는 바깥
   틀(§9)만 정합니다.
+- `context-set` chunk payload의 내부 형식(`document::context::set::ContextSet`). 형식은 ADR-0099 결정 2에 있고
+  명세 문서에는 아직 없습니다. 이 문서는 DocumentManifest가 그 chunk를 가리키는 방법(§9.2, §9.3)만 정합니다.
 - Semantic Diff·Merge 규칙. [`stellar-semantic-model.md`](stellar-semantic-model.md) §3~§7에 있습니다.
 - 에셋 content 파일(`assets/`)의 내용. 에셋 파일은 원본 bytes 그대로입니다(§2).
 - 프로젝트 밖에 저장되는 형식: 복구 스냅샷(`project::recovery_payload`), 신뢰 목록
@@ -232,7 +235,7 @@ hex64        = 소문자 16진수 [0-9a-f] 64자 (SHA-256 digest 32 byte)
 ### 5.3 문서 ChunkId 유도
 
 근거: `project::document_io::serialize`(`derive_chunk_id`, `manifest_chunk_id`, `view_tree_chunk_id`,
-`subtree_chunk_id`).
+`subtree_chunk_id`, `context_chunk_id`).
 
 문서 chunk의 ChunkId는 다음 값으로 만들어야 합니다.
 
@@ -249,11 +252,12 @@ id[8]  = (id[8] & 0x3f) | 0x80    # variant 10
 | DocumentManifest | `1` | 문서 StableId(document와 같음) |
 | ViewTree | `2` | View StableId |
 | subtree | `3` | subtree root node StableId |
+| context-set | `4` | 문서 StableId(document와 같음) |
 
 - domain 문자열과 family 값은 저장 형식의 일부입니다. 바꾸면 모든 문서 ChunkId가 바뀝니다.
 - version nibble 8이라 UUIDv7 StableId를 그대로 쓰는 다른 ChunkId와 같은 값이 될 수 없습니다.
-- reader는 이 유도 규칙을 가정하면 안 됩니다. 저장된 참조(manifest → ViewTree → subtree)만
-  따라갑니다(`project::document_io::load`).
+- reader는 이 유도 규칙을 가정하면 안 됩니다. 저장된 참조(manifest → ViewTree → subtree, manifest →
+  context-set)만 따라갑니다(`project::document_io::load`).
 
 ### 5.4 AssetId와 project id
 
@@ -327,11 +331,11 @@ reader는 `(요청 hash, 기대 kind)`로 chunk를 읽고 다음을 순서대로
 
 ## 7. chunk kind
 
-근거: `storage::chunk::kind_registry`, `storage::chunk::kinds`, ADR-0010.
+근거: `storage::chunk::kind_registry`, `storage::chunk::kinds`, ADR-0010, ADR-0114 결정 4.
 
 - kind code는 `u32`입니다. 최상위 bit(bit 31, `0x80000000`)가 1이면 **required**, 0이면
   **optional**입니다. 모르는 kind라도 code만 보고 처리 방식을 정할 수 있습니다.
-- 등록된 초기 kind(V.6.1):
+- 등록된 kind(`INITIAL_KINDS`: V.6.1의 초기 여섯 kind와 ADR-0114 결정 4가 등록한 `context-set`):
 
 | 이름 | code | required |
 |---|---|---|
@@ -341,12 +345,13 @@ reader는 `(요청 hash, 기대 kind)`로 chunk를 읽고 다음을 순서대로
 | `component-library` | `0x80000004` | 예 |
 | `token-set` | `0x80000005` | 예 |
 | `asset-metadata` | `0x00000006` | 아니오 |
+| `context-set` | `0x80000007` | 예 |
 
 - registry 해석(`ChunkKindRegistry::resolve`): 등록된 code는 `Known`, 모르는 optional code는
   `SkipUnknownOptional`, 모르는 required code는 `UnknownRequiredKind` 오류입니다. code·이름 중복
   등록은 거부합니다.
 - 현재 구현에서 payload 형식이 정해진 kind는 `document-manifest`(§9.2)와 `view-tree`(§9.1,
-  §9.3), PNG 에셋의 `asset-metadata`(§15)입니다.
+  §9.3), PNG 에셋의 `asset-metadata`(§15), `context-set`(§9.3, 내부 형식은 이 명세의 범위 밖, §1)입니다.
 - **현재 구현**: 열기 경로(§12)는 registry를 호출하지 않습니다. manifest에 모르는 required kind
   pointer가 있어도 열기는 성공합니다. 자세한 내용은 호환성 문서 §4.3에 있습니다.
 
@@ -398,37 +403,77 @@ view_tree = view_root:raw16 ‖ count:u32 LE ‖ (subtree_root:raw16 ‖ subtree
 
 ### 9.2 DocumentManifest payload
 
-근거: `project::document_io::manifest`.
+근거: `project::document_io::manifest`(`DocumentManifestChunk`의 `encode`, `decode`, `schema_version`,
+`decode_for_schema`), ADR-0067 §4(Text style 표), ADR-0099 결정 2(context-set 절).
 
 ```text
 document_manifest = definition:bytes ‖ count:u32 LE ‖ (view:raw16 ‖ view_tree_chunk:raw16)[count]
+                  ‖ context_set_chunk:raw16?
 ```
 
 - `definition`은 `document::definitions::DocumentDefinition::encode` 결과를 길이 프리픽스로 감싼
-  것입니다. 내부 형식은 이 명세의 범위 밖입니다(§1).
+  것입니다. 정의 뒤에는 선택 Text style 표(`STTS` v1)가 붙을 수 있고, 길이 프리픽스가 표까지 감쌉니다. 정의와 표의
+  내부 형식은 의미 명세 §2.5·§2.5.1에 있습니다(이 명세의 범위 밖, §1).
 - View 항목은 정의의 View 순서(page 순서 → page 안 View 순서)와 개수·순서가 정확히 같아야 합니다.
   다르면 `ViewMismatch { index }`입니다. encoder와 decoder가 모두 검사합니다.
-- decoder는 끝까지 정확히 소비해야 합니다.
+- `context_set_chunk`는 문서 Component Context를 담은 `context-set` chunk(§9.3)의 ChunkId입니다. writer는 살아 있는
+  provider의 Context(`ContextSet::live`)가 있을 때만 이 절을 써야 하고, 없으면 생략해야 합니다. 그래서 Context가 없는
+  문서의 bytes는 이 절이 생기기 전과 같습니다.
+- decoder는 View 항목 뒤에 남은 bytes 수로 절을 판정해야 합니다. 0이면 절 없음, 정확히 16이면 `context_set_chunk`이고,
+  그 밖의 수(1\~15, 17 이상)는 `Decode(TrailingBytes)`로 거부합니다. 따라서 decoder는 끝까지 정확히 소비합니다. decoder는
+  ChunkId 값(NIL 포함)과 그 chunk가 있는지를 보지 않습니다. 가리키는 chunk는 문서를 읽을 때 읽습니다(§9.3).
+
+DocumentManifest pointer의 `schema_version`(§8.1)은 payload 내용으로 정해집니다(`DocumentManifestChunk::schema_version`).
+
+| schema | payload 조건 |
+|---|---|
+| `1` | context-set 절 없음, 정의에 Text style 표 없음 |
+| `2` | context-set 절 없음, 정의에 Text style 표 있음 |
+| `3` | context-set 절 있음(Text style 표 유무와 무관) |
+
+- writer는 이 표로 정한 값을 pointer에 기록해야 합니다(`project::document_io::serialize`). 문서에 Text style 표나
+  Context가 생기거나 없어지면 같은 ChunkId의 schema가 바뀝니다. 빈 Text style 표는 쓰지 않으므로(의미 §2.5) schema 1
+  payload는 표가 생기기 전 bytes 그대로이고, reader는 그 정의를 빈 Text style 표를 가진 정의로 읽습니다.
+- reader는 generation에서 DocumentManifest를 읽을 때(`DocumentManifestChunk::decode_for_schema`) 다음 순서로 검사해야
+  합니다.
+  1. pointer schema가 `1`·`2`·`3` 가운데 하나입니다. 아니면 payload를 decode하지 않고
+     `UnsupportedSchema(<pointer schema>)`입니다.
+  2. payload를 위 규칙으로 decode·검증합니다. 실패하면 그 오류(`Definition`, `Decode`, `ViewMismatch`)입니다.
+  3. decode한 payload로 위 표에서 정한 schema가 pointer schema와 같습니다. 다르면 `UnsupportedSchema(<pointer schema>)`
+     입니다. 예를 들어 Text style 표가 있는 정의를 schema 1로, context-set 절이 있는 payload를 schema 2로 가리키면
+     거부합니다.
+- 프로젝트 generation에서 DocumentManifest를 읽는 제품 경로(`project::document_io::{load, residency}`,
+  `project::saved_project`, `project::migration`, `runtime::reconcile`, `runtime::window_session`, `ops::snapshot`)는
+  모두 `decode_for_schema`로 읽습니다. 문서 로더 `load_document`(§9.3)는 payload만 받아 1·3단계 없이 decode하므로,
+  generation에서 읽을 때는 호출자가 먼저 이 검사를 합니다(`find_document_manifest`).
 
 ### 9.3 문서 chunk model
 
 근거: `project::document_io`, `project::document_io::serialize`, `project::document_io::load`.
 
-| chunk | kind | ChunkId(§5.3) | payload |
-|---|---|---|---|
-| DocumentManifest | `0x80000002` | family 1 | §9.2 |
-| ViewTree | `0x80000003` | family 2 | §9.1 |
-| subtree | `0x80000003` | family 3 | `document::record_codec::SubtreeRecords` |
+| chunk | kind | ChunkId(§5.3) | pointer schema | payload |
+|---|---|---|---|---|
+| DocumentManifest | `0x80000002` | family 1 | `1`·`2`·`3`(§9.2) | §9.2 |
+| ViewTree | `0x80000003` | family 2 | `1` | §9.1 |
+| subtree | `0x80000003` | family 3 | `1` | `document::record_codec::SubtreeRecords` |
+| context-set | `0x80000007` | family 4 | `1` | `document::context::set::ContextSet`(범위 밖, §1) |
 
-- 세 chunk 모두 pointer `schema_version`은 `DOCUMENT_CHUNK_SCHEMA_VERSION` = `1`입니다.
+- ViewTree·subtree·context-set chunk의 pointer `schema_version`은 `DOCUMENT_CHUNK_SCHEMA_VERSION` = `1`입니다.
+  DocumentManifest만 §9.2 표의 값을 씁니다.
+- **현재 구현**: reader는 ViewTree·subtree·context-set pointer의 `schema_version`을 비교하지 않습니다.
 - subtree chunk는 별도 kind 없이 ViewTree kind를 씁니다. 어떤 payload로 해석할지는 참조 경로가
   정합니다.
+- context-set chunk는 문서에 Context가 있을 때만 문서마다 하나 있고, DocumentManifest의 `context_set_chunk`가
+  가리킵니다(§9.2).
 - **현재 구현**: serializer는 View마다 ViewTree 하나와 subtree 하나(subtree root = View root)를
   만듭니다.
 - reader(`load_document`)는 다음을 검사해야 합니다.
   1. ViewTree의 `view_root`가 정의에 있는 그 View의 root frame과 같음(`ViewRootMismatch`).
   2. subtree payload의 root가 ViewTree 항목의 subtree root와 같음(`SubtreeRootMismatch`).
-  3. 합친 레코드가 문서 불변식을 지킴(`DocumentModel::from_records`, 문서 validator).
+  3. manifest에 `context_set_chunk`가 있으면 그 chunk를 읽어 `ContextSet`으로 decode함(읽기 실패 `Read`, decode 실패
+     `Context { chunk, error }`).
+  4. 합친 레코드가 문서 불변식을 지킴(`DocumentModel::from_records`, 문서 validator). 3에서 읽은 Context는 이 검사를
+     통과한 모델에 넣습니다.
 
 ## 10. generation manifest (`.starmanifest`)
 
@@ -799,8 +844,9 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
 
 1. current 세대를 읽기 전용으로 로드하고 모든 chunk를 §6.4 검증으로 읽습니다.
 2. 메모리에서 목표 버전까지 변환합니다.
-3. 결과를 §13 저장 절차로 새 generation에 씁니다. 모든 chunk pointer의 `schema_version`과 manifest의
-   `schema_version`은 도달한 버전입니다. 내용이 같은 chunk는 다시 쓰지 않습니다.
+3. 결과를 §13 저장 절차로 새 generation에 씁니다. manifest의 `schema_version`은 도달한 버전입니다. chunk pointer의
+   `schema_version`은 step이 바꾼 것만 바뀌고 나머지는 원본 값 그대로입니다. DocumentManifest pointer의 값은 §9.2 표를
+   따라야 하므로 step이 payload를 바꾸지 않으면 그 값도 그대로 둡니다. 내용이 같은 chunk는 다시 쓰지 않습니다.
 4. 원본 파일은 바꾸지 않습니다. pointer 교체 전에 실패하면 원본 current가 유지됩니다.
 5. Git commit을 만들지 않습니다. noop v1→v2 뒤 Git 변화는 `design/current` 수정과 새 manifest 파일
    추가뿐입니다(`crates/storage/tests/migration_git_fixture.rs`).
@@ -823,7 +869,7 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
 | §7 | `storage::chunk::kinds`·`kind_registry` 테스트 |
 | §8 | `storage::chunk::pointer`·`remap` 테스트, `pointer_hash_multibyte_4byte.hex` |
 | §9.1 | `view_tree_minimal.hex`, `view_tree_duplicate_root.hex` |
-| §9.2, §9.3 | `crates/project/tests/document_serialize.rs`, `document_round_trip.rs` |
+| §9.2, §9.3 | `crates/project/tests/document_serialize.rs`, `document_round_trip.rs`(schema 2), `project::document_io::source_v4::context` 테스트(schema 3), conformance corpus `document_manifest_*.hex`(payload만, pointer schema 없음) |
 | §10 | `manifest_minimal.hex`, `manifest_misordered_pointers.hex`, `storage::generation::manifest` 테스트 |
 | §11 | `text_current_pointer.hex`, `text_hash_multibyte_2byte.hex` |
 | §12, §13 | `storage::generation::{loader, scanner, open, lazy}`·`storage::save` 테스트(fault matrix 22개 지점) |
