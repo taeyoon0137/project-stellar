@@ -1,0 +1,207 @@
+# ADR-0155: scene 증분 갱신 비용을 편집 범위에 맞춤
+
+## Status
+
+Accepted (2026-12-01, scene 증분 갱신 작업 기록)
+
+ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 정리)를 고칩니다. ADR-0084에 개정 절을 더했습니다.
+
+## Context
+
+아키텍처 §3.2는 편집 하나의 비용이 바뀐 범위에 비례해야 한다고 정합니다. 점검에서 scene 갱신이 이 원칙을 어기는 곳을
+재현했습니다.
+
+- ComponentInstance가 있는 문서에서 인스턴스 하나를 옮기면 scene 변환이 인스턴스마다 문서 전체를 다시 색인하고
+  모든 node payload를 bytes로 다시 encode했습니다. 1만 node 문서에서 약 6 ms, 4만 node에서 약 26 ms였습니다.
+- `scene_edits`는 바뀐 node의 subtree 전체를 다시 변환하고 이전 source와 하나씩 비교했습니다. 2만 가시 fixture에서
+  View root의 transform 하나를 바꾸면 약 70 ms, 화면 밖 section(자손 1,705개)은 약 6 ms였습니다. ADR-0084
+  Consequences의 "단일 property 편집은 scene node 1개 평가"와 달랐습니다.
+- View Variant 전환(p50 약 25\~29 ms)은 숨긴 node의 자손을 모두 다시 변환했습니다. 그 자손은 layout 상자가
+  사라졌지만, 상자를 읽지 않는 자유 배치 node라 입력은 그대로였습니다.
+- 증분 scene build는 자손 하나만 바뀐 조상 Frame에서도 형제를 모두 방문하고 자식 목록을 새로 만들었습니다(카드
+  1천·2천·4천 개에서 47.8·94·189.5 µs).
+- `scene_edits`는 편집마다 skip 기록 전체(가시 2만 fixture에서 3,501개)와 Boolean operand 조상 표 전체를 다시
+  훑었습니다.
+- 깊이 33 이상 문서는 layout 갱신마다 16 MiB stack thread를 새로 만들었습니다(약 35 µs).
+- 가시 2만 fixture의 Image 3,501개 중 crop·Nearest sampling을 가진 1,913개가 scene에서 빠졌습니다. scene에는
+  `ImageCrop`·`ImageSampling`이 이미 있고 renderer도 그 값을 읽습니다.
+
+제약은 다음과 같습니다.
+
+- 결과는 바뀌면 안 됩니다. 증분 결과는 전체 변환과 같아야 하고, 재생 결과의 scene semantic hash가 그대로여야 합니다.
+  Image 결정(결정 7)만 그리는 결과를 일부러 바꿉니다.
+- 인스턴스 override·Variant·Binding의 최종 값 규칙은 다음 작업에서 통일합니다. 이번에는 성능만 바꿉니다.
+- 배치 규칙 함수(`flow_parent`), layout 입력 hash, 문서 → layout 갱신(`scene/document/layout.rs`)은 다른 작업이
+  고칩니다. 이 결정은 그 파일을 바꾸지 않습니다.
+
+## Decision
+
+1. **인스턴스 펼침은 문서 모델을 그대로 읽습니다.** `SceneIndex::from_model`은 `DocumentModel`이 이미 가진 색인
+   (StableId ↔ 핸들, OrderKey 순 자식)과 해석한 payload를 읽습니다. 만드는 비용이 없고 payload를 encode하지 않습니다.
+   scene 변환은 변환 한 번에 이 index 하나를 씁니다.
+   - 소유 slot node는 `ExpandedNode::payload_value`로 모델 값을 빌려 읽습니다. 정의 node는 저장 bytes를 해석합니다.
+   - 인스턴스 payload는 모델의 해석한 값을 복제합니다. bytes를 다시 해석하지 않습니다.
+   - 저장 record·slot 명령처럼 모델이 없는 경로는 지금처럼 `SceneIndex::build`(bytes)를 씁니다. 두 index가 같은 펼침
+     결과를 내는지 시험합니다.
+   - `SceneIndex::children`은 두 index 모두에서 쓸 수 있게 `Cow<[StableId]>`를 돌려줍니다.
+2. **`scene_edits`는 입력이 바뀔 수 있는 node를 하나씩 다시 변환합니다(ADR-0084 결정 3 개정).** 자손의 scene 입력은
+   조상 입력을 읽지 않습니다. 위치·크기는 자기 layout 결과와 배치 규칙에서, 숨김·잠금·world 값은 scene builder의
+   scope에서 옵니다. 그래서 컨테이너의 속성 하나를 바꿔도 자손을 다시 변환하지 않습니다. 다시 변환하는 node는
+   다음과 같습니다.
+   - 바뀐 node(삽입 포함)와 View Variant 표시 patch가 바뀐 node. Variant patch 변화는 호출자가 change set에 넣지
+     않아도 이전 patch와 비교해 찾습니다.
+   - Boolean 참조가 바뀐 operand와, operand나 host 자신·조상이 바뀌거나 layout으로 움직인 host.
+   - 배치 규칙이 바뀔 수 있는 자식. 컨테이너 longhand(`0x0110`\~`0x0121`)·옛 `layout_mode`·경로 없는 구조 기록이
+     바뀐 node의 자식이 대상입니다. Fragment는 상자가 없으므로 그 아래 자식까지 봅니다. 부모가 바뀐 Fragment의
+     자식도 대상입니다.
+   - layout 결과 상자가 바뀐 node 중 상자를 읽는 node(결정 3).
+   - 인스턴스 소유 node(slot 투영)가 바뀌면 가장 바깥 인스턴스의 가상 subtree 전체. 소유 node는 인스턴스 펼침으로만
+     그려지기 때문입니다. 전에는 문서 node로 따로 변환해 전체 변환과 결과가 달랐습니다.
+
+   처리는 깊이 순입니다. source에 새로 들어가는 node는 subtree 전체를 변환합니다. 빠지는 node는 이전 source
+   subtree를 지웁니다. View root가 빠지거나 다시 들어오면 root 목록도 바꿉니다. 자식 목록은 다음 경우에만 다시
+   만들고, 나머지는 이전 목록을 그대로 씁니다.
+   - 자식이 삽입·삭제·이동됨. 부모·순서 경로가 있거나, 경로 없는 구조 기록인데 이전 source의 부모·이웃과 문서
+     자리가 다른 경우입니다. 외부 변경 반영은 옮긴 node를 떼었다 다시 넣으며 경로 없이 기록합니다. 이웃만 비교하므로
+     자리가 그대로인 기록(modifier 변경 등)은 형제 수와 무관합니다.
+   - 자식의 포함 여부가 바뀜
+
+   View 소속은 pre-order 색인 대신 소속 집합으로 둡니다. 삽입·삭제·부모 변경 node만 고칩니다. View 밖으로 옮긴
+   node는 source에서 지웁니다. 전에는 orphan이 되어 편집이 실패했습니다. Boolean operand 순서는 root까지의
+   `(OrderKey, StableId)` 경로를 사전식으로 비교해 정합니다. pre-order와 같은 순서이고, 이동 뒤에도 따로 색인을 고칠
+   필요가 없습니다. layout이 전체를 다시 계산했으면(기본값 세트·측정 hook 변경, 증분 실패 복구) 배치 규칙이 모두 바뀔
+   수 있으므로 source 전체를 다시 변환해 비교합니다.
+3. **layout 상자만 바뀐 node 중 상자를 읽지 않는 node는 다시 변환하지 않습니다.** 변환할 때 node가 배치 규칙
+   Layout(흐름 자식·`position` 명시)이 아니어서 layout 상자를 읽지 않으면 그 사실을 기록합니다. 상자가 없으면(숨김)
+   배치 규칙을 따로 확인합니다. 이 기록은 배치 규칙이 바뀌는 편집(결정 2의 자식 대상)이나 node 자신의 변경으로만
+   달라집니다. 숨긴 자유 배치 컨테이너의 자손은 상자가 사라져도 다시 변환하지 않습니다.
+4. **skip 기록과 operand 표는 바뀐 부분만 고칩니다(ADR-0084 결정 5 개정).**
+   - skip 기록마다 그 기록을 만든 변환의 node를 남깁니다. 대상은 자신, 펼친 인스턴스, operand를 읽은 host입니다.
+     그 node를 다시 변환하거나 source에서 뺄 때 그 node의 기록만 지웁니다.
+   - `BooleanHostSkipped`는 operand에만 붙으므로 이전·현재 operand의 기록만 봅니다.
+   - operand 조상 표는 operand 표나 tree 구조가 바뀐 편집에서만 다시 만듭니다.
+   - operand → host 목록은 host StableId 순입니다. 증분과 전체 변환이 같은 순서를 냅니다.
+5. **증분 scene build는 바뀐 자식만 끼웁니다(path copying).**
+   - 자신은 깨끗하고 자손만 바뀐 Frame은 이전 node의 자식 목록(`PersistentVec`)을 공유합니다. dirty 길에 있는 자식만
+     다시 만들어 그 위치에 `with_child_replaced`로 끼우고, 그 사이 형제는 방문하지 않고 z-order만 건너뜁니다.
+   - 다시 만든 자식의 node 수나 개수가 달라지면 그 앞 자식은 그대로 두고 그 뒤 자식부터 일반 경로로 이어 만듭니다.
+     결과(semantic hash)와 집계는 일반 경로와 같습니다.
+   - 자식 위치는 scene source가 부모 색인과 함께 둡니다. 자식 목록이 그대로인 편집은 부모 색인을 건드리지 않습니다.
+   - 공간 인덱스 갱신은 같은 z-order의 이전 node와 공유하지 않는 자식 chunk만 봅니다. z-order는 1부터 연속이므로
+     최대값이 줄지 않았으면 지울 항목을 찾지 않습니다.
+   - scene key map(source·증분 build·공간 인덱스)은 layout crate와 같은 Fx 계열 hasher를 씁니다.
+6. **깊은 문서의 layout 계산 thread는 다시 배치하는 subtree 높이로 정합니다.** 재귀 깊이는 relayout root subtree의
+   높이(`tree 깊이 − root 깊이`)를 넘지 않습니다. 그 높이가 호출 thread 한도(`INLINE_LAYOUT_DEPTH`, 32) 안인 root는
+   호출 thread에서 계산합니다. 한도를 넘는 root를 만나면 남은 일만 전용 stack thread로 넘깁니다. 세션 metric
+   `deep_stack_runs`가 그 횟수를 셉니다. 증분 세션 색인과 계산 중 집합도 빠른 hasher를 씁니다.
+7. **Image의 crop과 sampling은 scene 입력으로 넘깁니다.** `image_input`은 문서 crop을 `ImageCrop`으로, sampling을
+   `ImageSampling`으로 옮깁니다.
+   - 색공간 override는 renderer가 아직 읽지 않으므로 지금처럼 뺍니다. Transform 밖 modifier(Fill 등)도 그렇습니다.
+   - 캔버스 행은 crop·sampling을 담지 못합니다(셸은 fit만 그림). 그래서 그 값이 있는 Image는 지금처럼 행으로 내지
+     않습니다.
+   - 가시 2만 fixture에서 빠지는 Image는 Fill modifier를 가진 1,588개만 남습니다.
+
+## Alternatives
+
+- **변환 결과(SceneIndex)를 `DocumentSceneSource`에 보관하고 구조 변경 때만 고치기:** index가 문서 column을 빌리므로
+  보관하려면 소유 사본과 갱신 규칙이 하나 더 생깁니다. 문서 모델이 이미 같은 색인을 유지하므로 그것을 읽습니다.
+- **slot에 투영된 소유 node payload만 encode하기:** 인스턴스 node를 찾으려면 문서 전체를 훑어야 해서 문서 크기에
+  비례하는 비용이 남습니다.
+- **subtree 재변환은 두고 node당 변환 비용만 줄이기:** 배치 규칙 함수가 빨라져도 비용은 자손 수에 비례합니다.
+- **이동 때 pre-order 색인을 다시 만들기:** 구조 편집마다 문서 크기에 비례합니다. 경로 비교는 operand 몇 개만 봅니다.
+- **깊은 stack 전용 worker thread를 프로세스 수명 동안 두고 작업을 넘기기:** 계산 closure가 세션 상태와 측정기
+  (`&dyn ContentMeasurer`, 수명이 짧은 참조)를 빌립니다. thread에 넘기려면 수명을 지우는 `unsafe`가 필요합니다. 엔진
+  crate는 `unsafe`를 쓰지 않습니다. 재현한 경우(leaf 근처 편집)는 얕은 재귀만 필요하므로 판정만 바꿉니다.
+- **path copying 시도가 맞지 않으면 처음부터 일반 경로로 다시 하기:** 시도 중 자식 build 기록이 이미 바뀌어 집계가
+  일반 경로와 달라집니다. 바뀐 자리부터 이어 만드는 방식은 결과와 집계가 같습니다.
+
+## Consequences
+
+- 컨테이너의 속성 하나 변경은 그 node 하나만 다시 변환합니다(자손 수와 무관). 인스턴스 편집은 문서 크기에 비례하는
+  색인·encode를 하지 않습니다.
+- 증분 결과는 전체 변환과 같습니다. 무작위 편집 시험이 이를 확인합니다. 시험은 12개 seed마다 160단계를 돌립니다.
+  편집 종류는 transform·크기·표시·잠금·layout longhand·이동·삽입·삭제·Boolean·modifier·인스턴스·Variant입니다.
+  비교 기준은 같은 layout 결과로 변환한 source·skip·operand·소속·semantic hash입니다. 같은 시험을 고치기 전
+  코드에 맞춰 돌리면 operand skip 기록이 전체 변환과 달라 실패합니다. slot node 편집 시험과 경로 없는 구조 기록
+  이동 시험도 실패합니다.
+- 남는 비용과 다른 작업의 몫은 다음과 같습니다.
+  - 문서 → layout 갱신(`scene/document/layout.rs`)이 Variant 전환과 인스턴스 편집 비용의 대부분입니다.
+    - 배치 규칙 함수의 할당, layout 입력 hash의 u128 나머지 연산, box 입력 재해석이 원인입니다.
+    - 경로 key가 없는 modifier 변경(인스턴스 Transform 등)은 부모 자식 전체를 다시 펼칩니다.
+  - 그래서 Variant 전환 p50은 이 결정만으로 10 ms 안에 들지 않습니다.
+  - 재생 시나리오가 숨김 section까지 바꾸는 문제는 재생 측정 범위 작업의 몫입니다.
+- 무작위 시험에서 증분 layout이 전체 계산과 다른 경우를 찾았습니다. 숨긴 부모 아래로 node를 옮기면 그 node의 이전
+  상자가 `DocumentLayout`에 남습니다. 문서 → layout 갱신 작업에 넘깁니다. scene 시험은 같은 layout 결과로 비교하므로
+  이 차이와 무관하게 scene 변환을 검증합니다.
+- `operand_hosts`의 host 순서가 StableId 순으로 바뀝니다. 순서를 의미로 쓰는 곳은 없습니다.
+
+## Compatibility
+
+- 저장 형식, C ABI, FFI 헤더는 바뀌지 않습니다.
+- 공개 API 변경은 다음과 같습니다.
+  - `SceneIndex::children`이 `Cow<[StableId]>`를 돌려줍니다. workspace 호출자는 고쳤습니다.
+  - 더한 것:
+    - `SceneIndex::{from_model, kind, payload_value}`, `ExpandedNode::payload_value`
+    - `NodeColumns::{kind, flags, order_key}`
+    - `DocumentSceneSource::last_edit_stats`·`SceneEditStats`, `SceneSource::position`
+    - `PersistentVec::for_each_unshared`, `LayoutMetrics::deep_stack_runs`
+- 그리는 결과: crop·Nearest sampling Image가 scene에 들어옵니다. 그래서 그런 Image가 있는 문서의 scene semantic
+  hash가 바뀝니다. 다른 결정은 결과를 바꾸지 않습니다. 재생 20개 파일의 scene hash가 결정 7 전과 같았습니다.
+
+## Performance
+
+같은 기계(개발 장비)에서 같은 명령으로 고치기 전 코드(`f678705f`)와 고친 코드를 release로 번갈아 쟀습니다. 다른 작업
+11개가 함께 빌드해 부하가 컸으므로 값의 흔들림이 큽니다. 기준 장비 판정이 아닙니다.
+
+- 편집 한 번의 비용은 다음과 같습니다. 단위는 µs이고 p50입니다. 2회 잰 값이며, scratch probe로 xtask 재생 runner
+  사본에 구간 계측을 더했습니다.
+
+  | 경우 | 고치기 전 | 고친 뒤 |
+  |---|---:|---:|
+  | 카드 transform(자손 4개), scene 편집+layout | 70.9 / 72.2 | 11.2 / 11.1 |
+  | 화면 밖 section transform(자손 1,705개) | 6,321 / 9,711 | 23.7 / 27.4 |
+  | View root transform(2만 node) | 72,577 / 84,091 | 142.6 / 143.4 |
+  | 깊이 32 문서 크기 변경, 편집+layout | 67.3 / 67.0 | 65.1 / 64.6 |
+  | 깊이 33 | 98.1 / 107.6 | 66.3 / 66.9 |
+  | 깊이 64 | 149.7 / 156.1 | 115.0 / 115.0 |
+  | Drag 확정 scene build, 카드 1천개 | 51.7 / 51.2 | 3.8 / 3.8 |
+  | 카드 2천개 | 103.6 / 100.3 | 6.2 / 6.1 |
+  | 카드 4천개(가시 2만) | 281.0 / 208.2 | 16.3 / 14.1 |
+  | Undo scene 편집(skip 기록 3,501개 문서) | 82.0 / 74.8 | 19.6 / 15.8 |
+  | Variant 전환 scene 편집+layout | 27,285 / 26,877 | 18,035 / 18,181 |
+  | Variant 전환 전체 | 34,056 / 33,495 | 25,848 / 26,312 |
+
+  - 인스턴스 10개가 있는 문서에서 인스턴스 하나의 Transform을 바꾼 `scene_edits`는 다음과 같습니다. 200회
+    p50입니다.
+    - 1천 node: 0.573 → 0.161 ms
+    - 1만 node: 9.47 → 1.75 ms
+    - 4만 node: 81.5 → 14.5 ms
+
+    남은 비용은 문서 → layout 갱신이 부모 자식 전체를 다시 펼치는 데서 옵니다(Consequences).
+  - 가시 2만 fixture를 처음부터 변환하면 빠진 node가 3,501 → 1,588(Fill modifier Image)이 됩니다. source node는
+    19,501 → 21,414입니다. 같은 snapshot의 공간 인덱스 갱신은 12.7 → 0.0 µs입니다(지울 항목 찾기 생략).
+- `cargo xtask replay run`(release)으로 20개 재생 파일을 고치기 전·후 번갈아 2회 돌렸습니다. p50, ms입니다.
+  - Variant 전환 warm: 37.0 / 33.5 → 22.7 / 26.6
+  - cold: 35.2 / 36.7 → 22.1 / 26.7
+  - Undo warm: 0.99 / 0.96 → 0.75 / 0.79
+  - Drag warm: 0.73 / 0.80 → 0.62 / 0.60
+
+  결정 7로 Image 1,913개를 더 그리므로 render가 무거운 Pan·Zoom·Hover·Select는 p50이 늡니다.
+  - Pan warm: 1.34 / 1.41 → 2.04 / 1.68
+  - Hover warm: 0.27 / 0.27 → 0.42 / 0.34
+- 결정 7 전 빌드로 같은 재생을 돌리면 20개 파일의 scene semantic hash가 고치기 전과 모두 같습니다. 그때 p50은
+  다음과 같습니다.
+  - Pan warm 1.35 ms, Hover warm 0.26 ms(고치기 전과 같은 수준)
+  - Drag warm 0.47 ms, Variant warm 23.7 ms
+- Variant 전환은 계약(p50 5 ms, 단일 10 ms) 밖입니다. scene 변환은 줄었지만 문서 → layout 갱신이 scene 편집 시간의
+  약 78%입니다(표본 수집 3,852/4,937). 그 안에서 layout 입력 hash의 u128 나머지 연산이 약 960, 배치 규칙 함수가 약 840입니다.
+
+## Security
+
+- 새 `unsafe`가 없습니다.
+- 빠른 hasher는 문서가 고른 StableId로 충돌을 노린 입력에 약합니다. 영향은 열기 상한(node 수) 안에서 조회가
+  느려지는 것뿐이고 결과는 바뀌지 않습니다. layout crate가 이미 같은 판단을 했습니다.
+
+## Migration
+
+없음. 저장 데이터와 ABI에 영향이 없습니다.
