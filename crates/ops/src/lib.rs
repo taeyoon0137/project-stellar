@@ -159,6 +159,8 @@ pub mod mcp_merge;
 pub mod context;
 /// Frame 가이드·레이아웃 그리드와 View 변수·Variant 조회 (XII.10.19·XII.10.20·XVI.11.1, ADR-0126).
 pub mod guides;
+/// 줄 병합 결과를 받기 전의 구조 확인: 두 쪽 변경이 각자 제자리에 있는지(ADR-0153 개정 1).
+pub mod merge_lines_check;
 /// 텍스트 원본(View·문서·token·catalog·Context 파일)의 3-way semantic merge (ADR-0113 결정 5).
 pub mod merge_text;
 

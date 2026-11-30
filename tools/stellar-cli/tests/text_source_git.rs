@@ -12,8 +12,8 @@ use std::{
 
 use stellar_cli::json::{parse, JsonLimits, JsonValue};
 use stellar_ops::test_support::{
-    large_document, renamed_document, save_documents, save_text_document, scaffold_project,
-    with_view, TempDir,
+    edited_first_leaf, large_document, renamed_document, replaced_first_leaf, save_documents,
+    save_text_document, scaffold_project, with_view, TempDir,
 };
 
 const STELLAR: &str = env!("CARGO_BIN_EXE_stellar");
@@ -453,4 +453,29 @@ fn views_added_on_both_branches_are_resolved_by_the_conflict_session() {
     assert!(repo.unmerged().is_empty());
     assert_eq!(repo.document_summary().1, 3);
     result(&repo.stellar(&["validate", "."]), 0);
+}
+
+/// 한 branch가 잎 node를 지우고 새 node를 더했고 다른 branch가 지운 node를 숨기면, driver 없는 Git(histogram)은 충돌로
+/// 남깁니다. driver도 그 변경을 이웃 node에 붙여 깨끗이 합치지 않고 conflict로 남겨야 합니다(ADR-0153 개정 1). 옛 줄 병합
+/// (Myers)은 같은 줄이 반복되는 node 항목을 한 칸씩 당겨 맞춰, 숨김이 이웃 node로 옮겨진 결과를 받았습니다.
+#[test]
+fn a_change_to_a_node_deleted_on_the_other_branch_stays_a_conflict_with_the_driver() {
+    let repo = Repo::new("text-driver-delete-modify");
+    repo.trust_and_install();
+    repo.branch_with("replaced", &replaced_first_leaf(&large_document(6)));
+    repo.branch_with(
+        "hidden",
+        &edited_first_leaf(&large_document(6), |node| node.visible = false),
+    );
+    let merged = repo.git_output(&["merge", "--no-edit", "replaced"]);
+    assert_eq!(
+        merged.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&merged.stdout)
+    );
+    assert_eq!(repo.unmerged().len(), 1, "{:?}", repo.unmerged());
+    let listed = result(&repo.stellar(&["merge-driver", "resolve", "."]), 0);
+    let units = listed.get("result").unwrap().get("units").unwrap();
+    assert_eq!(units.as_array().unwrap().len(), 1, "{listed:?}");
 }

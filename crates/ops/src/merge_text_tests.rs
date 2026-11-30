@@ -238,6 +238,46 @@ fn views_added_on_both_sides_stay_a_conflict_for_the_session() {
     );
 }
 
+/// 검토가 찾은 경우: theirs가 잎 node 하나를 지우고 새 node를 목록 끝에 더했고, ours가 지운 node를 숨겼습니다. node
+/// 항목은 id·순서 키 줄만 다르고 나머지 줄이 반복되므로, 최소 편집 거리(Myers) 줄 병합은 지운 항목을 이웃 항목이 한 칸씩
+/// 당겨진 것으로 맞춰 ours의 변경을 이웃 node에 붙였고 그 결과도 원본으로 읽혔습니다. 이제 줄 병합(histogram)은 충돌이고,
+/// 의미 병합이 삭제 대 수정 conflict를 냅니다(옛 driver와 같음).
+#[test]
+fn a_change_inside_a_node_deleted_on_the_other_side_is_not_moved_to_a_neighbor() {
+    use crate::test_support::{edited_first_leaf, large_document, replaced_first_leaf};
+    let project = |document| {
+        encode(&TextProject {
+            document,
+            components: ComponentLibrary::new(),
+            token_sets: Vec::new(),
+            images: Default::default(),
+        })
+        .unwrap()
+        .files
+    };
+    let base = project(large_document(6));
+    let ours = project(edited_first_leaf(&large_document(6), |node| {
+        node.visible = false
+    }));
+    let theirs = project(replaced_first_leaf(&large_document(6)));
+    let path = base
+        .keys()
+        .find(|path| path.starts_with("pages/") && base[*path] != theirs[*path])
+        .cloned()
+        .unwrap();
+    let (b, o, t) = (
+        base[&path].as_bytes(),
+        ours[&path].as_bytes(),
+        theirs[&path].as_bytes(),
+    );
+    assert_eq!(checked_line_merge(b, o, t), None);
+    let outcome = merge_text_file(&ours, &path, b, o, t).unwrap();
+    let FileMergeOutcome::Conflicts(conflicts) = outcome else {
+        panic!("conflict가 아님: {outcome:?}");
+    };
+    assert_eq!(conflicts.len(), 1);
+}
+
 // ── token set의 token 단위 병합(ADR-0153 결정 3) ──
 
 use crate::core_types::typed_value::TypedValue;
