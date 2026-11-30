@@ -177,7 +177,9 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
 - CLI `inspect`와 MCP `stellar://target-profiles`의 항목에 키가 늘었습니다(기존 키는 그대로).
 - 진단 종류 숫자 값 11(`unreferenced-asset`)·12(`asset-line-endings`)를 끝에 더했습니다(진단 저장 schema v1의 기존 값은 그대로).
   MCP `document.diagnostics`의 `kinds` 목록에 두 이름을 더했습니다.
-- 새 CLI 명령 `stellar assets`. 에셋 파일·catalog 형식은 바뀌지 않습니다.
+- 새 CLI 명령 `stellar assets`. 에셋 파일·catalog 형식은 바뀌지 않습니다. `attributes`는 줄을 더했을 때 정보 진단
+  `asset-recommit` 하나를 냅니다(결과 객체의 키는 그대로).
+- 같은 내용을 다시 가져오면(dedup import) 재사용한 에셋 파일의 수정 시각이 바뀝니다. 파일 bytes와 inode는 그대로입니다.
 
 ## Performance
 
