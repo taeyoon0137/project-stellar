@@ -16,8 +16,8 @@
 //! 3. 그 target이 기본 실행에서 시험됩니다: lib·bin·test target이고 `required-features`·`test = false`·
 //!    `harness = false`가 없습니다([`crate::crate_graph::targets::CargoTarget::default_test_run`]).
 //!
-//! 해석할 수 없는 소스·속성·`cfg`·manifest, `#[path]` module, inline module 안의 `mod 이름;` 선언은 증빙으로 세지
-//! 않습니다(fail closed).
+//! 해석할 수 없는 소스·속성·`cfg`·manifest, `#[path]` module, inline module 안의 `mod 이름;` 선언, default feature가
+//! 있는 package(`cargo test`가 feature를 켜 `feature = ..` 판정이 맞지 않음)의 시험은 증빙으로 세지 않습니다(fail closed).
 //!
 //! `경로` 링크(파일)는 자격 증명 없이 실행되는 script여야 자동 증빙입니다([`check_script_link`]). script는 머리
 //! 주석에 [`CREDENTIAL_MARKER`] 선언(`없음` 또는 `필요`)을 하나 두고, `없음`인 script가 부르는 `scripts/` 아래 script도
@@ -290,6 +290,15 @@ fn fn_status(items: &SourceItems, item: &FnItem) -> Result<FnStatus, String> {
 fn check_test_function(repo_root: &Path, full: &Path, function: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(full).map_err(|e| e.to_string())?;
     let items = scan_items(&text).map_err(|e| format!("Rust 소스를 해석하지 못했습니다: {e}"))?;
+    let (package_dir, default_features) = package_of(repo_root, full)?;
+    // `feature = ..`를 거짓으로 보는 판정([`default_run_cfg`])은 package에 default feature가 없을 때만 맞습니다. 있으면
+    // `cargo test`가 그 feature를 켜므로 `cfg(not(feature = ..))`·`cfg_attr(feature = .., ignore)` 판정이 뒤집힙니다.
+    if !default_features.is_empty() {
+        return Err(format!(
+            "package에 default feature({})가 있어 `cargo test`가 feature를 켜므로 cargo feature 없는 기본 시험 실행으로 판정하지 않습니다",
+            default_features.join(", ")
+        ));
+    }
     let (mut runs, mut ignored, mut off) = (false, None, None);
     for item in items
         .fns
@@ -318,7 +327,6 @@ fn check_test_function(repo_root: &Path, full: &Path, function: &str) -> Result<
             (None, None) => format!("그 파일에 #[test] 함수 `{function}`이 없습니다"),
         });
     }
-    let package_dir = package_dir(repo_root, full)?;
     let targets = package_targets(&package_dir.join("Cargo.toml")).map_err(|e| {
         format!(
             "Cargo target을 해석하지 못했습니다: [{}] {}",
@@ -335,8 +343,9 @@ fn check_test_function(repo_root: &Path, full: &Path, function: &str) -> Result<
     resolver.reaches(&relative, Context::Any, 0)
 }
 
-/// 파일을 담은 Cargo package 디렉터리: 파일 위로 올라가며 저장소 안에서 처음 만나는 `[package]` manifest.
-fn package_dir(repo_root: &Path, file: &Path) -> Result<PathBuf, String> {
+/// 파일을 담은 Cargo package 디렉터리와 그 `[features].default`: 파일 위로 올라가며 저장소 안에서 처음 만나는
+/// `[package]` manifest.
+fn package_of(repo_root: &Path, file: &Path) -> Result<(PathBuf, Vec<String>), String> {
     for dir in file.ancestors().skip(1) {
         if !dir.starts_with(repo_root) {
             break;
@@ -355,7 +364,10 @@ fn package_dir(repo_root: &Path, file: &Path) -> Result<PathBuf, String> {
             )
         })?;
         if parsed.package.is_some() {
-            return Ok(dir.to_path_buf());
+            return Ok((
+                dir.to_path_buf(),
+                parsed.default_features.unwrap_or_default(),
+            ));
         }
     }
     Err("Cargo package 안의 파일이 아닙니다".to_owned())

@@ -87,7 +87,9 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
    G8 release report(XVI.11.7)가 판정합니다.
    - 기본 시험 실행은 실행 환경 `DEV-MAC`·`CI-MAC`·`REF-MAC`(macOS arm64)에서 cargo feature 없이 돌린 `cargo test`(test
      profile)입니다. `cfg` 값은 `unix`·`test`·`debug_assertions`·`target_os = "macos"`·`target_arch = "aarch64"` 등이 참이고
-     `feature = ..`·`windows`와 모르는 이름은 거짓입니다.
+     `feature = ..`·`windows`와 모르는 이름은 거짓입니다. `feature = ..`가 거짓인 것은 package에 default feature가 없을 때만
+     맞습니다(있으면 `cargo test`가 그 feature를 켜 `cfg(not(feature = ..))`·`cfg_attr(feature = .., ignore)` 판정이 뒤집힘).
+     그래서 `[features].default`가 비어 있지 않은 package의 시험은 증빙으로 세지 않습니다.
    - 판정은 xtask 공용 소스 lexer(`rust_source`)와 crate graph manifest 해석기·target 규칙(결정 5)으로 합니다. (a) 함수가 그
      파일 module 범위(파일·inline module 안, 함수 본문·`impl`·macro 정의·macro 호출 인자 `m!(..)`·`m![..]` 밖)에 있고,
      `cfg_attr`를 그 환경으로 펼친 속성에 `#[test]`가 있고 `#[ignore]`가 없습니다(`#[cfg_attr(.., ignore)]` 포함, 여러 줄

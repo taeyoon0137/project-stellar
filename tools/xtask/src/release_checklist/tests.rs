@@ -421,6 +421,35 @@ fn tests_outside_the_default_run_are_not_evidence() {
     }
 }
 
+/// package에 default feature가 있으면 `cargo test`가 그 feature를 켜므로 `feature = ..`를 거짓으로 보는 판정이 맞지
+/// 않습니다(`cfg(not(feature))` 시험은 컴파일되지 않고 `cfg_attr(feature, ignore)` 시험은 무시됨). 그런 package의 시험은
+/// 증빙으로 세지 않고, default feature가 없는 package의 같은 시험은 받습니다.
+#[test]
+fn tests_in_packages_with_default_features_are_not_evidence() {
+    let files = [
+        ("src/lib.rs", "#[cfg(test)]\nmod unit;\n"),
+        (
+            "src/unit.rs",
+            "#[cfg(not(feature = \"x\"))]\n#[test]\nfn without_x() {}\n\n\
+             #[test]\n#[cfg_attr(feature = \"x\", ignore)]\nfn ignored_with_x() {}\n",
+        ),
+    ];
+    let links = ["src/unit.rs::without_x", "src/unit.rs::ignored_with_x"];
+    let with_default = TempPackage::new(
+        "default-feature",
+        "[features]\ndefault = [\"x\"]\nx = []\n",
+        &files,
+    );
+    for link in links {
+        let err = check_test_link(&with_default.0, link).unwrap_err();
+        assert!(err.contains("default feature(x)"), "{link}: {err}");
+    }
+    let without_default = TempPackage::new("no-default-feature", "[features]\nx = []\n", &files);
+    for link in links {
+        assert_eq!(check_test_link(&without_default.0, link), Ok(()), "{link}");
+    }
+}
+
 /// 파일 링크는 머리 주석에 `# 자격 증명: 없음`을 선언한 실행 script이고, 그 script가 부르는 `scripts/` 아래 script도
 /// 모두 `없음`이어야 자동 증빙입니다. 이전 검사는 파일이 있기만 하면 받아, Developer ID 인증서가 있어야 도는
 /// `sign_release.sh`가 "네이티브 설치·서명·업데이트"의 자동 증빙으로 세어졌습니다.
