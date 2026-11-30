@@ -32,7 +32,9 @@ use stellar_diagnostics::analyzer::{percentile, release_gate, GateScenario};
 use stellar_diagnostics::budget::InteractionBudget;
 use stellar_diagnostics::interaction::{CacheState, InteractionKind};
 use stellar_diagnostics::latency_scenario::CoreReplay;
-use stellar_diagnostics::result::ScenarioResult;
+use stellar_diagnostics::result::{
+    BuildProfile, FixtureIdentity, PerformanceResult, ResultEnvironment, ScenarioResult,
+};
 
 use crate::replay::file::{FixtureSpec, ReplayScenario};
 use crate::replay::runner::{
@@ -143,6 +145,15 @@ impl std::fmt::Display for Violation {
     }
 }
 
+/// 측정한 인터랙션 결과 하나의 release gate 입력. 부하 중에 잰 시나리오는 모두 판정 대상입니다(`required`).
+fn gate_scenario(result: &ScenarioResult) -> GateScenario {
+    GateScenario {
+        required: true,
+        stats: result.latency,
+        cache_consistent: result.cache_consistent,
+    }
+}
+
 /// 측정 하나를 판정합니다.
 pub fn judge(measure: &Measure, budget: &InteractionBudget) -> Vec<Violation> {
     let at = format!("{}/{}", measure.scenario.name(), measure.mode.name());
@@ -153,12 +164,7 @@ pub fn judge(measure: &Measure, budget: &InteractionBudget) -> Vec<Violation> {
             message,
         })
     };
-    let gate = [GateScenario {
-        required: true,
-        stats: measure.result.latency,
-        cache_consistent: measure.result.cache_consistent,
-    }];
-    for violation in release_gate(&gate, budget) {
+    for violation in release_gate(&[gate_scenario(&measure.result)], budget) {
         push(format!("인터랙션 계약 위반: {violation}"));
     }
     if matches!(
@@ -382,6 +388,8 @@ fn measure_one(
 /// 게이트 실행 결과.
 #[derive(Debug, Clone)]
 pub struct GateRun {
+    /// 재생 fixture(content hash 포함).
+    pub fixture: FixtureIdentity,
     pub measures: Vec<Measure>,
     pub violations: Vec<Violation>,
 }
@@ -401,6 +409,12 @@ pub fn run_gate(
     budget: &InteractionBudget,
 ) -> Result<GateRun, String> {
     let fixture = load_fixture(&options.fixture)?;
+    let identity = FixtureIdentity {
+        name: options.fixture.name,
+        seed: options.fixture.seed,
+        size: options.fixture.size,
+        content_hash: *fixture.content_hash.digest(),
+    };
     let mut measures = Vec::new();
     let mut violations = Vec::new();
     for &scenario in &options.scenarios {
@@ -411,9 +425,37 @@ pub fn run_gate(
         }
     }
     Ok(GateRun {
+        fixture: identity,
         measures,
         violations,
     })
+}
+
+/// 보기 모드 하나에서 잰 인터랙션 결과를 표준 성능 결과(`stellar.performance-result.v2`)로 만듭니다.
+///
+/// 환경·fixture·profile·시나리오 통계와 release gate 판정은 core replay 결과와 같은 형식·writer
+/// ([`PerformanceResult::to_json`])를 씁니다. 시나리오는 이 게이트가 잰 것뿐이고, §6.4 hover 상한·UI 점유·메모리·수신
+/// 판정은 게이트 위반 목록([`GateRun::violations`])에 있습니다.
+pub fn interaction_result(
+    run: &GateRun,
+    mode: ViewMode,
+    environment: &ResultEnvironment,
+    budget: &InteractionBudget,
+) -> PerformanceResult {
+    let scenarios: Vec<ScenarioResult> = run
+        .measures
+        .iter()
+        .filter(|m| m.mode == mode)
+        .map(|m| m.result.clone())
+        .collect();
+    let gate: Vec<GateScenario> = scenarios.iter().map(gate_scenario).collect();
+    PerformanceResult {
+        environment: environment.clone(),
+        fixture: run.fixture,
+        profile: BuildProfile::current(),
+        violations: release_gate(&gate, budget),
+        scenarios,
+    }
 }
 
 fn json_string(text: &str) -> String {
@@ -431,32 +473,43 @@ fn json_string(text: &str) -> String {
 }
 
 /// 결과 JSON(`stellar.streaming-gate-result.v1`). 출력 내용·경로는 담지 않습니다(개수·시간만).
-pub fn result_json(run: &GateRun, environment: &str, options: &GateOptions) -> String {
+///
+/// - `interaction`: 보기 모드마다 부하 중 인터랙션 결과([`interaction_result`], 표준 성능 결과 형식 그대로).
+/// - `streaming`: 측정마다 UI poll·원문 버퍼·수신·디코더·원문 보기 준비 값.
+/// - `violations`: 게이트 판정 위반([`judge`]).
+pub fn result_json(
+    run: &GateRun,
+    environment: &ResultEnvironment,
+    budget: &InteractionBudget,
+    options: &GateOptions,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "{{\"schema\":{},\"environment\":{},\"profile\":{},\"fixture\":{{\"seed\":{},\"size\":{}}},\"samples\":{},\"raw_cap\":{},\"measures\":[",
+        "{{\"schema\":{},\"raw_cap\":{},\"interaction\":[",
         json_string(RESULT_SCHEMA),
-        json_string(environment),
-        json_string(if cfg!(debug_assertions) { "debug" } else { "release" }),
-        options.fixture.seed,
-        options.fixture.size,
-        options.samples,
         options.stream.raw_cap
     ));
+    for (i, &mode) in options.modes.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"mode\":{},\"result\":{}}}",
+            json_string(mode.name()),
+            interaction_result(run, mode, environment, budget)
+                .to_json()
+                .trim_end()
+        ));
+    }
+    out.push_str("],\"streaming\":[");
     for (i, m) in run.measures.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        let l = &m.result.latency;
         out.push_str(&format!(
-            "{{\"scenario\":{},\"mode\":{},\"count\":{},\"p50_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"max_ns\":{},\"ui_polls\":{},\"ui_p99_ns\":{},\"ui_max_ns\":{},\"chat_items\":{},\"raw_max_len\":{},\"raw_over_cap\":{},\"stalls\":{},\"max_gap_ns\":{},\"received_bytes\":{},\"elapsed_ns\":{},\"stream_alive\":{},\"decode_failed\":{},\"raw_view_prepares\":{},\"raw_view_max_ns\":{}}}",
+            "{{\"scenario\":{},\"mode\":{},\"ui_polls\":{},\"ui_p99_ns\":{},\"ui_max_ns\":{},\"chat_items\":{},\"raw_max_len\":{},\"raw_over_cap\":{},\"stalls\":{},\"max_gap_ns\":{},\"received_bytes\":{},\"elapsed_ns\":{},\"stream_alive\":{},\"decode_failed\":{},\"raw_view_prepares\":{},\"raw_view_max_ns\":{}}}",
             json_string(m.scenario.name()),
             json_string(m.mode.name()),
-            l.count,
-            l.p50_nanos,
-            l.p95_nanos,
-            l.p99_nanos,
-            l.max_nanos,
             m.ui.polls,
             m.ui.p99_nanos,
             m.ui.max_nanos,
@@ -605,9 +658,6 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
     };
     let budget = read_budget(repo_root).map_err(|e| (70, e))?;
     let run = run_gate(repo_root, &options, &budget).map_err(|e| (70, e))?;
-    let environment = crate::replay::environment(&Default::default(), repo_root)
-        .map(|env| format!("{env:?}"))
-        .unwrap_or_else(|_| "unknown".to_owned());
     for m in &run.measures {
         let l = &m.result.latency;
         println!(
@@ -628,7 +678,9 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
         );
     }
     if let Some(path) = &out {
-        std::fs::write(path, result_json(&run, &environment, &options))
+        let environment =
+            crate::replay::environment(&Default::default(), repo_root).map_err(|e| (70, e))?;
+        std::fs::write(path, result_json(&run, &environment, &budget, &options))
             .map_err(|e| (70, format!("{}: {e}", path.display())))?;
     }
     for v in &run.violations {

@@ -57,9 +57,32 @@ fn gate_measures_interaction_ui_memory_and_reception_under_load() {
         .violations
         .iter()
         .any(|v| v.message.contains("인터랙션 계약 위반")));
-    let json = result_json(&run, "test", &options);
+    // 결과 JSON: 인터랙션 결과는 표준 성능 결과 형식(환경·fixture hash·profile 포함), 스트리밍 값은 측정마다.
+    let environment = stellar_diagnostics::result::ResultEnvironment::new(
+        &"0".repeat(40),
+        stellar_diagnostics::result::HardwareProfile::new("Mac15,9", "Apple M3 Max", 36).unwrap(),
+        "25A1",
+        "0.0.0+test",
+    )
+    .unwrap();
+    let json = result_json(&run, &environment, &budget(), &options);
     assert!(json.starts_with("{\"schema\":\"stellar.streaming-gate-result.v1\""));
-    assert_eq!(json.matches("\"scenario\":").count(), 4);
+    assert_eq!(
+        json.matches(stellar_diagnostics::result::RESULT_SCHEMA)
+            .count(),
+        2,
+        "보기 모드마다 표준 성능 결과 하나"
+    );
+    assert!(json.contains("\"model\": \"Mac15,9\""), "{json}");
+    assert!(
+        !json.contains("ResultEnvironment"),
+        "Debug 표현을 쓰지 않음"
+    );
+    assert_eq!(json.matches("\"ui_polls\":").count(), 4);
+    let chat = interaction_result(&run, ViewMode::Chat, &environment, &budget());
+    assert_eq!(chat.scenarios.len(), 2);
+    assert!(!chat.passed(), "sample 수 부족은 표준 gate에서도 실패");
+    assert_eq!(chat.fixture.size, 200);
 }
 
 fn measure(budget: &InteractionBudget) -> Measure {
