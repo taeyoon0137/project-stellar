@@ -32,36 +32,55 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
 
 ## Decision
 
-### 1. driver는 줄 단위 3-way 병합을 먼저 하고, 문맥으로 읽을 수 없으면 그 결과로 물러선다
+### 1. driver는 줄 단위 3-way 병합을 먼저 하고, 구조 확인을 통과한 결과만 받는다
 
 - 줄 단위 3-way 병합(diff3)을 `stellar_semantic_merge::line_merge::merge_lines`로 Rust에 둡니다. driver는 지금처럼 Git을
-  실행하지 않습니다(ADR-0081 결정 8).
-  - 세 bytes를 줄(끝 `\n` 포함)로 나누고 base↔ours, base↔theirs의 최장 공통 부분열을 Myers 차이(선형 공간 가운데 snake
-    분할)로 구합니다. 바뀐 묶음은 같은 줄이 이어지는 한 아래로 밀어 자리를 정규화합니다. 그래서 같은 변경이 두 차이에서 같은
-    자리에 놓이고, 반복되는 줄 사이에서 한 변경이 두 번 들어가지 않습니다.
-  - 두 대응 모두에 짝이 있는 base 줄이 안정 줄이고, 안정 줄 사이가 불안정 영역입니다. 영역마다 ours가 base와 같으면 theirs,
+  실행하지 않습니다(ADR-0081 결정 8). 차이 계산은 `git merge`(ort)의 기본값인 histogram과 같은 절차입니다(개정 1에 확인한
+  근거).
+  - 세 bytes를 줄(끝 `\n` 포함)로 나누고, base↔ours·base↔theirs 차이를 histogram 방식으로 구합니다. 영역 안에서 나온 횟수가
+    가장 적은 줄(원본에서는 id 줄처럼 한 번만 나오는 줄)을 기준으로 이어지는 같은 줄 묶음을 찾고 앞뒤를 다시 나눕니다. 영역의
+    공통 줄이 모두 64번보다 많이 나오면 그 영역은 Myers 차이로 구합니다.
+  - 바뀐 묶음의 자리를 Git의 `xdl_change_compact`와 같게 정리합니다(indent heuristic 없음). 두 파일 쪽에서 묶음을 위로 끝까지,
+    다시 아래로 끝까지 밀며 이웃 묶음과 합치고, 다른 파일의 바뀐 묶음과 맞닿는 가장 아래 자리로 돌아옵니다. 묶음이 움직였고
+    다른 파일 쪽 묶음이 비어 있지 않으면 두 묶음을 Myers 차이로 다시 나눕니다.
+  - 두 차이 모두에서 바뀌지 않은 base 줄이 안정 줄이고, 안정 줄 사이가 불안정 영역입니다. 영역마다 ours가 base와 같으면 theirs,
     theirs가 base와 같으면 ours, 두 쪽이 같으면 그 값을 받고, 아니면 충돌입니다. 사이에 안정 줄이 없는 두 변경(바로 이웃한
     줄, 같은 자리 삽입)은 한 영역이라 충돌입니다.
-  - 편집 거리 상한 2만, 작업량 상한 2억(대각선 방문과 snake 길이의 합)을 넘으면 계산을 멈추고 충돌로 답합니다.
-  - Git과 같은 알고리즘은 아닙니다. 같은 줄이 많이 반복되는 입력에서는 최장 공통 부분열을 고르는 자리가 달라 결과가 다를
-    수 있습니다. 작은 줄 집합으로 만든 임의 입력 3,000쌍을 `git merge-file`(2.54)과 비교했을 때 둘 다 충돌 없고 같은 bytes가
-    2,335쌍, Git만 충돌 없음 2쌍, 이 구현만 충돌 없음 1쌍, 결과가 다름 1쌍(base가 같은 줄 11개뿐인 입력)이었습니다. 원본 파일은
-    줄마다 id·이름이 달라 이런 모호함이 적습니다. 충돌 없는 결과는 작업 트리 문맥과 함께 원본으로 읽힐 때 바로 받고, 읽히지
-    않으면 의미 병합으로 넘어갑니다(아래).
+  - 작업량 상한 2억(비교한 줄 수와 탐색 단계 수의 합)과 Myers 탐색 반경 상한 2만(앞쪽·뒤쪽 탐색이 각각 이 반경까지 가므로
+    찾을 수 있는 편집 거리는 그 두 배 가까이)을 넘으면 계산을 멈추고 충돌로 답합니다.
+  - `git merge-file --diff-algorithm=histogram`(Git 2.54)과 비교해 충돌 여부와 충돌 없는 결과 bytes가 모두 같았습니다(개정
+    1의 수치). Myers 부분은 Git의 근사 탐색 규칙(비용 상한, 짝 없는 줄 미리 버리기)을 옮기지 않았으므로 공통 줄이 아주 많이
+    반복되는 큰 입력에서는 다를 수 있습니다.
+- **구조 확인.** 줄 병합은 의미를 모르고, 원본은 node·modifier·token 항목마다 같은 줄이 반복됩니다. 그래서 충돌 없는 결과도
+  한쪽이 지운 항목 안의 다른 쪽 변경을 이웃 항목에 붙였을 수 있습니다(Git도 같음). 결과를 받기 전에
+  `stellar_ops::merge_lines_check::keeps_changes_in_place`가 base·ours·theirs·결과 네 파일을 제한 YAML 값 트리로 읽어 확인합니다.
+  - 값 하나(없음도 값)는 3-way입니다: 두 쪽이 같으면 그 값, 한쪽만 바뀌었으면 그쪽이어야 합니다. 두 쪽이 다르게 바꾼 값은 셋 다
+    매핑이면 키별로, 셋 다 목록이면 항목별로 다시 봅니다. 그 밖(같은 scalar를 다르게 바꿈, 한쪽이 지운 값을 다른 쪽이 바꿈)은
+    맞지 않음입니다.
+  - 목록 항목의 정체성은 매핑 항목의 `id`·`$ref`·`file-hash`·`document` 키 가운데 처음 있는 것의 값이고, scalar 항목은 그
+    값입니다. 모든 항목이 정체성을 가지고 겹치지 않을 때만 항목별로 봅니다. 결과 순서는 ours·theirs 각자의 순서를 지켜야 하고,
+    두 쪽이 따로 더한 항목이 결과의 같은 자리(사이에 base 항목이 없음)에 함께 있으면 앞뒤를 정할 수 없어 맞지 않음입니다.
+    정체성이 없는 항목이 있는 목록(`faces`, 위치 번호를 쓰는 문단·run)은 두 쪽이 모두 바꾸면 맞지 않음입니다.
+  - 이 확인은 파일 하나의 구조만 봅니다. 다른 파일과의 참조(View 목록, 부모, Text style)는 원본 읽기(`decode`)가 확인합니다.
 - `merge_text_file`(driver 한 경로):
-  1. 줄 병합이 충돌 없이 끝나면 그 결과를 넣은 작업 트리 원본 집합을 한 번 읽습니다(`decode`). 읽히면 그 결과를 받습니다.
-     의미 병합(세 쪽 해석·병합·인코딩)은 하지 않습니다.
+  1. 줄 병합이 충돌 없이 끝나고 구조 확인을 통과하면(`merge_text::checked_line_merge`), 그 결과를 넣은 작업 트리 원본 집합을 한
+     번 읽습니다(`decode`). 읽히면 그 결과를 받습니다. 의미 병합(세 쪽 해석·병합·인코딩)은 하지 않습니다.
   2. 아니면 지금처럼 작업 트리 문맥으로 의미 병합합니다.
-  3. 의미 병합이 한쪽을 문맥과 함께 읽지 못했거나(`Decode`) 결과가 그 경로 밖 원본도 바꿔야 하면(`OtherFiles`), 줄 병합이
-     충돌 없이 끝났을 때 그 결과를 받습니다. driver가 없을 때 Git이 쓰는 bytes와 같습니다.
-  4. 그 밖(줄 충돌이고 의미 병합도 실패, 의미 conflict)은 지금처럼 `%A`를 바꾸지 않고 nonzero로 끝납니다.
+  3. 의미 병합이 한쪽을 문맥과 함께 읽지 못했거나(`Decode`) 결과가 그 경로 밖 원본도 바꿔야 하면(`OtherFiles`), 1번의 줄 병합
+     결과(충돌 없고 구조 확인 통과)가 있을 때 그것을 받습니다. 그 bytes는 driver가 없을 때 Git이 쓰는 bytes와 같습니다(같은 차이
+     절차, 위 비교).
+  4. 그 밖(받을 줄 병합 결과가 없고 의미 병합도 실패, 의미 conflict)은 지금처럼 `%A`를 바꾸지 않고 nonzero로 끝납니다.
 - interface 파일(`design/interfaces/`)과 추가 root 문서 목록(`design/documents.stellar.yaml`)의 member·목록 병합(ADR-0145
-  결정 4)이 병합하지 못하면(같은 member의 서로 다른 줄을 두 쪽이 바꿈, 작업 트리 문맥과 맞지 않음 등) 줄 병합이 충돌 없을 때
-  그 결과를 받습니다. 추가 root 문서 폴더 파일은 텍스트 원본 병합(위)을 그대로 씁니다. 컴포넌트 정의 파일(`design/components/`)의
-  병합은 그대로입니다(그 파일 하나로 해석되는 병합이라 문맥 불일치가 없음).
-- 그래서 driver를 설치해도 일반 Git이 깨끗이 합치는 병합은 깨끗이 끝납니다. 예외는 하나입니다: 줄 병합 결과가 원본으로
-  읽히지 않고(예: 한쪽이 지운 부모 아래 다른 쪽이 자식을 더함) 의미 병합이 실제 conflict를 찾으면 conflict로 남깁니다. 일반
-  Git은 이때 읽을 수 없는 원본을 commit하게 둡니다.
+  결정 4)이 병합하지 못하면(같은 member의 서로 다른 줄을 두 쪽이 바꿈, 작업 트리 문맥과 맞지 않음 등) 충돌 없고 구조 확인을
+  통과한 줄 병합 결과가 있을 때 그것을 받습니다. 추가 root 문서 폴더 파일은 텍스트 원본 병합(위)을 그대로 씁니다. 컴포넌트 정의
+  파일(`design/components/`)의 병합은 그대로입니다(그 파일 하나로 해석되는 병합이라 문맥 불일치가 없음).
+- 그래서 driver를 설치해도, 일반 Git이 깨끗이 합치고 그 결과가 두 쪽 변경을 제자리에 담는 병합(새 View와 다른 쪽 문서 변경
+  등)은 깨끗이 끝납니다. 예외는 둘입니다.
+  - 줄 병합 결과가 원본으로 읽히지 않고(예: 한쪽이 지운 부모 아래 다른 쪽이 자식을 더함) 의미 병합이 실제 conflict를 찾으면
+    conflict로 남깁니다. 일반 Git은 이때 읽을 수 없는 원본을 commit하게 둡니다.
+  - 줄 병합 결과가 구조 확인을 통과하지 못하고 의미 병합도 못 하면 conflict로 남깁니다. 일반 Git은 이때 한쪽 변경이 다른 항목에
+    붙었거나 앞뒤가 정해지지 않은 결과를 씁니다. 구조 확인이 맞는 결과를 거르는 경우(정체성 없는 목록을 두 쪽이 바꿈 등)도
+    여기에 들어갑니다.
 
 ### 2. conflict 세션은 진행 중인 작업의 세 쪽 commit에서 원본을 읽는다
 
@@ -81,13 +100,21 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
   `MAX_INPUT_BYTES`, 한쪽 합계 `MAX_PROJECT_BYTES`. 내용은 `cat-file --batch`로 한 번에 읽습니다.
 - 세 쪽 commit을 정할 수 없으면(진행 중 작업 없음, stash 적용, `REBASE_HEAD`가 없는 작업) 지금처럼 작업 트리 문맥에 stage
   blob을 더합니다.
-- 병합이 멈춘 뒤 사용자가 `design/` 원본을 손으로 해결했거나(`git add`·`git rm`: index의 resolve-undo 기록,
-  `git ls-files --resolve-undo`) 고쳤으면(unmerged가 아닌 원본의 작업 트리가 index와 다름, `git diff --name-status`) 세 쪽
-  commit에서 다시 계산한 결과가 그 손작업을 덮어쓸 수 있습니다. 그때도 작업 트리 문맥으로 물러섭니다(손작업이 세 쪽 공통
-  문맥이 됨, 지금과 같음). `git diff`는 stat 정보만 바뀐 파일을 내용으로 다시 확인하므로 내용이 같은 파일은 고친 것으로 보지
-  않습니다.
-- merge base가 여럿이면 `git merge-base`가 고른 하나를 씁니다. Git은 이때 base들을 합친 가상 base로 병합하므로 stage 1과 다를
-  수 있습니다. 고른 base의 원본을 읽을 수 없으면 그 단위는 이유와 함께 `unsupported`입니다.
+- 표의 세 쪽은 Git이 실제로 쓴 세 쪽과 다를 수 있습니다: merge commit을 `-m 2`로 cherry-pick·revert함(Git은 고른 부모를 씀),
+  merge base가 여럿임(Git은 base들을 합친 가상 base를 씀), rename. 또 병합이 멈춘 뒤 사용자가 `design/` 원본을 손으로 해결·수정·
+  stage·삭제했으면 세 쪽 commit에서 다시 계산한 결과가 그 손작업을 덮어씁니다. 그래서 index가 세 쪽 commit으로 설명될 때만 세
+  쪽 commit을 쓰고, 아니면 작업 트리 문맥으로 물러섭니다(손작업이 세 쪽 공통 문맥이 됨). 확인은 다음 넷이고 하나라도 어긋나면
+  물러섭니다(개정 2).
+  1. resolve-undo 기록(`git ls-files --resolve-undo`): unmerged였다가 손으로 해결(`git add`·`git rm`)한 원본이 있음.
+  2. 작업 트리가 index와 다름(`git diff --name-status`, unmerged 경로 제외): stage하지 않은 손 편집. `git diff`는 stat 정보만
+     바뀐 파일을 내용으로 다시 확인하므로 내용이 같은 파일은 고친 것으로 보지 않습니다.
+  3. unmerged 경로의 stage 1·2·3 blob(`git ls-files --stage`)이 base·ours·theirs commit의 같은 경로 blob과 다름(없음도 값).
+  4. unmerged가 아닌 경로의 stage 0 blob(없음도 값)이 세 쪽 blob의 파일 단위 3-way 결과(두 쪽이 같으면 그 값, 한쪽만
+     바뀌었으면 그쪽)와 다름. 두 쪽이 모두 바꿨는데 unmerged가 아닌 경로(Git이 내용을 병합함)는 index 내용이 세 쪽 blob의 줄
+     병합 결과(driver 없는 Git과 구조 확인을 통과한 driver가 쓰는 bytes)와 같아야 합니다. driver가 의미 병합으로 쓴 결과도
+     여기서 달라 물러섭니다.
+- 물러선 작업 트리 문맥으로도 읽을 수 없으면(예: `-m 2` cherry-pick에서 stage 1 문서가 작업 트리에 없는 View 파일을 참조) 그
+  단위는 이유와 함께 `unsupported`이고 아무것도 쓰지 않습니다.
 - 쓰기 계획: 결과 파일 가운데 작업 트리와 다른 것을 씁니다(지금과 같음). 결과에 없는 파일은 ours 원본과, 세 쪽 commit 중 한
   곳에 있던 원본(Git이 깨끗이 합쳐 놓은 다른 쪽 새 파일 포함)만 지웁니다. 어느 commit에도 없는 작업 트리 파일(추적하지 않는
   사용자 파일)은 지우지 않습니다.
@@ -135,7 +162,13 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
 |---|---|
 | driver가 Git으로 다른 쪽 tree를 읽어 세 쪽 문맥을 만듦 | `git merge` 중 driver가 불릴 때 `MERGE_HEAD`가 아직 없고(위 확인), rebase·cherry-pick은 기준 commit이 다릅니다. 확실히 정할 방법이 없고 driver가 Git을 실행하지 않는 규칙(ADR-0081 결정 8)도 깹니다. 미선택 |
 | 줄 병합을 `git merge-file` 프로세스로 | 같은 규칙을 깨고 파일마다 프로세스가 늡니다. 미선택 |
-| 줄 병합 결과를 검증 없이 받음(가장 빠름) | 부모 삭제 대 자식 추가처럼 줄로는 겹치지 않지만 원본으로 읽히지 않는 결과를 의미 엔진에 보낼 기회를 잃습니다. 검증은 프로젝트 해석 한 번입니다. 미선택 |
+| 줄 병합 결과를 검증 없이 받음(가장 빠름) | 부모 삭제 대 자식 추가처럼 줄로는 겹치지 않지만 원본으로 읽히지 않는 결과와, 한쪽 변경이 다른 항목에 붙은 결과를 그대로 받습니다. 검증은 그 파일의 YAML 읽기 네 번과 프로젝트 해석 한 번입니다. 미선택 |
+| 줄 차이를 Myers(최소 편집 거리)로 둠(처음 결정) | 같은 줄이 반복되는 node 항목 사이에서 Git(histogram)과 다른 자리를 골라, Git이 충돌로 남기는 삭제 대 수정을 이웃 node로 옮겨 깨끗이 합쳤습니다(개정 1). 미선택 |
+| histogram만 쓰고 구조 확인 없음 | Git(histogram)도 원본 꼴 입력에서 의미상 틀린 clean 결과를 냅니다(개정 1 수치). driver를 설치한 사용자가 옛 의미 병합 driver보다 나빠집니다. 미선택 |
+| 구조 확인을 "두 쪽 변경 묶음이 같은 node 블록(id 줄로 구분)에 걸치는지"로 함 | 원본 파일 종류마다 블록 경계 규칙을 따로 둬야 하고, 한 항목 안의 중첩 목록(modifier, token, Text style 표)을 다루지 못합니다. 제한 YAML 값 트리는 모든 원본 파일에 같은 규칙으로 적용됩니다. 미선택 |
+| conflict 세션이 Git 자동 병합 결과를 `git merge-tree --write-tree`로 다시 얻어 index와 비교 | Git 병합을 한 번 더 실행하고, 그 실행의 attribute·merge driver 처리를 이번에 확인하지 않았습니다. 세 쪽 blob으로 파일 단위 3-way 결과를 직접 계산하면 같은 확인을 Git 병합 없이 합니다. 미선택 |
+| conflict 세션의 쓰기를 unmerged 경로와 Git이 새로 놓은 경로로 한정 | unmerged 경로의 결과도 손 편집을 모르는 세 쪽에서 계산되므로, 다른 파일의 손 편집과 참조가 어긋난 원본을 쓸 수 있습니다. 미선택 |
+| cherry-pick·revert의 부모 번호(`-m`)를 Git 상태에서 읽어 base를 정함 | Git이 그 값을 남기는 위치와 형식을 이번에 확인하지 않았습니다. stage blob 비교로 어긋남을 찾아 물러서면 잘못 쓰지 않습니다. 미선택 |
 | conflict 세션이 commit tree 위에 stage blob을 덮어씀 | rename 감지나 가상 merge base에서는 stage 경로·내용이 그 commit tree와 맞지 않아 오히려 세 쪽이 어긋납니다. 세 쪽 모두 commit tree 그대로 씁니다. 미선택 |
 | token set 통째 병합 유지(ADR-0113) | 디자인 시스템에서 가장 흔한 동시 작업(같은 set에 token 추가)이 어떤 경로로도 병합되지 않습니다. 미선택 |
 | semantic snapshot을 프로세스 메모리에만 보관 | CLI·MCP는 호출마다 새 프로세스라 효과가 없습니다. 미선택 |
@@ -143,9 +176,14 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
 
 ## Consequences
 
-- driver를 설치해도 일반 Git이 깨끗이 합치는 병합(새 View와 다른 쪽 문서 변경 등)은 깨끗이 끝납니다. 두 branch가 View를 하나씩
-  더한 병합은 driver가 conflict로 남기고 `merge-driver resolve --apply`가 unmerged 0으로 풉니다. MCP 읽기 전용 conflict 보기도
-  같은 세 쪽을 씁니다.
+- driver를 설치해도 일반 Git이 깨끗이 합치고 그 결과가 두 쪽 변경을 제자리에 담는 병합(새 View와 다른 쪽 문서 변경 등)은
+  깨끗이 끝납니다. 두 branch가 View를 하나씩 더한 병합은 driver가 conflict로 남기고 `merge-driver resolve --apply`가 unmerged
+  0으로 풉니다. MCP 읽기 전용 conflict 보기도 같은 세 쪽을 씁니다.
+- 한쪽이 지운 node 안을 다른 쪽이 고친 병합은 driver도 conflict로 남깁니다(일반 Git, 옛 의미 병합 driver와 같음). 일반 Git이
+  한쪽 변경을 다른 항목에 붙여 깨끗이 합치는 병합도 driver는 받지 않습니다(의미 병합으로 풀거나 conflict).
+- conflict 세션은 사용자가 병합 중 손으로 고친 원본(stage 여부와 관계없이)을 덮어쓰지 않습니다. 그때와 `-m 2` cherry-pick·가상
+  merge base에서는 작업 트리 문맥으로 물러서므로, 새 원본 파일이 생기는 병합은 `unsupported`로 남을 수 있습니다(이 결정 전과
+  같음).
 - 같은 token set에 두 쪽이 token을 하나씩 더하면 driver가 바로 병합합니다.
 - 줄 단위로 겹치지 않는 병합은 driver 호출마다 원본 읽기와 프로젝트 해석 한 번입니다.
 - semantic Git status는 편집 하나 뒤 작업 트리만 해석하고, 바뀐 것이 없으면 해석하지 않습니다. 사용자 임시 폴더에 항목이
@@ -160,6 +198,8 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
   `candidate::git_port::{SideFiles, MergeGit::side_files}`(기본 구현 있음), `candidate::session::read_side_files`,
   `stellar_ops::snapshot_store::{SemanticStore, SemanticKey, SEMANTIC_DIR, MAX_ENTRIES}`, `snapshot::source_semantic_of`, 시험
   지원 `test_support::{with_view, renamed_document}`.
+- 개정 1·2로 더한 공개 Rust API: `stellar_ops::merge_lines_check::keeps_changes_in_place`, `merge_text::checked_line_merge`,
+  시험 지원 `test_support::{edited_first_leaf, replaced_first_leaf}`.
 - `MergeGit`의 다른 구현은 기본 구현(`None`)으로 지금처럼 작업 트리 문맥을 씁니다.
 
 ## Performance
@@ -175,7 +215,8 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
 | 같은 상태에서 다시 `stellar git status` | 0.79\~0.82초 / 0.79\~0.93초 | 0.44\~0.45초 / 0.45\~0.67초, 77\~79 MB |
 | 작은 프로젝트(View 하나) `stellar git status`(Git 실행 등 바닥값) | 0.39\~0.46초 / 0.37\~0.43초 | 0.39\~0.51초 / 0.33초 |
 
-- 5만 node 병합은 driver 호출 셋(파일마다 원본 읽기와 해석 한 번)입니다.
+- 5만 node 병합은 driver 호출 셋(파일마다 원본 읽기와 해석 한 번)입니다. 개정 1(histogram 차이와 구조 확인) 뒤 같은 병합을
+  다시 쟀습니다(개정 1의 수치). 구조 확인은 호출마다 그 group 파일(약 216 KB)의 YAML 읽기 네 번입니다.
 - status의 남은 시간 대부분은 Git 프로세스 실행 등 해석 밖의 바닥값입니다(마지막 줄).
 - 성능 예산 값은 바꾸지 않았습니다.
 
@@ -191,3 +232,60 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
 ## Migration
 
 - 바꿀 것이 없습니다. 이미 등록한 driver(같은 명령)는 새 동작을 그대로 씁니다. 보관 폴더는 처음 쓸 때 만들어집니다.
+
+## 개정(2026-12-01, 반박 검토 1차)
+
+반박 검토가 찾은 정확성 결함 셋을 고치며 결정 1·2를 위와 같이 바꿨습니다. 아래는 바꾼 이유와 근거입니다.
+
+### 개정 1: 줄 병합을 Git과 같은 histogram 차이로 바꾸고, 받기 전에 구조를 확인한다
+
+- **결함.** 처음 결정은 줄 차이를 Myers(최소 편집 거리)로 구했습니다. node 항목은 id·순서 키 줄만 다르고 나머지 줄이 반복되므로,
+  한쪽이 node 하나를 지우고 새 node를 더하면 최소 편집 거리 대응은 지운 항목을 이웃 항목이 한 칸씩 당겨진 것으로 맞춥니다.
+  다른 쪽이 지운 node에 한 변경은 이웃 node로 옮겨 붙고, 결과는 원본으로도 읽혀 driver가 받았습니다(검토 재현: rectangle 3개 중
+  첫 node 삭제와 새 node 추가 대 첫 node 너비 변경 → driver 없는 Git은 CONFLICT, 이 결정 전 driver는 삭제 대 수정 conflict,
+  처음 결정의 driver는 깨끗이 병합하고 다음 node 너비가 바뀜). 처음 결정의 "driver가 없을 때 Git이 쓰는 bytes와 같다"는
+  문장은 `git merge-file`의 기본값(Myers)과만 비교한 것이라 틀렸습니다.
+- **확인한 근거.** `man git-merge`(Git 2.54)의 `diff-algorithm` 항목: ort는 histogram을 기본으로 씁니다. `man git-merge-file`:
+  `merge-file`의 기본은 myers입니다. Git 소스(GitHub `git/git` master)의 `xdiff/xhistogram.c`(`scanA`·`try_lcs`·`find_lcs`·
+  `histogram_diff`), `xdiff/xprepare.c`(histogram은 앞뒤 같은 줄 잘라내기와 짝 없는 줄 버리기를 하지 않음),
+  `xdiff/xdiffi.c`의 `xdl_change_compact`(묶음 밀기, 다른 파일 묶음에 맞추기, histogram일 때 움직인 묶음 다시 나누기),
+  `xdiff/xutils.c`의 `xdl_fall_back_diff`(그 구간을 Myers로 다시 차이)를 읽고 옮겼습니다. `xdiff/xmerge.c`는 hunk가 겹치지
+  않는 조건 한 줄과 흐름 요약만 확인했습니다. 읽은 소스는 master이고 비교한 실행 파일은 이 기계의 Git 2.54이므로, 충돌 판정과
+  결과가 같다는 것은 아래 비교로 확인했습니다.
+- **비교(같은 기계, `git merge-file -p --diff-algorithm=histogram`, Git 2.54).** 작은 줄 집합(2\~9가지 줄)으로 만든 임의 입력에서
+  충돌 여부와 충돌 없는 결과 bytes를 비교했습니다(비교 도구는 저장소 밖 임시 도구이고, 저장소 시험은 아래).
+
+| 입력 | 처음 결정(Myers) | 개정 1(histogram) |
+|---|---|---|
+| 길이 30 미만, 3,000쌍 × 3 seed | 다름 45·33·33쌍(Git만 충돌 없음 20·13·14, 이 구현만 충돌 없음 24·18·17, 결과 다름 1·2·2) | 다름 0·0·0쌍 |
+| 길이 200 미만 2,000쌍, 길이 300 미만 1,500쌍, 길이 600 미만 1,000쌍(공통 줄이 64번 넘게 나와 Myers로 물러서는 영역 포함) | 재지 않음 | 다름 0쌍 |
+| 검토의 원본 꼴 node 목록 입력(rectangle 1\~5개, 두 쪽 편집) 1,500쌍 × 3 seed | 검토 측정: Git과 다른 의미상 틀린 clean 결과 8·9·9쌍 | Git과 모두 같음(Git 자신이 의미상 틀린 clean 결과 13·13·13쌍) |
+
+- 시험 `crates/semantic-merge/tests/line_merge_git.rs`가 같은 비교 400쌍을 매번 돌립니다.
+- **구조 확인.** Git(histogram)도 원본 꼴 입력에서 의미상 틀린 clean 결과를 내므로(위 표), 줄 병합 결과는 결정 1의 구조 확인을
+  통과해야 받습니다. 원본 꼴 node 목록 임의 입력 1,500쌍(시험 `accepted_line_merges_always_match_the_field_level_merge`)에서
+  줄 병합이 충돌 없이 끝난 1,069쌍 가운데 1,031쌍이 확인을 통과했고 모두 id·필드별 3-way 정답과 같았습니다. 거른 38쌍 가운데
+  28쌍은 정답과 다른 결과(변경이 옮겨 붙음, 두 쪽이 더한 node의 앞뒤가 정해지지 않음)였고 10쌍은 정답과 같은데도 거른
+  경우였습니다(보수적 판정, driver는 이때 의미 병합으로 넘어감).
+- **재현 확인(release build).** 검토의 재현 저장소에서 driver를 바꿔 같은 `git merge`를 실행했습니다: 이 결정 전 driver는
+  conflict, 처음 결정의 driver는 깨끗이 병합하고 다음 node(`…7d01`) 너비가 14px, 개정 1의 driver는 conflict(Git과 같음, `%A`
+  그대로).
+- **속도.** 결정 1의 5만 node 병합(driver 설치)을 번갈아 다섯 번씩 다시 쟀습니다: 처음 결정 1.71\~2.39초, 개정 1 1.73\~3.50초
+  (첫 회 3.50초는 같은 시각 driver 없는 대조도 0.44초로 느렸음, 나머지 1.73\~1.76초), 이 결정 전 16.94초. 결과 tree는 모두
+  `7c1dae47…`로 driver 없는 병합과 같았습니다.
+
+### 개정 2: conflict 세션은 index가 세 쪽 commit으로 설명될 때만 세 쪽 commit에서 원본을 읽는다
+
+- **결함.** 처음 결정은 손작업을 resolve-undo 기록과 작업 트리 ↔ index 차이로만 찾았습니다. 병합이 멈춘 뒤 사용자가 충돌 없던
+  원본을 고쳐 `git add`하거나 `git rm`하면 둘 다 보이지 않아, 세 쪽 commit에서 다시 계산한 결과가 그 편집을 되돌리고 다시
+  stage했습니다(검토 재현: 문서 이름 손 편집이 `Document`로 돌아감). 또 cherry-pick·revert의 base를 첫 부모로 고정해, merge
+  commit을 `-m 2`로 cherry-pick하면 반대쪽 부모의 변경을 들이고 Git이 놓은 새 View 파일을 지웠습니다.
+- **바꾼 것.** 결정 2의 확인 3·4(stage blob 대 세 쪽 commit, stage 0 대 파일 단위 3-way)를 더했습니다. 두 쪽이 모두 바꿨는데
+  unmerged가 아닌 경로는 index blob을 함께 읽어 줄 병합 결과와 비교합니다(읽기 상한 합계를 `MAX_PROJECT_BYTES`의 4배로).
+- **재현 확인(release build, 검토 재현 저장소 복사본).** 문서 이름 손 편집 뒤 `merge-driver resolve . --apply`: 처음 결정은
+  `document.stellar.yaml`을 다시 써서 이름이 `Document`로 돌아감, 개정 2는 unmerged View 파일만 쓰고 `Hand Renamed`가 남음.
+  `-m 2` cherry-pick: 처음 결정은 Alpha 대신 Beta를 들이고 `alpha.stellar.yaml`을 지움, 개정 2는 쓰지 않고 `unsupported`(stage 1
+  문서가 작업 트리에 없는 Beta View를 참조)이며 `alpha.stellar.yaml`이 남음.
+- 시험: `a_staged_hand_edit_of_a_clean_source_survives_the_session`, `a_mainline_two_cherry_pick_does_not_use_the_first_parent_as_base`,
+  `a_virtual_merge_base_falls_back_to_the_working_tree_context`, `hand_resolved_or_edited_sources_keep_the_working_tree_context`
+  (stage한 편집과 `git rm` 추가). 네 시험 모두 처음 결정의 코드에서는 실패합니다.
