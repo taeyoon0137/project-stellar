@@ -50,6 +50,8 @@ fn gate_measures_interaction_ui_memory_and_reception_under_load() {
         assert!(m.stream_alive, "측정 끝까지 출력이 이어져야 합니다");
         assert!(!m.decode_failed);
         assert_eq!(m.raw_view_prepares > 0, m.mode == ViewMode::Raw);
+        // 부하가 도는 동안 reader가 lock을 잡았으므로 점유 관찰값이 0이 아닙니다.
+        assert!(m.lock_hold_max_nanos > 0);
     }
     // sample 20개는 release gate의 최소 sample 수보다 적어 TooFewSamples로 실패합니다(판정이 sample 수를 봄).
     assert!(run
@@ -78,6 +80,7 @@ fn gate_measures_interaction_ui_memory_and_reception_under_load() {
         "Debug 표현을 쓰지 않음"
     );
     assert_eq!(json.matches("\"ui_polls\":").count(), 4);
+    assert_eq!(json.matches("\"lock_hold_max_ns\":").count(), 4);
     let chat = interaction_result(&run, ViewMode::Chat, &environment, &budget());
     assert_eq!(chat.scenarios.len(), 2);
     assert!(!chat.passed(), "sample 수 부족은 표준 gate에서도 실패");
@@ -125,6 +128,7 @@ fn measure(budget: &InteractionBudget) -> Measure {
         decode_failed: false,
         raw_view_prepares: 0,
         raw_view_max_nanos: 0,
+        lock_hold_max_nanos: 0,
     }
 }
 
@@ -164,9 +168,14 @@ fn judge_rules() {
     let v = judge(&hover, &budget);
     assert_eq!(v.len(), 1, "{v:?}");
     assert!(v[0].message.contains("hover"));
-    let mut pan = ok;
+    let mut pan = ok.clone();
     pan.result.latency.max_nanos = budget.hover_limit_us * 1_000 + 1;
     assert!(judge(&pan, &budget).is_empty());
+
+    // 수신처 lock 점유는 관찰값이라 판정하지 않습니다(UI 영향은 UI poll 판정이 봄).
+    let mut held = ok;
+    held.lock_hold_max_nanos = u64::MAX;
+    assert!(judge(&held, &budget).is_empty());
 }
 
 /// 출력이 측정보다 먼저 끝나면 측정은 부하 밖이라 위반입니다.

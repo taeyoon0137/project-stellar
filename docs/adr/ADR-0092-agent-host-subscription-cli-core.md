@@ -170,3 +170,16 @@ Accepted (2026-11-23). 엔진 우선 방향(2026-11-23, UI는 나중에 다시 �
 ## Migration
 
 - 기존 데이터가 없습니다. 기존 코드는 바꾸지 않습니다.
+
+## 개정(2026-11-30, 원문 보기 준비를 수신처 lock 밖에서)
+
+- 배경: 원문 보기 표시 텍스트(`SessionOutput::raw_display_text`)를 수신 처리(원문 push + 디코드)와 같은 `SessionOutput` lock 안에서 만들었습니다. 8 MiB 원문이면 변환이 release 약 20 ms, debug 약 140 ms이고, 그동안 reader 수신과 UI poll이 기다렸습니다(XXIX.6.7 release 관찰: `raw` 모드 무수신 최대 21\~80 ms). 아키텍처 §6.3 단일 점유 2 ms와 XXIX.6.7 스트리밍 게이트에 어긋납니다.
+- 결정 9의 원문 버퍼는 byte를 64 KiB 고정 block(`BLOCK_BYTES`, 상한이 더 작으면 상한 크기)에 담고, 다 찬 block은 바꾸지 않습니다. 앞을 버릴 때는 byte를 옮기지 않고 첫 block 안 위치만 옮기며, 다 버린 block만 놓습니다. stdout·stderr 구분은 stream이 바뀐 위치 목록으로 둡니다. 상한, 잘림 표시, 받은 byte 그대로 저장, 제어 문자 무력화 규칙은 그대로입니다.
+- `RawBuffer::snapshot`은 block을 `Arc`로 공유하는 사본(`RawSnapshot`)입니다. 비용은 block 수에 비례하고(8 MiB 상한이면 `Arc` 복사 약 130개, debug 측정 2.4 µs) 담은 byte를 복사하지 않습니다. 수신처는 lock 안에서 snapshot만 만들고, 표시 텍스트 변환(`RawSnapshot::display_text`)과 byte 복사(`RawSnapshot::bytes`)는 lock 밖에서 합니다. 변환 함수는 `RawSnapshot::display_text` 하나이고, lock 안에서 변환하게 되는 `RawBuffer::display_text`는 없앴습니다.
+- snapshot이 공유하는 마지막 block에 reader가 더 쓰면 그 block 하나만 복사합니다(최대 64 KiB). snapshot이 잡은 block은 버퍼가 버려도 snapshot을 놓을 때 돌아가므로, 표시 텍스트를 준비하는 동안 메모리가 최대 상한만큼 더 듭니다(표시 텍스트 자체도 상한 이상 크기입니다). 버퍼 자체 메모리는 상한 + block 두 개(첫 block의 버린 부분, 덜 찬 마지막 block) + stream 전환 위치입니다.
+- `SessionOutput`은 lock을 한 번에 가장 오래 잡은 시간을 잽니다(`take_max_lock_hold`, 시간만 담고 기다린 시간은 넣지 않음). lock을 잡을 때마다 시각 두 번과 atomic 최댓값 갱신이 듭니다. 시험 `raw_view_preparation_keeps_receiver_lock_short_while_output_overflows`(`tests/raw_buffer.rs`)가 상한을 넘는 출력이 흐르는 동안 표시 텍스트를 준비해도 이 값이 2 ms 이하인지 봅니다. 스트리밍 게이트는 이 값을 관찰값으로 냅니다(ADR-0144 결정 10).
+- 대안:
+  - lock 안에서 byte만 복사하고 변환은 밖에서: 상한만큼 복사(8 MiB)가 준비할 때마다 lock 안에 남습니다.
+  - 증분 변환 cache: UTF-8 경계, 잘림 표시, 앞부분 버림을 증분으로 맞춰야 해 복잡합니다. 전체 변환은 worker 스레드 일이라 지금은 필요하지 않고, 원문 보기 UI(XXIX.4.4)에서 필요하면 snapshot 위에 더합니다(`RawSnapshot::received`가 바뀌지 않았으면 다시 만들 필요가 없음).
+  - 버퍼 전체를 `Arc`로 두고 copy-on-write: snapshot이 살아 있는 동안 reader의 다음 push가 버퍼 전체(최대 상한)를 lock 안에서 복사합니다.
+- 남은 점: stdout 디코드는 여전히 수신처 lock 안에서 합니다(64 KiB 조각당 release 약 0.5 ms, debug 약 2.7 ms). UI poll이 lock을 기다리지 않는 증분 전달은 FFI 이벤트 경로(XXIX.3.1)와 UI 재설계 때 정합니다.

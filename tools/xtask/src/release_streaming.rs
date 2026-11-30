@@ -19,6 +19,9 @@
 //!    출력이 계속되었습니다(부하 밖에서 잰 측정은 무효). 수신은 출력을 받는 쪽에서 잽니다. UI poll은 수신처와 같은
 //!    lock을 기다리므로 UI 쪽 관찰은 lock 때문에 막힌 수신 정지를 놓칩니다.
 //!
+//! 판정과 별도로, 재생하는 동안 수신처 lock 한 번 점유 최대(reader 수신 처리·UI poll·원문 보기 snapshot, 기다린 시간 제외)를
+//! 관찰값으로 냅니다. UI poll 한 번 시간 가운데 lock 보유와 lock 대기·스케줄링 지연을 나눠 보기 위한 값이고 판정하지 않습니다.
+//!
 //! `--double`이 없으면 xtask와 같은 profile로 `cargo build -p stellar-agent-host --bin stellar-agent-host-test-cli`를
 //! 실행해 대역을 만듭니다. 결과 판정은 기준 장비(`REF-MAC`, release build)에서만 release 근거입니다. 종료 코드:
 //! 0 성공(`--gate`면 판정 통과), 65 판정 실패, 64 입력 오류, 70 내부 오류.
@@ -132,6 +135,8 @@ pub struct Measure {
     /// 원문 보기 준비 횟수와 최대 시간(ns, worker).
     pub raw_view_prepares: u64,
     pub raw_view_max_nanos: u64,
+    /// 재생하는 동안 수신처 lock 한 번 점유 최대(ns, 기다린 시간 제외). 관찰값이고 판정하지 않습니다.
+    pub lock_hold_max_nanos: u64,
 }
 
 /// 판정 위반.
@@ -318,6 +323,7 @@ fn measure_one(
     let run = run_replay(&file, fixture);
     let elapsed = replay_started.elapsed();
     let reception = stream.reception();
+    let lock_hold = stream.take_max_lock_hold();
     let received_after = stream.raw_stats().received;
     let decode_failed = stream.decode_failed();
     stop.store(true, Ordering::Relaxed);
@@ -343,6 +349,7 @@ fn measure_one(
         decode_failed,
         raw_view_prepares,
         raw_view_max_nanos,
+        lock_hold_max_nanos: u64::try_from(lock_hold.as_nanos()).unwrap_or(u64::MAX),
     })
 }
 
@@ -436,7 +443,7 @@ fn json_string(text: &str) -> String {
 /// 결과 JSON(`stellar.streaming-gate-result.v1`). 출력 내용·경로는 담지 않습니다(개수·시간만).
 ///
 /// - `interaction`: 보기 모드마다 부하 중 인터랙션 결과([`interaction_result`], 표준 성능 결과 형식 그대로).
-/// - `streaming`: 측정마다 UI poll·원문 버퍼·수신·디코더·원문 보기 준비 값.
+/// - `streaming`: 측정마다 UI poll·원문 버퍼·수신·디코더·원문 보기 준비 값과 수신처 lock 한 번 점유 최대(관찰값).
 /// - `violations`: 게이트 판정 위반([`judge`]).
 pub fn result_json(
     run: &GateRun,
@@ -468,7 +475,7 @@ pub fn result_json(
             out.push(',');
         }
         out.push_str(&format!(
-            "{{\"scenario\":{},\"mode\":{},\"ui_polls\":{},\"ui_p99_ns\":{},\"ui_max_ns\":{},\"chat_items\":{},\"raw_max_len\":{},\"raw_over_cap\":{},\"stalls\":{},\"max_gap_ns\":{},\"received_bytes\":{},\"elapsed_ns\":{},\"stream_alive\":{},\"decode_failed\":{},\"raw_view_prepares\":{},\"raw_view_max_ns\":{}}}",
+            "{{\"scenario\":{},\"mode\":{},\"ui_polls\":{},\"ui_p99_ns\":{},\"ui_max_ns\":{},\"chat_items\":{},\"raw_max_len\":{},\"raw_over_cap\":{},\"stalls\":{},\"max_gap_ns\":{},\"received_bytes\":{},\"elapsed_ns\":{},\"stream_alive\":{},\"decode_failed\":{},\"raw_view_prepares\":{},\"raw_view_max_ns\":{},\"lock_hold_max_ns\":{}}}",
             json_string(m.scenario.name()),
             json_string(m.mode.name()),
             m.ui.polls,
@@ -484,7 +491,8 @@ pub fn result_json(
             m.stream_alive,
             m.decode_failed,
             m.raw_view_prepares,
-            m.raw_view_max_nanos
+            m.raw_view_max_nanos,
+            m.lock_hold_max_nanos
         ));
     }
     out.push_str("],\"violations\":[");
@@ -622,7 +630,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
     for m in &run.measures {
         let l = &m.result.latency;
         println!(
-            "{}/{}: p50 {}µs p95 {}µs p99 {}µs max {}µs | UI poll {}회 max {}µs | 원문 최대 {} / {} | 수신 {} MiB, 정지 {} | 원문 보기 준비 최대 {}µs",
+            "{}/{}: p50 {}µs p95 {}µs p99 {}µs max {}µs | UI poll {}회 max {}µs | 원문 최대 {} / {} | 수신 {} MiB, 정지 {} | 원문 보기 준비 최대 {}µs | lock 점유 최대 {}µs",
             m.scenario.name(),
             m.mode.name(),
             l.p50_nanos / 1_000,
@@ -635,7 +643,8 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
             m.ui.raw_cap,
             m.received_bytes >> 20,
             m.stalls,
-            m.raw_view_max_nanos / 1_000
+            m.raw_view_max_nanos / 1_000,
+            m.lock_hold_max_nanos / 1_000
         );
     }
     if let Some(path) = &out {
