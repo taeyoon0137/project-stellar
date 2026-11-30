@@ -1399,10 +1399,12 @@ pub fn scene_edits<'a>(
             keys_of.entry(path.root()).or_default().push(key.0);
         }
     }
+    // 부모가 바뀌었을 수 있는 node: 부모 경로 기록, 또는 경로 없는 구조 기록(외부 변경 반영은 옮긴 node를 떼었다 다시
+    // 넣으며 경로 없이 기록합니다).
     let reparented = |id: &StableId| {
         keys_of
             .get(id)
-            .is_some_and(|keys| keys.contains(&node_keys::PARENT.0))
+            .is_none_or(|keys| keys.contains(&node_keys::PARENT.0))
     };
 
     // 1. View 소속. 삽입·삭제·부모 변경 node만 고칩니다. View에 들어오거나 나간 subtree는 Boolean host 후보입니다.
@@ -1528,10 +1530,14 @@ pub fn scene_edits<'a>(
     }
     for id in &changed {
         let keys = keys_of.get(id);
-        let moved_here = keys.is_some_and(|keys| {
-            keys.iter()
-                .any(|k| *k == node_keys::PARENT.0 || *k == node_keys::ORDER_KEY.0)
-        });
+        // 부모·순서 경로가 있으면 옮긴 node입니다. 경로 없는 구조 기록(modifier 변경, 외부 변경 반영의 떼었다 다시
+        // 넣기)은 이전 source의 부모·이웃과 비교해 실제로 자리가 바뀐 때만 목록을 다시 만듭니다(형제 수와 무관).
+        let moved_here = match keys {
+            Some(keys) => keys
+                .iter()
+                .any(|k| *k == node_keys::PARENT.0 || *k == node_keys::ORDER_KEY.0),
+            None => !same_place(model, &current.source, *id),
+        };
         if moved_here {
             if let Some(parent) = parent_of(model, *id) {
                 relist.insert(parent);
@@ -1539,10 +1545,6 @@ pub fn scene_edits<'a>(
             if let Some(parent) = current.source.parent(SceneKey::node(*id)) {
                 relist.insert(parent.id());
             }
-        }
-        // 경로 없는 구조 기록(자식 구성·종류 변경)은 자식 목록이 바뀌었을 수 있습니다.
-        if keys.is_none() {
-            relist.insert(*id);
         }
         if rule_affecting(model, *id, keys) {
             push_rule_children(model, *id, &mut own);
@@ -1960,6 +1962,37 @@ fn push_rule_children(model: &DocumentModel, id: StableId, out: &mut BTreeSet<St
             stack.extend(model.children_in_order(child));
         }
     }
+}
+
+/// source에 있는 `id`가 문서에서도 같은 부모 아래 같은 자리(source 목록의 앞·뒤 이웃 사이)에 있는지. 이웃만 비교하므로
+/// 형제 수와 무관합니다. 함께 옮긴 형제는 그 형제의 기록이 따로 확인합니다. source에 없는 node는 목록에 없으므로 참입니다
+/// (포함 여부가 바뀌면 처리 중 부모 목록을 다시 만듭니다).
+fn same_place(model: &DocumentModel, source: &SceneSource, id: StableId) -> bool {
+    let Some((parent, index)) = source.position(SceneKey::node(id)) else {
+        return true;
+    };
+    if parent_of(model, id) != Some(parent.id()) {
+        return false;
+    }
+    let Some(list) = source.get(parent).map(|node| &node.children) else {
+        return false;
+    };
+    let order = |node: StableId| {
+        model
+            .runtime_id(node)
+            .and_then(|handle| model.columns().order_key(handle))
+            .map(|key| (key, node))
+    };
+    let Some(own) = order(id) else {
+        return false;
+    };
+    let before = index
+        .checked_sub(1)
+        .and_then(|i| list.get(i))
+        .map(|key| order(key.id()));
+    let after = list.get(index + 1).map(|key| order(key.id()));
+    before.is_none_or(|b| b.is_some_and(|b| b < own))
+        && after.is_none_or(|a| a.is_some_and(|a| own < a))
 }
 
 /// `node`나 조상이 `covered`에 있는지.

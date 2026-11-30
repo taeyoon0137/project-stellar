@@ -778,3 +778,29 @@ fn editing_an_instance_owned_slot_node_reexpands_the_instance() {
     let stale = assert_same(&state, &built, &scene, &library, &variant, "slot node");
     assert!(stale.is_empty());
 }
+
+#[test]
+fn a_pathless_structure_record_for_a_moved_node_moves_it_in_the_scene() {
+    // 외부 변경 반영(snapshot apply)은 부모가 바뀐 node를 떼었다 다시 넣으며 경로 없는 구조 기록만 남깁니다. 이전·새
+    // 부모 목록과 View 소속을 함께 고쳐야 전체 변환과 같습니다.
+    let (library, component) = library();
+    let variant = VariantOverrideSet::new();
+    let mut model = world(component);
+    let mut built = document_scene_source(&model, sid(10), options(&library, &variant)).unwrap();
+    // 30: View 안 다른 Frame으로, 31: View 밖으로, 39: View 밖에서 안으로.
+    let mut recorder = ChangeRecorder::new();
+    for (node, parent) in [(30u64, 32u64), (31, 21), (39, 11)] {
+        let mut record = model.remove_leaf(sid(node)).unwrap();
+        record.parent = Some(sid(parent));
+        model.insert_node(record).unwrap();
+        recorder.structure(sid(node));
+    }
+    let changes = recorder.finish(stellar_core_types::revision::DocumentRevision(2));
+    scene_edits(&model, &mut built, &changes, options(&library, &variant)).unwrap();
+    let fresh = document_scene_source(&model, sid(10), options(&library, &variant)).unwrap();
+    assert_eq!(built.source, fresh.source);
+    assert_eq!(built.skipped, fresh.skipped);
+    assert_eq!(built.members, fresh.members);
+    assert!(built.source.get(SceneKey::node(sid(31))).is_none());
+    assert!(built.source.get(SceneKey::node(sid(39))).is_some());
+}
