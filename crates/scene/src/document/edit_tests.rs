@@ -676,3 +676,105 @@ fn hiding_a_container_by_variant_does_not_reevaluate_free_descendants() {
         }
     }
 }
+
+#[test]
+fn editing_an_instance_owned_slot_node_reexpands_the_instance() {
+    // 인스턴스 소유 node(slot 투영)는 인스턴스 펼침으로만 그려집니다. 그 node를 바꾸면 문서 node로 따로 변환하지 않고
+    // 바깥 인스턴스를 다시 펼칩니다(전체 변환과 같은 결과).
+    use stellar_document::component::definition::ComponentSlotId;
+    use stellar_document::component::instance::SlotOverride;
+    use stellar_document::component::slot::{ComponentSlot, SlotCardinality};
+    let component = ComponentRef::new(sid(500));
+    let slot = ComponentSlotId::new(sid(540));
+    let mut tree = DefinitionTree::new(component);
+    let node = |id: u64, kind, parent: Option<u64>, key: u8, payload: NodePayload| DefinitionNode {
+        id: sid(id),
+        kind,
+        parent: parent.map(sid),
+        order_key: OrderKey::from_bytes(vec![key]).unwrap(),
+        visible: true,
+        locked: false,
+        display_name: format!("d{id}"),
+        payload: encode_payload(&payload),
+    };
+    tree.insert(node(
+        501,
+        NodeKind::Frame,
+        None,
+        0x40,
+        frame(60., 30., 0., 0.),
+    ))
+    .unwrap();
+    tree.insert(node(
+        503,
+        NodeKind::Frame,
+        Some(501),
+        0x50,
+        frame(20., 10., 30., 10.),
+    ))
+    .unwrap();
+    let mut definition =
+        ComponentDefinition::new(sid(500), "카드".to_string(), NodeRef::new(sid(501)));
+    definition.add_slot(slot).unwrap();
+    let mut library = ComponentLibrary::new();
+    library.insert(definition, tree).unwrap();
+    library
+        .add_slot(
+            component,
+            ComponentSlot::new(
+                slot,
+                NodeRef::new(sid(503)),
+                [NodeKind::Frame, NodeKind::Shape],
+                SlotCardinality::new(0, None).unwrap(),
+                Vec::new(),
+            ),
+        )
+        .unwrap();
+    let mut model = world(component);
+    let mut payload = ComponentInstancePayload::new(component);
+    payload.set_slot_override(slot, SlotOverride::new(vec![sid(70)]).unwrap());
+    model
+        .set_payload(sid(15), NodePayload::ComponentInstance(payload))
+        .unwrap();
+    model
+        .insert_node(record(70, 15, 0x10, rectangle(6., 6.)))
+        .unwrap();
+    // 소유 node의 Transform modifier는 펼침에서 쓰지 않습니다(문서 node 변환과 결과가 다름).
+    let mut stack = ModifierStack::new(sid(70));
+    stack.insert(transform_modifier(70, 5.)).unwrap();
+    model.set_modifier_stack(stack).unwrap();
+    let variant = VariantOverrideSet::new();
+    let mut state = DocumentState::new(model);
+    let mut built =
+        document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+    assert!(
+        built.source.get(SceneKey::node(sid(70))).is_some(),
+        "slot 투영"
+    );
+    let (mut scene, _) =
+        IncrementalScene::build(built.source.clone(), state.revision(), &clock()).unwrap();
+    let changes = run(
+        &mut state,
+        Command::SetProperty(SetProperty {
+            node: sid(70),
+            key: stellar_document::payload_metadata::shape_keys::WIDTH,
+            value: PropertyValue::NonNegative(FiniteF32::new(9.).unwrap()),
+        }),
+        1,
+    )
+    .unwrap();
+    let edits = scene_edits(
+        state.model(),
+        &mut built,
+        &changes,
+        options(&library, &variant),
+    )
+    .unwrap();
+    let dirty =
+        SceneDirtySet::from_invalidations(&scene_invalidations(state.model(), &changes), &built);
+    scene
+        .update(state.revision(), &edits, &dirty, &clock())
+        .unwrap();
+    let stale = assert_same(&state, &built, &scene, &library, &variant, "slot node");
+    assert!(stale.is_empty());
+}
