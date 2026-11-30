@@ -205,8 +205,15 @@ pub struct ProfileSummary {
 }
 
 /// 프로젝트 Target Profile 목록과 기본 profile. 생성 시 절 규칙을 검사하므로 항상 유효합니다.
+///
+/// 내용은 heap에 둡니다. 매니페스트 모델(`stellar_project::manifest::Manifest`)을 담는 값들이 커지지 않게 하기 위함입니다.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProjectTargetProfiles {
+    section: Box<Section>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Section {
     profiles: Vec<TargetProfile>,
     legacy: Vec<LegacyTargetProfile>,
     /// 저장 순서. 현재 형식만 만든 절은 `profiles` 순서와 같습니다.
@@ -224,10 +231,12 @@ impl ProjectTargetProfiles {
     /// profile이 없는 절(새 프로젝트).
     pub fn empty() -> ProjectTargetProfiles {
         ProjectTargetProfiles {
-            profiles: Vec::new(),
-            legacy: Vec::new(),
-            order: Vec::new(),
-            default: None,
+            section: Box::new(Section {
+                profiles: Vec::new(),
+                legacy: Vec::new(),
+                order: Vec::new(),
+                default: None,
+            }),
         }
     }
 
@@ -255,10 +264,12 @@ impl ProjectTargetProfiles {
         default: Option<TargetProfileId>,
     ) -> Result<ProjectTargetProfiles, SectionError> {
         let section = ProjectTargetProfiles {
-            profiles,
-            legacy,
-            order,
-            default,
+            section: Box::new(Section {
+                profiles,
+                legacy,
+                order,
+                default,
+            }),
         };
         section.validate()?;
         Ok(section)
@@ -266,47 +277,47 @@ impl ProjectTargetProfiles {
 
     /// 현재 형식 profile 목록(저장 순서).
     pub fn profiles(&self) -> &[TargetProfile] {
-        &self.profiles
+        &self.section.profiles
     }
 
     /// 옛 형식 항목(저장 순서). profile로 해석할 수 없으며 읽은 그대로 다시 씁니다.
     pub fn legacy(&self) -> &[LegacyTargetProfile] {
-        &self.legacy
+        &self.section.legacy
     }
 
     /// 두 형식을 합친 저장 순서.
     pub fn order(&self) -> &[EntryRef] {
-        &self.order
+        &self.section.order
     }
 
     /// 항목이 하나도 없는지(두 형식 합계).
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
+        self.section.order.is_empty()
     }
 
     /// 항목 수(두 형식 합계).
     pub fn len(&self) -> usize {
-        self.order.len()
+        self.section.order.len()
     }
 
     /// 옛 형식 항목이 있는지.
     pub fn has_legacy(&self) -> bool {
-        !self.legacy.is_empty()
+        !self.section.legacy.is_empty()
     }
 
     /// 기본 profile id.
     pub fn default_id(&self) -> Option<&TargetProfileId> {
-        self.default.as_ref()
+        self.section.default.as_ref()
     }
 
     /// 기본 profile.
     pub fn default_profile(&self) -> Option<&TargetProfile> {
-        self.default.as_ref().and_then(|id| self.get(id))
+        self.section.default.as_ref().and_then(|id| self.get(id))
     }
 
     /// id로 현재 형식 profile을 찾습니다.
     pub fn get(&self, id: &TargetProfileId) -> Option<&TargetProfile> {
-        self.profiles.iter().find(|p| &p.id == id)
+        self.section.profiles.iter().find(|p| &p.id == id)
     }
 
     /// 기본 profile을 바꿉니다. 현재 형식 profile이 아닌 id는 거부하고 절은 그대로입니다.
@@ -314,13 +325,18 @@ impl ProjectTargetProfiles {
         if self.get(&id).is_none() {
             return Err(SectionError::UnknownDefault);
         }
-        self.default = Some(id);
+        self.section.default = Some(id);
         Ok(())
     }
 
     /// 같은 id의 현재 형식 profile을 교체합니다(목록 위치 보존). 없는 id면 `false`이고 절은 그대로입니다.
     pub fn replace_profile(&mut self, profile: TargetProfile) -> bool {
-        match self.profiles.iter_mut().find(|p| p.id == profile.id) {
+        match self
+            .section
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == profile.id)
+        {
             Some(slot) => {
                 *slot = profile;
                 true
@@ -332,16 +348,17 @@ impl ProjectTargetProfiles {
     /// 저장 순서의 항목 요약.
     pub fn summaries(&self) -> Vec<ProfileSummary> {
         use crate::spec::ProfileSpec;
-        self.order
+        self.section
+            .order
             .iter()
             .map(|entry| match *entry {
                 EntryRef::Current(index) => {
-                    let profile = &self.profiles[index];
+                    let profile = &self.section.profiles[index];
                     let mut summary = ProfileSummary {
                         id: profile.id.as_str().to_string(),
                         platform: profile.kind().name().to_string(),
                         legacy: false,
-                        default: self.default.as_ref() == Some(&profile.id),
+                        default: self.section.default.as_ref() == Some(&profile.id),
                         profile_schema_version: Some(profile.schema_version.get()),
                         registry_version: Some(profile.registry_version.get()),
                         minimum_os: None,
@@ -368,7 +385,7 @@ impl ProjectTargetProfiles {
                     summary
                 }
                 EntryRef::Legacy(index) => {
-                    let legacy = &self.legacy[index];
+                    let legacy = &self.section.legacy[index];
                     ProfileSummary {
                         id: legacy.id.clone(),
                         platform: legacy.platform.clone(),
@@ -391,11 +408,12 @@ impl ProjectTargetProfiles {
     /// `target_profiles` 값: 저장 순서의 항목 매핑 시퀀스.
     pub fn list_node(&self) -> ManifestNode {
         ManifestNode::Sequence(
-            self.order
+            self.section
+                .order
                 .iter()
                 .map(|entry| match *entry {
-                    EntryRef::Current(index) => self.profiles[index].to_node(),
-                    EntryRef::Legacy(index) => self.legacy[index].to_node(),
+                    EntryRef::Current(index) => self.section.profiles[index].to_node(),
+                    EntryRef::Legacy(index) => self.section.legacy[index].to_node(),
                 })
                 .collect(),
         )
@@ -404,7 +422,7 @@ impl ProjectTargetProfiles {
     /// 두 최상위 키의 canonical (키, 값) 목록. 기본 profile이 없으면 `default_target_profile`을 쓰지 않습니다.
     pub fn to_entries(&self) -> Vec<(String, ManifestNode)> {
         let mut entries = vec![(KEY_TARGET_PROFILES.to_string(), self.list_node())];
-        if let Some(default) = &self.default {
+        if let Some(default) = &self.section.default {
             entries.push((
                 KEY_DEFAULT_TARGET_PROFILE.to_string(),
                 ManifestNode::scalar(default.as_str()),
@@ -474,20 +492,20 @@ impl ProjectTargetProfiles {
     }
 
     fn validate(&self) -> Result<(), SectionError> {
-        if self.profiles.len() > MAX_PROFILES {
+        if self.section.profiles.len() > MAX_PROFILES {
             return Err(SectionError::TooManyProfiles { max: MAX_PROFILES });
         }
         // 현재 형식 id끼리, 그리고 현재 형식과 옛 형식 사이의 중복만 봅니다(옛 형식끼리는 ADR-0159 전처럼 허용).
         let mut current = BTreeSet::new();
         let mut legacy = BTreeSet::new();
-        for (index, entry) in self.order.iter().enumerate() {
+        for (index, entry) in self.section.order.iter().enumerate() {
             let duplicate = match *entry {
                 EntryRef::Current(i) => {
-                    let id = self.profiles[i].id.as_str();
+                    let id = self.section.profiles[i].id.as_str();
                     !current.insert(id) || legacy.contains(id)
                 }
                 EntryRef::Legacy(i) => {
-                    let id = self.legacy[i].id.as_str();
+                    let id = self.section.legacy[i].id.as_str();
                     legacy.insert(id);
                     current.contains(id)
                 }
@@ -498,8 +516,8 @@ impl ProjectTargetProfiles {
                 });
             }
         }
-        match &self.default {
-            None if self.profiles.is_empty() => Ok(()),
+        match &self.section.default {
+            None if self.section.profiles.is_empty() => Ok(()),
             None => Err(SectionError::MissingDefault),
             Some(id) if self.get(id).is_some() => Ok(()),
             Some(_) => Err(SectionError::UnknownDefault),
