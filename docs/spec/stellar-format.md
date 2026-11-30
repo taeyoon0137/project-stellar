@@ -81,7 +81,11 @@ big-endian입니다.
 - 새 프로젝트 scaffold는 `stellar.yaml`, `stellar.lock.yaml`, `.gitignore`, `.gitattributes`와 빈
   `design/`·`assets/`를 만듭니다. 첫 generation은 만들지 않습니다(`project::scaffold`).
 - 에셋 파일은 원본 bytes 그대로여야 파일 이름의 hash와 맞습니다. 그래서 기본 `.gitattributes`의 마지막 줄
-  `assets/** -text`가 `assets/` 아래 파일의 Git 줄 끝 변환을 끕니다(ADR-0159 결정 1).
+  `assets/** -text`가 `assets/` 아래 파일의 Git 줄 끝 변환을 끕니다(ADR-0159 결정 1). 이 줄이 없는 기존 프로젝트는
+  `stellar diagnose`가 `asset-line-endings` 경고를 내고, `stellar assets attributes <프로젝트>`가 줄을 더합니다(결정 5).
+- 어떤 node도 참조하지 않는 이미지 record와 어떤 record도 가리키지 않는 에셋 파일은 자동으로 지우지 않습니다(undo가 되살릴 수
+  있음). `stellar diagnose`가 `unreferenced-asset`(정보)으로 알리고, `stellar assets gc <프로젝트> [--dry-run]`이 catalog에서
+  record를 빼고 파일을 유예 시간 뒤 지웁니다(ADR-0159 결정 5).
 
 기술 아키텍처 §19와 다른 점(현재 구현이 기준):
 

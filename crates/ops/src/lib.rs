@@ -165,6 +165,9 @@ pub mod merge_text;
 /// 병합 결과 적용: 창 문서 3-way reconciliation과 Merge Composer 결과 target 적용 (XIII.3.4, XXIII.3, ADR-0110).
 pub mod merge_apply;
 
+/// 참조 없는 이미지 record·에셋 파일의 진단과 명시 정리, 에셋 폴더 줄 끝 보호(ADR-0159 결정 1·5).
+pub mod asset_cleanup;
+
 /// 무결성 진단(ADR-0095): 공통 DiagnosticIndex·필터·pagination·remediation(`stellar-integrity`)과 저장 snapshot 수집.
 /// `stellar diagnose`와 MCP `document.diagnostics`가 같은 수집 함수를 씁니다.
 pub mod integrity {
@@ -187,7 +190,8 @@ pub mod integrity {
     }
 
     /// 저장 snapshot에서 앱 상태 없이 계산할 수 있는 진단을 모읍니다: 모든 문서의 미해결 참조(내장 checker), 메모리
-    /// migration 상태, 외부 library 부분 열기(OS 기본 library cache, ADR-0127 결정 2)와 문서의 외부 component 참조(ADR-0137 결정 2). asset store·font registry·접근성
+    /// migration 상태, 외부 library 부분 열기(OS 기본 library cache, ADR-0127 결정 2)와 문서의 외부 component 참조(ADR-0137 결정 2),
+    /// 참조 없는 이미지 record·에셋 파일과 에셋 줄 끝 보호(ADR-0159 결정 5). asset store·font registry·접근성
     /// tree·Target Profile이 필요한 생산자는 headless snapshot에 그 입력이 없어 실행하지 않습니다(ADR-0095 결정 7).
     pub fn diagnose_snapshot(snapshot: &ProjectSnapshot) -> SnapshotDiagnostics {
         let mut engine = IntegrityEngine::new();
@@ -197,6 +201,7 @@ pub mod integrity {
             engine.submit(None, origins::MIGRATION, sources::migration(from, to));
         }
         crate::library::submit_snapshot(snapshot, &mut engine);
+        crate::asset_cleanup::submit_snapshot(snapshot, &mut engine);
         for definition in snapshot.documents() {
             match snapshot.document_records(definition.id) {
                 Ok(records) => {

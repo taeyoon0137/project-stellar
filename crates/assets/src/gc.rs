@@ -27,6 +27,9 @@
 //!   수집 때와 같은 항목(`(dev, ino)`)인지 봅니다. 그 사이 symlink·다른 파일·다른 디렉터리로
 //!   바뀌었으면 지우지 않고 이월합니다(경로 기반 검사의 경합 완화, crate 내부 `fs_guard` 모듈).
 //! - 삭제 실패는 오류가 아니라 결과에 기록하고 다음 실행으로 이월합니다(idempotent).
+//! - **미리 보기**: [`preview_unreferenced_assets`]는 같은 분류로 지울 파일을 돌려주고 아무것도 지우지 않습니다. 지우지
+//!   않으므로 GC guard가 필요 없습니다. 진단(참조 없는 에셋 파일)과 `stellar assets gc --dry-run`이 씁니다
+//!   (ADR-0159 결정 5).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -220,6 +223,17 @@ pub fn sweep_unreferenced_assets(
     sweep_observed(project_root, live, grace, now, gc, &mut |_| {})
 }
 
+/// [`sweep_unreferenced_assets`]가 지울 파일을 지우지 않고 돌려줍니다. 결과의 `deleted`·`deleted_temp`는 지금 sweep하면
+/// 지울 파일이고, 나머지 수는 sweep과 같은 분류입니다. 지우지 않으므로 GC guard가 필요 없습니다.
+pub fn preview_unreferenced_assets(
+    project_root: &Path,
+    live: &BTreeSet<ContentHash>,
+    grace: Duration,
+    now: SystemTime,
+) -> Result<AssetSweepOutcome, AssetGcError> {
+    walk(project_root, live, grace, now, false, &mut |_| {})
+}
+
 /// [`sweep_unreferenced_assets`]에 삭제 판정 직전 hook을 주입한 버전(교체 경합 테스트용).
 fn sweep_observed(
     project_root: &Path,
@@ -227,6 +241,18 @@ fn sweep_observed(
     grace: Duration,
     now: SystemTime,
     _gc: &GcGuard<'_>,
+    before_delete_check: &mut dyn FnMut(&Path),
+) -> Result<AssetSweepOutcome, AssetGcError> {
+    walk(project_root, live, grace, now, true, before_delete_check)
+}
+
+/// 분류와 (`delete`면) 삭제. `delete`가 거짓이면 지울 파일을 결과에 담기만 합니다.
+fn walk(
+    project_root: &Path,
+    live: &BTreeSet<ContentHash>,
+    grace: Duration,
+    now: SystemTime,
+    delete: bool,
     before_delete_check: &mut dyn FnMut(&Path),
 ) -> Result<AssetSweepOutcome, AssetGcError> {
     let mut outcome = AssetSweepOutcome::default();
@@ -273,6 +299,14 @@ fn sweep_observed(
         };
         if !old_enough {
             outcome.kept_in_grace += 1;
+            continue;
+        }
+        if !delete {
+            if temp {
+                outcome.deleted_temp.push(file.path);
+            } else {
+                outcome.deleted.push(file.path);
+            }
             continue;
         }
         // 삭제 직전 디렉터리 확인: `assets/`·shard가 수집 때와 같은 실제 디렉터리여야 합니다.
@@ -350,6 +384,34 @@ mod tests {
 
     fn later() -> SystemTime {
         SystemTime::now() + 2 * GRACE
+    }
+
+    #[test]
+    fn preview_lists_what_sweep_would_delete_without_deleting() {
+        let fx = fixture();
+        let (kept, kept_path) = import(&fx, "a.png", b"kept");
+        let (_, orphan_path) = import(&fx, "b.png", b"orphan");
+        let live = mark_live_content([&kept]);
+        let preview = preview_unreferenced_assets(&fx.project, &live, GRACE, later()).unwrap();
+        assert_eq!(preview.deleted, vec![orphan_path.clone()]);
+        assert_eq!(preview.kept_live, 1);
+        assert!(
+            orphan_path.exists() && kept_path.exists(),
+            "미리 보기는 지우지 않음"
+        );
+        // grace 안의 파일은 지울 목록에 넣지 않습니다(sweep과 같은 분류).
+        let fresh =
+            preview_unreferenced_assets(&fx.project, &live, GRACE, SystemTime::now()).unwrap();
+        assert!(fresh.deleted.is_empty());
+        assert_eq!(fresh.kept_in_grace, 1);
+        // 같은 입력의 sweep은 미리 보기 목록을 지웁니다.
+        let (scheduler, start) = idle_scheduler();
+        let guard = scheduler
+            .try_begin_gc(start + Duration::from_secs(2))
+            .unwrap();
+        let swept = sweep_unreferenced_assets(&fx.project, &live, GRACE, later(), &guard).unwrap();
+        assert_eq!(swept.deleted, preview.deleted);
+        assert!(!orphan_path.exists() && kept_path.exists());
     }
 
     #[test]

@@ -274,7 +274,7 @@ tokens:                     # id 오름차순, 이름은 set 안에서 유일
 
 ## asset catalog
 
-`design/assets/catalog.stellar.yaml` 하나가 이미지 asset record, 등록 글꼴, 문서별 Text style 표의 원본입니다. 문서·View·컴포넌트는 asset StableId·글꼴 file hash·style index로 참조만 합니다.
+`design/assets/catalog.stellar.yaml` 하나가 이미지 asset record, 등록 글꼴, 문서별 Text style 표의 원본입니다. 문서·View·컴포넌트는 asset StableId·글꼴 file hash·style index로 참조만 합니다. 저장은 참조 없는 이미지 record도 그대로 씁니다(undo가 되살릴 수 있음). 정리는 명시 명령 `stellar assets gc`뿐입니다(ADR-0159 결정 5).
 
 ```yaml
 format: stellar-asset-catalog

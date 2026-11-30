@@ -131,3 +131,17 @@ Accepted (2026-11-23).
 ## Migration
 
 - 기존 데이터 migration은 없습니다. 진단은 저장하지 않고 다시 계산합니다.
+
+## 개정(2026-12-01, ADR-0159 에셋 진단)
+
+- 종류 두 개를 끝에 더합니다(숫자 값은 저장 schema의 일부라 기존 값을 바꾸지 않음, ADR-0159 결정 5).
+  - `unreferenced-asset`(11): 어떤 문서·컴포넌트 node도 참조하지 않는 이미지 record(source = asset StableId, code
+    `unreferenced-image-record`)와 어떤 record도 가리키지 않는 `assets/` 파일(source 없음, subject = content hash, code
+    `unreferenced-asset-file`). 정보 수준입니다. 자동으로 지우지 않고(undo가 되살릴 수 있음) `stellar assets gc`가 정리합니다.
+  - `asset-line-endings`(12): 프로젝트 `.gitattributes`가 `assets/` 아래 파일의 Git 줄 끝 변환을 끄지 않음(code
+    `asset-text-conversion`). 경고 수준이고 `stellar assets attributes`가 줄을 더합니다.
+- 결정 7(headless 수집 범위)에 두 생산자를 더합니다. 둘 다 프로젝트 단위 외부 생산자(origin `unreferenced-assets`,
+  `asset-line-endings`)이고 footprint는 문서 변경과 무관합니다. 판정은 `stellar_ops::asset_cleanup`이 텍스트 원본 전체와
+  `.gitattributes`로 하고, `diagnose_snapshot`이 결과를 넣습니다. 진단에는 파일 경로를 넣지 않고 content hash와 asset
+  StableId만 씁니다.
+- remediation action inventory는 바꾸지 않습니다. 두 종류는 명시 CLI 명령으로 정리하며 action이 없습니다.

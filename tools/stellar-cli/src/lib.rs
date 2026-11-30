@@ -85,6 +85,8 @@ pub mod style_defaults;
 /// `diagnostics`: 로컬 진단 preview·수동 번들 내보내기·금지 필드 검사·동의 (XVI.8, ADR-0109).
 pub mod diagnostics;
 
+/// `assets`: 참조 없는 이미지 record·에셋 파일 정리와 에셋 줄 끝 보호 (ADR-0159 결정 1·5).
+mod assets;
 /// `cache`: Git 밖 chunk cache 명령과 옛 배치 변환 (ADR-0122, ADR-0131).
 mod cache;
 mod component_source;

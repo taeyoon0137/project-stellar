@@ -58,6 +58,10 @@ pub mod origins {
     pub const TARGET_PROFILES: SourceId = "target-profiles";
     /// schema migration.
     pub const MIGRATION: SourceId = "migration";
+    /// 참조 없는 이미지 record·에셋 파일(프로젝트 단위, ADR-0159 결정 5).
+    pub const UNREFERENCED_ASSETS: SourceId = "unreferenced-assets";
+    /// `.gitattributes`의 에셋 줄 끝 보호(프로젝트 단위, ADR-0159 결정 1·5).
+    pub const ASSET_LINE_ENDINGS: SourceId = "asset-line-endings";
 }
 
 /// 속성 key 관심.

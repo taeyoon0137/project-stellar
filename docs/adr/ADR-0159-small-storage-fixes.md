@@ -27,12 +27,17 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   넣으면 둘 중 한 파서가 거부했고, 형식 명세 §14.5가 통합을 미결로 적고 있었습니다. 재현: 현재 형식 profile과
   `default_target_profile`을 담은 `stellar.yaml`을 `stellar inspect`가 `UnknownKey`(종료 코드 65)로 거부했습니다.
 
+- **S20.** 이미지 node를 지워도 catalog의 이미지 record와 `assets/` 파일이 남고, 이를 알리거나 정리하는 제품 경로가
+  없었습니다. 텍스트 원본 저장은 catalog에 `images`를 그대로 쓰고, 에셋 GC(`assets::gc::sweep_unreferenced_assets`)를 assets
+  crate 밖에서 부르는 곳이 없었습니다(grep). 기존 프로젝트의 `.gitattributes`(S06)도 알릴 방법이 없었습니다.
+
 ## Decision
 
 1. **에셋 폴더의 줄 끝 변환을 끈다(S06).**
    - 새 프로젝트 `.gitattributes`(`project::scaffold::DEFAULT_GITATTRIBUTES`)의 마지막 줄에 `assets/** -text`를 둡니다.
      `binary`가 아니라 `-text`인 것은 줄 끝 변환만 끄고 diff 표시는 Git 기본 판정에 맡기기 위해서입니다. Git은 같은
      속성에서 뒤의 줄이 앞의 줄을 덮으므로 `* text=auto eol=lf`보다 뒤에 있어야 합니다.
+   - 이 줄이 없는 기존 프로젝트는 진단으로 알리고 명시 명령으로 고칩니다(결정 5).
 2. **첫 컴포넌트 만들기가 폴더를 만든다(S22).**
    - `component_source::create`는 대상 폴더가 없으면 `ensure_library_dir`로 마지막 경로 요소 하나만 만들고 빈
      라이브러리로 시작합니다. 부모 폴더가 없으면 `NotFound`이고 중간 폴더를 지어내지 않습니다.
@@ -69,6 +74,27 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
    - 범위 밖: 내보내기(`web_frame`, `export_view`)가 저장 profile을 해석하는 일은 이 결정에 넣지 않습니다. 지금처럼 항목이
      하나라도 있으면 `unsupported-target-profile`·`RegistryUnavailable`입니다. profile을 만들고 바꾸는 명령도 아직 없습니다.
 
+5. **참조 없는 에셋은 진단으로 알리고 명시 명령으로만 정리한다(S20, S06 기존 프로젝트).**
+   - 자동 정리는 하지 않습니다. 이미지 node를 지워도 record와 파일을 남깁니다. 앱의 undo history가 지운 node를 되살릴 수
+     있어야 하기 때문입니다(`assets::gc` 문서의 "undo가 되살릴 record도 mark" 규칙). 정리는 사용자가 부르는 명령뿐입니다.
+   - 판정(`stellar_ops::asset_cleanup`): 첫 문서, 추가 root 문서, 컴포넌트 정의의 Image node가 가리키는 asset id가 참조입니다
+     (문서 모델에서 asset을 가리키는 것은 Image node뿐). catalog의 이미지 record 가운데 참조 없는 것이 "참조 없는 record"이고,
+     남는 이미지 record와 문서가 등록한 글꼴 asset record의 content hash가 살아 있는 content입니다. 살아 있는 hash가 아닌
+     `assets/` content 파일이 "참조 없는 파일"입니다. 같은 content를 여러 record가 공유하면 하나만 남아도 지우지 않습니다.
+   - 진단: `stellar diagnose`·MCP `document.diagnostics`에 종류 `unreferenced-asset`(정보)과 `asset-line-endings`(경고)를
+     더합니다(ADR-0095 개정). 둘 다 프로젝트 단위이고 파일 경로 대신 asset StableId와 content hash를 씁니다. 진단은
+     snapshot의 문서 읽기와 컴포넌트 원본, catalog 파일로 판정하고, 하나라도 읽지 못하면 내지 않습니다. `stellar validate`에는
+     넣지 않습니다. validate는 문서별 검증 오류로 종료 코드를 정하는 명령이고, 이 둘은 문서 오류가 아니기 때문입니다.
+   - 정리 명령 `stellar assets gc <프로젝트> [--dry-run]`: 저장 잠금 안에서 원본 전체를 해석해 판정하고, catalog 원본 파일
+     하나만 다시 씁니다(기대 hash = 읽은 원본, 쓰기 전에 바뀐 파일 집합 전체를 다시 해석해 남는 record 확인). 그 뒤 cache를
+     원본에서 다시 만들고, 참조 없는 파일을 저장 GC와 같은 유예 시간(`config/storage-gc.yaml` `grace_period_seconds`) 뒤
+     지웁니다(`assets::gc`의 symlink·교체 경합 보호 그대로). `--dry-run`은 아무것도 쓰지 않고 같은 판정을 보고합니다
+     (`assets::gc::preview_unreferenced_assets`). 텍스트 원본이 없는 프로젝트는 catalog가 없어 판정하지 않고 거부합니다.
+   - 줄 끝 보호: `.gitattributes` 문법 전체를 해석하지 않고 Stellar가 쓰는 줄의 상태만 봅니다. 프로젝트 root
+     `.gitattributes`에 `assets/**`(또는 `/assets/**`) 패턴과 `-text`·`binary`를 가진 줄이 있고 그 뒤 줄에 `text`·`text=…`·
+     `!text`가 없으면 보호된 것으로 봅니다. `stellar assets attributes <프로젝트>`가 끝에 `assets/** -text`를 더합니다(이미
+     보호되면 그대로, 읽은 뒤 바뀌었으면 쓰지 않음). 열기·저장은 `.gitattributes`를 바꾸지 않습니다.
+
 ## Alternatives
 
 - `assets/** binary`: diff도 끄므로 SVG 같은 텍스트 에셋의 `git diff`가 사라집니다. 에셋 파일은 이름이 내용 hash라 바뀌지
@@ -84,6 +110,13 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   profile 규칙을 검사하지 못해 잘못된 파일이 열린 뒤에야 실패합니다. 의존성 절과 같은 방식(열 때 검증)이 일관됩니다.
 - 옛 형식 항목을 현재 형식으로 자동 변환: `platform: web`, `baseline: modern` 같은 값에서 연도·capability 버전·registry
   pin을 정할 근거가 없습니다.
+- 이미지 node를 지울 때 record와 파일을 함께 지우기: undo가 node를 되살리면 가리킬 record·파일이 없습니다. undo history가
+  끝날 때(창을 닫을 때) 지우는 방식은 다른 창·프로세스의 history를 알 수 없어 안전하게 정할 수 없습니다.
+- 진단을 `stellar validate`에 넣기: validate는 문서별 결과와 오류 수로 종료 코드를 정합니다. 정보·프로젝트 단위 진단을 넣으면
+  출력 schema가 바뀌고 의미가 섞입니다. `diagnose`가 종류·심각도 필터를 이미 가집니다.
+- `.gitattributes` 판정을 `git check-attr`로 하기: 신뢰하지 않은 프로젝트에서는 Git을 실행하지 않으므로 진단이 프로젝트
+  신뢰에 따라 달라집니다. Stellar가 쓰는 줄의 상태만 보는 것으로 충분합니다(merge driver 등록과 같은 방식).
+- 열기 때 기존 프로젝트의 `.gitattributes`를 자동으로 고치기: 열기는 사용자 파일을 바꾸지 않습니다. 명시 명령으로 고칩니다.
 
 ## Consequences
 
@@ -99,6 +132,13 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   `old_format_text_still_reads_and_writes_back_the_same_values`).
 - 현재 형식 항목이나 `default_target_profile`이 있는 파일은 ADR-0159 전 Stellar가 `UnknownKey`로 열지 못합니다(잘못 해석하지
   않고 거부).
+- 지운 이미지의 record·파일과 record 없는 파일이 `diagnose`에 보이고 `stellar assets gc`로 정리됩니다(시험
+  `diagnose_reports_unreferenced_record_and_files_and_gc_cleans_them`, `diagnose_and_assets_commands_find_and_fix_asset_problems`).
+  컴포넌트 정의만 가리키는 record는 지우지 않습니다(시험 `records_referenced_only_by_component_definitions_are_kept`).
+- 기존 프로젝트의 `.gitattributes`에 에셋 줄이 없으면 `diagnose`가 경고하고 `stellar assets attributes`가 고칩니다(시험
+  `line_ending_diagnostic_and_explicit_fix_for_existing_projects`).
+- 앱 창에서 지운 이미지 node를 undo로 되살린 뒤 그 사이 `stellar assets gc`가 record와 파일을 지웠다면 node는 누락 asset이
+  됩니다. 정리는 사용자가 부르는 명령이라 이 경우를 받아들입니다.
 
 ## Compatibility
 
@@ -107,16 +147,28 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
 - `stellar.yaml`: 현재 형식 Target Profile 항목과 `default_target_profile`을 받습니다. 옛 형식 항목만 있는 파일은 이전과 같은
   bytes로 씁니다. `Manifest::target_profiles`의 타입이 `ProjectTargetProfiles`로 바뀌었습니다(공개 Rust API, FFI 아님).
 - CLI `inspect`와 MCP `stellar://target-profiles`의 항목에 키가 늘었습니다(기존 키는 그대로).
+- 진단 종류 숫자 값 11(`unreferenced-asset`)·12(`asset-line-endings`)를 끝에 더했습니다(진단 저장 schema v1의 기존 값은 그대로).
+  MCP `document.diagnostics`의 `kinds` 목록에 두 이름을 더했습니다.
+- 새 CLI 명령 `stellar assets`. 에셋 파일·catalog 형식은 바뀌지 않습니다.
 
 ## Performance
 
-영향 없음.
+- 결정 1~4: 영향 없음.
+- 결정 5: `diagnose_snapshot`이 문서 레코드를 한 번 더 읽고 `assets/`를 훑습니다. 같은 기계(다른 빌드가 함께 도는 상태),
+  release 빌드, node 10,000개·이미지 node 200개·참조 없는 record 50개인 텍스트 원본 프로젝트(cache 열기 계획)에서 중앙값으로
+  고치기 전 본문 21~22ms, 고친 뒤 43~48ms였고, 에셋 생산자만 22~24ms였습니다(7회 중앙값, 3회 반복). 원본 전체를 다시
+  해석하는 방식은 생산자만 73~75ms라 진단에는 쓰지 않고 정리 명령에만 씁니다. 편집 응답 경로가 아닌 명시 읽기 명령이라
+  `config/performance-budgets.yaml`은 바꾸지 않습니다.
 
 ## Security
 
 - 컴포넌트 폴더는 한 단계만 만들고 끊긴 symlink를 따라가지 않습니다.
+- `stellar assets gc`는 `assets/` content 이름 규칙에 맞는 파일과 writer 임시 파일만 지우고, `assets/`·shard가 symlink면
+  아무것도 지우지 않습니다(`assets::gc`). 진단에는 파일 경로를 넣지 않습니다.
+- `stellar assets attributes`는 `.gitattributes` 끝에 한 줄만 더하고 다른 줄을 바꾸지 않습니다. Git을 실행하지 않습니다.
 
 ## Migration
 
-- 기존 프로젝트의 `.gitattributes`는 자동으로 바꾸지 않습니다.
+- 기존 프로젝트의 `.gitattributes`는 자동으로 바꾸지 않습니다. `diagnose`가 알리고 `stellar assets attributes`가 고칩니다.
+- 이미 쌓인 참조 없는 record·파일은 `stellar assets gc`로 정리합니다(형식 변경 없음).
 - 옛 형식 Target Profile 항목은 그대로 읽고 씁니다. 현재 형식으로 바꿀 값을 알 수 없어 migration step을 두지 않습니다.
