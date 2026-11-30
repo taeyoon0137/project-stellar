@@ -7,8 +7,9 @@
 //!   두 선택지, 복구가 모두 셸과 같은 진입점입니다.
 //! - **headless**: CLI·MCP가 쓰는 `stellar_ops`(apply·component_source·git·merge 세션)를 in-process로 부릅니다.
 //! - **환경**: 테스트 프로세스의 `HOME`을 임시 폴더로 바꿔(한 번만) 저장 잠금·신뢰 저장소·복구본이 사용자 실제
-//!   데이터 폴더에 닿지 않게 합니다. Git은 그 `HOME`의 전역 설정 파일(identity·`url.<bare>.insteadOf`)만 읽고 시스템
-//!   설정은 읽지 않습니다. 네트워크는 쓰지 않습니다.
+//!   데이터 폴더에 닿지 않게 합니다. 사용자 데이터 위치가 그 `HOME`에서 나오도록 cargo 설정이 준 시험 전용 위치
+//!   (`STELLAR_USER_DATA_DIR`)는 지웁니다. Git은 그 `HOME`의 전역 설정 파일(identity·`url.<bare>.insteadOf`)만 읽고
+//!   시스템 설정은 읽지 않습니다. 네트워크는 쓰지 않습니다.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -51,6 +52,7 @@ pub fn test_home() -> &'static Path {
         // 비정상 종료 시나리오의 자식 프로세스는 부모의 HOME(복구본·잠금 위치)을 그대로 이어받습니다.
         if let Some(inherited) = std::env::var_os(INHERITED_HOME) {
             let home = PathBuf::from(inherited);
+            std::env::remove_var(stellar_project::trust_store::USER_DATA_DIR_ENV);
             std::env::set_var("HOME", &home);
             std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
             std::env::set_var("GIT_CONFIG_GLOBAL", home.join(".gitconfig"));
@@ -71,6 +73,7 @@ pub fn test_home() -> &'static Path {
              [init]\n\tdefaultBranch = main\n",
         )
         .expect("전역 gitconfig 기록");
+        std::env::remove_var(stellar_project::trust_store::USER_DATA_DIR_ENV);
         std::env::set_var("HOME", &home);
         std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
         std::env::set_var("GIT_CONFIG_GLOBAL", &config);

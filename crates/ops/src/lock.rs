@@ -6,7 +6,8 @@
 //!
 //! - **위치**: 프로젝트 폴더와 Git 밖의 OS 사용자 데이터 영역입니다.
 //!   `<OS 사용자 데이터>/xyz.taeyoon.stellar/locks/<key>.lock`이며, macOS의 OS 사용자 데이터는
-//!   `$HOME/Library/Application Support`입니다(`stellar_project::trust_store::os_user_data_base`).
+//!   `$HOME/Library/Application Support`입니다(`stellar_project::trust_store::os_user_data_base`). cargo로 띄운 시험
+//!   실행은 그 base를 `STELLAR_USER_DATA_DIR`(저장소 `target/test-user-data`)로 바꿉니다(ADR-0028 개정 2026-11-30).
 //!   하위 폴더 이름은 앱 bundle identifier입니다(Apple File System Programming Guide: Application
 //!   Support 아래 앱 폴더는 bundle identifier로 둡니다). 디렉터리는 소유자 전용(`0700`)입니다.
 //!   잠금 디렉터리 자리가 symlink나 파일이면 따라가지 않고 거부합니다(`NotADirectory`).

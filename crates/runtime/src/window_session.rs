@@ -3516,6 +3516,7 @@ mod tests {
                     "--exact",
                     "window_session::tests::cli_generation_lock_and_window_save_share_one_identity",
                 ])
+                .env_remove(stellar_project::trust_store::USER_DATA_DIR_ENV)
                 .env_remove("XDG_DATA_HOME")
                 .env_remove("HOME")
                 .env_remove("APPDATA")

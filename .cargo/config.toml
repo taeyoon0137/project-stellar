@@ -1,2 +1,10 @@
 [alias]
 xtask = "run --package xtask --"
+
+# cargo가 띄우는 실행(cargo test·cargo run·cargo bench)의 사용자 데이터 base를 Git 추적 밖 target 아래 시험 전용 폴더로
+# 바꿉니다. 시험이 사용자 실제 데이터 폴더(~/Library/Application Support/xyz.taeyoon.stellar)에 잠금·lease·복구본·신뢰
+# 목록을 남기지 않게 하기 위함입니다. 값은 실행할 때 환경에서만 읽으므로(stellar_project::trust_store::os_user_data_base)
+# 앱 staticlib·stellar·stellar-mcp 빌드 산출물에 들어가지 않습니다. 이미 환경에 값이 있으면 그 값을 씁니다.
+# 결정: ADR-0028 개정(2026-11-30, 시험 실행의 사용자 데이터 위치).
+[env]
+STELLAR_USER_DATA_DIR = { value = "target/test-user-data", relative = true }
