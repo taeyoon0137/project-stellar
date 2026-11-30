@@ -16,6 +16,11 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   없어서 첫 컴포넌트 만들기가 `text-source-io`(NotFound, 종료 코드 66)로 실패했습니다. 프로젝트 라이브러리 읽기
   (`read_project_library`)는 같은 폴더의 부재를 빈 집합으로 봅니다.
 
+- **S23.** QA 샘플 생성 example(`crates/project/examples/qa_sample_project.rs`)은 텍스트 원본 없이 chunk 저장 파이프라인으로만
+  문서를 썼습니다. ADR-0122 뒤 chunk는 Git이 무시하는 `.stellar/cache/`에 들어가므로 `git add -A` 뒤 commit할 것이 없어
+  실패하고 만든 폴더를 지웠습니다. 이 example을 부르던 `scripts/macos/qa.sh`는 ADR-0098에서 지웠고, 지금 부르는 스크립트는
+  없습니다.
+
 ## Decision
 
 1. **에셋 폴더의 줄 끝 변환을 끈다(S06).**
@@ -30,6 +35,13 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
    - CLI 경로(`stellar_ops::component_source::create`)는 폴더가 없으면 부모 폴더로 프로젝트를 찾아 저장 잠금과 chunk
      검사를 먼저 합니다. 폴더를 만든 뒤 단계가 실패하면 이번에 만든 빈 폴더를 지웁니다.
 
+3. **QA 샘플 example은 지우지 않고 제품 저장 순서로 고친다(S23).**
+   - 문서를 `session::commit`으로 텍스트 원본(Git 원본)에 쓰고, `cache::rebuild_from_text`로 그 원본에서 cache와 짝 표시를
+     만든 뒤 commit합니다. `--image`의 record는 이미지 node가 가리키는 asset id로 catalog에 넣습니다.
+   - 부르는 스크립트는 없지만, `stellar` CLI에 프로젝트 생성 명령이 없어 내용이 채워진 샘플 프로젝트를 만드는 유일한
+     도구이고 CLI 렌더·검증을 손으로 확인할 때 씁니다. 같은 생성 함수를 통합 시험(`tests/qa_sample_project.rs`)이 불러
+     다시 깨지지 않게 합니다.
+
 ## Alternatives
 
 - `assets/** binary`: diff도 끄므로 SVG 같은 텍스트 에셋의 `git diff`가 사라집니다. 에셋 파일은 이름이 내용 hash라 바뀌지
@@ -38,6 +50,7 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   하나가 빠짐이 없습니다.
 - 컴포넌트 폴더를 `create_dir_all`로 만들기: 부모가 없는 이상한 경로(오타)에서 중간 폴더를 지어냅니다. 새 프로젝트에는
   `design/`이 있으므로 한 단계로 충분합니다.
+- QA 샘플 example 지우기: 부르는 곳은 없지만 위 이유로 남기고, 시험으로 고정합니다.
 
 ## Consequences
 
@@ -45,6 +58,8 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   `committed_text_like_asset_keeps_original_bytes_after_clone`).
 - 새 프로젝트에서 `component-source create design/components …`가 바로 됩니다(시험
   `first_component_in_new_project_creates_the_component_folder`).
+- QA 샘플이 최초 commit과 샘플 commit 두 개를 남기고 작업 트리가 깨끗합니다(시험
+  `sample_is_committed_as_text_source_and_leaves_a_clean_tree`).
 
 ## Compatibility
 

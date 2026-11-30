@@ -1,36 +1,42 @@
-//! 실사용 QA용 샘플 프로젝트 생성기(`scripts/macos/qa.sh`가 부릅니다).
+//! 실사용 QA용 샘플 프로젝트 생성기.
 //!
 //! ```text
 //! cargo run -q -p stellar-project --example qa_sample_project -- <부모 폴더> <폴더 이름> [--image <이미지 파일>]
 //! ```
 //!
-//! 코어 생성 API만 씁니다. `stellar` CLI에 프로젝트 생성 명령이 아직 없어서 example로 둡니다.
+//! 코어 생성 API만 씁니다. `stellar` CLI에 프로젝트 생성 명령이 아직 없어서 example로 둡니다. 같은 함수
+//! ([`create_sample`])를 시험 `crates/project/tests/qa_sample_project.rs`가 부릅니다.
 //!
 //! 1. [`create_project`]: 폴더·기본 scaffold·`git init`·최초 커밋(Git identity가 없으면 커밋 없이 계속).
-//! 2. `--image`가 있으면 [`AssetStore`]로 `assets/<prefix>/<hash>.<ext>`에 복사합니다(`config/asset-import.yaml` 정책).
+//! 2. `--image`가 있으면 [`AssetStore`]로 `assets/<prefix>/<hash>.<ext>`에 복사하고(`config/asset-import.yaml` 정책),
+//!    그 record를 이미지 node가 가리키는 asset id로 catalog에 넣습니다.
 //! 3. 문서 하나(페이지 2개, View 3개, Frame·Fragment·사각형·타원·선·다각형·path·텍스트·이미지, modifier)를
-//!    [`DocumentRecords`] → [`DocumentModel::from_records`](전체 validator) → 저장 파이프라인(V.5)으로 씁니다.
-//! 4. [`SavedProjectLoader`]로 다시 열어 같은 문서가 읽히는지 확인합니다.
-//! 5. 최초 커밋이 있었으면 문서와 에셋을 두 번째 커밋으로 남겨 작업 트리를 깨끗하게 둡니다.
+//!    [`DocumentRecords`] → [`DocumentModel::from_records`](전체 validator)로 만들고, 제품 저장 순서대로 텍스트 원본
+//!    (`design/**/*.stellar.yaml`, Git 원본, [`session::commit`])을 쓴 뒤 그 원본에서 로컬 chunk cache와 짝 표시를
+//!    만듭니다([`rebuild_from_text`]). cache는 Git 밖(`.stellar/cache/`)입니다(ADR-0122).
+//! 4. 텍스트 원본과 cache를 각각 다시 읽어 같은 문서가 읽히는지 확인합니다.
+//! 5. 최초 커밋이 있었으면 텍스트 원본과 에셋을 두 번째 커밋으로 남겨 작업 트리를 깨끗하게 둡니다.
 //!
 //! 1~5는 같은 부모 아래 임시 이름(`.<폴더 이름>.creating-<pid>`)으로 만들고, 모두 성공한 뒤에만
 //! `<폴더 이름>`으로 바꿉니다. 중간에 실패하면 임시 폴더를 지웁니다. 그래서 `<폴더 이름>` 폴더는
 //! 끝까지 만든 샘플일 때만 생깁니다. 프로세스가 강제로 끝나면 임시 폴더가 남을 수 있지만
 //! `<폴더 이름>`으로는 보이지 않습니다.
 //!
-//! 한계(QA 문서에 같은 내용이 있습니다):
+//! 한계:
 //! - 이 fixture의 "Components" 페이지에는 컴포넌트로 만들 Frame 묶음을 둡니다.
-//! - 에셋 catalog(`AssetId → AssetRecord`)는 아직 프로젝트에 저장되지 않으므로, 이미지 노드의 asset 참조는
-//!   복사한 파일과 이어져 있지 않습니다.
+//! - `--image`가 없으면 catalog에 이미지 record가 없어 이미지 node의 asset 참조가 미해결로 남습니다(누락 asset 진단
+//!   확인용).
 //!
 //! id는 폴더 이름에서 유도한 결정론적 UUIDv7입니다. 같은 이름으로 다시 만들면 같은 id가 나옵니다.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use stellar_assets::media_type::MediaType;
 use stellar_assets::policy::AssetImportPolicy;
+use stellar_assets::record::AssetRecord;
 use stellar_assets::store::AssetStore;
 use stellar_core_types::color::{Color, ColorSpace};
 use stellar_core_types::ids::StableId;
@@ -53,20 +59,16 @@ use stellar_document::text::{Paragraph, TextPayload};
 use stellar_git_porcelain::discovery::{discover_git, GitDiscoveryConfig};
 use stellar_git_porcelain::repo;
 use stellar_git_porcelain::runner::GitRunner;
-use stellar_git_porcelain::version::probe_git_version;
+use stellar_git_porcelain::version::{probe_git_version, GitVersion};
+use stellar_project::cache::{rebuild_from_text, Rebuild};
 use stellar_project::create::{create_project, ProjectCreateRequest, ProjectCreated};
-use stellar_project::document_io::serialize::serialize_document;
+use stellar_project::document_io::session::{self, SourceBase};
+use stellar_project::document_io::source_v4::project::TextProject;
 use stellar_project::folder_name::validate_folder_name;
 use stellar_project::saved_project::SavedProjectLoader;
-use stellar_storage::generation::loader::load_current_generation;
-use stellar_storage::save::cancel::{run_save, CancelToken};
-use stellar_storage::save::commit::SavedGenerationState;
-use stellar_storage::save::plan::build_save_plan;
 
 /// 사람이 읽는 프로젝트 이름.
 const PROJECT_NAME: &str = "Stellar QA Sample";
-/// 첫 저장 schema version.
-const SCHEMA_VERSION: u32 = 1;
 /// 두 번째 커밋 메시지(샘플 프로젝트 저장소 안에서만 쓰임).
 const SAMPLE_COMMIT_MESSAGE: &str = "QA 샘플 문서와 에셋 추가";
 /// 에셋 import 정책 파일(저장소 기준).
@@ -104,10 +106,13 @@ fn usage() -> &'static str {
 }
 
 /// 명령 인자.
-struct Options {
-    parent: PathBuf,
-    folder: String,
-    image: Option<PathBuf>,
+pub(crate) struct Options {
+    /// 부모 폴더.
+    pub(crate) parent: PathBuf,
+    /// 만들 폴더 이름.
+    pub(crate) folder: String,
+    /// 복사할 이미지(선택).
+    pub(crate) image: Option<PathBuf>,
 }
 
 impl Options {
@@ -140,6 +145,40 @@ impl Options {
 }
 
 fn run(options: &Options) -> Result<(), String> {
+    let git = discover_git(&GitDiscoveryConfig::default())
+        .ok_or("시스템 Git을 찾지 못했습니다(xcode-select --install)")?;
+    let version = probe_git_version(&git).map_err(|e| format!("Git 버전 확인 실패: {e:?}"))?;
+    // 사용자 Git 설정(identity)을 읽도록 HOME을 넘깁니다.
+    let runner = GitRunner::new(
+        git,
+        vec!["PATH".into(), "HOME".into()],
+        Duration::from_secs(30),
+    );
+    let sample = create_sample(options, &runner, &version)?;
+    println!("샘플 프로젝트: {}", sample.path.display());
+    println!("{}", sample.summary);
+    if !sample.committed {
+        println!("Git 커밋: 없음(identity 미설정)");
+    }
+    Ok(())
+}
+
+/// 만든 샘플.
+pub(crate) struct Sample {
+    /// 최종 폴더.
+    pub(crate) path: PathBuf,
+    /// 다시 읽어 확인한 요약.
+    pub(crate) summary: String,
+    /// 최초 커밋과 샘플 커밋을 만들었는지(Git identity가 있을 때).
+    pub(crate) committed: bool,
+}
+
+/// 샘플 프로젝트를 만듭니다. 실패하면 이 실행이 만든 임시 폴더를 지우고 최종 폴더를 만들지 않습니다.
+pub(crate) fn create_sample(
+    options: &Options,
+    runner: &GitRunner,
+    version: &GitVersion,
+) -> Result<Sample, String> {
     validate_folder_name(&options.folder)
         .map_err(|e| format!("폴더 이름 오류({}): {e}", options.folder))?;
     let target = options.parent.join(&options.folder);
@@ -150,22 +189,13 @@ fn run(options: &Options) -> Result<(), String> {
     let project_id = ids.next();
 
     // 1. 프로젝트 생성(scaffold + git init + 최초 커밋)을 임시 이름으로 합니다.
-    let git = discover_git(&GitDiscoveryConfig::default())
-        .ok_or("시스템 Git을 찾지 못했습니다(xcode-select --install)")?;
-    let version = probe_git_version(&git).map_err(|e| format!("Git 버전 확인 실패: {e:?}"))?;
-    // 사용자 Git 설정(identity)을 읽도록 HOME을 넘깁니다.
-    let runner = GitRunner::new(
-        git,
-        vec!["PATH".into(), "HOME".into()],
-        Duration::from_secs(30),
-    );
     let request = ProjectCreateRequest {
         parent_dir: options.parent.clone(),
         folder_name: format!(".{}.creating-{}", options.folder, std::process::id()),
         project_name: PROJECT_NAME.to_string(),
     };
     // 실패하면 create_project가 만든 폴더를 스스로 되돌리므로(git init 전) 여기서 지울 것이 없습니다.
-    let created = create_project(&request, &project_id.to_string(), &runner, &version)
+    let created = create_project(&request, &project_id.to_string(), runner, version)
         .map_err(|e| format!("프로젝트 생성 실패: {e}"))?;
     let (staging, committed) = match created {
         ProjectCreated::Created { path } => (path, true),
@@ -178,14 +208,17 @@ fn run(options: &Options) -> Result<(), String> {
     };
 
     // 2~5. 여기부터 임시 폴더는 이 실행이 만든 것이므로, 실패하면 지웁니다.
-    let outcome = fill_sample(&staging, &mut ids, project_id, options, &runner, committed)
-        .and_then(|summary| {
-            std::fs::rename(&staging, &target)
-                .map_err(|e| format!("최종 이름으로 바꾸기 실패({}): {e}", target.display()))?;
-            Ok(summary)
-        });
-    let summary = match outcome {
-        Ok(summary) => summary,
+    let outcome = fill_sample(&staging, &mut ids, options, runner, committed).and_then(|summary| {
+        std::fs::rename(&staging, &target)
+            .map_err(|e| format!("최종 이름으로 바꾸기 실패({}): {e}", target.display()))?;
+        Ok(summary)
+    });
+    match outcome {
+        Ok(summary) => Ok(Sample {
+            path: target,
+            summary,
+            committed,
+        }),
         Err(message) => {
             if let Err(e) = std::fs::remove_dir_all(&staging) {
                 eprintln!(
@@ -193,43 +226,40 @@ fn run(options: &Options) -> Result<(), String> {
                     staging.display()
                 );
             }
-            return Err(message);
+            Err(message)
         }
-    };
-
-    println!("샘플 프로젝트: {}", target.display());
-    println!("{summary}");
-    if !committed {
-        println!("Git 커밋: 없음(identity 미설정)");
     }
-    Ok(())
 }
 
 /// 만든 프로젝트 폴더(`root`)에 에셋·문서를 넣고 확인·커밋한 뒤 요약을 돌려줍니다.
 fn fill_sample(
     root: &Path,
     ids: &mut Ids,
-    project_id: StableId,
     options: &Options,
     runner: &GitRunner,
     committed: bool,
 ) -> Result<String, String> {
-    // 2. 이미지 에셋 복사(선택).
+    // 2. 이미지 에셋 복사(선택). record는 이미지 node가 가리키는 asset id로 catalog에 넣습니다.
     let asset = AssetRef::new(ids.next());
+    let mut images = BTreeMap::new();
     if let Some(image) = &options.image {
-        import_image(root, image)?;
+        images.insert(asset.id(), import_image(root, image)?);
     }
 
-    // 3. 문서 저장.
+    // 3. 문서를 텍스트 원본(Git 원본)과 로컬 cache로 저장.
     let records = sample_document(ids, asset)?;
     let (model, _diagnostics) =
         DocumentModel::from_records(records).map_err(|e| format!("샘플 문서 검증 실패: {e:?}"))?;
-    save_document(root, project_id, &model)?;
+    let mut expected = model
+        .to_records()
+        .map_err(|e| format!("원본 레코드 실패: {e:?}"))?;
+    expected.sort_canonical();
+    let generation = save_source(root, model, images)?;
 
     // 4. 다시 열어 확인.
-    let summary = verify_saved(root, &model)?;
+    let summary = verify_saved(root, &expected, generation)?;
 
-    // 5. 문서·에셋 커밋.
+    // 5. 텍스트 원본·에셋 커밋.
     if committed {
         repo::git_add_all(runner, root).map_err(|e| format!("git add 실패: {e:?}"))?;
         repo::git_commit(runner, root, SAMPLE_COMMIT_MESSAGE)
@@ -238,8 +268,8 @@ fn fill_sample(
     Ok(summary)
 }
 
-/// `config/asset-import.yaml` 정책으로 이미지를 `assets/`에 복사합니다.
-fn import_image(root: &Path, image: &Path) -> Result<(), String> {
+/// `config/asset-import.yaml` 정책으로 이미지를 `assets/`에 복사하고 record를 돌려줍니다.
+fn import_image(root: &Path, image: &Path) -> Result<AssetRecord, String> {
     let policy = AssetImportPolicy::from_config_file(Path::new(ASSET_POLICY))
         .map_err(|e| format!("에셋 정책 읽기 실패: {e:?}"))?;
     let media = match image
@@ -264,58 +294,79 @@ fn import_image(root: &Path, image: &Path) -> Result<(), String> {
         "이미지 에셋: {}",
         imported.object_path.to_relative_path().display()
     );
-    Ok(())
+    Ok(imported.record)
 }
 
-/// 저장 파이프라인(V.5)으로 current generation을 씁니다.
-fn save_document(root: &Path, project_id: StableId, model: &DocumentModel) -> Result<(), String> {
-    let base = load_current_generation(root, project_id).ok();
-    let serialized = serialize_document(model).map_err(|e| format!("직렬화 실패: {e:?}"))?;
-    let plan = build_save_plan(
-        base.as_ref(),
-        project_id,
-        SCHEMA_VERSION,
-        &serialized.to_dirty_states(),
-        vec![serialized.document_id],
-    )
-    .map_err(|e| format!("저장 계획 실패: {e:?}"))?;
-    let mut memory = SavedGenerationState::new(
-        base.as_ref()
-            .map(|b| (b.manifest.generation, b.manifest_hash)),
-    );
-    run_save(root, &plan, &mut memory, &CancelToken::new()).map_err(|e| format!("저장 실패: {e:?}"))
+/// 제품 저장 순서(텍스트 원본 → cache → 짝 표시)로 씁니다. 새 cache generation 번호를 돌려줍니다.
+fn save_source(
+    root: &Path,
+    model: DocumentModel,
+    images: BTreeMap<StableId, AssetRecord>,
+) -> Result<u64, String> {
+    let project = TextProject {
+        document: model,
+        components: Default::default(),
+        token_sets: Vec::new(),
+        images,
+    };
+    session::commit(root, &SourceBase::default(), &project)
+        .map_err(|e| format!("텍스트 원본 저장 실패: {e}"))?;
+    match rebuild_from_text(root).map_err(|e| format!("cache 만들기 실패: {e:?}"))? {
+        Rebuild::Rebuilt { generation, .. } => Ok(generation),
+        other => Err(format!("cache를 만들지 않았습니다: {other:?}")),
+    }
 }
 
-/// 저장한 프로젝트를 다시 열어 문서 정의와 node 수가 같은지 확인하고 요약을 돌려줍니다.
-fn verify_saved(root: &Path, model: &DocumentModel) -> Result<String, String> {
+/// 텍스트 원본과 cache를 다시 읽어 문서 레코드가 저장한 것과 같은지 확인하고 요약을 돌려줍니다.
+fn verify_saved(
+    root: &Path,
+    expected: &DocumentRecords,
+    generation: u64,
+) -> Result<String, String> {
+    let files = session::read_source(root)
+        .map_err(|e| format!("텍스트 원본 읽기 실패: {e}"))?
+        .ok_or("텍스트 원본이 없습니다")?;
+    let mut from_text = session::decode_source(&files)
+        .map_err(|e| format!("텍스트 원본 해석 실패: {e}"))?
+        .document
+        .to_records()
+        .map_err(|e| format!("원본 레코드 실패: {e:?}"))?;
+    from_text.sort_canonical();
+    if &from_text != expected {
+        return Err("텍스트 원본에서 다시 읽은 문서가 저장한 문서와 다릅니다".to_string());
+    }
     let project = SavedProjectLoader::new()
         .open(root)
         .map_err(|e| format!("저장한 프로젝트 열기 실패: {e:?}"))?;
-    let loaded = project
-        .load_document(model.document_id())
-        .map_err(|e| format!("저장한 문서 읽기 실패: {e:?}"))?;
-    let expected = model
-        .to_records()
-        .map_err(|e| format!("원본 레코드 실패: {e:?}"))?;
-    let actual = loaded
+    if project.generation_number() != generation {
+        return Err(format!(
+            "cache generation이 다릅니다: {} != {generation}",
+            project.generation_number()
+        ));
+    }
+    let mut from_cache = project
+        .load_document(expected.definition.id)
+        .map_err(|e| format!("저장한 문서 읽기 실패: {e:?}"))?
         .model
         .to_records()
         .map_err(|e| format!("읽은 레코드 실패: {e:?}"))?;
-    if expected != actual {
-        return Err("다시 읽은 문서가 저장한 문서와 다릅니다".to_string());
+    from_cache.sort_canonical();
+    if &from_cache != expected {
+        return Err("cache에서 다시 읽은 문서가 저장한 문서와 다릅니다".to_string());
     }
-    let pages = &actual.definition.pages;
+    let pages = &expected.definition.pages;
     let views: usize = pages.iter().map(|p| p.views.len()).sum();
     let page_names: Vec<&str> = pages.iter().map(|p| p.display_name()).collect();
     Ok(format!(
-        "문서 \"{}\": 페이지 {}개({}), View {}개, node {}개, modifier stack {}개, generation {}",
-        actual.definition.display_name(),
+        "문서 \"{}\": 페이지 {}개({}), View {}개, node {}개, modifier stack {}개, 텍스트 원본 파일 {}개, cache generation {}",
+        expected.definition.display_name(),
         pages.len(),
         page_names.join(", "),
         views,
-        actual.nodes.len(),
-        actual.modifier_stacks.len(),
-        project.generation_number()
+        expected.nodes.len(),
+        expected.modifier_stacks.len(),
+        files.files.len(),
+        generation
     ))
 }
 
