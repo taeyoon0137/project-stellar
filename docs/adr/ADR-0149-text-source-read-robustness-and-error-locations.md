@@ -98,7 +98,8 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
    (45)이나 `ErrorKind::Unsupported`로 실패하면 대상이 없음을 다시 확인한 뒤 rename합니다. 대상이 있으면 지금처럼
    `AlreadyExists`입니다. journal 복구의 새 파일 설치는 journal 파일을 남겨야 하므로(다시 중단돼도 같은 판정), 같은 경우
    같은 권한의 사본을 temp로 쓰고 fsync한 뒤 같은 방식으로 게시합니다. 이 볼륨에서는 확인과 rename 사이에 비협조적 외부
-   writer가 만든 대상을 교체하는 짧은 창이 남습니다. 기존 파일 교체의 남은 창(ADR-0078 "남는 한계")과 같은 종류입니다.
+   writer가 만든 대상을 교체하는 짧은 창이 남습니다. 기존 파일 교체의 남은 창(ADR-0078 Consequences 단점의 "마지막 확인과
+   rename 사이")과 같은 종류입니다. ADR-0078 결정 3·4에 개정 절을 더했습니다.
 
 ## Alternatives
 
