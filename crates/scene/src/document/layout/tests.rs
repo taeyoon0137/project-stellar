@@ -961,3 +961,242 @@ fn position_and_container_display_edits_stay_equal_to_a_full_rebuild() {
     }
     assert_eq!(built.layout().full_rebuilds(), 0);
 }
+
+fn line(x: f32, y: f32) -> NodePayload {
+    use stellar_document::shape::{LineCap, LineParams};
+    NodePayload::Shape(ShapeGeometry::Line(LineParams {
+        start: Vec2::new(0.0, 0.0).unwrap(),
+        end: Vec2::new(x, y).unwrap(),
+        cap: LineCap::Butt,
+    }))
+}
+
+fn box_of(built: &DocumentSceneSource, id: u64) -> [f32; 4] {
+    let rect = built.layout().layout_box(sid(id)).unwrap().local_rect();
+    [
+        rect.x().to_px_f32().get(),
+        rect.y().to_px_f32().get(),
+        rect.width().to_px_f32().get(),
+        rect.height().to_px_f32().get(),
+    ]
+}
+
+/// flex 컨테이너 11(300×100) 안에 0×0 Rectangle 22, Line 21(0,0→50,20), Frame 23(20×20). `rect_first`면 Rectangle이
+/// 먼저입니다.
+fn line_and_empty_shape(rect_first: bool) -> DocumentModel {
+    let mut model = empty_model();
+    let (rect_key, line_key) = if rect_first {
+        (0x10, 0x20)
+    } else {
+        (0x20, 0x10)
+    };
+    for record in [
+        node(11, Some(10), 0x10, frame(300., 100., 0., 0.)),
+        node(22, Some(11), rect_key, rectangle(0., 0.)),
+        node(21, Some(11), line_key, line(50., 20.)),
+        node(23, Some(11), 0x30, frame(20., 20., 0., 0.)),
+    ] {
+        model.insert_node(record).unwrap();
+    }
+    set_layout(&mut model, 11, &[("display", "flex")]);
+    model
+}
+
+#[test]
+fn record_free_line_and_empty_shapes_do_not_share_a_cached_style() {
+    // Line(payload 크기 없음, width·height auto)과 0×0 Rectangle(명시 0px)은 같은 Shape 종류라도 style이 다릅니다.
+    // 순서와 상관없이 Line은 내용 크기 50과 교차축 stretch 100, Rectangle은 0×0이어야 합니다.
+    for rect_first in [true, false] {
+        let built = document_scene_source(
+            &line_and_empty_shape(rect_first),
+            sid(10),
+            SceneSourceOptions::default(),
+        )
+        .unwrap();
+        let (line_box, rect_box) = (box_of(&built, 21), box_of(&built, 22));
+        assert_eq!(
+            [line_box[2], line_box[3]],
+            [50., 100.],
+            "rect_first={rect_first}"
+        );
+        assert_eq!(
+            [rect_box[2], rect_box[3]],
+            [0., 0.],
+            "rect_first={rect_first}"
+        );
+        assert_eq!(box_of(&built, 23)[0], 50., "rect_first={rect_first}");
+    }
+    // 증분 갱신(Rectangle 너비 0→10)도 처음부터 변환한 결과와 같습니다.
+    let mut state = DocumentState::new(line_and_empty_shape(true));
+    let mut built =
+        document_scene_source(state.model(), sid(10), SceneSourceOptions::default()).unwrap();
+    let (mut scene, _) =
+        IncrementalScene::build(built.source.clone(), state.revision(), &clock()).unwrap();
+    apply_and_compare(
+        &mut state,
+        &mut built,
+        &mut scene,
+        Command::SetProperty(SetProperty {
+            node: sid(22),
+            key: stellar_document::payload_metadata::shape_keys::WIDTH,
+            value: PropertyValue::NonNegative(
+                stellar_core_types::value::FiniteF32::new(10.0).unwrap(),
+            ),
+        }),
+    );
+    assert_eq!(box_of(&built, 21), [10., 0., 50., 100.]);
+    assert_eq!(box_of(&built, 23)[0], 60.);
+}
+
+/// root 10 아래 300×200 Frame 11, 11 아래 Frame 21(50×40)과 Frame 22(60×30, 저장 이동 (100, 0)).
+fn user_set_model() -> DocumentModel {
+    let mut model = empty_model();
+    for record in [
+        node(11, Some(10), 0x10, frame(300., 200., 0., 0.)),
+        node(21, Some(11), 0x10, frame(50., 40., 0., 0.)),
+        node(22, Some(11), 0x20, frame(60., 30., 100., 0.)),
+    ] {
+        model.insert_node(record).unwrap();
+    }
+    model
+}
+
+fn user_sets(extends: &str) -> std::sync::Arc<stellar_document::css::style_defaults::UserSets> {
+    use stellar_document::css::style_defaults::UserSetSource;
+    let mine = UserSetSource {
+        name: "mine".into(),
+        extends: extends.into(),
+        common: Vec::new(),
+        sections: Vec::new(),
+    };
+    std::sync::Arc::new([("mine".to_string(), mine)].into_iter().collect())
+}
+
+#[test]
+fn user_style_sets_lay_out_the_scene_like_the_set_they_resolve_to() {
+    use stellar_document::css::style_defaults::ActiveStyleDefaults;
+    // 사용자 세트 mine(extends: react-native)은 react-native와 같은 배치입니다. css로 조용히 바뀌지 않습니다.
+    let mut rn = user_set_model();
+    rn.set_style_defaults("react-native");
+    let rn = document_scene_source(&rn, sid(10), SceneSourceOptions::default()).unwrap();
+    assert_eq!(transform_of(&rn, 22), translate(100., 40.));
+    let mut mine = user_set_model();
+    mine.replace_style_defaults(ActiveStyleDefaults::new("mine", user_sets("react-native")));
+    let built = document_scene_source(&mine, sid(10), SceneSourceOptions::default()).unwrap();
+    assert_eq!(built.layout().style_set().unwrap().name(), "mine");
+    assert_eq!(built.source, rn.source);
+    // 같은 이름이라도 사용자 세트 내용(extends)이 바뀌면 layout 전체를 다시 계산합니다.
+    let mut state = DocumentState::new(mine);
+    let mut built =
+        document_scene_source(state.model(), sid(10), SceneSourceOptions::default()).unwrap();
+    let changes = execute(&mut state, set_layout_command(11, "padding-top", "0px"));
+    let mut model = state.into_model();
+    model.replace_style_defaults(ActiveStyleDefaults::new("mine", user_sets("css")));
+    let rebuilds = built.layout().full_rebuilds();
+    scene_edits(&model, &mut built, &changes, SceneSourceOptions::default()).unwrap();
+    assert_eq!(built.layout().full_rebuilds(), rebuilds + 1);
+    assert_eq!(transform_of(&built, 22), translate(100., 0.));
+    let fresh = document_scene_source(&model, sid(10), SceneSourceOptions::default()).unwrap();
+    assert_eq!(built.source, fresh.source);
+}
+
+#[test]
+fn an_unresolvable_style_set_is_reported_instead_of_falling_back_to_css() {
+    // 사용자 세트를 찾지 못하면 layout 오류이고 root 밖 node는 배치를 정할 수 없어 빠집니다(조용히 css로 그리지 않음).
+    let mut model = user_set_model();
+    model.set_style_defaults("missing");
+    assert!(model.style_set().is_err());
+    let built = document_scene_source(&model, sid(10), SceneSourceOptions::default()).unwrap();
+    assert!(built
+        .layout()
+        .error()
+        .is_some_and(|e| e.contains("missing")));
+    assert!(built.layout().style_set().is_none());
+    assert_eq!(
+        built.skipped.get(&SceneKey::node(sid(11))),
+        Some(&SkipReason::LayoutNotEvaluated)
+    );
+    assert_eq!(transform_of(&built, 10), translate(0., 0.));
+}
+
+#[test]
+fn placement_rule_matches_the_shared_placement_judgement() {
+    // scene 배치 규칙은 내보내기·조회와 같은 판정(`align::placement`) 하나를 씁니다(ADR-0154 결정 1).
+    use stellar_commands::arrange::align::{placement as shared, Placement};
+    let mut model = flex_model();
+    // 명시 display: block 컨테이너(12)의 자식 31은 자유 배치, 명시 relative 자식 32는 block 흐름, 명시 absolute 33은 inset.
+    for record in [
+        node(31, Some(12), 0x10, frame(5., 5., 1., 2.)),
+        node(32, Some(12), 0x20, frame(5., 5., 0., 0.)),
+        node(33, Some(12), 0x30, frame(5., 5., 0., 0.)),
+    ] {
+        model.insert_node(record).unwrap();
+    }
+    set_layout(&mut model, 12, &[("display", "block")]);
+    set_layout(&mut model, 32, &[("position", "relative")]);
+    set_layout(&mut model, 33, &[("position", "absolute")]);
+    let set = model.style_set().unwrap().clone();
+    let expected = [
+        (10, Placement::Root),
+        (11, Placement::Free),
+        (21, Placement::Flow),
+        (22, Placement::Flow),
+        (31, Placement::Free),
+        (32, Placement::Flow),
+        (33, Placement::Inset),
+    ];
+    let built = document_scene_source(&model, sid(10), SceneSourceOptions::default()).unwrap();
+    for (id, placement) in expected {
+        assert_eq!(shared(&model, &set, sid(10), sid(id)), placement, "{id}");
+        let rule = built.layout().rule(&model, sid(id));
+        let expected_rule = match placement {
+            Placement::Root => PlacementRule::Root,
+            Placement::Free => PlacementRule::Stored,
+            Placement::Flow | Placement::Inset => PlacementRule::Layout,
+        };
+        assert_eq!(rule, expected_rule, "{id}");
+    }
+    // 자유 배치 31은 저장 이동 그대로입니다.
+    assert_eq!(transform_of(&built, 31), translate(1., 2.));
+}
+
+#[test]
+fn moving_a_fragment_between_flow_and_free_containers_stays_equal_to_a_full_rebuild() {
+    // Fragment를 옮기면 그 안 상자의 배치 문맥(흐름 컨테이너)이 바뀝니다. 증분 결과는 처음부터 계산한 결과와 같아야
+    // 합니다.
+    use stellar_document::fragment::FragmentPayload;
+    let mut model = flex_model();
+    for record in [
+        node(40, Some(12), 0x10, NodePayload::Fragment(FragmentPayload)),
+        node(41, Some(40), 0x10, frame(10., 10., 2., 3.)),
+    ] {
+        model.insert_node(record).unwrap();
+    }
+    let mut state = DocumentState::new(model);
+    let mut built =
+        document_scene_source(state.model(), sid(10), SceneSourceOptions::default()).unwrap();
+    let (mut scene, _) =
+        IncrementalScene::build(built.source.clone(), state.revision(), &clock()).unwrap();
+    assert_eq!(transform_of(&built, 41), translate(2., 3.));
+    apply_and_compare(
+        &mut state,
+        &mut built,
+        &mut scene,
+        Command::MoveNode(stellar_commands::node_ops::MoveNode {
+            node: sid(40),
+            new_parent: sid(11),
+            order_key: OrderKey::from_bytes(vec![0x40]).unwrap(),
+        }),
+    );
+    apply_and_compare(
+        &mut state,
+        &mut built,
+        &mut scene,
+        Command::MoveNode(stellar_commands::node_ops::MoveNode {
+            node: sid(40),
+            new_parent: sid(12),
+            order_key: OrderKey::from_bytes(vec![0x10]).unwrap(),
+        }),
+    );
+    assert_eq!(transform_of(&built, 41), translate(2., 3.));
+}

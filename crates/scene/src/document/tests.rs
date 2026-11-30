@@ -441,7 +441,8 @@ fn component_instances_expand_to_virtual_scene_nodes() {
 #[test]
 fn flow_child_instances_have_layout_boxes_in_world_bounds() {
     // ADR-0134 결정 2: 흐름 컨테이너 자식 ComponentInstance는 layout 결과 위치(저장 배치는 뒤 translate)와 크기로 정의
-    // root를 그리고, Fragment인 인스턴스 key의 world 경계는 그 상자입니다.
+    // root를 그리고, Fragment인 인스턴스 key의 world 경계는 그 상자입니다. 상자 크기 규칙은 Frame과 같아 정의 root
+    // 크기가 명시 width·height입니다(ADR-0154 결정 3).
     use stellar_document::layout_record::{LayoutLonghand, LayoutRecord};
     let (library, component) = component_library();
     let mut model = instance_document(component);
@@ -468,12 +469,22 @@ fn flow_child_instances_have_layout_boxes_in_world_bounds() {
     // 정의 root 60×30이 intrinsic 크기입니다. 60은 흐름 위치 0, 61은 60에 놓이고 저장 배치 (n, 100)이 translate로 더해집니다.
     assert_eq!(bounds(60), [60., 100., 60., 30.]);
     assert_eq!(bounds(61), [121., 100., 60., 30.]);
-    // 교차축 stretch(기본 align-items)는 인스턴스 상자를 늘리고 정의 root도 그 크기로 그립니다(Frame과 같은 규칙).
+    // 교차축 stretch는 payload 크기가 명시인 Frame을 늘리지 않듯 인스턴스도 늘리지 않습니다(정의 root 크기가 명시).
     let mut record = model.layout_record(sid(10)).cloned().unwrap();
     let align = LayoutLonghand::from_name("align-items").unwrap();
     record.set(align, align.parse("stretch").unwrap()).unwrap();
     drop(built);
     model.set_layout_record(record).unwrap();
+    let built = document_scene_source(&model, sid(10), options(&library)).unwrap();
+    let b = built.world_bounds(SceneKey::node(sid(60)), None).unwrap();
+    assert_eq!([b.width(), b.height()], [60., 30.]);
+    // 인스턴스 record에 `height: auto`를 명시하면 그 축은 정의 크기 대신 record 값이라 늘어나고, 정의 root도 그 크기로
+    // 그립니다.
+    let height = LayoutLonghand::from_name("height").unwrap();
+    let mut own = LayoutRecord::new(sid(60));
+    own.set(height, height.parse("auto").unwrap()).unwrap();
+    drop(built);
+    model.set_layout_record(own).unwrap();
     let built = document_scene_source(&model, sid(10), options(&library)).unwrap();
     let b = built.world_bounds(SceneKey::node(sid(60)), None).unwrap();
     assert_eq!([b.width(), b.height()], [60., 600.]);

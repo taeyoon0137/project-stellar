@@ -231,6 +231,19 @@ text:
 - 명시를 지우는 일은 `UnsetProperty` command입니다.
 - CLI: `stellar style-defaults resolve <프로젝트> <문서 id> <node id>`와 `stellar query <프로젝트> node <문서 id> <node id>`의
   `layout`. 두 결과는 같은 `ops::query::node_layout`입니다.
+- 조회 결과의 `placement`는 scene·내보내기가 실제로 쓰는 배치입니다(ADR-0154 결정 1). 판정 함수는
+  `commands::arrange::align::placement` 하나입니다.
+
+| 배치 | 조건 | 위치 |
+|---|---|---|
+| `root` | View root(내보내기는 내보내는 root) | 캔버스 배치(저장 transform) |
+| `flow` | 풀린 `position`이 `static`·`relative`이고, 부모의 풀린 `display`가 `flex`·`grid`이거나 `position`을 명시함 | layout 결과. 저장 transform은 뒤에 더하는 시각 이동 |
+| `inset` | 풀린 `position`이 `absolute`이고, `position`이나 inset을 명시함 | record inset(없으면 정적 위치). 저장 transform은 시각 이동 |
+| `free` | 그 밖 | 저장 transform 이동(CSS로는 `position: absolute` + `left`·`top`) |
+
+- 흐름 컨테이너는 풀린 값으로 정합니다. `display: block`을 명시한 부모도 흐름 컨테이너가 아닙니다.
+- ComponentInstance의 `width`·`height`는 정의 root 크기이고 출처는 `explicit`입니다. 인스턴스 record에 값이 있으면 그
+  값입니다(ADR-0154 결정 3).
 
 ## 6. codegen 차이 출력
 

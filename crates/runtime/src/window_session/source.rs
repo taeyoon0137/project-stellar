@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use stellar_document::css::style_defaults::UserSets;
 use stellar_document::model::DocumentModel;
 use stellar_project::document_io::load::LoadDocumentError;
 use stellar_project::document_io::session::{
@@ -17,6 +18,7 @@ use stellar_project::document_io::session::{
 use stellar_project::document_io::text_source::TextSourceError;
 use stellar_project::external_change::source::diagnose;
 use stellar_project::identity::ProjectIdentity;
+use stellar_project::manifest_style_defaults::load_user_sets;
 use stellar_storage::chunk::id::ChunkId;
 use stellar_storage::generation::current::CurrentPointerError;
 use stellar_storage::generation::lazy::{LazyGeneration, LazyLoadError, NoopRecorder};
@@ -75,6 +77,9 @@ pub(crate) struct DiskState {
     pub(crate) source: SourceMode,
     /// `stellar.yaml`의 활성 기본값 세트 이름(읽지 못하면 내장 기본 세트).
     pub(crate) style_defaults: String,
+    /// `design/style-defaults/` 사용자 세트 원본(ADR-0154 결정 2). 모델이 이름과 함께 들고 평탄화합니다. 읽지 못하면
+    /// 빈 표이고, 사용자 세트를 고른 문서는 세트를 풀지 못한 상태(layout 오류, 배치 편집 거부)로 열립니다.
+    pub(crate) user_style_sets: Arc<UserSets>,
 }
 
 impl DiskState {
@@ -109,6 +114,7 @@ pub(crate) fn read_disk_state(
     let root = identity.canonical_target();
     let style_defaults = active_style_defaults(root)
         .unwrap_or_else(|_| stellar_document::css::style_defaults::DEFAULT_SET.to_owned());
+    let user_style_sets = Arc::new(load_user_sets(root).unwrap_or_default());
     if let Some(reason) = chunk_only {
         let disk = read_disk_document(identity, pick)?;
         return Ok(from_generation(
@@ -118,6 +124,7 @@ pub(crate) fn read_disk_state(
                 reason: reason.to_owned(),
             },
             style_defaults,
+            user_style_sets,
         ));
     }
     // 열기 계획은 CLI·MCP와 같은 관찰 함수 하나로 정합니다(ADR-0113 결정 1).
@@ -141,6 +148,7 @@ pub(crate) fn read_disk_state(
                 library: Some(Arc::default()),
             },
             style_defaults,
+            user_style_sets,
         }),
         OpenPlan::Cache => {
             let disk = read_disk_document(identity, pick)?;
@@ -153,6 +161,7 @@ pub(crate) fn read_disk_state(
                     library: None,
                 },
                 style_defaults,
+                user_style_sets,
             ))
         }
         OpenPlan::Forward | OpenPlan::Migrate => {
@@ -171,7 +180,13 @@ pub(crate) fn read_disk_state(
                     library: None,
                 },
             };
-            Ok(from_generation(plan, disk, source, style_defaults))
+            Ok(from_generation(
+                plan,
+                disk,
+                source,
+                style_defaults,
+                user_style_sets,
+            ))
         }
         OpenPlan::FromText => {
             let text = text.expect("FromText는 원본이 있을 때만");
@@ -220,6 +235,7 @@ pub(crate) fn read_disk_state(
                     library: Some(Arc::new(library)),
                 },
                 style_defaults,
+                user_style_sets,
             })
         }
     }
@@ -230,6 +246,7 @@ fn from_generation(
     disk: Option<super::DiskDocument>,
     source: SourceMode,
     style_defaults: String,
+    user_style_sets: Arc<UserSets>,
 ) -> DiskState {
     let (loaded, document) = match disk {
         Some(disk) => (Some(disk.loaded), disk.document),
@@ -246,6 +263,7 @@ fn from_generation(
         model,
         source,
         style_defaults,
+        user_style_sets,
     }
 }
 

@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn frame_selection_and_frame_ungroup_keep_world_positions() {
         let model = shapes();
-        let set = model_style_set(&model);
+        let set = model_style_set(&model).expect("내장 세트").clone();
         let mut fresh = ids();
         // 13(위치 30, 40) 과 11(위치 10, 20)을 (10, 20) 원점 Frame으로 감쌉니다.
         let frame = fresh();

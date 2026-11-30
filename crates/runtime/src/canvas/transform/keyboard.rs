@@ -104,14 +104,14 @@ pub fn arrow(
     }
     let view = window.tabs().active_view().ok_or(TransformError::Stale)?;
     let (model, _root, roots) = selection_roots(window)?;
-    let set = model_style_set(model);
-    let contexts: Vec<FlowParent> = roots.iter().map(|&n| flow_parent(model, &set, n)).collect();
+    let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+    let contexts: Vec<FlowParent> = roots.iter().map(|&n| flow_parent(model, set, n)).collect();
     if let Some(context) = contexts.iter().copied().find(|c| c.is_flow()) {
         // 주축 방향(`*-reverse`)은 Fragment를 건너뛴 흐름 컨테이너 기준으로 `flow_parent`가 이미 풀었습니다.
         let Some(direction) = flow_step(context, arrow) else {
             return Ok(KeyOutcome::Unchanged);
         };
-        let plan = order_commands(model, &set, &roots, direction)?;
+        let plan = order_commands(model, set, &roots, direction)?;
         let changed = super::commit(window, plan.commands, history_label::REORDER)?;
         return Ok(if changed {
             KeyOutcome::Reordered

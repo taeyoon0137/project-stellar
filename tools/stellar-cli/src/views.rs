@@ -193,6 +193,7 @@ pub fn node_layout(layout: &Result<NodeLayout, LayoutUnavailable>) -> JsonValue 
                 JsonValue::string(layout.style_defaults.clone()),
             ),
             ("class", JsonValue::string(layout.class)),
+            ("placement", JsonValue::string(layout.placement)),
             (
                 "values",
                 JsonValue::Array(

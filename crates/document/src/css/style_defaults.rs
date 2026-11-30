@@ -15,8 +15,10 @@
 //! (`background-color`, 테두리, payload 크기 …)은 모델에서 언제나 값이 있는 명시 속성이라 세트가 끼어들지
 //! 않습니다.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 use stellar_core_types::property::PropertyKey;
 
@@ -695,6 +697,87 @@ pub fn builtin(name: &str) -> Option<FlatSet> {
     is_builtin(name).then(|| flatten_builtin(name))
 }
 
+/// 내장 세트의 공유 평탄화 결과(처음 부를 때 한 번 평탄화합니다).
+pub fn builtin_shared(name: &str) -> Option<Arc<FlatSet>> {
+    static SETS: OnceLock<[Arc<FlatSet>; 2]> = OnceLock::new();
+    let sets = SETS.get_or_init(|| BUILTIN_SETS.map(|n| Arc::new(flatten_builtin(n))));
+    BUILTIN_SETS
+        .iter()
+        .position(|n| *n == name)
+        .map(|i| Arc::clone(&sets[i]))
+}
+
+/// 문서 모델이 거울로 드는 활성 기본값 세트(ADR-0082 결정 4, ADR-0154 결정 2).
+///
+/// 원본은 `stellar.yaml`의 `style_defaults`와 `design/style-defaults/` 사용자 세트 파일입니다. 문서를 연 쪽이 이름과
+/// 사용자 세트 원본을 함께 넣고, 이 값이 그 둘로 평탄화한 결과를 들고 있습니다. 그래서 layout·scene·캔버스 편집
+/// 판정·조회·내보내기가 모델 하나에서 같은 세트를 읽습니다. 이름만 바꾸는 `SetStyleDefaults`와 그 undo도 같은 사용자
+/// 세트로 다시 평탄화됩니다. 평탄화하지 못하면(없는 세트, 순환 …) 그 오류를 들고 있고, 다른 세트로 바꾸지 않습니다.
+#[derive(Debug, Clone)]
+pub struct ActiveStyleDefaults {
+    name: String,
+    user: Arc<UserSets>,
+    flat: Result<Arc<FlatSet>, StyleDefaultsError>,
+}
+
+impl ActiveStyleDefaults {
+    /// `name` 세트를 `user` 사용자 세트와 함께 평탄화합니다.
+    pub fn new(name: impl Into<String>, user: Arc<UserSets>) -> ActiveStyleDefaults {
+        let name = name.into();
+        let flat = flatten_shared(&name, &user);
+        ActiveStyleDefaults { name, user, flat }
+    }
+
+    /// 세트 이름.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// 평탄화에 쓴 사용자 세트 원본.
+    pub fn user_sets(&self) -> &Arc<UserSets> {
+        &self.user
+    }
+
+    /// 평탄화한 세트. 풀지 못했으면 그 이유입니다.
+    pub fn set(&self) -> Result<&FlatSet, &StyleDefaultsError> {
+        self.flat.as_deref()
+    }
+
+    /// 평탄화한 세트(공유).
+    pub fn shared(&self) -> Result<&Arc<FlatSet>, &StyleDefaultsError> {
+        self.flat.as_ref()
+    }
+
+    /// 이름을 바꾸고 같은 사용자 세트로 다시 평탄화합니다. 이전 이름을 돌려줍니다.
+    pub fn rename(&mut self, name: impl Into<String>) -> String {
+        let name = name.into();
+        if name != self.name {
+            self.flat = flatten_shared(&name, &self.user);
+        }
+        std::mem::replace(&mut self.name, name)
+    }
+}
+
+impl Default for ActiveStyleDefaults {
+    /// 사용자 세트 없는 `css`(`style_defaults` 키가 없는 프로젝트).
+    fn default() -> ActiveStyleDefaults {
+        ActiveStyleDefaults::new(DEFAULT_SET, Arc::default())
+    }
+}
+
+impl PartialEq for ActiveStyleDefaults {
+    fn eq(&self, other: &ActiveStyleDefaults) -> bool {
+        self.name == other.name && self.user == other.user
+    }
+}
+
+fn flatten_shared(name: &str, user: &UserSets) -> Result<Arc<FlatSet>, StyleDefaultsError> {
+    match builtin_shared(name) {
+        Some(set) => Ok(set),
+        None => flatten(name, |n| user.get(n)).map(Arc::new),
+    }
+}
+
 /// 사용자 세트 하나를 검사합니다(이름, longhand 중복). 값 문법은 원본을 읽을 때 이미 검사됩니다.
 pub fn check_source(source: &UserSetSource) -> Result<(), StyleDefaultsError> {
     if is_builtin(&source.name) {
@@ -779,23 +862,22 @@ pub fn flatten<'a>(
     Ok(set)
 }
 
-/// 값의 출처(ADR-0082 결정 5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 값의 출처(ADR-0082 결정 5). 고정 크기 enum이고, 어느 세트의 기본값인지는 값을 푼 세트([`FlatSet::name`]) 하나가
+/// 정합니다(ADR-0082 Consequences). 값마다 세트 이름을 복제하지 않습니다(ADR-0154 결정 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueSource {
     /// 사용자가 명시한 값(layout record 또는 payload).
     Explicit,
     /// 활성 기본값 세트의 값.
-    Default {
-        /// 세트 이름.
-        set: String,
-    },
+    Default,
 }
 
-impl fmt::Display for ValueSource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ValueSource {
+    /// 출처 표기: `explicit` 또는 `default(<set>)`.
+    pub fn label(self, set: &str) -> String {
         match self {
-            ValueSource::Explicit => f.write_str("explicit"),
-            ValueSource::Default { set } => write!(f, "default({set})"),
+            ValueSource::Explicit => "explicit".to_string(),
+            ValueSource::Default => format!("default({set})"),
         }
     }
 }
@@ -855,37 +937,77 @@ pub fn resolve_kind(
     payload_size: Option<(f32, f32)>,
 ) -> Option<ResolvedLayout> {
     let class = NodeClass::of(kind)?;
-    let size = payload_size;
     let values = LayoutLonghand::ALL
         .into_iter()
         .map(|longhand| {
-            let payload_value = match (longhand, size) {
-                (LayoutLonghand::Width, Some((w, _))) => Some(LayoutValue::Length(w + 0.0)),
-                (LayoutLonghand::Height, Some((_, h))) => Some(LayoutValue::Length(h + 0.0)),
-                _ => None,
-            };
-            let explicit = payload_value.or_else(|| {
-                record
-                    .filter(|_| longhand.applies_to(kind))
-                    .and_then(|r| r.get(longhand).cloned())
-            });
-            match explicit {
-                Some(value) => ResolvedValue {
-                    longhand,
-                    value,
-                    source: ValueSource::Explicit,
-                },
-                None => ResolvedValue {
-                    longhand,
-                    value: set.value(class, longhand).clone(),
-                    source: ValueSource::Default {
-                        set: set.name.clone(),
-                    },
-                },
+            let (value, source) =
+                resolve_class_longhand(set, class, kind, record, payload_size, longhand);
+            ResolvedValue {
+                longhand,
+                value: value.into_owned(),
+                source,
             }
         })
         .collect();
     Some(ResolvedLayout { class, values })
+}
+
+/// node의 layout longhand 하나를 풉니다. 규칙은 [`resolve_kind`]와 같고(같은 함수가 longhand마다 이 규칙을 씁니다),
+/// 다른 longhand를 만들거나 값을 복제하지 않습니다. 배치 판정처럼 longhand 한두 개만 필요한 곳이 씁니다(ADR-0154
+/// 결정 4). Fragment는 상자가 없어 `None`입니다.
+pub fn resolve_longhand<'a>(
+    set: &'a FlatSet,
+    kind: NodeKind,
+    record: Option<&'a LayoutRecord>,
+    payload_size: Option<(f32, f32)>,
+    longhand: LayoutLonghand,
+) -> Option<(Cow<'a, LayoutValue>, ValueSource)> {
+    let class = NodeClass::of(kind)?;
+    Some(resolve_class_longhand(
+        set,
+        class,
+        kind,
+        record,
+        payload_size,
+        longhand,
+    ))
+}
+
+/// [`resolve_longhand`]의 구획을 이미 아는 판. payload 크기 → layout record(그 종류에 붙는 longhand) → 세트 구획 값
+/// 순서입니다.
+fn resolve_class_longhand<'a>(
+    set: &'a FlatSet,
+    class: NodeClass,
+    kind: NodeKind,
+    record: Option<&'a LayoutRecord>,
+    payload_size: Option<(f32, f32)>,
+    longhand: LayoutLonghand,
+) -> (Cow<'a, LayoutValue>, ValueSource) {
+    match (longhand, payload_size) {
+        (LayoutLonghand::Width, Some((w, _))) => {
+            return (
+                Cow::Owned(LayoutValue::Length(w + 0.0)),
+                ValueSource::Explicit,
+            )
+        }
+        (LayoutLonghand::Height, Some((_, h))) => {
+            return (
+                Cow::Owned(LayoutValue::Length(h + 0.0)),
+                ValueSource::Explicit,
+            )
+        }
+        _ => {}
+    }
+    if let Some(value) = record
+        .filter(|_| longhand.applies_to(kind))
+        .and_then(|r| r.get(longhand))
+    {
+        return (Cow::Borrowed(value), ValueSource::Explicit);
+    }
+    (
+        Cow::Borrowed(set.value(class, longhand)),
+        ValueSource::Default,
+    )
 }
 
 /// `active` 세트가 `target` 세트(대상 프레임워크 고유 기본값)와 다른 longhand와 `active` 값(구획별, longhand
@@ -1341,10 +1463,11 @@ mod tests {
             ValueSource::Explicit,
             "세트 값과 같아도 명시"
         );
-        assert_eq!(direction.source.to_string(), "explicit");
+        assert_eq!(direction.source.label(rn.name()), "explicit");
         let display = resolved.get(LayoutLonghand::Display);
         assert_eq!(display.value, LayoutValue::Keyword("flex"));
-        assert_eq!(display.source.to_string(), "default(react-native)");
+        assert_eq!(display.source, ValueSource::Default);
+        assert_eq!(display.source.label(rn.name()), "default(react-native)");
         // payload 크기는 명시 width·height.
         let width = resolved.get(LayoutLonghand::Width);
         assert_eq!(width.value, LayoutValue::Length(0.0));
@@ -1355,12 +1478,66 @@ mod tests {
         assert_eq!(resolved.class, NodeClass::Text);
         let direction = resolved.get(LayoutLonghand::FlexDirection);
         assert_eq!(direction.value, LayoutValue::Keyword("row"));
-        assert_eq!(direction.source.to_string(), "default(css)");
+        assert_eq!(direction.source.label(css.name()), "default(css)");
         assert_eq!(
             resolved.get(LayoutLonghand::Width).value,
             LayoutValue::Keyword("auto")
         );
         assert!(resolve(&css, &NodePayload::Fragment(FragmentPayload), None).is_none());
+    }
+
+    #[test]
+    fn single_longhand_resolution_matches_full_resolution_everywhere() {
+        // 배치 판정이 쓰는 한 longhand 해석은 전체 해석과 모든 종류·longhand·세트·record·payload 크기에서 같아야
+        // 합니다(ADR-0154 결정 4).
+        let css = builtin(CSS).unwrap();
+        let rn = builtin(REACT_NATIVE).unwrap();
+        let sets: UserSets = [user(
+            "mine",
+            REACT_NATIVE,
+            &[
+                (LayoutLonghand::Position, "absolute"),
+                (LayoutLonghand::FlexWrap, "wrap"),
+            ],
+        )]
+        .into_iter()
+        .map(|s| (s.name.clone(), s))
+        .collect();
+        let mine = flatten("mine", |n| sets.get(n)).unwrap();
+        // 모든 longhand를 명시한 record와, 홀수 번째만 명시한 record.
+        let mut full = LayoutRecord::new(sid(1));
+        let mut odd = LayoutRecord::new(sid(1));
+        for (index, longhand) in LayoutLonghand::ALL.into_iter().enumerate() {
+            let value = rn.value(NodeClass::Shape, longhand).clone();
+            full.set(longhand, value.clone()).unwrap();
+            if index % 2 == 1 {
+                odd.set(longhand, value).unwrap();
+            }
+        }
+        let mut compared = 0;
+        for set in [&css, &rn, &mine] {
+            for kind in NodeKind::ALL {
+                for record in [None, Some(&full), Some(&odd)] {
+                    for size in [None, Some((12.5, 0.0)), Some((-0.0, 3.0))] {
+                        let whole = resolve_kind(set, kind, record, size);
+                        for longhand in LayoutLonghand::ALL {
+                            let one = resolve_longhand(set, kind, record, size, longhand);
+                            match &whole {
+                                None => assert!(one.is_none(), "{kind:?} {longhand}"),
+                                Some(whole) => {
+                                    let (value, source) = one.expect("상자가 있는 종류");
+                                    let expected = whole.get(longhand);
+                                    assert_eq!(*value, expected.value, "{kind:?} {longhand}");
+                                    assert_eq!(source, expected.source, "{kind:?} {longhand}");
+                                    compared += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 3 * 6 * 3 * 3 * LayoutLonghand::ALL.len());
     }
 
     #[test]

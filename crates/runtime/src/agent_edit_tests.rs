@@ -331,6 +331,36 @@ fn write_set(root: &std::path::Path, name: &str, text: &str) {
 }
 
 #[test]
+fn window_model_resolves_the_user_style_set_like_the_headless_snapshot() {
+    // ADR-0154 결정 2: 창 모델은 세트 이름과 사용자 세트 원본을 함께 들고 평탄화합니다. 캔버스 편집 판정·scene이
+    // 쓰는 세트가 사용자 세트이고(이전에는 조용히 css), headless 스냅샷 모델과 같습니다.
+    use stellar_document::css::style_defaults::NodeClass;
+    use stellar_document::layout_record::{LayoutLonghand, LayoutValue};
+    let project = saved_project("window-user-style-set");
+    write_set(
+        project.path(),
+        "brand",
+        "extends: react-native\nrow-gap: 4px\n",
+    );
+    stellar_project::manifest_style_defaults::set_active(project.path(), "brand").unwrap();
+    let session = ProjectWindowSession::load(identity(project.path()), window(5)).unwrap();
+    let model = session.document().unwrap().model();
+    let set = stellar_commands::arrange::align::model_style_set(model).unwrap();
+    assert_eq!(set.name(), "brand");
+    assert_eq!(
+        set.value(NodeClass::Frame, LayoutLonghand::Display),
+        &LayoutValue::Keyword("flex")
+    );
+    assert_eq!(
+        set.value(NodeClass::Frame, LayoutLonghand::RowGap),
+        &LayoutValue::Length(4.0)
+    );
+    let snapshot = stellar_ops::snapshot::open_snapshot(project.path()).unwrap();
+    let headless = snapshot.document_model(model.document_id()).unwrap();
+    assert_eq!(headless.style_set().unwrap(), set);
+}
+
+#[test]
 fn window_revision_matches_the_headless_revision_for_each_style_defaults_choice() {
     // ADR-0135 결정 3: 창 revision과 headless revision은 같은 디스크 상태에서 같은 표기입니다. 기본 세트, 내장
     // 세트, 사용자 세트(파일 편집 포함) 모두 봅니다.

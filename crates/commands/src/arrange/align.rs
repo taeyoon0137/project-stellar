@@ -12,11 +12,22 @@
 //!
 //! ADR-0074가 Overlay 같은 비CSS 배치 방식을 없앴으므로 계획서의 "Overlay 자식"은 CSS 어휘로 대응하는 것이
 //! 없습니다. 옛 `layout_mode` 참조만 있는 Frame의 자식은 엔진이 CSS 의미로 풀지 못해 정렬 전부를 비활성으로 둡니다.
+//!
+//! # 배치 판정(ADR-0154 결정 1)
+//!
+//! node 위치를 layout 결과로 정할지 저장 transform으로 정할지는 [`placement`]·[`classify`] 하나가 정합니다. scene 변환,
+//! Web·React Native·native 내보내기, 조회·MCP가 같은 함수를 씁니다. 흐름 컨테이너는 풀린 `display`가 `flex`·`grid`인
+//! 부모([`container_context`])이고, 명시 여부를 보는 값은 node의 `position`과 inset뿐입니다. 활성 기본값 세트는 모델이
+//! 든 평탄화 결과([`model_style_set`])이고, 풀지 못하면 다른 세트로 바꾸지 않습니다. 판정은 longhand 하나씩 풀고
+//! 다른 longhand를 만들지 않습니다(`style_defaults::resolve_longhand`).
+
+use std::borrow::Cow;
 
 use stellar_core_types::ids::StableId;
-use stellar_document::css::style_defaults::{self, FlatSet};
-use stellar_document::layout_record::{LayoutLonghand, LayoutValue};
+use stellar_document::css::style_defaults::{self, FlatSet, StyleDefaultsError, ValueSource};
+use stellar_document::layout_record::{payload_size, LayoutLonghand, LayoutRecord, LayoutValue};
 use stellar_document::model::DocumentModel;
+use stellar_document::node_kind::NodeKind;
 use stellar_document::records::NodePayload;
 
 use super::place::Box4;
@@ -263,74 +274,270 @@ impl FlowParent {
     }
 }
 
-/// 활성 기본값 세트(모델의 세트 이름이 내장 세트가 아니면 `css`).
+/// 모델의 활성 기본값 세트(ADR-0154 결정 2).
 ///
-/// 사용자 세트 원본은 프로젝트 파일에 있어 모델만으로 펼칠 수 없습니다. 호출자가 펼친 세트를 가지면(ops
-/// snapshot) 그 값을 넘깁니다.
-pub fn model_style_set(model: &DocumentModel) -> FlatSet {
-    style_defaults::builtin(model.style_defaults())
-        .or_else(|| style_defaults::builtin("css"))
-        .expect("내장 css 세트")
+/// 문서를 연 쪽(ops snapshot, 앱 창 session)이 `stellar.yaml` 선택과 사용자 세트 원본을 모델에 넣고, 모델이 평탄화한
+/// 결과를 들고 있습니다([`DocumentModel::style_set`]). 사용자 세트를 풀지 못하면 그 오류이고, 다른 세트로 바꾸지
+/// 않습니다. 배치 판정이 필요한 호출자는 오류를 진단(편집 거부, layout 오류)으로 냅니다.
+pub fn model_style_set(model: &DocumentModel) -> Result<&FlatSet, &StyleDefaultsError> {
+    model.style_set()
 }
 
-fn resolved(
-    model: &DocumentModel,
-    set: &FlatSet,
+/// `node`의 longhand 하나(활성 세트로 푼 값). 다른 longhand를 풀지 않습니다(ADR-0154 결정 4).
+fn resolved<'a>(
+    model: &'a DocumentModel,
+    set: &'a FlatSet,
     node: StableId,
     longhand: LayoutLonghand,
-) -> Option<LayoutValue> {
+) -> Option<Cow<'a, LayoutValue>> {
     let payload = model.payload(node)?;
-    let layout = style_defaults::resolve(set, payload, model.layout_record(node))?;
-    Some(layout.get(longhand).value.clone())
+    style_defaults::resolve_longhand(
+        set,
+        payload.kind(),
+        model.layout_record(node),
+        payload_size(payload),
+        longhand,
+    )
+    .map(|(value, _)| value)
 }
 
 fn parent(model: &DocumentModel, node: StableId) -> Option<StableId> {
     crate::tree::parent_of(model, node).flatten()
 }
 
-/// `node`의 배치 문맥. Fragment는 상자가 없으므로 그 위 첫 상자 조상이 컨테이너입니다(아키텍처 §12.4).
-pub fn flow_parent(model: &DocumentModel, set: &FlatSet, node: StableId) -> FlowParent {
-    if matches!(
-        resolved(model, set, node, LayoutLonghand::Position),
-        Some(LayoutValue::Keyword("absolute"))
-    ) {
-        return FlowParent::Free;
-    }
+/// Fragment를 건너뛴 첫 상자 조상(아키텍처 §12.4). 없으면 `None`입니다.
+fn box_container(model: &DocumentModel, node: StableId) -> Option<StableId> {
     let mut container = parent(model, node);
     while let Some(id) = container {
         if !matches!(model.payload(id), Some(NodePayload::Fragment(_))) {
-            break;
+            return Some(id);
         }
         container = parent(model, id);
     }
-    let Some(container) = container else {
-        return FlowParent::Free;
-    };
-    let Some(NodePayload::Frame(frame)) = model.payload(container) else {
+    None
+}
+
+/// 컨테이너 node 자신의 값으로 정한 자식 배치 문맥. 옛 `layout_mode` Frame은 [`FlowParent::Legacy`], Frame이 아닌
+/// node와 풀린 `display`가 `flex`·`grid`가 아닌 Frame은 [`FlowParent::Free`]입니다(ADR-0154 결정 1: 흐름 컨테이너는
+/// 풀린 값만 보고, `display`를 명시했는지는 보지 않습니다).
+pub fn container_context(
+    set: &FlatSet,
+    payload: &NodePayload,
+    record: Option<&LayoutRecord>,
+) -> FlowParent {
+    let NodePayload::Frame(frame) = payload else {
         return FlowParent::Free;
     };
     if frame.layout_mode.is_some() {
         return FlowParent::Legacy;
     }
-    let keyword = |longhand| match resolved(model, set, container, longhand) {
-        Some(LayoutValue::Keyword(k)) => k,
+    let size = payload_size(payload);
+    let keyword = |longhand| match style_defaults::resolve_longhand(
+        set,
+        payload.kind(),
+        record,
+        size,
+        longhand,
+    )
+    .map(|(value, _)| value)
+    .as_deref()
+    {
+        Some(LayoutValue::Keyword(k)) => *k,
         _ => "",
     };
     match keyword(LayoutLonghand::Display) {
-        "flex" => FlowParent::Flex {
-            row: matches!(
-                keyword(LayoutLonghand::FlexDirection),
-                "row" | "row-reverse"
-            ),
-            reverse: matches!(
-                keyword(LayoutLonghand::FlexDirection),
-                "row-reverse" | "column-reverse"
-            ),
-            wrap_reverse: keyword(LayoutLonghand::FlexWrap) == "wrap-reverse",
-        },
+        "flex" => {
+            let direction = keyword(LayoutLonghand::FlexDirection);
+            FlowParent::Flex {
+                row: matches!(direction, "row" | "row-reverse"),
+                reverse: matches!(direction, "row-reverse" | "column-reverse"),
+                wrap_reverse: keyword(LayoutLonghand::FlexWrap) == "wrap-reverse",
+            }
+        }
         "grid" => FlowParent::Grid,
         _ => FlowParent::Free,
     }
+}
+
+/// `node`를 담은 컨테이너(Fragment를 건너뛴 첫 상자 조상)의 자식 배치 문맥. `node` 자신의 `position`은 보지 않습니다.
+pub fn container_flow(model: &DocumentModel, set: &FlatSet, node: StableId) -> FlowParent {
+    let Some(container) = box_container(model, node) else {
+        return FlowParent::Free;
+    };
+    match model.payload(container) {
+        Some(payload) => container_context(set, payload, model.layout_record(container)),
+        None => FlowParent::Free,
+    }
+}
+
+/// `node`의 배치 문맥: 흐름 컨테이너의 흐름 자식이면 그 컨테이너 문맥, 풀린 `position`이 `absolute`이거나 흐름
+/// 컨테이너 밖이면 [`FlowParent::Free`]입니다. Fragment는 상자가 없으므로 그 위 첫 상자 조상이 컨테이너입니다
+/// (아키텍처 §12.4).
+pub fn flow_parent(model: &DocumentModel, set: &FlatSet, node: StableId) -> FlowParent {
+    if matches!(
+        resolved(model, set, node, LayoutLonghand::Position).as_deref(),
+        Some(LayoutValue::Keyword("absolute"))
+    ) {
+        return FlowParent::Free;
+    }
+    container_flow(model, set, node)
+}
+
+/// node 하나의 배치(ADR-0154 결정 1). scene 변환, Web·React Native 내보내기, 조회·MCP가 이 판정 하나를 씁니다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Placement {
+    /// 배치 root(View root, 내보내는 root). 부모가 없어 item longhand(inset, `flex-*`, `align-self` …)가 효과가
+    /// 없습니다. 위치는 캔버스 배치(저장 transform)입니다.
+    Root,
+    /// CSS 흐름 item. 풀린 `position`이 `static`·`relative`이고, 부모가 flex·grid 컨테이너이거나 `position`을
+    /// 명시했습니다. 위치·크기는 layout 결과이고 저장 transform은 그 뒤 CSS `translate`·`transform`입니다.
+    Flow,
+    /// absolute 상자. 풀린 `position`이 `absolute`이고 `position`이나 inset을 명시했습니다. inset은 record 값(없으면
+    /// `auto`, 정적 위치)이고 저장 transform은 그 뒤 시각 이동입니다.
+    Inset,
+    /// 옛 자유 배치(IX.11.9 전 연결 규칙). 그 밖의 node이고 위치 원본은 저장 transform 이동입니다. CSS로는
+    /// `position: absolute` + 저장 이동 `left`·`top`과 같습니다.
+    Free,
+}
+
+impl Placement {
+    /// 출력 이름(조회·MCP·내보내기 진단).
+    pub fn name(self) -> &'static str {
+        match self {
+            Placement::Root => "root",
+            Placement::Flow => "flow",
+            Placement::Inset => "inset",
+            Placement::Free => "free",
+        }
+    }
+
+    /// 위치·크기를 layout 결과로 정하는지(Flow·Inset).
+    pub fn uses_layout(self) -> bool {
+        matches!(self, Placement::Flow | Placement::Inset)
+    }
+}
+
+/// 배치 판정에 쓰는 node 자신의 값([`classify`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacementInput {
+    /// 풀린 `position` keyword.
+    pub position: &'static str,
+    /// `position`을 명시했는지(IX.11.9 migration이 쓰는 CSS 배치 표시).
+    pub position_explicit: bool,
+    /// inset(`top`·`right`·`bottom`·`left`) 하나라도 명시했는지.
+    pub inset_explicit: bool,
+}
+
+impl PlacementInput {
+    /// node 종류·record·payload 크기에서 만듭니다. 상자가 없는 종류(Fragment)는 `None`입니다.
+    pub fn of(
+        set: &FlatSet,
+        kind: NodeKind,
+        record: Option<&LayoutRecord>,
+        payload_size: Option<(f32, f32)>,
+    ) -> Option<PlacementInput> {
+        let (position, source) = style_defaults::resolve_longhand(
+            set,
+            kind,
+            record,
+            payload_size,
+            LayoutLonghand::Position,
+        )?;
+        let position = match position.as_ref() {
+            LayoutValue::Keyword(k) => *k,
+            _ => "static",
+        };
+        let explicit = |longhand: LayoutLonghand| {
+            longhand.applies_to(kind) && record.is_some_and(|r| r.get(longhand).is_some())
+        };
+        Some(PlacementInput {
+            position,
+            position_explicit: source == ValueSource::Explicit,
+            inset_explicit: INSETS.into_iter().any(explicit),
+        })
+    }
+}
+
+const INSETS: [LayoutLonghand; 4] = [
+    LayoutLonghand::Top,
+    LayoutLonghand::Right,
+    LayoutLonghand::Bottom,
+    LayoutLonghand::Left,
+];
+
+/// root가 아닌 node의 배치 규칙(ADR-0154 결정 1). `parent`는 컨테이너 문맥([`container_flow`],
+/// [`container_context`])입니다.
+///
+/// - 풀린 `position`이 `static`·`relative`: 부모가 flex·grid이거나 `position`을 명시했으면 [`Placement::Flow`], 아니면
+///   [`Placement::Free`].
+/// - 풀린 `position`이 `absolute`: `position`이나 inset을 명시했으면 [`Placement::Inset`], 아니면 [`Placement::Free`].
+pub fn classify(input: PlacementInput, parent: FlowParent) -> Placement {
+    let container = matches!(parent, FlowParent::Flex { .. } | FlowParent::Grid);
+    if matches!(input.position, "static" | "relative") {
+        if input.position_explicit || container {
+            Placement::Flow
+        } else {
+            Placement::Free
+        }
+    } else if input.position_explicit || input.inset_explicit {
+        Placement::Inset
+    } else {
+        Placement::Free
+    }
+}
+
+/// 문서 node의 배치. `root`는 배치 root(View root 또는 내보내는 root)입니다. 상자가 없는 node(Fragment)와 없는
+/// node는 [`Placement::Free`]입니다.
+pub fn placement(
+    model: &DocumentModel,
+    set: &FlatSet,
+    root: StableId,
+    node: StableId,
+) -> Placement {
+    if node == root {
+        return Placement::Root;
+    }
+    let Some(payload) = model.payload(node) else {
+        return Placement::Free;
+    };
+    match PlacementInput::of(
+        set,
+        payload.kind(),
+        model.layout_record(node),
+        payload_size(payload),
+    ) {
+        Some(input) => classify(input, container_flow(model, set, node)),
+        None => Placement::Free,
+    }
+}
+
+/// ComponentInstance 상자의 layout record(ADR-0154 결정 3).
+///
+/// 인스턴스는 정의 root Frame을 그리므로 크기 규칙도 Frame과 같습니다. 정의 root의 payload 크기(`definition`)가 명시
+/// `width`·`height`이고, 흐름 컨테이너가 교차축으로 늘이지 않습니다. 인스턴스 record에 `width`·`height`가 있으면 그
+/// 축은 record 값이 이깁니다. 정의를 찾지 못하면(`definition`이 `None`) record 그대로입니다.
+///
+/// 돌려준 record를 [`style_defaults::resolve`]·[`style_defaults::resolve_kind`]에 넘기면 scene layout, 내보내기,
+/// 조회가 같은 크기로 풉니다.
+pub fn instance_layout_record(
+    node: StableId,
+    record: Option<&LayoutRecord>,
+    definition: Option<(f32, f32)>,
+) -> Option<LayoutRecord> {
+    let Some((width, height)) = definition else {
+        return record.cloned();
+    };
+    let mut out = record.cloned().unwrap_or_else(|| LayoutRecord::new(node));
+    for (longhand, value) in [
+        (LayoutLonghand::Width, width),
+        (LayoutLonghand::Height, height),
+    ] {
+        if out.get(longhand).is_none() {
+            // 정의 root 크기는 검증된 유한 비음수 px라 `<length>` 문법에 맞습니다.
+            let _ = out.set(longhand, LayoutValue::Length(value + 0.0));
+        }
+    }
+    Some(out)
 }
 
 /// 흐름 자식 정렬 판정.
@@ -621,5 +828,168 @@ mod tests {
                 wrap_reverse: false,
             }
         );
+    }
+
+    #[test]
+    fn placement_rule_table_is_one_function_for_every_path() {
+        // ADR-0154 결정 1: (풀린 position, position 명시, inset 명시, 부모 문맥) → 배치.
+        let flex = FlowParent::Flex {
+            row: true,
+            reverse: false,
+            wrap_reverse: false,
+        };
+        let input = |position, position_explicit, inset_explicit| PlacementInput {
+            position,
+            position_explicit,
+            inset_explicit,
+        };
+        let cases = [
+            // 흐름 컨테이너 자식은 정적 위치면 흐름 item입니다.
+            (input("static", false, false), flex, Placement::Flow),
+            (
+                input("relative", false, true),
+                FlowParent::Grid,
+                Placement::Flow,
+            ),
+            // 흐름 컨테이너가 아니면 position을 명시해야 흐름(block) item입니다.
+            (
+                input("static", false, false),
+                FlowParent::Free,
+                Placement::Free,
+            ),
+            (
+                input("static", false, true),
+                FlowParent::Free,
+                Placement::Free,
+            ),
+            (
+                input("relative", true, false),
+                FlowParent::Free,
+                Placement::Flow,
+            ),
+            (
+                input("static", false, false),
+                FlowParent::Legacy,
+                Placement::Free,
+            ),
+            // absolute는 position이나 inset을 명시하면 inset, 아니면(세트 기본값) 자유 배치입니다.
+            (input("absolute", true, false), flex, Placement::Inset),
+            (
+                input("absolute", false, true),
+                FlowParent::Free,
+                Placement::Inset,
+            ),
+            (input("absolute", false, false), flex, Placement::Free),
+        ];
+        for (input, parent, expected) in cases {
+            assert_eq!(classify(input, parent), expected, "{input:?} {parent:?}");
+        }
+        for placement in [
+            Placement::Root,
+            Placement::Flow,
+            Placement::Inset,
+            Placement::Free,
+        ] {
+            assert_eq!(
+                placement.uses_layout(),
+                matches!(placement.name(), "flow" | "inset")
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_block_display_is_not_a_flow_container_and_roots_are_roots() {
+        let set = style_defaults::builtin("css").unwrap();
+        let mut model = child_of_11();
+        // display: block을 명시해도 기본값 block과 같은 배치입니다(출처가 아니라 풀린 값).
+        container(&mut model, &[(LayoutLonghand::Display, "block")]);
+        assert_eq!(container_flow(&model, &set, sid(30)), FlowParent::Free);
+        assert_eq!(placement(&model, &set, sid(10), sid(30)), Placement::Free);
+        assert_eq!(placement(&model, &set, sid(10), sid(10)), Placement::Root);
+        // position을 명시하면 block 흐름 item, absolute 명시는 inset입니다.
+        let mut own = LayoutRecord::new(sid(30));
+        own.set(LayoutLonghand::Position, LayoutValue::Keyword("relative"))
+            .unwrap();
+        model.set_layout_record(own.clone()).unwrap();
+        assert_eq!(placement(&model, &set, sid(10), sid(30)), Placement::Flow);
+        own.set(LayoutLonghand::Position, LayoutValue::Keyword("absolute"))
+            .unwrap();
+        model.set_layout_record(own).unwrap();
+        assert_eq!(placement(&model, &set, sid(10), sid(30)), Placement::Inset);
+        // react-native 세트는 Frame 기본 display가 flex라 record 없는 자식도 흐름 item입니다.
+        let rn = style_defaults::builtin("react-native").unwrap();
+        let model = child_of_11();
+        assert_eq!(placement(&model, &rn, sid(10), sid(30)), Placement::Flow);
+    }
+
+    #[test]
+    fn model_style_set_reports_unresolvable_sets_instead_of_using_css() {
+        let mut model = shapes();
+        assert_eq!(model_style_set(&model).unwrap().name(), "css");
+        model.set_style_defaults("react-native");
+        assert_eq!(model_style_set(&model).unwrap().name(), "react-native");
+        // 사용자 세트 원본이 없는 이름은 오류입니다(이전에는 조용히 css).
+        model.set_style_defaults("brand");
+        assert_eq!(
+            model_style_set(&model).unwrap_err().code(),
+            "unknown-style-defaults"
+        );
+        // 이름과 사용자 세트를 함께 넣으면 풀리고, 이름만 바꾸는 command·undo도 같은 사용자 세트로 다시 풉니다.
+        let brand = style_defaults::UserSetSource {
+            name: "brand".into(),
+            extends: "react-native".into(),
+            common: Vec::new(),
+            sections: Vec::new(),
+        };
+        let sets: style_defaults::UserSets = [("brand".to_string(), brand)].into_iter().collect();
+        model.replace_style_defaults(style_defaults::ActiveStyleDefaults::new(
+            "brand",
+            std::sync::Arc::new(sets),
+        ));
+        assert_eq!(model_style_set(&model).unwrap().name(), "brand");
+        let (state, _) = apply(
+            model,
+            vec![Command::SetStyleDefaults(
+                crate::style_defaults::SetStyleDefaults { name: "css".into() },
+            )],
+        );
+        let mut model = state.into_model();
+        assert_eq!(model_style_set(&model).unwrap().name(), "css");
+        model.set_style_defaults("brand");
+        assert_eq!(model_style_set(&model).unwrap().name(), "brand");
+    }
+
+    #[test]
+    fn instance_boxes_take_the_definition_size_unless_the_record_says_otherwise() {
+        let none = instance_layout_record(sid(60), None, Some((60.0, 30.0))).unwrap();
+        assert_eq!(
+            none.get(LayoutLonghand::Width),
+            Some(&LayoutValue::Length(60.0))
+        );
+        assert_eq!(
+            none.get(LayoutLonghand::Height),
+            Some(&LayoutValue::Length(30.0))
+        );
+        let mut own = LayoutRecord::new(sid(60));
+        own.set(LayoutLonghand::Height, LayoutValue::Keyword("auto"))
+            .unwrap();
+        own.set(LayoutLonghand::FlexGrow, LayoutValue::Number(1.0))
+            .unwrap();
+        let mixed = instance_layout_record(sid(60), Some(&own), Some((60.0, 30.0))).unwrap();
+        assert_eq!(
+            mixed.get(LayoutLonghand::Width),
+            Some(&LayoutValue::Length(60.0))
+        );
+        assert_eq!(
+            mixed.get(LayoutLonghand::Height),
+            Some(&LayoutValue::Keyword("auto"))
+        );
+        assert_eq!(
+            mixed.get(LayoutLonghand::FlexGrow),
+            Some(&LayoutValue::Number(1.0))
+        );
+        // 정의를 찾지 못하면 record 그대로입니다.
+        assert_eq!(instance_layout_record(sid(60), Some(&own), None), Some(own));
+        assert_eq!(instance_layout_record(sid(60), None, None), None);
     }
 }

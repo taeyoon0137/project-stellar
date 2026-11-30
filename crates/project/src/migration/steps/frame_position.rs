@@ -19,11 +19,12 @@
 //!   target·Component variant override는 문서 레코드 밖(binding·컴포넌트 원본)에 있어 호출자가 그 경로를 같은 함수에
 //!   넘깁니다.
 
-use stellar_commands::arrange::align::{flow_parent, model_style_set, FlowParent};
+use stellar_commands::arrange::align::{flow_parent, FlowParent};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::property::PropertyPath;
 use stellar_core_types::value::Transform2D;
 use stellar_document::component::definition::DefinitionTree;
+use stellar_document::css::style_defaults::FlatSet;
 use stellar_document::frame::keys as frame_keys;
 use stellar_document::layout_record::{LayoutLonghand, LayoutRecord, LayoutValue};
 use stellar_document::model::DocumentModel;
@@ -70,9 +71,11 @@ pub struct FramePositionError {
     pub reason: String,
 }
 
-/// 레코드의 Frame 위치를 layout record로 옮깁니다.
+/// 레코드의 Frame 위치를 layout record로 옮깁니다. `set`은 활성 기본값 세트입니다(흐름 부모 판정, ADR-0154 결정 2).
+/// 레코드에는 세트 선택이 없으므로 [`super::frame_border::split_frame_border`]처럼 호출자가 넘깁니다.
 pub fn split_frame_position(
     mut records: DocumentRecords,
+    set: &FlatSet,
 ) -> Result<(DocumentRecords, FramePositionReport), FramePositionError> {
     let mut report = FramePositionReport::default();
     // 흐름 부모 판정은 편집 경로와 같은 함수(`flow_parent`)로, 변환 전 레코드에서 합니다.
@@ -81,7 +84,6 @@ pub fn split_frame_position(
             node: StableId::NIL,
             reason: format!("문서를 읽지 못했습니다: {e:?}"),
         })?;
-    let set = model_style_set(&model);
     for node in &mut records.nodes {
         let NodePayload::Frame(frame) = &mut node.payload else {
             continue;
@@ -94,7 +96,7 @@ pub fn split_frame_position(
             continue;
         }
         if matches!(
-            flow_parent(&model, &set, node.id),
+            flow_parent(&model, set, node.id),
             FlowParent::Flex { .. } | FlowParent::Grid
         ) {
             if (tx, ty) != (0.0, 0.0) {
@@ -198,6 +200,10 @@ mod tests {
         StableId::new_v7(n, 0, n)
     }
 
+    fn css() -> FlatSet {
+        stellar_document::css::style_defaults::builtin("css").unwrap()
+    }
+
     fn frame(id: u64, parent: Option<u64>, transform: Transform2D) -> NodeRecord {
         NodeRecord {
             id: sid(id),
@@ -239,7 +245,7 @@ mod tests {
     #[test]
     fn translation_moves_to_left_top_and_linear_part_stays_bit_identical() {
         let before = records();
-        let (after, report) = split_frame_position(before.clone()).unwrap();
+        let (after, report) = split_frame_position(before.clone(), &css()).unwrap();
         validate_document(&after).unwrap();
         assert_eq!(report.moved, [sid(2), sid(3)]);
         assert_eq!(report.canvas_roots, [sid(1)]);
@@ -283,7 +289,7 @@ mod tests {
         // root 이동 성분은 그대로입니다.
         assert_eq!(payload(&after, sid(1)), payload(&before, sid(1)));
         // 두 번 돌려도 같습니다(이미 옮긴 Frame은 건너뜀).
-        let (again, report) = split_frame_position(after.clone()).unwrap();
+        let (again, report) = split_frame_position(after.clone(), &css()).unwrap();
         assert_eq!(again, after);
         assert_eq!(report.skipped, [sid(2), sid(3)]);
     }
@@ -303,7 +309,7 @@ mod tests {
             Transform2D::new(1.0, 0.0, 0.0, 1.0, 7.0, 0.0).unwrap(),
         ));
         before.sort_canonical();
-        let (after, report) = split_frame_position(before.clone()).unwrap();
+        let (after, report) = split_frame_position(before.clone(), &css()).unwrap();
         validate_document(&after).unwrap();
         assert_eq!(report.moved, [sid(2)]);
         assert_eq!(report.flow_children, [sid(4)]);
@@ -316,6 +322,28 @@ mod tests {
             .layout_records
             .iter()
             .any(|r| r.node == sid(4) || r.node == sid(3)));
+    }
+
+    #[test]
+    fn flow_parents_follow_the_active_set_including_user_sets() {
+        // 흐름 부모 판정은 넘긴 활성 세트를 씁니다. react-native를 물려받은 사용자 세트에서는 Frame 기본 display가
+        // flex라 모든 자식이 흐름 자식이고, 위치를 absolute로 옮기지 않습니다(ADR-0154 결정 2).
+        use stellar_document::css::style_defaults::{flatten, UserSetSource};
+        let mine = UserSetSource {
+            name: "mine".into(),
+            extends: "react-native".into(),
+            common: Vec::new(),
+            sections: Vec::new(),
+        };
+        let set = flatten("mine", |n| (n == "mine").then_some(&mine)).unwrap();
+        let before = records();
+        let (after, report) = split_frame_position(before.clone(), &set).unwrap();
+        assert!(report.moved.is_empty(), "{:?}", report.moved);
+        assert_eq!(report.flow_children, [sid(2)]);
+        assert_eq!(after.nodes, before.nodes);
+        // 같은 레코드를 css 세트로 옮기면 두 자식 모두 absolute가 됩니다.
+        let (_, report) = split_frame_position(before, &css()).unwrap();
+        assert_eq!(report.moved, [sid(2), sid(3)]);
     }
 
     #[test]
@@ -343,7 +371,7 @@ mod tests {
         .apply(&mut model)
         .unwrap();
         before.view_variants.push(model);
-        let (after, _) = split_frame_position(before.clone()).unwrap();
+        let (after, _) = split_frame_position(before.clone(), &css()).unwrap();
         // 참조 bytes는 그대로입니다(값 변환 없음).
         assert_eq!(
             after

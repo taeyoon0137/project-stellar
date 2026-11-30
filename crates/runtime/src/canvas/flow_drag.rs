@@ -264,8 +264,8 @@ impl FlowDrag {
             return Err(TransformError::Disabled("single-flow-child"));
         };
         let node = *node;
-        let set = model_style_set(model);
-        let flow = flow_parent(model, &set, node);
+        let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+        let flow = flow_parent(model, set, node);
         if flow == FlowParent::Legacy {
             return Err(TransformError::Disabled("legacy-layout"));
         }
@@ -279,13 +279,13 @@ impl FlowDrag {
         }
         edit_permission(model, node, EditIntent::Edit)
             .map_err(|_| TransformError::Disabled("locked"))?;
-        if flow == FlowParent::Grid && explicit_grid_placement(model, &set, node) {
+        if flow == FlowParent::Grid && explicit_grid_placement(model, set, node) {
             return Err(TransformError::Disabled("grid-explicit-placement"));
         }
         let parent = parent_of(model, node).ok_or(TransformError::Stale)?;
         let container = flow_container(model, parent);
         let container_bounds = layout.world_box(container).ok_or(TransformError::Stale)?;
-        let own = FlowSiblings::read(model, &set, layout, parent, axes, node);
+        let own = FlowSiblings::read(model, set, layout, parent, axes, node);
         layout.world_box(node).ok_or(TransformError::Stale)?;
         let key = order_key(model, node).ok_or(TransformError::Stale)?;
         let from = own
@@ -476,7 +476,7 @@ fn other_flow_at(
     pointer: [f32; 2],
     moving: StableId,
 ) -> Option<(StableId, FlowSiblings)> {
-    let set = model_style_set(model);
+    let set = model_style_set(model).ok()?;
     let own_parent = parent_of(model, moving);
     for row in scene.frames.iter().rev() {
         if !row.hit_target || row.instance_frame {
@@ -503,10 +503,10 @@ fn other_flow_at(
         if descends || Some(row.id) == own_parent {
             return None;
         }
-        let axes = container_axes(model, &set, row.id)?;
+        let axes = container_axes(model, set, row.id)?;
         return Some((
             row.id,
-            FlowSiblings::read(model, &set, layout, row.id, axes, moving),
+            FlowSiblings::read(model, set, layout, row.id, axes, moving),
         ));
     }
     None
@@ -565,8 +565,8 @@ pub(crate) fn flow_insert_key(
     container: StableId,
     pointer: [f32; 2],
 ) -> Option<OrderKey> {
-    let set = model_style_set(model);
-    let axes = container_axes(model, &set, container)?;
+    let set = model_style_set(model).ok()?;
+    let axes = container_axes(model, set, container)?;
     // 형제 상자는 layout 결과 위치입니다. 이 한 번의 삽입을 위해 컨테이너가 든 View를 변환합니다. Text 크기는 게시한
     // 행 목록이 layout한 값을 씁니다.
     let mut root = container;
@@ -574,13 +574,13 @@ pub(crate) fn flow_insert_key(
         root = up;
     }
     let layout = CanvasLayout::for_scene(model, root, None, scene).ok()?;
-    let siblings = FlowSiblings::read(model, &set, &layout, container, axes, StableId::NIL);
+    let siblings = FlowSiblings::read(model, set, &layout, container, axes, StableId::NIL);
     Some(siblings.slot(pointer).1)
 }
 
 /// `container`가 흐름 컨테이너인지.
 pub(crate) fn is_flow_container(model: &DocumentModel, container: StableId) -> bool {
-    container_axes(model, &model_style_set(model), container).is_some()
+    model_style_set(model).is_ok_and(|set| container_axes(model, set, container).is_some())
 }
 
 #[cfg(test)]

@@ -142,3 +142,14 @@ Accepted (2026-11-24).
 - 데이터 migration은 없습니다.
 - 코드: `CanvasLayout::current(window)` 호출자는 창 cache(`&mut CanvasCache`)를 넘깁니다. `evaluate_effects(stack)` 호출자는
   상자 요소 여부를 넘깁니다.
+
+## 개정(2026-12-01, ADR-0154)
+
+- 결정 2의 인스턴스 상자 크기를 바꿉니다. 인스턴스는 정의 root Frame을 그리므로 크기 규칙도 Frame과 같고, 정의 root
+  payload 크기가 명시 `width`·`height`입니다. 흐름 컨테이너가 교차축으로 늘이지 않습니다(같은 줄 Frame과 같음).
+  인스턴스 layout record의 `width`·`height`가 있으면 그 축은 record 값이 이깁니다(`height: auto`를 명시하면 늘어남).
+  - 이유: 정의 root 크기를 `auto`의 내용 크기로 두면 같은 줄 Frame(payload 크기가 언제나 명시)과 규칙이 다르고, Web·
+    React Native·native 내보내기와 조회가 같은 결과를 낼 방법이 없었습니다(ADR-0154 결정 3). 대안표의 "인스턴스는 늘
+    정의 root 크기로 그림(stretch 무시)"이 걱정한 상자 불일치는 없습니다. layout 상자 자체가 정의 root 크기입니다.
+- 결정 4의 흐름 부모 판정은 활성 세트를 인자로 받습니다(`split_frame_position(records, set)`). 레코드에서 만든 모델은
+  언제나 `css`였기 때문입니다(ADR-0154 결정 2).

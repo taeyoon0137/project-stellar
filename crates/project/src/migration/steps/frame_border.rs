@@ -478,7 +478,7 @@ mod tests {
             frame(4, Some(2), Some(1.0), 0.0, 0.0),
             rect(5, 2),
         ]);
-        let (positioned, _) = split_frame_position(before).unwrap();
+        let (positioned, _) = split_frame_position(before, &css()).unwrap();
         let (after, report) = split_frame_border(positioned.clone(), &css()).unwrap();
         validate_document(&after).unwrap();
         assert_eq!(report.bordered, [sid(2), sid(4)]);

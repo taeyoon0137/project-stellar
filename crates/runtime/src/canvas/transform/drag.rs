@@ -82,10 +82,10 @@ impl MoveDrag {
             return Err(TransformError::Stale);
         }
         let targets = geometries(scene, &roots)?;
-        let set = model_style_set(model);
+        let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
         let options = CollectOptions {
             visible,
-            flow_child: roots.iter().any(|&n| flow_parent(model, &set, n).is_flow()),
+            flow_child: roots.iter().any(|&n| flow_parent(model, set, n).is_flow()),
             ..CollectOptions::default()
         };
         let candidates = snap::collect_in(scene, &roots, &options);
@@ -164,7 +164,9 @@ impl MoveDrag {
             return DropTarget::Stay;
         };
         let model = document.model();
-        let set = model_style_set(model);
+        let Ok(set) = model_style_set(model) else {
+            return DropTarget::Rejected("style-defaults");
+        };
         let current = crate::app::canvas_gesture::parent_of(model, self.targets[0].id);
         let moving: Vec<StableId> = self.targets.iter().map(|t| t.id).collect();
         let Ok(point) = Vec2::new(pointer[0], pointer[1]) else {
@@ -203,7 +205,7 @@ impl MoveDrag {
                 continue;
             };
             let display = stellar_document::css::style_defaults::resolve(
-                &set,
+                set,
                 model.payload(row.id).expect("frame"),
                 model.layout_record(row.id),
             )

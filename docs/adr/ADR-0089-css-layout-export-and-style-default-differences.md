@@ -160,3 +160,18 @@ Accepted (2026-11-23).
 - IX.11.9가 들어오면 결정 4의 연결 규칙을 위치 longhand 해석으로 바꿉니다. 그때 `free` 배치는 migration된 `left`·`top`
   명시 값이 됩니다.
 - IX.11.10이 들어와 border가 레이아웃 공간을 차지하게 되면 결정 6을 지웁니다.
+
+## 개정(2026-12-01, ADR-0154)
+
+- 결정 4의 배치 판정은 scene·조회와 같은 `commands::arrange::align::classify` 하나로 옮겼습니다(ADR-0154 결정 1).
+  - 흐름 부모는 풀린 `display`가 `flex`·`grid`인 부모입니다. `display`를 명시했는지는 보지 않습니다. 그래서
+    `display: block`을 명시한 부모의 자식은 `position`을 명시하지 않으면 `flow`가 아니라 `free`입니다(캔버스와 같음).
+  - `position: absolute`를 명시하고 inset이 없으면 `free`가 아니라 `inset`입니다. inset은 `auto`(정적 위치)이고 저장
+    이동은 시각 이동입니다.
+  - 풀린 `position`이 `absolute`가 아닌데 inset만 명시한 node는 `free`이고, 그 inset은 내지 않고 `ignored-free-inset`
+    정보 진단을 냅니다.
+  - `layout-not-on-canvas` 진단은 `layout-browser-measurement`로 바꿨습니다. 캔버스가 같은 규칙으로 그리기 때문입니다.
+- 결정 9의 활성 세트 원본은 스냅샷이 열 때 평탄화한 세트(`ProjectSnapshot::style_defaults`)입니다. 문서 모델 거울도 같은
+  스냅샷에서 이름과 사용자 세트를 받으므로, 내보내기가 파일을 다시 읽지 않습니다(ADR-0154 결정 2).
+- 컴포넌트 인스턴스 안쪽 자식은 부모 문맥을 흐름 밖으로 두어 저장 배치(`free`)로 냅니다. scene이 인스턴스 안쪽에 흐름
+  배치를 열지 않기 때문입니다(ADR-0154 결정 3).

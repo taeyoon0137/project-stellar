@@ -1237,7 +1237,12 @@ impl ProjectWindowSession {
     fn adopt(&mut self, disk: DiskState, revision: DocumentRevision, tabs: Option<&ViewTabs>) {
         let mut history = WindowHistory::new(self.window);
         self.document = disk.model.map(|mut model| {
-            model.set_style_defaults(disk.style_defaults.clone());
+            model.replace_style_defaults(
+                stellar_document::css::style_defaults::ActiveStyleDefaults::new(
+                    disk.style_defaults.clone(),
+                    std::sync::Arc::clone(&disk.user_style_sets),
+                ),
+            );
             let state = if revision.0 == 0 {
                 DocumentState::new(model)
             } else {

@@ -367,8 +367,9 @@ fn placements_follow_parent_display_and_explicit_position() {
     assert_eq!(placement(10), Placement::Root);
     assert_eq!(placement(11), Placement::Flow);
     assert_eq!(placement(12), Placement::Flow);
-    // 12는 display를 명시했으므로 그 자식은 block 흐름 item입니다.
-    assert_eq!(placement(16), Placement::Flow);
+    // 12는 display: block을 명시했지만 흐름 컨테이너(flex·grid)가 아니므로, position을 명시하지 않은 자식 16은 캔버스처럼
+    // 저장 이동 배치입니다(ADR-0154 결정 1: 명시 여부가 아니라 풀린 값으로 정함).
+    assert_eq!(placement(16), Placement::Free);
     assert_eq!(placement(13), Placement::Flow);
     assert_eq!(placement(14), Placement::Inset);
     let hidden = report.styles.iter().find(|s| s.node == id(15)).unwrap();
@@ -379,7 +380,7 @@ fn placements_follow_parent_display_and_explicit_position() {
     assert!(report
         .diagnostics
         .iter()
-        .any(|d| d.code == "layout-not-on-canvas"));
+        .any(|d| d.code == "layout-browser-measurement"));
     // 흐름 item의 transform 이동은 시각 이동으로 matrix에 남습니다.
     let moved = report.styles.iter().find(|s| s.node == id(12)).unwrap();
     assert_eq!(moved.paint_translation, (3.0, 4.0));
@@ -450,3 +451,41 @@ const PADDING_OF: [L; 4] = [
     L::PaddingBottom,
     L::PaddingLeft,
 ];
+
+#[test]
+fn explicit_absolute_without_insets_keeps_its_static_position_and_free_insets_are_reported() {
+    // ADR-0154 결정 1: 명시 `position: absolute`는 inset이 없어도 `inset` 배치(정적 위치, 저장 이동은 시각 이동)이고,
+    // position을 명시하지 않은 자유 배치 자식의 inset은 캔버스처럼 쓰지 않고 진단합니다.
+    let dir = TempDir::new("export-css-inset-free");
+    scaffold_project(&dir.path);
+    let mut model = fixture::document();
+    let mut eleven = LayoutRecord::new(id(11));
+    eleven
+        .set(L::Position, LayoutValue::Keyword("absolute"))
+        .unwrap();
+    model.set_layout_record(eleven).unwrap();
+    let mut sixteen = LayoutRecord::new(id(16));
+    sixteen.set(L::Top, LayoutValue::Length(3.0)).unwrap();
+    model.set_layout_record(sixteen).unwrap();
+    save_documents(&dir.path, &[&model]);
+    let report = export(&dir, 3);
+    let style = |n: u64| report.styles.iter().find(|s| s.node == id(n)).unwrap();
+    assert_eq!(style(11).placement, Placement::Inset);
+    let names: Vec<&str> = style(11).declarations.iter().map(|d| d.name).collect();
+    assert!(names.contains(&"position"), "{names:?}");
+    assert!(
+        !names.contains(&"top") && !names.contains(&"left"),
+        "{names:?}"
+    );
+    assert_eq!(style(16).placement, Placement::Free);
+    let top = style(16)
+        .declarations
+        .iter()
+        .find(|d| d.name == "top")
+        .unwrap();
+    assert_eq!(top.origin, DeclarationOrigin::Placement);
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "ignored-free-inset" && d.node == id(16) && !d.error));
+}
