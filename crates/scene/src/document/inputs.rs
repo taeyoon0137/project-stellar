@@ -7,7 +7,7 @@
 use stellar_core_types::ids::StableId;
 use stellar_core_types::value::{Rect, Size2, Transform2D, Vec2};
 use stellar_document::frame::{Clipping, FramePayload};
-use stellar_document::image::{CropRect, FitMode, ImagePayload, SamplingMode};
+use stellar_document::image::{FitMode, ImagePayload, SamplingMode};
 use stellar_document::modifier::{ModifierPayload, ModifierStack};
 use stellar_document::path::PathCommand as DocumentPath;
 use stellar_document::shape::{
@@ -156,20 +156,23 @@ pub fn scene_fit(fit: FitMode) -> ImageFit {
     }
 }
 
-/// 이미지 payload와 modifier stack을 scene 입력으로 바꿉니다. 아직 그리지 않는 crop·sampling·색공간 override와
-/// Transform 밖 modifier는 `None`입니다.
+/// 이미지 payload와 modifier stack을 scene 입력으로 바꿉니다. crop과 sampling은 scene `ImageCrop`·`ImageSampling`으로
+/// 옮깁니다(ADR-0155 결정 7). 아직 그리지 않는 색공간 override와 Transform 밖 modifier는 `None`입니다.
 pub fn image_input(
     id: StableId,
     image: &ImagePayload,
     stack: Option<&ModifierStack>,
     locked: bool,
 ) -> Option<ImageInput> {
-    if image.crop != CropRect::FULL
-        || image.sampling != SamplingMode::Linear
-        || image.color_space_override.is_some()
-    {
+    if image.color_space_override.is_some() {
         return None;
     }
+    let (x, y, width, height) = image.crop.components();
+    let crop = ImageCrop::new(x, y, width, height).ok()?;
+    let sampling = match image.sampling {
+        SamplingMode::Linear => ImageSampling::Linear,
+        SamplingMode::Nearest => ImageSampling::Nearest,
+    };
     let mut transform = Transform2D::identity();
     for modifier in stack
         .into_iter()
@@ -188,8 +191,8 @@ pub fn image_input(
         asset: image.asset,
         size: image.size,
         fit: scene_fit(image.fit),
-        crop: ImageCrop::new(0., 0., 1., 1.).ok()?,
-        sampling: ImageSampling::Linear,
+        crop,
+        sampling,
         color_space: None,
     })
 }
