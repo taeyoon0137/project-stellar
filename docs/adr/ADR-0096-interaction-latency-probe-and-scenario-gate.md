@@ -146,4 +146,7 @@ runner, 예산 config, analyzer와 release gate를 정했습니다. 다음 일�
   card로 넣었습니다.
 - core replay render는 공간 인덱스로 고른 viewport 가시 후보만 그리고, 결과 JSON은 v3(판정 밖 단계 예산 경고
   `span_warnings`)입니다. 재생 fixture에 `large-document`·`deep-document`를 더합니다.
+- 판정할 시나리오 목록과 기준 값은 그대로지만, culling 비용이 T4에 더해져 `visible-nodes` 20,000의 hover·select·drag는
+  기준 build에서 없던 gate 위반이 생기고 pan은 p50 위반이 새로 생깁니다. 지금 앱의 그리기 경로는 culling을 하지 않으므로 이 차이는 앱이 지금 내는
+  비용이 아닙니다. culling 전후 결과를 섞어 비교하지 않습니다(ADR-0158 Consequences).
 - 근거와 측정: ADR-0158.

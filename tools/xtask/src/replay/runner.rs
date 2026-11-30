@@ -12,7 +12,9 @@
 //! | T5 | core에는 GPU 제출이 없어 T4와 같습니다 |
 //!
 //! render graph는 공간 인덱스로 고른 가시 후보([`visible_candidates`])만 그립니다(ADR-0158). 그래서 화면 밖 node는
-//! draw에 들지 않고, 가시 후보 계산 비용이 T4에 들어갑니다.
+//! draw에 들지 않고, 가시 후보 계산 비용이 T4에 들어갑니다. 지금 앱의 그리기 경로는 culling을 하지 않으므로
+//! (`visible: None`) 이 몫은 앱이 지금 내는 비용이 아닙니다. culling을 넣기 전 build의 결과와 섞어 비교하지 말고, 진단
+//! 줄의 가시 후보 계산 p99로 따로 봅니다.
 //!
 //! T1~T5는 T0에 그 event 처리 시작부터의 실제 경과를 더한 값입니다. 그래서 trace는 ManualClock timeline에 맞춰
 //! 정렬되고 구간 값은 실제 계산 시간입니다. 같은 재생은 trace 수와 마지막 scene semantic hash가 같습니다.
@@ -29,7 +31,7 @@
 //! | resize | Move, 선택한 첫 card 오른쪽 아래 모서리 handle |
 //! | rotate | Move, 선택한 첫 card 오른쪽 위 회전 영역을 누르고 중심 둘레로 이동 |
 //! | hover | 누르지 않은 이동, 이동마다 hit test |
-//! | select | Move, 화면 안 card를 차례로 클릭 |
+//! | select | Move, 화면 안 card를 차례로 클릭(card가 하나인 `deep-document`는 같은 card를 반복해 클릭) |
 //! | variant-change | `commit n`: 짝수 단계는 card 10개 중 1개를 숨기는 View Variant, 홀수 단계는 Variant 없음 |
 //! | undo | setup: 첫 card를 `samples`번 끌어 history를 쌓음. 측정: `cmd+z` |
 //! | redo | setup: undo와 같고 모두 undo. 측정: `cmd+shift+z` |

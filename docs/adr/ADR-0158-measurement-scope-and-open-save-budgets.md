@@ -34,7 +34,9 @@ Accepted
      section)에서 viewport 밖 section의 card만 늘려 node 수를 정확히 맞춥니다. 가시 node는 목표의 10분의 1(최대
      20,000)입니다. 가시 node가 문서보다 훨씬 적을 때 경로가 문서 전체에 비례하는지 봅니다.
    - `deep-document`(규모 = 깊이, 기본 64): `deep_document`(View root 아래 Frame chain, 단마다 Shape·Text 형제)를 그대로
-     씁니다.
+     씁니다. card는 chain의 첫 단 하나입니다. 재생의 클릭은 누른 node를 View root 직계(편집 범위)로 올리므로 chain의 다른
+     Frame을 눌러도 같은 card가 선택됩니다. 그래서 이 fixture의 `select`는 같은 card를 반복해 누르는 측정입니다(hit test와
+     이미 선택된 card의 다시 선택).
    - `--fixture`로 고르고, `--size`를 주지 않으면 fixture 기본 규모를 씁니다. 재생 파일은 줄 형식이 같아 v2 그대로입니다.
 2. **편집 대상 card는 fixture가 알려 줍니다(`VisibleFixture::cards`).** 숨김 section과 viewport 밖 section은 card가
    아닙니다. Variant Change는 card 10개 중 1개만 숨기고, 첫 card 선택·card 클릭도 이 목록을 씁니다.
@@ -48,8 +50,9 @@ Accepted
      일은 gate 기준을 바꾸는 별도 결정입니다.
 4. **core replay render에 culling을 넣습니다.** frame마다 공간 인덱스로 viewport 가시 후보(`visible_candidates`)를
    고르고 `CompileInput.visible`로 넘깁니다. 가시 후보 계산은 T4 안입니다. 가시 후보가 지금 scene과 맞도록 preview를
-   넣거나 지운 뒤에도 공간 인덱스를 갱신합니다(이전에는 확정 뒤에만 갱신). 진단 출력(표준 오류)에 가시 후보 계산 p99와
-   마지막 frame의 가시 후보 수를 적습니다.
+   넣거나 지운 뒤에도 공간 인덱스를 갱신합니다(이전에는 확정 뒤에만 갱신). cold 측정 첫 event에서 scene과 인덱스를 처음부터
+   만든 뒤 preview를 넣을 때도 같습니다. 진단 출력(표준 오류)에 가시 후보 계산 p99와 마지막 frame의 가시 후보 수를 적습니다.
+   이 culling은 재생 runner에만 있습니다. 지금 앱의 그리기 경로는 culling을 하지 않습니다(Consequences).
 5. **단계 예산 경고(판정 밖).** `span_budget_warnings`가 scenario마다 T 구간 p99를 §6.2 단계 목표 합·상한 합
    (`InteractionBudget::span_target_us`·`span_limit_us`)과 비교합니다. 상한 합을 넘으면 `limit`, 상한 합 안이지만 목표
    합을 넘으면 `target` 경고 하나입니다. `replay run`은 경고를 표준 오류(`단계 예산 경고(판정 밖)`)와 결과 JSON
@@ -60,9 +63,12 @@ Accepted
    node) 10,000·50,000 node의 차가운 열기(cache 없음), 따뜻한 열기(cache 사용), 편집 하나 저장입니다. reader는
    `stellar_diagnostics::budget::TextSourceIoBudget`이고 누락·중복·알 수 없는 key, 0, 따뜻한 열기 > 차가운 열기를
    거부합니다. 판정은 `stellar-bench-fixtures`의 `text_source_benchmark`(release, `--ignored`)가 반복 측정의 중앙값으로
-   합니다. 이 bench는 synthetic 10,000·50,000과 한 View 문서(one-view, 10,000 node)를 앱 창 session으로 열고 저장하며,
-   의미 Git status 시간과 단계 뒤 RSS도 남깁니다. 모든 열기가 텍스트 원본 경로인지(`chunk_only_reason() == None`, 계획
-   `FromText`·`Cache`) 확인합니다. 값과 근거는 Performance 절에 적습니다.
+   합니다. 차가운 열기·따뜻한 열기·저장은 5회, status는 3회 반복하고, 중앙값은 홀수 개의 가운데 값입니다(짝수 개면 가운데
+   두 값의 평균). 이 bench는 synthetic 10,000·50,000과 한 View 문서(one-view, 묶음 40개 × 250 + root = 10,001 node)를
+   앱 창 session으로 열고 저장하며, 의미 Git status 시간과 단계 뒤 RSS도 남깁니다. 문서마다 시험 binary를 새 프로세스로
+   띄워 재므로 RSS는 앞 문서의 메모리를 담지 않은 그 문서만의 값이고, 측정 시작 RSS(`start`)도 함께 남깁니다. 모든 열기가
+   텍스트 원본 경로인지(`chunk_only_reason() == None`, 계획 `FromText`·`Cache`) 확인합니다. 값과 근거는 Performance 절에
+   적습니다.
 7. **측정 근거 정리.**
    - ADR-0072의 점유 측정 시험은 View 하나에 Frame 500개씩 둔 여러 View 문서로 바꾸고, 열린 session이 chunk 전용이
      아닌지 확인합니다. 새 값은 ADR-0072 개정 절에 적습니다.
@@ -77,6 +83,10 @@ Accepted
   문서 → scene 재생 경로에 넣을 수 없습니다. 컴포넌트 편집 경로가 이어질 때(Component Update) 함께 정합니다 — 미선택.
 - **Variant 대상을 root 자식 중 card 크기 Frame으로 고르기**: fixture 구성(크기)에 기대는 추측입니다. fixture가 card
   목록을 내보내는 편이 깊이 문서에도 그대로 맞습니다 — 미선택.
+- **재생 render를 앱처럼 `visible: None`으로 두기(culling 빼기)**: 재생 결과가 지금 앱의 그리기 경로와 같아지고 필수
+  시나리오 판정도 이전과 같습니다. 하지만 아키텍처 §10.1의 Visibility Culling 단계와 화면 밖 node의 비용을 계속 재지
+  못합니다(이 작업이 메우려는 빈틈 그대로). 판정이 실패로 바뀌더라도 그 비용을 드러내는 쪽을 택하고, 차이는 Consequences에
+  적습니다 — 미선택.
 - **가시 후보를 앞 frame과 같을 때 다시 쓰기(runner 안 cache)**: 제품 엔진에 없는 최적화를 runner에만 두면 측정이
   제품보다 낙관적입니다. 지금 엔진 API 그대로 frame마다 계산합니다 — 미선택.
 - **단계 예산 초과를 gate 실패로**: ADR-0084 결정 11의 gate 기준을 바꾸는 일입니다. 경고로 드러내고 기준은 그대로 둡니다 —
@@ -89,12 +99,25 @@ Accepted
 
 - 재생이 문서 규모·중첩·속성 확정·큰 컨테이너 편집·culling 비용을 잽니다. 숨어 있던 비용이 측정값에 드러납니다
   (Performance). 같은 재생 파일이라도 culling과 Variant 대상 변경 때문에 결과가 이전과 다릅니다.
-- culling을 넣은 뒤 가시 node 20,000 fixture의 warm 시나리오는 frame마다 가시 후보 계산(후보 약 17,800개)이 더해져
-  p50이 크게 올랐습니다. 이는 runner의 결함이 아니라 지금 culling·render graph 경로의 비용입니다. 이 비용과 문서 전체에
-  비례하는 render graph 순회, 큰 컨테이너 편집 비용은 엔진 쪽 과제로 남습니다.
+- culling을 넣은 뒤 가시 node 20,000 fixture(`visible-nodes`)의 warm 시나리오는 frame마다 가시 후보 계산(후보 약
+  17,800개)과 가시 후보 목록을 받은 render graph compile이 더해져 p50이 4\~5.5 ms 올랐습니다. 그래서 **기준 build에서 gate
+  위반이 없던 필수 시나리오 hover·select·drag가 위반(p50·p95·p99·통제 가능한 최댓값 가운데 일부)으로 바뀌고, pan은 p50
+  위반이 새로 생깁니다**(Performance의 culling 표). 결정 3의 "release gate가 판정하는 시나리오와 기준은 바뀌지 않는다"는
+  판정할 시나리오 목록과 기준 값에 대한 말이고, 시나리오별 판정 결과는 이렇게 바뀝니다.
+- **지금 앱은 culling을 하지 않습니다.** 앱의 그리기 경로(`stellar-renderer-metal` `offscreen_target`의 `compile_frame`)는
+  `visible: None`(숨김이 아닌 모든 node)이고 `visible_candidates`를 부르지 않습니다. 저장소에서 `visible_candidates`를 부르는
+  곳은 재생 runner와 시험·benchmark뿐입니다. 그래서 재생 결과에 더해진 culling 몫은 앱이 지금 내는 비용이 아니라, 아키텍처 §10.1
+  경로(Visibility Culling → Render Graph)를 지금 엔진 API로 이었을 때의 비용입니다.
+- 재생 결과를 비교할 때 culling 전후를 섞지 않습니다. 이 ADR 이전 build의 결과와 비교하려면 같은 재생 파일을 두 build로
+  번갈아 돌리고, culling 몫은 진단 줄(`가시 후보 계산 p99`, `render graph p99`)로 따로 봅니다. 가시 후보 계산이 hover
+  p99에서 8\~12 ms라, 이 시나리오들의 hit test·render graph 회귀는 전체 지연만으로는 그 밑에 묻힐 수 있습니다.
+- culling을 앱 그리기 경로에 잇는 일과 가시 후보 계산·문서 전체에 비례하는 render graph 순회·큰 컨테이너 편집 비용을
+  줄이는 일은 엔진 묶음의 후속 과제입니다.
 - Text Edit·Token Propagation·Component Update는 여전히 엔진 경로가 이어지지 않아 sample이 0개이고 release gate가
   실패합니다(ADR-0096 그대로).
-- 열기·저장 회귀가 예산 절과 bench로 판정됩니다. 예산은 잠정 값이고 REF-MAC(M1 16GB)에서 다시 정합니다.
+- 열기·저장 회귀가 예산 절과 bench로 판정됩니다. 예산은 잠정 값이고 REF-MAC(M1 16GB)에서 다시 정합니다. 다른 작업이 함께
+  도는 개발 기계에서는 같은 build의 중앙값이 부하에 따라 1.5\~3.6배 흔들려 bench가 자주 실패합니다(Performance). 그런
+  실패는 회귀의 증거가 아니고, 판정은 부하가 낮은 기계에서 합니다.
 
 ## Compatibility
 
@@ -124,15 +147,20 @@ Accepted
 
 ### culling
 
-| 시나리오(warm, 가시 20,000) | 변경 전 p50(두 번) | 변경 후 p50(두 번) |
-|---|---:|---:|
-| hover | 0.26 / 0.28 ms | 5.60 / 5.67 ms |
-| pan | 1.33 / 1.46 ms | 5.42 / 5.84 ms |
-| drag | 0.72 / 0.79 ms | 8.41 / 5.86 ms |
-| select | 0.27 / 0.29 ms | 5.09 / 5.38 ms |
+같은 재생 파일(변경 후 xtask로 `record`한 warm 1,000 sample, 기본 fixture)을 변경 전 xtask(원래 checkout `main` =
+`f678705f`의 release build. 결과 schema v2이고 가시 후보 진단이 없어 culling 전임을 확인)와 변경 후 xtask로 번갈아 두 번
+돌렸습니다(load average 11.7\~13.3). gate 기준은 p50 5 ms, p95 7 ms, p99 9 ms, 통제 가능한 최댓값 10 ms입니다.
 
-가시 후보 계산 하나의 p99는 4.3\~17.6 ms(후보 17,796개 가운데 가시 16,953개)였습니다. 늘어난 시간은 대부분 이 계산과,
-가시 후보 목록을 받은 render graph compile입니다.
+| 시나리오 | 변경 전 p50 / p99 | 변경 전 gate 위반 | 변경 후 p50 / p99 | 변경 후 gate 위반 |
+|---|---|---|---|---|
+| hover | 0.26·0.27 / 0.83·1.01 ms | 없음 | 4.04·4.92 / 10.81·14.53 ms | p99·max(두 번), p95(한 번) |
+| pan | 1.31·1.34 / 3.24·11.55 ms | max(두 번), p99(한 번) | 5.39·5.30 / 7.16·12.44 ms | p50·max(두 번), p95·p99(한 번) |
+| select | 0.27·0.27 / 1.02·1.08 ms | 없음 | 4.92·4.87 / 8.69·9.59 ms | max(두 번), p99(한 번) |
+| drag | 0.84·0.74 / 2.13·1.52 ms | 없음 | 6.31·5.70 / 16.97·27.73 ms | p50·p95·p99·max(두 번) |
+
+가시 후보 계산 하나의 p99는 4.7\~16.5 ms(hover 8.3·11.9 ms)였고, 마지막 frame의 가시 후보는 17,796개 가운데 16,953개(pan은
+15,166개 가운데 14,443개)였습니다. 늘어난 시간은 대부분 이 계산과, 가시 후보 목록을 받은 render graph compile입니다. pan의
+변경 전 최댓값 위반은 부하로 생긴 튀는 값이고, culling 뒤에는 p50 위반이 새로 생깁니다.
 
 ### 새 fixture와 property-edit
 
@@ -146,27 +174,38 @@ Accepted
 
 ### 열기·저장 예산
 
-예산은 같은 기계에서 잰 값의 약 1.5배를 올림한 잠정 회귀 상한입니다. 값은 같은 열기·저장 경로(`ProjectWindowSession::load`,
-이름 하나 바꾼 뒤 `save_now`)를 저장소 밖 scratch harness와 이 bench로 잰 것이고, 가능한 한 부하가 낮을 때(load average 약
-11) 잰 값을 썼습니다. 해시 변경(ADR-0157)을 넣은 build가 기준입니다.
+예산은 부하가 낮을 때 잰 값의 약 1.5배를 올림한 잠정 회귀 상한입니다. 값은 같은 열기·저장 경로(`ProjectWindowSession::load`,
+이름 하나 바꾼 뒤 `save_now`)를 잰 것입니다.
 
-| 항목 | 근거로 쓴 값 | 예산 | 기준 commit `f678705f` |
-|---|---|---:|---|
-| `cold_open_10k_ms` | 1,234 ms(변경 전 build, 부하 약 11. 해시는 차가운 열기의 작은 몫) | 2,000 | 1,234 ms |
-| `warm_open_10k_ms` | 31\~37 ms(변경 후, 부하 11\~30) | 60 | 54\~108 ms |
-| `save_edit_10k_ms` | 634\~658 ms(변경 후, 부하 약 11) | 1,000 | 753\~817 ms(부하 약 11) |
-| `cold_open_50k_ms` | 6,164 ms(변경 전 build, 부하 약 11), 점검 기록 6,327\~6,667 ms | 9,000 | 6,164 ms |
-| `warm_open_50k_ms` | 159\~170 ms(변경 후, 부하 약 11) | 250 | 262\~311 ms(넘음) |
-| `save_edit_50k_ms` | 반복 중앙값 3,579\~3,955 ms(변경 후, 부하 12\~28) | 6,000 | 같은 부하 중앙값 5,011\~5,510 ms |
+- **처음 근거**: 부하가 가장 낮을 때(load average 약 11) 저장소 밖 scratch harness와 이 bench로 잰 값입니다. 차가운 열기 두
+  값(1,234 ms, 6,164 ms)은 해시 변경(ADR-0157) 전 build를 한 번씩 잰 값이고, 따뜻한 열기와 저장은 변경 후 build의
+  값입니다. 그때 bench는 차가운 열기를 2회 재고 짝수 개의 아래 값(두 값 가운데 작은 값)을 중앙값으로 썼습니다.
+- **변경 후 build 확인**: 이 bench(문서마다 새 프로세스, cold·warm·저장 5회 반복의 중앙값)를 변경 후 build로 세 번
+  돌렸습니다. 1회차 load average 15.7→31.6, 2회차 31.6→24.7, 3회차 24.7→15.1입니다. 항목마다 가장 낮은 중앙값은 모두
+  예산 안이고, 차가운 열기의 가장 낮은 중앙값(1,187 ms, 5,587 ms)은 처음 근거보다 작습니다. 그래서 값은 바꾸지 않았습니다.
 
-- 기준 commit은 따뜻한 열기 50,000(262\~311 ms)이 예산 250 ms를 넘습니다. 해시 변경 전 경로라 넘는 것이 맞고, 통과하도록
-  값을 늘리지 않았습니다.
+| 항목 | 처음 근거 | 변경 후 bench 중앙값(1·2·3회차) | 예산 | 기준 commit `f678705f` |
+|---|---|---|---:|---|
+| `cold_open_10k_ms` | 1,234 ms(변경 전 build, 1회) | 1,523 / 2,436 / 1,187 ms | 2,000 | 1,234 ms |
+| `warm_open_10k_ms` | 31\~37 ms(변경 후) | 29.8 / 38.7 / 108.3 ms | 60 | 54\~108 ms |
+| `save_edit_10k_ms` | 634\~658 ms(변경 후, scratch harness) | 694 / 1,648 / 687 ms | 1,000 | 753\~817 ms(부하 약 11) |
+| `cold_open_50k_ms` | 6,164 ms(변경 전 build, 1회), 점검 기록 6,327\~6,667 ms | 7,421 / 8,219 / 5,587 ms | 9,000 | 6,164 ms |
+| `warm_open_50k_ms` | 159\~170 ms(변경 후) | 359.0 / 210.5 / 219.6 ms | 250 | 262\~311 ms(넘음) |
+| `save_edit_50k_ms` | 반복 중앙값 3,579\~3,955 ms(변경 후, 부하 12\~28) | 5,722 / 3,089 / 3,451 ms | 6,000 | 같은 부하 중앙값 5,011\~5,510 ms |
+
+- 세 번 모두 한 항목 이상이 예산을 넘어 bench가 실패했습니다(1회차 `warm_open_50k_ms` 359 ms, 2회차 `cold_open_10k_ms`
+  2,436 ms·`save_edit_10k_ms` 1,648 ms, 3회차 `warm_open_10k_ms` 108 ms). 같은 build의 같은 항목 중앙값이 회차마다 1.5\~3.6배
+  달랐습니다. 판정은 부하가 낮은 기계(REF-MAC)에서 해야 합니다. 통과하도록 값을 늘리지 않았습니다(`warm_open_50k_ms`를
+  늘리면 해시 변경 전 기준 commit도 통과합니다).
+- 기준 commit은 따뜻한 열기 50,000(262\~311 ms)이 예산 250 ms를 넘습니다. 해시 변경 전 경로라 넘는 것이 맞습니다.
 - 차가운 열기는 디스크 쓰기(cache 다시 만들기)가 커서 다른 작업과 디스크를 나눠 쓰면 크게 흔들렸습니다. 부하 12\~28에서
   변경 전·후를 번갈아 잰 차가운 열기는 10,000 node 2.6\~4.9 s, 50,000 node 14.1\~33.5 s였습니다.
-- 부하가 아주 높을 때(load average 30\~46) 이 bench(`--ignored`)를 돌리면 synthetic 10,000 저장 중앙값 1,730 ms, 50,000
-  차가운 열기 20.5 s, 따뜻한 열기 507 ms가 예산을 넘어 실패했습니다. 판정은 부하가 낮은 기계(REF-MAC)에서 해야 합니다.
-- 같은 고부하 실행의 의미 Git status는 10,000 node 2.0 s, 50,000 node 12.6\~14.1 s, one-view 10,000 node 2.5\~3.2 s였고,
-  단계 뒤 RSS는 50,000 node 저장 뒤 약 900 MB였습니다. status·RSS는 기록만 하고 예산을 두지 않습니다.
+- 변경 후 bench 세 번의 의미 Git status는 synthetic 10,000 1.0\~2.6 s, 50,000 3.7\~9.8 s, one-view 10,000 1.1\~2.6 s였습니다.
+- RSS는 문서마다 새 프로세스에서 잰 그 문서만의 값입니다(측정 시작 약 6.2 MiB). synthetic 10,000은 차가운 열기 뒤
+  104\~109 MiB, status 뒤 196\~199 MiB, 50,000은 차가운 열기 뒤 509\~606 MiB, 저장 뒤 671\~780 MiB, status 뒤
+  1,006\~1,057 MiB, one-view 10,000은 차가운 열기 뒤 93\~95 MiB, status 뒤 153\~155 MiB였습니다. 이전 bench는 세 문서를
+  한 프로세스에서 차례로 재어, one-view의 차가운 열기 뒤 RSS가 50,000 문서 뒤의 값을 이어받은 795 MiB였습니다.
+  status·RSS는 기록만 하고 예산을 두지 않습니다.
 - ADR-0072 점유 측정을 텍스트 원본 모양으로 다시 잰 값은 ADR-0072 개정 절에 있습니다(writer 쓰기 2,000 Frame 770\~1,046 ms,
   20,000 Frame 2,256\~3,790 ms. chunk 전용 값 37\~42 ms·376\~384 ms보다 큼).
 
