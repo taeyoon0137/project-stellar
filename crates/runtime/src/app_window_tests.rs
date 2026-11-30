@@ -35,7 +35,8 @@ pub(crate) fn next_solicited(app: &AppRuntime) -> RuntimeEvent {
 
 pub(crate) fn open_project(app: &AppRuntime, root: &Path) -> ProjectSessionId {
     let request = app.open_project(root).unwrap();
-    match next_event(app) {
+    // 앞서 연 창의 글꼴 읽기 완료 같은 요청 없는 표시 변경은 언제든 올 수 있습니다(ADR-0067 §5). 건너뜁니다.
+    match next_solicited(app) {
         RuntimeEvent::ProjectOpened {
             request: got,
             project,
