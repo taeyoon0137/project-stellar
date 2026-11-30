@@ -804,3 +804,47 @@ fn a_pathless_structure_record_for_a_moved_node_moves_it_in_the_scene() {
     assert!(built.source.get(SceneKey::node(sid(31))).is_none());
     assert!(built.source.get(SceneKey::node(sid(39))).is_some());
 }
+
+#[test]
+fn a_skipped_node_moved_under_a_skipped_parent_loses_its_skip_record() {
+    // 전체 변환은 source에 없는 부모 아래 node를 평가하지 않으므로 skip 기록도 없습니다.
+    let (library, component) = library();
+    let variant = VariantOverrideSet::new();
+    let mut state = DocumentState::new(world(component));
+    let mut built =
+        document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+    let mut step = 0;
+    let mut apply = |state: &mut DocumentState, built: &mut DocumentSceneSource, command| {
+        step += 1;
+        let changes = run(state, command, step).unwrap();
+        scene_edits(state.model(), built, &changes, options(&library, &variant)).unwrap();
+        let fresh =
+            document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+        assert_eq!(built.source, fresh.source, "step {step}");
+        assert_eq!(built.skipped, fresh.skipped, "step {step}");
+    };
+    for node in [32u64, 33] {
+        apply(
+            &mut state,
+            &mut built,
+            Command::InsertModifier(InsertModifier {
+                node: sid(node),
+                entry: transform_modifier(node, 1.),
+            }),
+        );
+    }
+    assert_eq!(
+        built.skipped.get(&SceneKey::node(sid(33))),
+        Some(&SkipReason::UnsupportedModifiers)
+    );
+    apply(
+        &mut state,
+        &mut built,
+        Command::MoveNode(MoveNode {
+            node: sid(33),
+            new_parent: sid(32),
+            order_key: OrderKey::from_bytes(vec![0x70, 1]).unwrap(),
+        }),
+    );
+    assert!(!built.skipped.contains_key(&SceneKey::node(sid(33))));
+}

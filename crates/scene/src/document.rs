@@ -1641,9 +1641,10 @@ pub fn scene_edits<'a>(
         let key = SceneKey::node(id);
         let was = was_present(id);
         if id != root && !parent.is_some_and(|p| now_present(&present, p)) {
-            // 부모가 source에 없으면 이 node도 들어갈 수 없습니다. 이전에 있었으면(source에 없는 부모 아래로 옮김)
-            // 이전 subtree를 지웁니다.
+            // 부모가 source에 없으면 이 node도 들어갈 수 없고 평가하지도 않습니다(전체 변환과 같이 skip 기록도 없음).
+            // 이전에 있었으면(source에 없는 부모 아래로 옮김) 이전 subtree를 지웁니다.
             present.insert(id, false);
+            reconverted.push(id);
             if was {
                 covered.insert(id);
                 collect_keys(source, key, &mut gone);
