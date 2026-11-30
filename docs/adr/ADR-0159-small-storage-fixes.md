@@ -179,7 +179,9 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
 - 컴포넌트 폴더는 한 단계만 만들고 끊긴 symlink를 따라가지 않습니다.
 - `stellar assets gc`는 `assets/` content 이름 규칙에 맞는 파일과 writer 임시 파일만 지우고, `assets/`·shard가 symlink면
   아무것도 지우지 않습니다(`assets::gc`). 진단에는 파일 경로를 넣지 않습니다.
-- `stellar assets attributes`는 `.gitattributes` 끝에 한 줄만 더하고 다른 줄을 바꾸지 않습니다. Git을 실행하지 않습니다.
+- `stellar assets attributes`는 `.gitattributes` 끝에 한 줄만 더하고 다른 줄은 읽은 bytes 그대로 둡니다(UTF-8이 아닌
+  bytes 포함, 판정에만 손실 변환 문자열을 씀, 시험 `attributes_fix_keeps_other_bytes_even_when_not_utf8`). Git을 실행하지
+  않습니다.
 
 ## Migration
 

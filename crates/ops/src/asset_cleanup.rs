@@ -266,8 +266,9 @@ pub struct AttributesReport {
     pub added: bool,
 }
 
-/// `.gitattributes` 끝에 [`ASSETS_ATTRIBUTE_LINE`]을 더합니다. 이미 보호되어 있으면 쓰지 않습니다(멱등). 다른 줄은 그대로
-/// 두고, 읽은 뒤 파일이 바뀌었으면 쓰지 않습니다(기대 hash).
+/// `.gitattributes` 끝에 [`ASSETS_ATTRIBUTE_LINE`]을 더합니다. 이미 보호되어 있으면 쓰지 않습니다(멱등). 다른 줄은 읽은
+/// bytes 그대로 두고(UTF-8이 아닌 bytes 포함, 판정에만 손실 변환 문자열을 씀), 읽은 뒤 파일이 바뀌었으면 쓰지 않습니다
+/// (기대 hash).
 pub fn protect_line_endings(root: &Path) -> Result<AttributesReport, AssetCleanupError> {
     if !root.join(stellar_project::root::MANIFEST_FILE).is_file() {
         return Err(AssetCleanupError::Manifest(
@@ -276,22 +277,18 @@ pub fn protect_line_endings(root: &Path) -> Result<AttributesReport, AssetCleanu
     }
     let path = root.join(ATTRIBUTES_FILE);
     let existing = read_attributes(root).map_err(AssetCleanupError::Io)?;
-    let text = existing
-        .as_deref()
-        .map(String::from_utf8_lossy)
-        .unwrap_or_default()
-        .into_owned();
-    if attributes_protect_assets(&text) {
+    let bytes = existing.as_deref().unwrap_or_default();
+    if attributes_protect_assets(&String::from_utf8_lossy(bytes)) {
         return Ok(AttributesReport { path, added: false });
     }
-    let mut next = text;
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
+    let mut next = bytes.to_vec();
+    if !next.is_empty() && !next.ends_with(b"\n") {
+        next.push(b'\n');
     }
-    next.push_str(ASSETS_ATTRIBUTE_LINE);
-    next.push('\n');
+    next.extend_from_slice(ASSETS_ATTRIBUTE_LINE.as_bytes());
+    next.push(b'\n');
     let expected = existing.as_deref().map(ContentHash::compute);
-    source_file::write_checked(&path, next.as_bytes(), expected, MAX_ATTRIBUTES_BYTES)
+    source_file::write_checked(&path, &next, expected, MAX_ATTRIBUTES_BYTES)
         .map_err(AssetCleanupError::Io)?;
     Ok(AttributesReport { path, added: true })
 }
@@ -849,6 +846,30 @@ mod tests {
             std::fs::read_to_string(root.join(ATTRIBUTES_FILE)).unwrap(),
             format!("{ASSETS_ATTRIBUTE_LINE}\n")
         );
+    }
+
+    /// 리뷰 지적: UTF-8이 아닌 bytes(Latin-1 주석 등)가 있는 `.gitattributes`도 다른 줄의 bytes를 바꾸지 않고 끝에 한 줄만
+    /// 더합니다. 마지막 줄 끝에 줄바꿈이 없으면 하나를 넣습니다.
+    #[test]
+    fn attributes_fix_keeps_other_bytes_even_when_not_utf8() {
+        let fx = fixture("asset-attributes-bytes");
+        let root = &fx.root;
+        for original in [
+            b"# caf\xe9 comment\n* text=auto eol=lf\n*.png binary\n".as_slice(),
+            b"# caf\xe9 comment\r\n*.png binary".as_slice(),
+        ] {
+            std::fs::write(root.join(ATTRIBUTES_FILE), original).unwrap();
+            assert!(protect_line_endings(root).unwrap().added);
+            let mut expected = original.to_vec();
+            if !expected.ends_with(b"\n") {
+                expected.push(b'\n');
+            }
+            expected.extend_from_slice(format!("{ASSETS_ATTRIBUTE_LINE}\n").as_bytes());
+            assert_eq!(std::fs::read(root.join(ATTRIBUTES_FILE)).unwrap(), expected);
+            // 다시 불러도 바꾸지 않습니다.
+            assert!(!protect_line_endings(root).unwrap().added);
+            assert_eq!(std::fs::read(root.join(ATTRIBUTES_FILE)).unwrap(), expected);
+        }
     }
 
     #[test]
