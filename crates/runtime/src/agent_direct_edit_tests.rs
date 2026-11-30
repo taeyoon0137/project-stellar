@@ -1,7 +1,10 @@
-//! 직접 파일 편집 경고 test (XIX.8.2, ADR-0139 결정 3).
+//! 직접 파일 편집 경고 test (XIX.8.2, ADR-0139 결정 3·개정 2026-11-30).
 //!
-//! terminal의 agent가 MCP 없이 파일을 고친 것을 `stellar apply`(headless 외부 writer)로 흉내 냅니다. 그 변경은 창 session의
-//! 외부 변경 반영 경로(`sync_external`)로만 들어오고, 에이전트 출처 색인·승인 경로에는 들어가지 않아야 합니다.
+//! terminal의 agent가 MCP 없이 파일을 고친 것을 텍스트 원본 파일 직접 쓰기(편집기·Git과 같은 외부 writer)로 흉내 냅니다. 그
+//! 변경은 lease 판정을 거치지 않고 창 session의 외부 변경 반영 경로(`sync_external`)로만 들어오며, 에이전트 출처 색인·승인
+//! 경로에는 들어가지 않아야 합니다. `stellar apply`는 쓰기 전에 같은 조정자에서 lease를 읽어 거부하므로(ADR-0146 결정 3)
+//! 직접 편집 흉내로 쓰지 않습니다. 창·에이전트·CLI는 같은 잠금 디렉터리를 씁니다(제품 경로는 모두 OS 사용자 데이터의
+//! 잠금 디렉터리).
 
 use stellar_agent_edit::agent_history::{EndReason, SessionOrigin};
 use stellar_agent_edit::lease::{LeaseState, LeaseTargets};
@@ -9,14 +12,18 @@ use stellar_agent_edit::permission::AgentSessionId;
 use stellar_commands::id::{CommandId, CommandOrigin};
 use stellar_commands::lock::lease::LeaseId;
 use stellar_core_types::ids::StableId;
-use stellar_ops::apply::{apply, ApplyMode, ApplyRequest, CommandInput};
+use stellar_ops::apply::{apply, ApplyError, ApplyMode, ApplyRequest, CommandInput};
 use stellar_ops::lock::LockPolicy;
 use stellar_ops::snapshot::open_snapshot;
+use stellar_project::document_io::session::read_source;
+use stellar_project::external_change::source::TextSourceSession;
 
 use super::*;
 use crate::agent_edit::AgentWindow;
 use crate::agent_observe::drain;
-use crate::window_session::test_fixtures::{open_with_locks, saved_project, sid, TempDir};
+use crate::window_session::test_fixtures::{
+    open_with_locks, rename, saved_project, sid, window, TempDir,
+};
 use crate::window_session::{ExternalSync, ProjectWindowSession};
 
 fn ui() -> UserUiAction {
@@ -29,30 +36,34 @@ fn session_id() -> AgentSessionId {
 
 struct Fixture {
     project: TempDir,
-    _agent_locks: TempDir,
-    cli_locks: TempDir,
+    locks: TempDir,
     session: ProjectWindowSession,
     agent: WindowAgentEdit,
 }
 
 fn fixture(tag: &str) -> Fixture {
     let project = saved_project(tag);
-    let agent_locks = TempDir::new(&format!("{tag}-agent-locks"));
-    let cli_locks = TempDir::new(&format!("{tag}-cli-locks"));
-    // 창과 에이전트는 창 session의 잠금 디렉터리 하나를 씁니다.
-    let session = open_with_locks(&project, &agent_locks, 1);
-    let agent = WindowAgentEdit::default();
+    let locks = TempDir::new(&format!("{tag}-locks"));
+    // 창을 열면 chunk 프로젝트가 텍스트 원본으로 옮겨집니다(직접 편집 대상 파일이 생김).
+    let session = open_with_locks(&project, &locks, 1);
     Fixture {
         project,
-        _agent_locks: agent_locks,
-        cli_locks,
+        locks,
         session,
-        agent,
+        agent: WindowAgentEdit::default(),
     }
 }
 
-/// terminal agent의 직접 파일 편집(headless `stellar apply` 쓰기).
+/// terminal agent의 직접 파일 편집: 텍스트 원본 파일을 고쳐 씁니다. lease 조정자를 보지 않습니다.
 fn direct_edit(f: &Fixture, node: u64, name: &str) {
+    let mut text = TextSourceSession::open(f.project.path(), window(77)).unwrap();
+    let tx = rename(text.document(), 900 + node, node, name);
+    text.apply(&tx).unwrap();
+    text.save().unwrap();
+}
+
+/// 같은 잠금 디렉터리를 쓰는 `stellar apply`(headless) 이름 변경.
+fn cli_rename(f: &Fixture, node: u64, name: &str) -> Result<(), ApplyError> {
     let request = ApplyRequest {
         base_revision: open_snapshot(f.project.path()).unwrap().revision(),
         document: sid(1),
@@ -66,10 +77,10 @@ fn direct_edit(f: &Fixture, node: u64, name: &str) {
         &request,
         ApplyMode::Write,
         &LockPolicy::Required {
-            dir: f.cli_locks.path().to_path_buf(),
+            dir: f.locks.path().to_path_buf(),
         },
     )
-    .unwrap();
+    .map(|_| ())
 }
 
 /// 창이 외부 변경을 받아들이고(일반 외부 경로) 상태 게시 앞 관찰을 비웁니다.
@@ -106,6 +117,26 @@ fn start(f: &mut Fixture) {
     window
         .start_session(session_id(), SessionOrigin::ExternalClient, "외부", 1)
         .unwrap();
+    drain(&mut window);
+}
+
+/// 세션을 시작하고 `node` subtree lease를 승인합니다.
+fn start_with_lease(f: &mut Fixture, node: u64) {
+    let mut window = AgentWindow::new(&mut f.session, &mut f.agent);
+    window
+        .start_session(session_id(), SessionOrigin::ExternalClient, "외부", 1)
+        .unwrap();
+    let lease = LeaseId(sid(920));
+    let targets = LeaseTargets {
+        document: sid(1),
+        targets: vec![sid(node)],
+        externals: Vec::new(),
+    };
+    window.submit_lease(session_id(), lease, &targets).unwrap();
+    assert_eq!(
+        window.approve_lease(lease, ui()).unwrap(),
+        LeaseState::Granted
+    );
     drain(&mut window);
 }
 
@@ -162,28 +193,27 @@ fn direct_edit_during_a_session_takes_the_external_path_and_raises_the_warning()
 }
 
 #[test]
-fn direct_edit_inside_a_lease_bypasses_protection_and_ends_the_session() {
-    // lease가 지키는 node를 terminal에서 직접 고치면 lease 판정을 거치지 않고 반영됩니다(우회). 겹침은 반영 뒤 관찰이
-    // 알아채 세션을 LeaseConflict로 끝내고(XIX.7.2), 경고는 세션이 끝난 뒤에도 확인 전까지 남습니다.
+fn direct_file_edit_inside_a_lease_bypasses_protection_but_stellar_apply_is_rejected() {
+    // lease가 지키는 node를 `stellar apply`로 고치면 같은 조정자에서 lease를 읽어 거부합니다(ADR-0146 결정 3). 원본 파일을
+    // 직접 고치면 lease 판정을 거치지 않고 반영됩니다(우회). 겹침은 반영 뒤 관찰이 알아채 세션을 LeaseConflict로 끝내고
+    // (XIX.7.2), 경고는 세션이 끝난 뒤에도 확인 전까지 남습니다.
     let mut f = fixture("direct-edit-lease");
-    {
-        let mut window = AgentWindow::new(&mut f.session, &mut f.agent);
-        window
-            .start_session(session_id(), SessionOrigin::ExternalClient, "외부", 1)
-            .unwrap();
-        let lease = LeaseId(sid(920));
-        let targets = LeaseTargets {
-            document: sid(1),
-            targets: vec![sid(11)],
-            externals: Vec::new(),
-        };
-        window.submit_lease(session_id(), lease, &targets).unwrap();
-        assert_eq!(
-            window.approve_lease(lease, ui()).unwrap(),
-            LeaseState::Granted
-        );
-        drain(&mut window);
+    start_with_lease(&mut f, 11);
+    let before = read_source(f.project.path()).unwrap().unwrap().base;
+    match cli_rename(&f, 11, "CLI 쓰기") {
+        Err(ApplyError::Rejected { reason, .. }) => assert!(reason.contains("lease"), "{reason}"),
+        other => panic!("lease 거부가 아님: {other:?}"),
     }
+    assert_eq!(
+        read_source(f.project.path()).unwrap().unwrap().base,
+        before,
+        "거부된 apply는 파일을 쓰지 않음"
+    );
+    let synced = f
+        .session
+        .sync_external(CommandId::from_stable_id(StableId::new_v7(3, 0x0e0e, 3)));
+    assert!(matches!(synced, ExternalSync::Unchanged), "{synced:?}");
+
     direct_edit(&f, 11, "lease 밖 쓰기");
     sync_and_publish(&mut f, 3);
     assert_eq!(name(&f, 11), "lease 밖 쓰기", "lease 보호를 우회해 반영");
