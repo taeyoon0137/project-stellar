@@ -227,7 +227,8 @@ fn feature_crate_binaries_must_be_listed_as_executables() {
     let manifest = "[package]\nname = \"stellar-plugin-host\"\n\n[[bin]]\n# 주석\nname = \"stellar-plugin-bindgen\"\npath = \"src/bindgen_cli.rs\"\n\n[lints]\nworkspace = true\n";
     assert_eq!(binaries_in_manifest(manifest), ["stellar-plugin-bindgen"]);
     let manifests = package_manifests(&repo_root()).unwrap();
-    // 저장소: 기능 crate의 실행 파일(stellar-mcp, stellar-agent-host-test-cli, stellar-plugin-bindgen)이 모두 적혀 있음.
+    // 저장소: 기능 crate의 실행 파일(stellar-mcp, stellar-agent-host-test-cli, stellar-plugin-bindgen, stellar-plugin-lint)이
+    // 모두 적혀 있음.
     let real = |name: &str| {
         manifests
             .get(name)
