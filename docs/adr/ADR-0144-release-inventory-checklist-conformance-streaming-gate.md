@@ -89,8 +89,9 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
      profile)입니다. `cfg` 값은 `unix`·`test`·`debug_assertions`·`target_os = "macos"`·`target_arch = "aarch64"` 등이 참이고
      `feature = ..`·`windows`와 모르는 이름은 거짓입니다.
    - 판정은 xtask 공용 소스 lexer(`rust_source`)와 crate graph manifest 해석기·target 규칙(결정 5)으로 합니다. (a) 함수가 그
-     파일 module 범위(파일·inline module 안, 함수 본문·`impl`·macro 밖)에 있고, `cfg_attr`를 그 환경으로 펼친 속성에
-     `#[test]`가 있고 `#[ignore]`가 없습니다(`#[cfg_attr(.., ignore)]` 포함, 여러 줄 속성과 빈 줄은 Rust처럼 읽음). (b) 함수,
+     파일 module 범위(파일·inline module 안, 함수 본문·`impl`·macro 정의·macro 호출 인자 `m!(..)`·`m![..]` 밖)에 있고,
+     `cfg_attr`를 그 환경으로 펼친 속성에 `#[test]`가 있고 `#[ignore]`가 없습니다(`#[cfg_attr(.., ignore)]` 포함, 여러 줄
+     속성과 빈 줄은 Rust처럼 읽음). (b) 함수,
      감싼 inline module, 파일 첫머리 `#![cfg]`, 그 파일을 선언한 `mod 이름;`의 `cfg`가 모두 참입니다. (c) 파일이 Rust module
      경로 규칙대로 `mod` 선언을 거쳐 lib·bin·test target 루트에 닿고, 그 target에 `required-features`·`test = false`·
      `harness = false`가 없습니다.

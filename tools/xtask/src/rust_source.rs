@@ -7,7 +7,8 @@
 //! - [`tokenize`]: 주석(Rust는 중첩 block 주석)·문자열(basic·raw·byte·C string)·문자 literal·수 literal을 구분해
 //!   식별자·lifetime·literal·구두점 토큰으로 나눕니다. 주석은 버리고, 문자열 토큰은 escape를 푼 값을 담습니다.
 //! - [`scan_items`]: 토큰에서 속성(`#[..]`·`#![..]`), module 선언(`mod x;`)·inline module, 함수 항목을 찾습니다.
-//!   함수 본문·`impl`·macro 안 항목은 module 범위가 아니라고 표시합니다. 표현식·타입은 해석하지 않습니다.
+//!   함수 본문·`impl`·macro 정의·macro 호출 인자(`m!(..)`·`m![..]`·`m! { .. }`) 안 항목은 module 범위가 아니라고
+//!   표시합니다. 표현식·타입은 해석하지 않습니다.
 //! - [`parse_meta`]·[`parse_cfg`]: 속성 하나를 경로와 인자로, `cfg` 조건을 `all`·`any`·`not` 식으로 읽습니다.
 //!
 //! 닫히지 않은 주석·문자열·문자 literal·괄호와 형식이 다른 속성·`cfg`는 오류입니다(fail closed).
@@ -393,17 +394,22 @@ pub struct SourceItems {
     pub fns: Vec<FnItem>,
 }
 
-/// 감싼 구간. 중괄호마다 하나입니다.
+/// 감싼 구간. 여는 괄호마다 하나입니다.
 enum Frame {
+    /// inline module 본문(`mod x { .. }`).
     Mod(usize),
-    Other,
+    /// 그 밖의 중괄호 구간(함수 본문·`impl`·macro 정의·중괄호 macro 호출 등).
+    Block,
+    /// `(`·`[` 구간(매개변수 목록, macro 호출 인자 등). 닫는 문자를 담습니다.
+    Group(char),
 }
 
 /// Rust 소스에서 속성과 module·함수 항목을 찾습니다.
 ///
 /// 바깥 속성은 다음 `fn 이름`·`mod 이름`에 붙고, 그 전에 `;`·`{`·`}`가 오면(다른 항목) 버립니다. 그 사이의
 /// 한정어(`pub(crate)`, `async`, `unsafe`, `extern "C"`)는 속성을 끊지 않습니다. 줄바꿈·빈 줄·주석은 Rust처럼 무시합니다.
-/// 중괄호가 맞지 않거나 module 범위의 `mod 이름` 뒤에 `;`·`{`가 없으면 오류입니다.
+/// inline module 본문 밖의 괄호(함수 본문·`impl` 등 중괄호, macro 호출 인자 `m!(..)`·`m![..]` 등 소괄호·대괄호) 안
+/// 항목은 module 범위가 아닙니다. 괄호 짝이 맞지 않거나 module 범위의 `mod 이름` 뒤에 `;`·`{`가 없으면 오류입니다.
 pub fn scan_items(source: &str) -> Result<SourceItems, SourceError> {
     let tokens = tokenize(source, Dialect::Rust)?;
     let error = |offset: usize, message: &str| SourceError {
@@ -431,7 +437,7 @@ pub fn scan_items(source: &str) -> Result<SourceItems, SourceError> {
                     (false, _) => pending.push(attr),
                     (true, None) => items.inner_attrs.push(attr),
                     (true, Some(Frame::Mod(index))) => items.mods[*index].inner_attrs.push(attr),
-                    (true, Some(Frame::Other)) => {}
+                    (true, Some(Frame::Block | Frame::Group(_))) => {}
                 }
                 i = close + 1;
                 continue;
@@ -445,7 +451,7 @@ pub fn scan_items(source: &str) -> Result<SourceItems, SourceError> {
             let module_scope = frames.iter().all(|f| matches!(f, Frame::Mod(_)));
             let parent = frames.iter().rev().find_map(|f| match f {
                 Frame::Mod(index) => Some(*index),
-                Frame::Other => None,
+                Frame::Block | Frame::Group(_) => None,
             });
             let attrs = std::mem::take(&mut pending);
             if token.is_ident("fn") {
@@ -485,20 +491,35 @@ pub fn scan_items(source: &str) -> Result<SourceItems, SourceError> {
             continue;
         }
         if token.is_punct('{') {
-            frames.push(Frame::Other);
+            frames.push(Frame::Block);
             pending.clear();
-        } else if token.is_punct('}') {
-            frames
-                .pop()
-                .ok_or_else(|| error(token.start, "짝이 없는 `}`"))?;
-            pending.clear();
+        } else if token.is_punct('(') {
+            // 괄호 안(`pub(crate)`)은 속성을 끊지 않습니다.
+            frames.push(Frame::Group(')'));
+        } else if token.is_punct('[') {
+            frames.push(Frame::Group(']'));
+        } else if is_close(token) {
+            let matched = match frames.pop() {
+                Some(Frame::Mod(_) | Frame::Block) => token.is_punct('}'),
+                Some(Frame::Group(close)) => token.is_punct(close),
+                None => false,
+            };
+            if !matched {
+                return Err(error(
+                    token.start,
+                    &format!("짝이 맞지 않는 `{}`", token.text),
+                ));
+            }
+            if token.is_punct('}') {
+                pending.clear();
+            }
         } else if token.is_punct(';') {
             pending.clear();
         }
         i += 1;
     }
     if !frames.is_empty() {
-        return Err(error(source.len(), "닫히지 않은 `{`"));
+        return Err(error(source.len(), "닫히지 않은 괄호"));
     }
     Ok(items)
 }
@@ -825,6 +846,38 @@ mod tests {
             ]
         );
         for bad in ["fn a() {", "}", "mod a b", "#[test fn a() {}"] {
+            assert!(scan_items(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// macro 호출 인자(`m!(..)`·`m![..]`) 안의 `fn`·`mod`는 macro가 무엇을 만들지 모르므로 module 범위 항목이 아닙니다.
+    /// 중괄호 호출(`m! { .. }`)과 같습니다. 괄호 안 한정어(`pub(crate)`)는 속성을 끊지 않고, 짝이 다른 괄호는 오류입니다.
+    #[test]
+    fn items_inside_macro_call_arguments_are_not_module_items() {
+        let source = "skip!(\n    #[test]\n    fn in_call() {}\n    mod in_call_mod;\n);\n\
+                      skip![#[test] fn in_brackets() {}];\n\
+                      #[test]\npub(crate) fn after(x: [u8; 2]) {}\n";
+        let items = scan_items(source).unwrap();
+        let fns: Vec<(&str, usize, bool)> = items
+            .fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.attrs.len(), f.module_scope))
+            .collect();
+        assert_eq!(
+            fns,
+            [
+                ("in_call", 1, false),
+                ("in_brackets", 1, false),
+                ("after", 1, true)
+            ]
+        );
+        let mods: Vec<(&str, bool)> = items
+            .mods
+            .iter()
+            .map(|m| (m.name.as_str(), m.module_scope))
+            .collect();
+        assert_eq!(mods, [("in_call_mod", false)]);
+        for bad in ["skip!(]", "fn a() { ( }", "m![)", "(", ")"] {
             assert!(scan_items(bad).is_err(), "{bad:?}");
         }
     }

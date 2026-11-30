@@ -7,8 +7,9 @@
 //!
 //! 판정(모두 xtask 공용 소스 lexer [`crate::rust_source`]와 crate graph manifest 해석기·target 규칙으로 읽음):
 //!
-//! 1. 그 파일 module 범위(파일·inline module 안, 함수 본문·`impl`·macro 밖)에 그 이름의 함수가 있고, `cfg_attr`를 기본
-//!    실행 환경으로 펼친 속성에 `#[test]`가 있고 `#[ignore]`가 없으며, 함수와 감싼 inline module의 `cfg`가 모두 참입니다.
+//! 1. 그 파일 module 범위(파일·inline module 안, 함수 본문·`impl`·macro 정의·macro 호출 인자 밖)에 그 이름의 함수가
+//!    있고, `cfg_attr`를 기본 실행 환경으로 펼친 속성에 `#[test]`가 있고 `#[ignore]`가 없으며, 함수와 감싼 inline
+//!    module의 `cfg`가 모두 참입니다.
 //! 2. 그 파일이 기본 실행에서 컴파일됩니다: 파일 첫머리 `#![cfg]`가 참이고, Cargo target의 루트 파일이거나 `mod 이름;`
 //!    선언(그 `cfg`가 참, `#[path]` 없음)을 거쳐 루트 파일에 닿습니다. Rust module 경로 규칙대로 찾습니다(`d/m.rs`·
 //!    `d/m/mod.rs`는 `d/mod.rs`, `d.rs`, 또는 `d` 안 crate 루트가 선언).

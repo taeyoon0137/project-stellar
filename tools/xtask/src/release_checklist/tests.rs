@@ -336,6 +336,14 @@ impl S {
     fn in_impl() {}
 }
 
+macro_rules! skip {
+    ($($t:tt)*) => {};
+}
+skip!(
+    #[test]
+    fn in_macro_call() {}
+);
+
 #[cfg(feature = )]
 #[test]
 fn bad_cfg() {}
@@ -343,8 +351,9 @@ fn bad_cfg() {}
 
 /// 기본 시험 실행(macOS arm64, cargo feature 없는 `cargo test`)에서 돌지 않는 시험은 증빙이 아닙니다. 이전 검사는
 /// 함수 바로 위 줄의 `#[ignore]`만 걸러, 아래 거부 항목(`#[cfg(feature)]`·`#[cfg(windows)]`, `cfg_attr(.., ignore)`, 여러
-/// 줄 속성, feature로 끈 module·파일·`mod` 선언, `#[path]`·선언 없는 파일, `impl` 안 함수, required-features·
-/// `harness = false` 시험 target)을 모두 증빙으로 받았습니다. macOS에서 도는 cfg(`unix`, `target_os = "macos"`)는 받습니다.
+/// 줄 속성, feature로 끈 module·파일·`mod` 선언, `#[path]`·선언 없는 파일, `impl`·macro 호출 인자 안 함수,
+/// required-features·`harness = false` 시험 target)을 모두 증빙으로 받았습니다. macOS에서 도는 cfg(`unix`,
+/// `target_os = "macos"`)는 받습니다.
 #[test]
 fn tests_outside_the_default_run_are_not_evidence() {
     let package = TempPackage::new(
@@ -382,6 +391,7 @@ fn tests_outside_the_default_run_are_not_evidence() {
         ("src/unit.rs::windows_only", "#[cfg(windows)]"),
         ("src/unit.rs::in_gated_inline", "#[cfg(feature = \"x\")]"),
         ("src/unit.rs::in_impl", "#[test] 함수"),
+        ("src/unit.rs::in_macro_call", "#[test] 함수"),
         ("src/unit.rs::bad_cfg", "cfg 조건"),
         ("src/gated_mod.rs::in_gated_module", "`mod gated_mod;` 속성"),
         ("src/moved.rs::moved", "#[path]"),
