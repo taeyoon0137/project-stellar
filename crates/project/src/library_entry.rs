@@ -301,7 +301,7 @@ pub fn read_library_root(
 fn read_generation(
     root: &Path,
     project_id: StableId,
-) -> Result<(Option<ComponentLibrary>, Option<ContextSet>), StorageValidationFailure> {
+) -> Result<GenerationResources, StorageValidationFailure> {
     // ADR-0122 이전에 commit된 library는 옛 배치(`design/current` 등)만 담습니다. 읽기 전용 entry를 바꾸지 않고 비공개
     // 사본에서 cache 위치로 옮겨 읽습니다.
     let view =
@@ -348,11 +348,14 @@ pub fn generation_components(
     Ok(generation_resources(root, project_id)?.and_then(|(library, _)| library))
 }
 
-/// generation의 component library chunk와 `context-set` chunk(있으면)를 검증하며 읽습니다.
+/// generation이 담은 component library chunk와 `context-set` chunk(각각 없을 수 있음).
+type GenerationResources = (Option<ComponentLibrary>, Option<ContextSet>);
+
+/// generation의 component library chunk와 `context-set` chunk(있으면)를 검증하며 읽습니다. generation이 없으면 `None`.
 fn generation_resources(
     root: &Path,
     project_id: LibraryId,
-) -> Result<Option<(Option<ComponentLibrary>, Option<ContextSet>)>, StorageValidationFailure> {
+) -> Result<Option<GenerationResources>, StorageValidationFailure> {
     let legacy = root
         .join(stellar_storage::location::LEGACY_DIR)
         .join(stellar_storage::location::CURRENT_FILE);
