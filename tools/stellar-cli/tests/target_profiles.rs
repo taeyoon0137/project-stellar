@@ -115,3 +115,29 @@ fn default_pointing_at_a_legacy_entry_is_rejected() {
         Some("manifest-schema")
     );
 }
+
+#[test]
+fn unknown_key_in_a_legacy_entry_is_reported_as_that_key() {
+    // 옛 형식 항목의 오타 키는 그 키를 알립니다(현재 형식 필수 키 누락으로 알리지 않음).
+    let manifest = "\
+schema_version: \"1\"
+project:
+  id: \"0195c530-3acd-7bc1-8414-c213f61cb965\"
+  name: Typo
+target_profiles:
+  -
+    id: a
+    platform: web
+    typo: x
+dependencies: {}
+";
+    let (code, envelope) = inspect(manifest);
+    assert_eq!(code, 65, "{envelope:?}");
+    let messages: Vec<&str> = field(&envelope, "diagnostics")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| field(d, "message").as_str().unwrap())
+        .collect();
+    assert_eq!(messages, ["알 수 없는 키: target_profiles[0].typo"]);
+}

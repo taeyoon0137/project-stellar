@@ -13,7 +13,8 @@
 //! - **현재 형식**([`TargetProfile`], [`crate::spec`]): `id`·`platform`·`profile_schema_version`·`registry_version`과 종류별
 //!   키. 쓰기는 이 형식만 만듭니다.
 //! - **옛 형식**([`LegacyTargetProfile`]): ADR-0159 전 project crate가 쓰던 `id`·`platform`(필수)·`minimum_os`·`baseline`
-//!   (선택) 자유 문자열 항목. 키가 모두 이 네 개 안에 있는 항목입니다. 종류별 필수 값(`apple_platform`, Web baseline
+//!   (선택) 자유 문자열 항목. 현재 형식에만 있는 키([`CURRENT_ONLY_KEYS`])가 하나도 없는 매핑을 옛 형식으로 읽습니다. 그래서
+//!   옛 항목의 오타 키는 그 항목의 모르는 키(`UnknownKey`)로 알립니다. 종류별 필수 값(`apple_platform`, Web baseline
 //!   연도 등)과 registry pin이 없어 profile로 해석할 수 없으므로, 값을 지어내 바꾸지 않고 읽은 그대로 보존해 다시
 //!   씁니다. 해석이 필요한 호출자는 [`ProjectTargetProfiles::has_legacy`]로 알아보고 사용자가 현재 형식으로 다시 만들게
 //!   합니다.
@@ -48,6 +49,16 @@ pub const KEY_DEFAULT_TARGET_PROFILE: &str = "default_target_profile";
 pub const MAX_PROFILES: usize = 64;
 /// 옛 형식 항목의 키(기록 순서).
 pub const LEGACY_KEYS: [&str; 4] = ["id", "platform", "minimum_os", "baseline"];
+/// 현재 형식 항목에만 있는 키([`crate::spec`]의 키 가운데 [`LEGACY_KEYS`]에 없는 것). 이 가운데 하나라도 있으면 현재
+/// 형식으로 읽습니다.
+pub const CURRENT_ONLY_KEYS: [&str; 6] = [
+    "profile_schema_version",
+    "registry_version",
+    "apple_platform",
+    "api_level",
+    "ui_system_version",
+    "capability_set_version",
+];
 
 /// Target Profile 절 오류. 입력 값은 담지 않습니다.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,13 +127,15 @@ pub struct LegacyTargetProfile {
 }
 
 impl LegacyTargetProfile {
-    /// 매핑이 옛 형식 항목인지: 매핑이고 키가 모두 [`LEGACY_KEYS`] 안에 있습니다. 현재 형식 항목은 늘
-    /// `profile_schema_version`·`registry_version`을 가지므로 옛 형식으로 오인되지 않습니다.
+    /// 매핑이 옛 형식 항목인지: 매핑이고 [`CURRENT_ONLY_KEYS`]의 키가 하나도 없습니다. 두 형식 어디에도 없는 키(오타)는
+    /// 판정에 쓰지 않으므로, 옛 항목의 오타는 [`LegacyTargetProfile::from_node`]가 `UnknownKey`로 알립니다. 현재 형식
+    /// 항목은 늘 `profile_schema_version`·`registry_version`을 가지므로 옛 형식으로 오인되지 않고, 둘 중 하나가 빠져도
+    /// 종류별 키가 있으면 현재 형식으로 읽어 빠진 키를 알립니다.
     pub fn matches(node: &ManifestNode) -> bool {
         node.as_mapping().is_some_and(|pairs| {
-            pairs
+            !pairs
                 .iter()
-                .all(|(key, _)| LEGACY_KEYS.contains(&key.as_str()))
+                .any(|(key, _)| CURRENT_ONLY_KEYS.contains(&key.as_str()))
         })
     }
 
@@ -1017,5 +1030,55 @@ mod tests {
                 path: "target_profiles[0].platform".to_string()
             }))
         );
+    }
+
+    /// 리뷰 지적: 옛 형식 항목의 오타 키는 ADR-0159 전처럼 그 키의 `UnknownKey`로 알립니다(현재 형식 필수 키 누락으로
+    /// 잘못 알리지 않음).
+    #[test]
+    fn legacy_entry_with_an_unknown_key_reports_that_key() {
+        let entry = |extra: &str| {
+            root_with(vec![(
+                KEY_TARGET_PROFILES.to_string(),
+                ManifestNode::Sequence(vec![ManifestNode::Mapping(vec![
+                    ("id".to_string(), ManifestNode::scalar("a")),
+                    ("platform".to_string(), ManifestNode::scalar("web")),
+                    (extra.to_string(), ManifestNode::scalar("x")),
+                ])]),
+            )])
+        };
+        assert_eq!(
+            ProjectTargetProfiles::from_root(&entry("typo")),
+            Err(SectionError::Schema(SchemaError::UnknownKey {
+                path: "target_profiles[0].typo".to_string()
+            }))
+        );
+        // 현재 형식에만 있는 키가 있으면 현재 형식으로 읽고 빠진 필수 키를 알립니다.
+        assert_eq!(
+            ProjectTargetProfiles::from_root(&entry("registry_version")),
+            Err(SectionError::Schema(SchemaError::MissingField {
+                path: "target_profiles[0].profile_schema_version".to_string()
+            }))
+        );
+    }
+
+    /// 현재 형식 writer가 쓰는 키는 모두 [`LEGACY_KEYS`]나 [`CURRENT_ONLY_KEYS`] 안에 있고, 현재 형식 항목은 옛 형식으로
+    /// 판정되지 않습니다.
+    #[test]
+    fn current_keys_are_covered_by_the_legacy_split() {
+        for profile in [
+            apple("apple-desktop"),
+            android("android-phone"),
+            web("web-modern"),
+        ] {
+            let node = profile.to_node();
+            assert!(!LegacyTargetProfile::matches(&node), "{node:?}");
+            for (key, _) in node.as_mapping().unwrap() {
+                assert!(
+                    LEGACY_KEYS.contains(&key.as_str())
+                        || CURRENT_ONLY_KEYS.contains(&key.as_str()),
+                    "{key}"
+                );
+            }
+        }
     }
 }

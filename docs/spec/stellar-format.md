@@ -676,7 +676,7 @@ document 하나의 매핑·시퀀스·스칼라만 허용합니다. root가 스�
 | `project.name` | 예 | 스칼라 |
 | `target_profiles` | 예 | 시퀀스. 항목은 현재 형식 profile 또는 옛 형식 항목(아래) |
 | `target_profiles[i]`(현재 형식) | — | 매핑. 머리 `id`·`platform`(`web`·`apple`·`android`)·`profile_schema_version`, registry pin `registry_version`, 종류별 키 두 개(아래 표). 모두 필수 |
-| `target_profiles[i]`(옛 형식) | — | 매핑, 키가 모두 `id`(필수)·`platform`(필수)·`minimum_os`·`baseline` 안에 있는 항목. 값은 자유 문자열 |
+| `target_profiles[i]`(옛 형식) | — | 매핑, 현재 형식에만 있는 키(`profile_schema_version`·`registry_version`·`apple_platform`·`api_level`·`ui_system_version`·`capability_set_version`)가 하나도 없는 항목. 키는 `id`(필수)·`platform`(필수)·`minimum_os`·`baseline`만, 그 밖의 키는 `UnknownKey`. 값은 자유 문자열 |
 | `default_target_profile` | 현재 형식 profile이 있으면 예 | 스칼라, 현재 형식 profile의 `id` |
 | `dependencies` | 예 | 매핑, 키 = 의존성 logical name(스칼라) |
 | `dependencies.<name>` | — | 매핑, 키 `source`·`library_id`·`repository`·`version` 필수, `local_override`·`components` 선택 |

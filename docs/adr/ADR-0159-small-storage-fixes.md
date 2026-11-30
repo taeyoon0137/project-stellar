@@ -64,9 +64,12 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
    - 연결: project crate가 target-profile crate에 직접 의존합니다(crate graph edge project → target-profile). project는 두 키를
      형식 중립 트리로 바꿔 `ProjectTargetProfiles::from_root`로 읽고 `to_entries`로 씁니다. 의존성 절이 dependencies 모델을
      쓰는 방식(ADR-0021)과 같습니다. target-profile은 core-types에만 의존하므로 순환이 없습니다.
-   - 옛 형식: 키가 모두 `id`·`platform`·`minimum_os`·`baseline` 안에 있는 항목은 옛 형식(`LegacyTargetProfile`)으로 읽고 값을
-     바꾸지 않고 다시 씁니다. 종류별 필수 값(`apple_platform`, Web baseline 연도, capability 집합 버전)과 registry pin을
-     옛 값에서 알 수 없으므로 자동으로 바꾸지 않습니다(값을 지어내지 않음). 그래서 migration step이 없습니다. 옛 형식 항목은
+   - 옛 형식: 현재 형식에만 있는 키(`profile_schema_version`, `registry_version`, `apple_platform`, `api_level`,
+     `ui_system_version`, `capability_set_version`)가 하나도 없는 항목은 옛 형식(`LegacyTargetProfile`)으로 읽고 값을
+     바꾸지 않고 다시 씁니다. 두 형식 어디에도 없는 키(오타)는 판정에 쓰지 않으므로, 옛 항목의 오타는 ADR-0159 전처럼 그
+     키의 `UnknownKey`입니다(시험 `legacy_entry_with_an_unknown_key_reports_that_key`,
+     `unknown_key_in_a_legacy_entry_is_reported_as_that_key`). 종류별 필수 값(`apple_platform`, Web baseline 연도,
+     capability 집합 버전)과 registry pin을 옛 값에서 알 수 없으므로 자동으로 바꾸지 않습니다(값을 지어내지 않음). 그래서 migration step이 없습니다. 옛 형식 항목은
      profile로 해석하지 않고 기본 profile이 될 수 없습니다. 옛 parser가 받던 파일이 계속 열리도록 옛 형식 항목끼리는 개수와
      id 중복을 검사하지 않습니다. 현재 형식 profile의 id는 유일하고 옛 형식 id와도 겹치지 않아야 합니다.
    - 오류: 누락·종류 불일치·모르는 키는 다른 절과 같은 `MissingField`·`WrongType`·`UnknownKey`, 값 규칙·중복·개수·기본
