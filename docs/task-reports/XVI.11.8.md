@@ -20,20 +20,20 @@
 
 ## 구현 요약
 
-- **빌드 설정**: inventory의 `release_build`가 앱이 링크하는 Rust 코어 빌드(XVI.9.1의 `cargo build -p stellar-ffi --release --locked --target aarch64-apple-darwin`)를 적습니다. 검사는 cargo `--features`가 비어 있고, release package manifest의 `default` feature가 비어 있으며, 번들 추가 실행 파일에 기능 실행 파일(`stellar-mcp`, 에이전트 테스트 대역)이 없음을 봅니다.
+- **빌드 설정**: inventory의 `release_build`가 앱이 링크하는 Rust 코어 빌드(XVI.9.1의 `cargo build -p stellar-ffi --release --locked --target aarch64-apple-darwin`)를 적습니다. 검사는 이 선언을 실제 빌드 명령과 대조합니다. Xcode project(`apps/macos/Stellar.xcodeproj/project.pbxproj`)의 `Build Rust core (cargo)` build phase 스크립트를 읽어, 모든 `cargo build`가 release package만 빌드하고 cargo feature(`-F`·`--features`·`--all-features`)를 켜지 않으며 `-p stellar-ffi --release --target aarch64-apple-darwin` 명령이 있는지 봅니다. phase를 찾지 못하면 위반입니다. 그 밖에 inventory의 cargo `--features`가 비어 있고, release package manifest의 `default` feature가 비어 있으며, 번들 추가 실행 파일에 기능 실행 파일(`stellar-mcp`, 에이전트 테스트 대역)이 없음을 봅니다.
 - **기능 inventory**: 계획서가 나열한 일곱 기능(terminal, mcp, agent, export, plugin, codegen, advanced-git-ui)이 모두 있어야 하고 `exposure`는 `off`만 허용합니다. 기능마다 링크 정책을 둡니다.
   - `absent`(terminal, mcp, plugin): release package가 기능 crate(`stellar-terminal`, `stellar-mcp-core`, `stellar-mcp`, `stellar-plugin-host`)에 normal·build 의존으로 전이적으로도 도달하지 않습니다. 기존 crate graph 해석기(`crate_graph::manifest`·`reach_paths`)를 씁니다.
   - `inert`(agent, export, codegen, advanced-git-ui): crate가 링크되는 이유를 적고(runtime의 에이전트 상태 기계, ops의 headless 내보내기·코드 생성 경로, git-porcelain에 초기 기능과 고급 core API가 함께 있음), 셸 경계에 진입점이 없음을 확인합니다. 실제로 링크되지 않으면 inventory가 낡았다고 보고합니다.
 - **셸 경계 API·명령·메뉴**: 앱이 코어에 닿는 길은 C ABI뿐입니다(ADR-0013). 헤더(`stellar_ffi.h`) 식별자, FFI 소스(`crates/ffi/src/**`) 식별자, 셸 공유 명령 이름(`AppCommand::ALL`의 `edit.undo` 등, 셸 메뉴 명령 ID)을 모아 기능 이름 조각(`agent`, `export`, `stash`, `sparse_checkout` 등)이 있으면 위반입니다. 주석·문자열은 빼고, 식별자를 `_`·`.`·대소문자 경계로 나눈 조각 단위로 비교합니다(`release`는 `lease`가 아님). 기능과 무관한 예외(`fetch_add`)는 inventory `surface_allow`에 이유와 함께 적고, 쓰이지 않는 예외는 낡았다고 보고합니다.
 - **고급 Git 쓰기 flag**: `AdvancedFeatureFlags::default()`에서 모든 쓰기 기능이 꺼져 있고 승인된 구현 작업이 없습니다(XXVI.4.2). 시스템 Git 사용 자체는 막지 않습니다.
 - **앱 번들**: `--app <Stellar.app>`이면 번들 안 파일 이름에 기능 실행 파일이 없음을 확인합니다(번들 allowlist는 XVI.9.2 `bundle_check.sh`).
-- **기능 실행 파일 목록의 완전성**: 기능 crate가 만드는 실행 파일(`[[bin]]` 표, `src/main.rs`)이 모두 그 기능의 `executables`에 있어야 합니다. 빠지면 `inventory-stale`이고, 기능 crate manifest를 찾지 못하면 위반입니다. release package manifest를 읽지 못하면 `default` feature 검사를 건너뛰지 않고 위반으로 둡니다. 비판적 검토에서 plugin의 `stellar-plugin-bindgen`이 목록에 빠져 있던 것을 이 검사로 찾아 더했습니다.
+- **기능 실행 파일 목록의 완전성**: 기능 crate가 만드는 실행 파일(`[[bin]]` 표, `src/main.rs`)이 모두 그 기능의 `executables`에 있어야 합니다. 빠지면 `inventory-stale`이고, 기능 crate manifest를 찾거나 읽지 못하거나 `src/bin/` 자동 발견 실행 파일이 있으면 위반(`feature-executables`)입니다. package 이름 → manifest는 crate graph 검사와 같은 manifest 해석기(`crate_graph::manifest::parse_manifest`)와 member 규칙(`member_manifests`)으로 찾습니다. release package manifest를 읽지 못하면 `default` feature 검사를 건너뛰지 않고 위반으로 둡니다. 비판적 검토에서 plugin의 `stellar-plugin-bindgen`이 목록에 빠져 있던 것을 이 검사로 찾아 더했습니다.
 
 ## 실행한 명령 / 검증 (`DEV-MAC`)
 
 | 명령 | 결과 |
 |---|---|
-| `cargo test -p xtask --lib release_inventory` | 12 passed, 0 failed |
+| `cargo test -p xtask --lib release_inventory` | 14 passed, 0 failed |
 | `cargo clippy -p xtask --all-targets -- -D warnings` | 경고 0 |
 | `cargo xtask release-inventory` | 기능 7개 off, absent 3개 링크 없음, inert 4개 링크(진입점 0), 셸 경계 이름 4,303개 검사, 위반 0, 종료 0 |
 | 최종 검증(`check-core` 등) | lane 결과 보고에 기록 |
@@ -43,6 +43,7 @@
 | roadmap feature command/menu/API disabled(검증 기준) | 통과: 헤더·FFI 소스·셸 공유 명령에 기능 진입점 0, 고급 Git 쓰기 flag 전부 off |
 | release 빌드가 terminal·MCP·plugin crate에 도달 | 0 |
 | cargo feature·번들 기능 실행 파일 | 0 |
+| Xcode Rust 코어 build phase의 cargo 명령과 `release_build` 불일치 | 0 |
 
 ## 테스트
 
@@ -51,7 +52,8 @@
 - `build_settings_reject_features_and_bundled_feature_executables`(cargo feature, `stellar-mcp` 번들, `default` feature 해석).
 - `link_policy_catches_absent_crate_reach_and_stale_inert`(runtime 경유 terminal 도달 경로 보고, dev 의존 제외, 낡은 inert 보고).
 - `entry_points_on_shell_surface_are_rejected`(헤더 export 함수, FFI 소스 agent 경로, `git.stash` 명령 위반; `stellar_window_canvas_png`는 통과), `surface_allow_is_exact_name`.
-- `feature_crate_binaries_must_be_listed_as_executables`(`[[bin]]` 해석, 저장소 기능 crate 실행 파일 전부 적힘, `stellar-plugin-bindgen`을 빼면 위반, manifest 없음 위반).
+- `feature_crate_binaries_must_be_listed_as_executables`(`[[bin]]` 해석, 저장소 기능 crate 실행 파일 전부 적힘, `stellar-plugin-bindgen`을 빼면 위반, manifest 없음 위반), `package_manifests_use_the_crate_graph_parser`.
+- `build_phase_is_read_from_the_xcode_project_and_matches_release_build`: pbxproj object 정의에서만 스크립트를 읽음(목록 참조·다른 phase 무시), 저장소 phase가 `release_build`와 맞음, `--features`·`-F`·`--all-features`·다른 package·package 없는 `cargo build`는 위반, target·`--release`가 다르면 `release_build` 불일치, phase 없음 위반.
 - `identifier_parts_and_words`, `code_identifiers_skip_comments_and_strings`, `advanced_git_write_flags_are_off`, `app_bundle_scan_finds_feature_executables`.
 
 ## 성능
@@ -61,7 +63,8 @@
 ## 차이(작업 지시와 다른 점)
 
 - 계획서는 "초기 빌드"를 말하지만 macOS 셸 UI는 ADR-0098로 지워졌습니다. 메뉴는 셸 공유 명령 ID(`AppCommand`)로, API는 C ABI 헤더와 FFI 소스로 판정합니다. 셸을 다시 만들면 셸 메뉴 명령도 이 명령 ID를 쓰므로 같은 검사가 적용됩니다.
-- 빌드 설정은 Xcode project가 아니라 inventory의 `release_build`와 Cargo manifest에서 읽습니다. Xcode build phase가 이 cargo 명령을 실행하는지는 XVI.9.1의 `scripts/macos/rust_core_phase_check.sh`가 고정합니다(앱 디렉터리는 이 작업에서 읽지 않음).
+- 빌드 설정은 Xcode project의 Rust 코어 build phase 스크립트(실제 빌드 명령)와 Cargo manifest에서 읽고 inventory `release_build`와 대조합니다. 앱 디렉터리는 읽기만 합니다. `scripts/macos/rust_core_phase_check.sh`(XVI.9.1)는 그 phase가 Xcode 환경에서 실행되는지 보고, cargo 인자 판정은 이 검사가 합니다.
+- 비판적 검토에서 처음 구현이 `release_build`를 inventory 선언으로만 확인해 실제 build phase에 `--features`나 다른 package가 들어가도 통과하던 것을 고쳤습니다. 기능 crate manifest를 `crates/`·`tools/` 줄 검색으로 찾던 별도 경로도 crate graph 해석기로 바꿨습니다.
 - agent·export·codegen·고급 Git 코드는 앱에 링크됩니다. 노출하지 않는 근거는 진입점 부재이며, crate를 앱 링크에서 빼는 구조 변경은 하지 않았습니다(ADR-0144 결정 6).
 
 ## 남은 위험 / 한계

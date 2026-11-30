@@ -226,10 +226,19 @@ fn app_bundle_scan_finds_feature_executables() {
 fn feature_crate_binaries_must_be_listed_as_executables() {
     let manifest = "[package]\nname = \"stellar-plugin-host\"\n\n[[bin]]\n# 주석\nname = \"stellar-plugin-bindgen\"\npath = \"src/bindgen_cli.rs\"\n\n[lints]\nworkspace = true\n";
     assert_eq!(binaries_in_manifest(manifest), ["stellar-plugin-bindgen"]);
-    let root = repo_root();
+    let manifests = package_manifests(&repo_root()).unwrap();
     // 저장소: 기능 crate의 실행 파일(stellar-mcp, stellar-agent-host-test-cli, stellar-plugin-bindgen)이 모두 적혀 있음.
-    let real = |name: &str| graph_package_manifest(&root, name).map(|m| package_binaries(&m));
-    assert_eq!(real("stellar-mcp"), Some(vec!["stellar-mcp".to_owned()]));
+    let real = |name: &str| {
+        manifests
+            .get(name)
+            .ok_or_else(|| name.to_owned())
+            .and_then(|m| package_binaries(m))
+    };
+    assert_eq!(real("stellar-mcp"), Ok(vec!["stellar-mcp".to_owned()]));
+    assert_eq!(
+        real("stellar-agent-host"),
+        Ok(vec!["stellar-agent-host-test-cli".to_owned()])
+    );
     assert!(check_feature_executables(&inventory(), real).is_empty());
     let mut missing = inventory();
     for feature in &mut missing.features {
@@ -240,6 +249,87 @@ fn feature_crate_binaries_must_be_listed_as_executables() {
     let v = check_feature_executables(&missing, real);
     assert_eq!(v.len(), 1, "{v:?}");
     assert!(v[0].message.contains("stellar-plugin-bindgen"));
-    let v = check_feature_executables(&inventory(), |_| None);
-    assert!(v.iter().all(|v| v.code == "unknown-crate") && !v.is_empty());
+    let v = check_feature_executables(&inventory(), |_| Err("없음".to_owned()));
+    assert!(v.iter().all(|v| v.code == "feature-executables") && !v.is_empty());
+}
+
+/// package 이름 → manifest는 crate graph 검사와 같은 해석기로 찾습니다(release package와 기능 crate 전부).
+#[test]
+fn package_manifests_use_the_crate_graph_parser() {
+    let root = repo_root();
+    let manifests = package_manifests(&root).unwrap();
+    assert_eq!(
+        manifests["stellar-ffi"],
+        root.join("crates/ffi/Cargo.toml"),
+        "{manifests:?}"
+    );
+    for feature in inventory().features {
+        for name in feature.crates {
+            assert!(manifests.contains_key(&name), "{name}");
+        }
+    }
+}
+
+const PHASE: &str = "\t\tAA0000000000000000000010 /* Build Rust core (cargo) */ = {\n\
+\t\t\tisa = PBXShellScriptBuildPhase;\n\
+\t\t\tname = \"Build Rust core (cargo)\";\n\
+\t\t\tshellScript = \"set -e\\ncd \\\"$SRCROOT/../..\\\"\\n# cargo build --features x 는 주석\\nif [ \\\"$CONFIGURATION\\\" = \\\"Release\\\" ]; then\\n  X=none cargo build -p stellar-ffi --release --locked --target aarch64-apple-darwin\\nelse\\n  cargo build -p stellar-ffi\\nfi\\n\";\n\
+\t\t};\n";
+
+/// 실제 빌드 설정: Xcode Rust 코어 build phase 스크립트를 읽어 inventory release_build와 대조합니다.
+#[test]
+fn build_phase_is_read_from_the_xcode_project_and_matches_release_build() {
+    let pbxproj = format!(
+        "\t\t\t\tAA0000000000000000000010 /* Build Rust core (cargo) */,\n{PHASE}\t\tBB /* Other */ = {{\n\t\t\tshellScript = \"cargo build -p stellar-mcp\";\n\t\t}};\n"
+    );
+    let script = build_phase_script(&pbxproj, RUST_CORE_PHASE).unwrap();
+    assert!(script.contains("cd \"$SRCROOT/../..\"\n"), "{script}");
+    assert!(
+        !script.contains("stellar-mcp"),
+        "다른 object의 스크립트를 읽지 않음"
+    );
+    let inv = inventory();
+    assert!(check_build_phase(&inv, Some(&script)).is_empty());
+
+    // 저장소 Xcode project의 phase가 release_build와 맞습니다.
+    let real = std::fs::read_to_string(repo_root().join(XCODE_PROJECT)).unwrap();
+    let real = build_phase_script(&real, RUST_CORE_PHASE).expect("Rust 코어 phase");
+    assert!(check_build_phase(&inv, Some(&real)).is_empty(), "{real}");
+
+    let codes = |script: &str| -> Vec<&'static str> {
+        check_build_phase(&inv, Some(script))
+            .into_iter()
+            .map(|v| v.code)
+            .collect()
+    };
+    let release = "cargo build -p stellar-ffi --release --target aarch64-apple-darwin";
+    // feature를 켜거나 다른 package를 빌드하면 위반입니다.
+    for bad in [
+        format!("{release} --features mcp"),
+        format!("{release} -F agent"),
+        format!("{release} --all-features"),
+        format!("{release}\ncargo build -p stellar-mcp --release"),
+        format!("{release}\ncargo build --release"),
+    ] {
+        assert_eq!(codes(&bad), ["build-setting"], "{bad}");
+    }
+    // inventory와 다른 release 명령(target·profile·package)은 release_build 불일치입니다.
+    for other in [
+        "cargo build -p stellar-ffi --release",
+        "cargo build -p stellar-ffi --target aarch64-apple-darwin",
+        "cargo build -p stellar-ffi --target=x86_64-apple-darwin --release",
+    ] {
+        assert_eq!(codes(other), ["build-setting"], "{other}");
+    }
+    assert!(codes(
+        "cargo build --package=stellar-ffi --profile release --target=aarch64-apple-darwin"
+    )
+    .is_empty());
+    assert_eq!(codes("echo 없음"), ["build-setting"]);
+    assert_eq!(
+        check_build_phase(&inv, None)[0].code,
+        "build-setting",
+        "phase를 찾지 못하면 위반"
+    );
+    assert_eq!(build_phase_script("", RUST_CORE_PHASE), None);
 }

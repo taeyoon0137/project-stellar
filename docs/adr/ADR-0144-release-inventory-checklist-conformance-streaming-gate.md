@@ -51,8 +51,12 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
    `stellar-ffi`, profile, target, cargo `--features` 없음, 번들 추가 실행 파일 없음)과 계획서의 일곱 기능(terminal, mcp, agent,
    export, plugin, codegen, advanced-git-ui)을 적습니다. `exposure`는 `off`만 허용합니다. `cargo xtask release-inventory`가
    inventory 형식, cargo feature·`default` feature, 번들 기능 실행 파일(`--app`이면 빌드한 번들도), 링크 정책, 셸 경계,
-   고급 Git 쓰기 flag(XXVI.4.2)를 검사합니다. 기능 crate가 만드는 실행 파일(`[[bin]]`, `src/main.rs`)은 모두 그 기능의
-   `executables`에 있어야 하고, release package manifest를 읽지 못하면 검사를 건너뛰지 않고 위반입니다(닫힌 쪽 실패).
+   고급 Git 쓰기 flag(XXVI.4.2)를 검사합니다. `release_build`는 선언으로 끝나지 않고, 앱이 실제로 실행하는 빌드 명령인 Xcode
+   project의 `Build Rust core (cargo)` build phase 스크립트와 대조합니다: `cargo build`가 release package만 빌드하고 cargo
+   feature(`-F`·`--features`·`--all-features`)를 켜지 않으며, `-p <package> --release --target <target>` 명령이 있어야
+   합니다. 기능 crate가 만드는 실행 파일(`[[bin]]`, `src/main.rs`)은 모두 그 기능의 `executables`에 있어야 하고(`src/bin/`
+   자동 발견은 해석하지 않고 위반), package 이름 → manifest는 crate graph 검사와 같은 manifest 해석기·member 규칙으로
+   찾습니다. build phase나 release package manifest를 읽지 못하면 검사를 건너뛰지 않고 위반입니다(닫힌 쪽 실패).
 6. **링크 정책은 두 가지.** `absent`(terminal·mcp·plugin)는 release package가 기능 crate에 normal·build 의존으로 전이적으로도
    도달하면 위반입니다(기존 crate graph 해석기 사용). `inert`(agent·export·codegen·advanced-git-ui)는 링크되는 이유를 적고, 셸
    경계 — C ABI 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 ID(`AppCommand`, 셸 메뉴 명령 이름) — 에 기능 이름 조각이 없어야
@@ -93,8 +97,10 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 - **corpus manifest를 이 lane에서 고침**: 한 줄 갱신이지만 소유 경로 밖이고, 갱신 자체가 리뷰 대상이라 corpus 소유 작업에 둡니다.
 - **기능 crate를 앱 링크에서 제거**(cargo feature로 agent·export 분리): runtime·ops 구조 변경이 크고 사용자가 요청하지 않았습니다.
   진입점 검사로 노출을 막습니다.
-- **기능 노출 판정을 Xcode project에서 읽기**: 셸이 지워졌고(ADR-0098) 앱 디렉터리를 이 작업에서 참조하지 않습니다. Rust 코어
-  빌드 명령은 XVI.9.1 script가 고정합니다.
+- **빌드 설정을 inventory 선언만으로 판정**: inventory의 `release_build`와 실제 빌드 명령이 따로 바뀔 수 있어 두 번째 기준이
+  됩니다. ADR-0098 뒤에도 빈 창 셸의 Xcode project가 Rust 코어를 빌드하므로, 그 build phase 스크립트를 읽어 대조합니다(앱
+  디렉터리는 읽기만 하고 바꾸지 않습니다). `scripts/macos/rust_core_phase_check.sh`는 그 phase가 실행되는지만 보고 cargo
+  인자를 판정하지 않습니다.
 - **체크리스트에 원장 상태 포함**: 통합 때마다 결과물이 낡아 다른 작업의 검사가 실패합니다.
 - **스트리밍 부하를 in-process thread로만 생성**: pipe·reader 스레드·프로세스 경로가 빠집니다. in-process 출처는 시험용으로만 둡니다.
 - **게이트 harness를 xtask에 둠**: 디코더 종류 이름이 `tools/` 소스에 들어가 XXIX.6.6 격리 검사에 걸립니다.

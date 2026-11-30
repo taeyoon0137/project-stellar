@@ -3,7 +3,9 @@
 # 검사: cargo xtask release-inventory [--app <Stellar.app>]
 #
 # release_build는 앱이 링크하는 Rust 코어 빌드 설정입니다(XVI.9.1: cargo build -p stellar-ffi --release --locked
-# --target aarch64-apple-darwin). features는 cargo --features로 켜는 기능이고 비어 있어야 합니다.
+# --target aarch64-apple-darwin). 검사는 실제 빌드 명령인 Xcode project의 "Build Rust core (cargo)" build phase
+# 스크립트를 읽어 package·--release·target이 이 값과 맞고, cargo feature를 켜지 않으며, 다른 package를 빌드하지
+# 않는지 봅니다. features는 cargo --features로 켜는 기능이고 비어 있어야 합니다.
 # bundled_executables는 앱 번들에 넣는 추가 실행 파일 이름입니다(앱 실행 파일과 Sparkle 제외).
 #
 # features의 각 항목은 아키텍처 §4.2 로드맵 기능 하나입니다. exposure는 초기 빌드 노출 상태이고 off만 허용합니다.

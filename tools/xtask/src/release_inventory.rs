@@ -9,8 +9,10 @@
 //!
 //! 1. **inventory 형식**: 계획서 XVI.11.8의 일곱 기능이 모두 있고 `exposure: off`, 링크 정책(`absent`·`inert`)이
 //!    정해져 있으며, 적은 crate가 workspace에 있습니다.
-//! 2. **빌드 설정**: release package에 cargo `--features`가 없고 manifest의 `default` feature가 비어 있습니다.
-//!    번들 추가 실행 파일에 기능 실행 파일(`stellar-mcp` 등)이 없습니다.
+//! 2. **빌드 설정**: 앱이 실제로 실행하는 Rust 코어 빌드 명령(Xcode project의 `Build Rust core (cargo)` build
+//!    phase, XVI.9.1)을 읽어 inventory `release_build`(package·`--release`·target)와 맞고 cargo feature를 켜지 않으며
+//!    release package 밖을 빌드하지 않는지 봅니다. release package manifest의 `default` feature가 비어 있고, 번들
+//!    추가 실행 파일에 기능 실행 파일(`stellar-mcp` 등)이 없습니다.
 //! 3. **링크**: `absent` 기능 crate에 release package가 전이적으로도 도달하지 않습니다(normal·build 의존,
 //!    [`crate::crate_graph::reach::reach_paths`]). `inert` 기능 crate는 실제로 링크되는지 확인해 inventory가 낡지
 //!    않게 합니다.
@@ -22,14 +24,16 @@
 //!
 //! 종료 코드: 0 통과, 65 위반, 64 입력 오류.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use stellar_git_porcelain::advanced::features::{AdvancedFeatureFlags, AdvancedWriteFeature};
 use stellar_project::yaml::{load_restricted, YamlValue};
 use stellar_runtime::app_command::AppCommand;
 
-use crate::crate_graph::manifest::{scan_workspace, ManifestEdge, WorkspaceGraph};
+use crate::crate_graph::manifest::{
+    member_manifests, parse_manifest, scan_workspace, ManifestEdge, ManifestError, WorkspaceGraph,
+};
 use crate::crate_graph::reach::reach_paths;
 
 /// inventory 경로(저장소 root 기준).
@@ -37,6 +41,12 @@ pub const INVENTORY_PATH: &str = "docs/release/initial-release-features.yaml";
 
 /// C ABI 헤더(저장소 root 기준).
 pub const FFI_HEADER: &str = "crates/ffi/include/stellar_ffi.h";
+
+/// 앱 Xcode project(저장소 root 기준). Rust 코어 build phase가 앱이 링크하는 코어의 실제 빌드 명령입니다(XVI.9.1).
+pub const XCODE_PROJECT: &str = "apps/macos/Stellar.xcodeproj/project.pbxproj";
+
+/// Rust 코어 build phase 이름(`scripts/macos/rust_core_phase_check.sh`가 같은 phase를 실행해 검사).
+pub const RUST_CORE_PHASE: &str = "Build Rust core (cargo)";
 
 /// 계획서 XVI.11.8이 초기 빌드에 노출하지 않는다고 정한 기능.
 pub const REQUIRED_FEATURES: [&str; 7] = [
@@ -465,6 +475,135 @@ fn parse_string_array(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// pbxproj에서 이름이 `phase`인 build phase object의 `shellScript` 값(따옴표 escape를 푼 텍스트).
+///
+/// object 정의(`<ID> /* <phase> */ = {`)부터 그 object를 닫는 `};` 줄 사이에서 찾습니다. 목록 안 참조
+/// (`<ID> /* <phase> */,`)는 정의가 아닙니다. 찾지 못하면 `None`입니다.
+pub fn build_phase_script(pbxproj: &str, phase: &str) -> Option<String> {
+    let header = format!("/* {phase} */ = {{");
+    let mut lines = pbxproj.lines().skip_while(|line| !line.contains(&header));
+    lines.next()?;
+    let key = "shellScript = \"";
+    let line = lines
+        .take_while(|line| line.trim() != "};")
+        .find_map(|line| line.trim_start().strip_prefix(key))?;
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// 셸 명령 구분자(그 뒤 낱말은 같은 cargo 명령의 인자가 아님).
+const SHELL_SEPARATORS: [&str; 5] = [";", "&&", "||", "|", "&"];
+
+/// Rust 코어 build phase 스크립트의 `cargo build` 명령이 inventory `release_build`와 맞는지 검사합니다.
+///
+/// - `cargo build`가 하나 이상 있고, 모두 release package만 빌드하며(`-p`/`--package`), cargo feature를 켜지
+///   않습니다(`-F`·`--features`·`--all-features`).
+/// - 그 가운데 `-p <package> --release --target <target>` 명령(inventory `release_build`)이 있습니다.
+///
+/// 스크립트가 없으면(`None`) 검사를 건너뛰지 않고 위반입니다(닫힌 쪽 실패).
+pub fn check_build_phase(inventory: &Inventory, script: Option<&str>) -> Vec<Violation> {
+    let build = &inventory.build;
+    let Some(script) = script else {
+        return vec![violation(
+            "build-setting",
+            format!("{XCODE_PROJECT}: `{RUST_CORE_PHASE}` build phase 스크립트를 찾지 못했습니다"),
+        )];
+    };
+    let mut out = Vec::new();
+    let mut commands = 0;
+    let mut release_commands = 0;
+    for line in script.lines() {
+        let code = line.split('#').next().unwrap_or("");
+        let words: Vec<&str> = code.split_whitespace().collect();
+        let Some(at) = words
+            .windows(2)
+            .position(|pair| pair[0] == "cargo" && pair[1] == "build")
+        else {
+            continue;
+        };
+        commands += 1;
+        let args: Vec<&str> = words[at + 2..]
+            .iter()
+            .copied()
+            .take_while(|word| !SHELL_SEPARATORS.contains(word))
+            .collect();
+        let mut packages = Vec::new();
+        let mut target = None;
+        let mut release = false;
+        let mut features = false;
+        let mut i = 0;
+        while i < args.len() {
+            let (flag, inline) = match args[i].split_once('=') {
+                Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+                _ => (args[i], None),
+            };
+            let mut value = || {
+                inline.or_else(|| {
+                    i += 1;
+                    args.get(i).copied()
+                })
+            };
+            match flag {
+                "-p" | "--package" => packages.push(value().unwrap_or("")),
+                "--target" => target = value(),
+                "--release" => release = true,
+                "--profile" => release |= value() == Some(build.profile.as_str()),
+                "-F" | "--features" | "--all-features" => features = true,
+                _ => {}
+            }
+            i += 1;
+        }
+        let statement = code.trim();
+        if features {
+            out.push(violation(
+                "build-setting",
+                format!("Rust 코어 build phase가 cargo feature를 켭니다: `{statement}`"),
+            ));
+        }
+        if packages.is_empty() || packages.iter().any(|p| *p != build.package) {
+            out.push(violation(
+                "build-setting",
+                format!(
+                    "Rust 코어 build phase가 release package `{}`만 빌드하지 않습니다: `{statement}`",
+                    build.package
+                ),
+            ));
+        }
+        if release && target == Some(build.target.as_str()) && packages == [build.package.as_str()]
+        {
+            release_commands += 1;
+        }
+    }
+    if commands == 0 {
+        out.push(violation(
+            "build-setting",
+            format!("`{RUST_CORE_PHASE}` build phase에 cargo build 명령이 없습니다"),
+        ));
+    } else if release_commands == 0 {
+        out.push(violation(
+            "build-setting",
+            format!(
+                "`{RUST_CORE_PHASE}` build phase에 inventory release_build 명령(-p {} --release --target {})이 \
+                 없습니다",
+                build.package, build.target
+            ),
+        ));
+    }
+    out
+}
+
 /// release package가 normal·build 의존으로 도달하는 crate와 최단 경로.
 pub fn release_reach(
     package: &str,
@@ -758,21 +897,61 @@ pub fn check_advanced_git_flags() -> Vec<Violation> {
     out
 }
 
-/// Cargo package가 만드는 실행 파일 이름(`[[bin]]` 표의 `name`, `src/main.rs`가 있으면 package 이름).
-pub fn package_binaries(manifest: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(manifest).unwrap_or_default();
-    let mut out = binaries_in_manifest(&text);
-    let has_main = manifest
-        .parent()
-        .is_some_and(|dir| dir.join("src/main.rs").is_file());
-    if has_main {
-        if let Some(name) = package_name(&text) {
-            if !out.contains(&name) {
-                out.push(name);
-            }
+fn manifest_error(path: &Path, error: &ManifestError) -> String {
+    format!("{}: [{}] {}", path.display(), error.code, error.message)
+}
+
+/// workspace package 이름 → manifest 경로.
+///
+/// crate graph 검사([`crate::crate_graph::manifest`])와 같은 manifest 해석기와 member 규칙(`crates/*`,
+/// `tools/stellar-*`, 루트 `[workspace].members`)을 씁니다. 별도 이름 찾기를 두지 않습니다.
+pub fn package_manifests(repo_root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    let read =
+        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    let root_manifest = repo_root.join("Cargo.toml");
+    let root =
+        parse_manifest(&read(&root_manifest)?).map_err(|e| manifest_error(&root_manifest, &e))?;
+    let members = member_manifests(
+        repo_root,
+        &root.workspace_members.unwrap_or_default(),
+        &root.workspace_exclude.unwrap_or_default(),
+    )
+    .map_err(|e| manifest_error(repo_root, &e))?;
+    let mut out = BTreeMap::new();
+    for manifest in members {
+        let parsed =
+            parse_manifest(&read(&manifest)?).map_err(|e| manifest_error(&manifest, &e))?;
+        if let Some(name) = parsed.package {
+            out.insert(name, manifest);
         }
     }
-    out
+    Ok(out)
+}
+
+/// Cargo package가 만드는 실행 파일 이름(`[[bin]]` 표의 `name`, `src/main.rs`가 있으면 package 이름).
+///
+/// `src/bin/` 자동 발견 실행 파일은 해석하지 않고 오류입니다(닫힌 쪽 실패, 기능 crate는 `[[bin]]`으로 선언).
+pub fn package_binaries(manifest: &Path) -> Result<Vec<String>, String> {
+    let text =
+        std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let mut out = binaries_in_manifest(&text);
+    let dir = manifest.parent().unwrap_or(Path::new("."));
+    if dir.join("src/bin").is_dir() {
+        return Err(format!(
+            "{}: src/bin 자동 발견 실행 파일은 해석하지 않습니다([[bin]]으로 선언합니다)",
+            dir.display()
+        ));
+    }
+    if dir.join("src/main.rs").is_file() {
+        let name = parse_manifest(&text)
+            .map_err(|e| manifest_error(manifest, &e))?
+            .package
+            .ok_or_else(|| format!("{}: [package].name이 없습니다", manifest.display()))?;
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
 }
 
 /// manifest 텍스트의 `[[bin]]` 표 `name` 값.
@@ -795,23 +974,6 @@ pub fn binaries_in_manifest(text: &str) -> Vec<String> {
     out
 }
 
-fn package_name(text: &str) -> Option<String> {
-    let mut in_package = false;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.starts_with('[') {
-            in_package = line == "[package]";
-            continue;
-        }
-        if in_package {
-            if let Some(value) = toml_string_value(line, "name") {
-                return Some(value);
-            }
-        }
-    }
-    None
-}
-
 fn toml_string_value(line: &str, key: &str) -> Option<String> {
     let rest = line.strip_prefix(key)?.trim_start();
     let value = rest.strip_prefix('=')?.trim();
@@ -821,16 +983,16 @@ fn toml_string_value(line: &str, key: &str) -> Option<String> {
 
 /// 기능 crate가 만드는 실행 파일이 모두 그 기능의 `executables`에 있는지(번들 검사가 빠뜨리지 않게).
 ///
-/// `binaries`는 package 이름으로 실행 파일 목록을 돌려줍니다(manifest를 찾지 못하면 `None` → 위반).
+/// `binaries`는 package 이름으로 실행 파일 목록을 돌려줍니다(manifest를 찾거나 해석하지 못하면 `Err` → 위반).
 pub fn check_feature_executables(
     inventory: &Inventory,
-    binaries: impl Fn(&str) -> Option<Vec<String>>,
+    binaries: impl Fn(&str) -> Result<Vec<String>, String>,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
     for feature in &inventory.features {
         for name in &feature.crates {
             match binaries(name) {
-                Some(bins) => {
+                Ok(bins) => {
                     for bin in bins {
                         if !feature.executables.contains(&bin) {
                             out.push(violation(
@@ -843,10 +1005,10 @@ pub fn check_feature_executables(
                         }
                     }
                 }
-                None => out.push(violation(
-                    "unknown-crate",
+                Err(reason) => out.push(violation(
+                    "feature-executables",
                     format!(
-                        "{}: 기능 crate `{name}`의 Cargo.toml을 찾지 못했습니다",
+                        "{}: 기능 crate `{name}`의 실행 파일을 확인하지 못했습니다: {reason}",
                         feature.id
                     ),
                 )),
@@ -912,8 +1074,10 @@ pub fn run_inventory(repo_root: &Path, app: Option<&Path>) -> Result<InventoryRe
     let inventory = parse_inventory(&text).map_err(|v| v.to_string())?;
     let graph = scan_workspace(repo_root).map_err(|e| format!("{e:?}"))?;
     let mut violations = check_inventory_rules(&inventory, &graph);
+    let manifests = package_manifests(repo_root)?;
     // release package manifest를 읽지 못하면 `default` feature 검사를 건너뛰지 않고 위반으로 둡니다(닫힌 쪽 실패).
-    let package_manifest = match graph_package_manifest(repo_root, &inventory.build.package)
+    let package_manifest = match manifests
+        .get(&inventory.build.package)
         .and_then(|p| std::fs::read_to_string(p).ok())
     {
         Some(text) => text,
@@ -929,8 +1093,16 @@ pub fn run_inventory(repo_root: &Path, app: Option<&Path>) -> Result<InventoryRe
         }
     };
     violations.extend(check_build_settings(&inventory, &graph, &package_manifest));
+    // 실제 빌드 명령(Xcode Rust 코어 build phase)이 inventory release_build와 맞는지. 읽지 못하면 위반입니다.
+    let phase = std::fs::read_to_string(repo_root.join(XCODE_PROJECT))
+        .ok()
+        .and_then(|pbxproj| build_phase_script(&pbxproj, RUST_CORE_PHASE));
+    violations.extend(check_build_phase(&inventory, phase.as_deref()));
     violations.extend(check_feature_executables(&inventory, |name| {
-        graph_package_manifest(repo_root, name).map(|manifest| package_binaries(&manifest))
+        let manifest = manifests
+            .get(name)
+            .ok_or_else(|| "workspace member에 없습니다".to_owned())?;
+        package_binaries(manifest)
     }));
     violations.extend(check_link_policy(&inventory, &graph));
     let surface = shell_surface(repo_root)?;
@@ -959,28 +1131,6 @@ pub fn run_inventory(repo_root: &Path, app: Option<&Path>) -> Result<InventoryRe
         linked,
         surface_names: surface.len(),
     })
-}
-
-/// release package manifest 경로(`crates/<dir>/Cargo.toml` 또는 `tools/<dir>/Cargo.toml`에서 package 이름으로 찾음).
-fn graph_package_manifest(repo_root: &Path, package: &str) -> Option<PathBuf> {
-    for base in ["crates", "tools"] {
-        let Ok(read) = std::fs::read_dir(repo_root.join(base)) else {
-            continue;
-        };
-        for entry in read.filter_map(Result::ok) {
-            let manifest = entry.path().join("Cargo.toml");
-            let Ok(text) = std::fs::read_to_string(&manifest) else {
-                continue;
-            };
-            if text
-                .lines()
-                .any(|l| l.trim() == format!("name = \"{package}\""))
-            {
-                return Some(manifest);
-            }
-        }
-    }
-    None
 }
 
 /// CLI 실행.
