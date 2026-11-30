@@ -760,3 +760,39 @@ fn frame_compiler_moves_between_threads() {
     send::<FrameCompiler>();
     send::<Arc<FramePlan>>();
 }
+
+#[test]
+fn inner_subtrees_stay_reusable_after_a_frame_that_reused_their_parent() {
+    // 바깥 구간을 통째로 재사용한 frame(여기서는 Pan) 뒤에도 안쪽 구간이 남아, 바깥 node가 바뀐 첫 frame이 안쪽
+    // subtree를 재사용합니다(ADR-0156 결정 3).
+    let roots = vec![group(251, [0.0, 0.0, 100.0, 50.0], cards())];
+    let scene = snapshot(&roots);
+    let mut compiler = FrameCompiler::new();
+    let still = viewport_with(100.0, 50.0, IDENTITY);
+    let panned = viewport_with(100.0, 50.0, [1.0, 0.0, 0.0, 1.0, 0.5, 0.25]);
+    compiler
+        .compile(&input(&scene, &still, EffectBoundaries::Minimal))
+        .unwrap();
+    compiler
+        .compile(&input(&scene, &panned, EffectBoundaries::Minimal))
+        .unwrap();
+    // Pan frame은 root 구간 하나만 재사용합니다.
+    assert_eq!(compiler.last_reuse().visited_nodes, 1);
+    assert_eq!(compiler.last_reuse().reused_subtrees, 1);
+
+    // card 7의 둘째 사각형 색만 바꿉니다(root·card 7 경로가 새 `Arc`).
+    let mut edited_roots = roots.clone();
+    edited_roots[0].children[7].children[1].paint.fills = vec![opaque(0.9, 0.0, 0.0)];
+    let after = replaced(&scene, &snapshot(&edited_roots), &[0, 7, 1]);
+    let plan = compiler
+        .compile(&input(&after, &panned, EffectBoundaries::Minimal))
+        .unwrap();
+    assert_eq!(
+        fingerprint(&plan),
+        full(&after, &panned, EffectBoundaries::Minimal)
+    );
+    let reuse = compiler.last_reuse();
+    // root, card 7과 그 자식 4개만 다시 처리하고 나머지 card 49개는 재사용합니다.
+    assert_eq!(reuse.reused_subtrees, 49);
+    assert_eq!(reuse.visited_nodes, 1 + 49 + 1 + 4);
+}
