@@ -1022,25 +1022,23 @@ fn layout(record: &LayoutRecord) -> YamlValue {
     )
 }
 
-/// [`layout`]을 읽습니다. 줄 순서는 longhand 번호 순이어야 합니다(결정론적 bytes).
+/// [`layout`]을 읽습니다. 다른 mapping처럼 줄 순서는 따지지 않고 같은 longhand를 두 번 쓰면 거부합니다. 값은 정규
+/// 표기여야 합니다. 쓰기는 record가 longhand 번호 순으로 담으므로 언제나 번호 순서입니다(ADR-0149 결정 4).
 fn parse_layout(value: &YamlValue, node: StableId) -> Result<LayoutRecord, TextSourceError> {
     let pairs = value
         .as_mapping()
         .ok_or_else(|| invalid("layout은 mapping이어야 합니다"))?;
     let mut record = LayoutRecord::new(node);
-    let mut last: Option<LayoutLonghand> = None;
     for (key, item) in pairs {
         let name = text(key)?;
         let longhand = LayoutLonghand::from_name(name)
             .ok_or_else(|| unsupported(format!("layout longhand가 아닙니다: {name}")))?;
-        if last.is_some_and(|l| l >= longhand) {
-            return Err(invalid("layout longhand는 번호 순서로 한 번씩 씁니다"));
-        }
-        last = Some(longhand);
         let parsed = longhand
             .parse(text(item)?)
             .map_err(|e| invalid(format!("{name}: {e}")))?;
-        record.set(longhand, parsed).map_err(invalid)?;
+        if record.set(longhand, parsed).map_err(invalid)?.is_some() {
+            return Err(invalid(format!("layout longhand {name}을 두 번 씁니다")));
+        }
     }
     if record.is_empty() {
         return Err(invalid("빈 layout은 쓰지 않습니다"));

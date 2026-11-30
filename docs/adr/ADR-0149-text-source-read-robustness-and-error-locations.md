@@ -18,6 +18,8 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 - node 줄 범위(`stellar query <design> --source-span`)는 canonical writer 모양만 아는 줄 스캐너였습니다. reader가 받아들이는
   손 편집(따옴표 없는 id, `- id:` 압축 표기, node 안 빈 줄)에서 node를 찾지 못하거나(exit 66) 범위를 잘랐습니다. ADR-0077
   결정 6은 손 편집 파일도 그 파일 기준 줄이라고 했지만 맞지 않았습니다.
+- node 공통 키, Frame payload, View mapping은 키 순서를 바꿔도 받아들였지만, 문서 node의 `layout` mapping만 longhand 번호
+  순서가 아니면 거부했습니다(exit 65). ADR-0086 결정 6은 쓰기 순서만 정했고 읽기 거부는 정하지 않았습니다.
 
 ## Decision
 
@@ -37,6 +39,9 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
    내용 줄(빈 줄·주석만 있는 줄 제외)까지입니다. id는 reader와 같은 값 tree에서 읽으므로 따옴표·키 순서와 무관합니다.
    writer가 방금 쓴 canonical 텍스트의 표(`encode`)는 같은 결과를 내는 빠른 줄 스캔을 씁니다(writer 출력에서 두 방법이
    같다는 시험을 둠). ADR-0077 결정 6에 개정 절을 더했습니다.
+4. **mapping 키 순서는 읽을 때 따지지 않습니다.** `layout` mapping도 다른 mapping처럼 순서와 무관하게 읽고, 같은
+   longhand를 두 번 쓴 경우만 거부합니다(같은 mapping의 같은 키는 loader가 먼저 `duplicate-key`로 거부합니다). 쓰기는
+   지금처럼 longhand 번호 순서입니다. ADR-0086 결정 6에 개정 절을 더했습니다.
 
 ## Alternatives
 
@@ -44,6 +49,7 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 |---|---|
 | BOM을 받지 않고 `bom` 전용 오류로 줄 1·열 1을 알림 | 원인은 알기 쉬워지지만 편집기 설정 하나로 원본 전체가 열리지 않습니다. BOM은 내용이 아니라 인코딩 표시이고 같은 parser의 bytes 경로도 떼므로 받아들이는 쪽을 골랐습니다 |
 | node 줄 스캐너만 넓힘(빈 줄·주석 건너뛰기, `-` 들여쓰기로 항목 찾기, 항목 안 어디서든 id 키 찾기, 따옴표 없는 id) | 작지만 flow 표기, 따옴표 키, 여러 줄 스칼라를 다시 흉내 내야 하고 reader와 다르게 읽을 여지가 남습니다. 오류 위치 찾기(결정 5)도 같은 위치 정보가 필요해 loader에서 한 번 만들었습니다 |
+| `layout` 순서 거부를 유지하고 명세·오류 메시지에 기대 순서를 적음 | 같은 파일 안에서 mapping마다 손 편집 규칙이 달라 예측하기 어렵습니다. 순서는 값이 아니라 쓰기 bytes의 문제이고 다음 저장이 정규 순서로 다시 씁니다 |
 | 열 기준을 0부터로 문서를 고침 | `LoaderError`·`SourceDiagnostic` 문서와 `non-printable`·`lookahead-too-large`가 이미 1부터이고, 줄도 1부터입니다. 문서를 따르는 쪽으로 맞췄습니다 |
 
 ## Consequences

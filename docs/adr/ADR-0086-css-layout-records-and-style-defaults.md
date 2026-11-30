@@ -277,3 +277,11 @@ Consequences에 적은 한계 가운데 편집·동기화 경로의 것을 닫�
      처리합니다.
    - 컴포넌트 원본·정의 node의 record(ADR-0061 형식 개정)와 `SetStyleDefaults` 거울 연결은 본문 Consequences 그대로
      남습니다.
+
+## 개정(2026-12-01, read-robust)
+
+1. **`layout` mapping은 읽을 때 줄 순서를 따지지 않습니다(결정 6 보완, ADR-0149 결정 4).** 결정 6은 쓰기 순서(longhand
+   번호 순서)만 정했는데, reader는 번호 순서가 아닌 줄을 "layout longhand는 번호 순서로 한 번씩 씁니다"로 거부했습니다. 같은
+   node의 공통 키·Frame payload·View mapping은 순서를 바꿔도 받아들이므로 손 편집 허용 범위가 달랐습니다. 이제 같은
+   longhand를 두 번 쓰는 것만 거부합니다. record가 longhand 번호로 값을 담으므로 다시 쓰면 번호 순서이고, 값의 정규 표기
+   규칙(결정론적 bytes)은 그대로입니다.

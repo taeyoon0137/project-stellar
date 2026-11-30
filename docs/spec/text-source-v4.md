@@ -9,6 +9,7 @@
 - 문법은 기존 제한 YAML 하위 집합과 checked canonical writer입니다(파일당 1 MiB, 중첩 64). 모든 scalar는 문자열로 읽고 codec이 해석합니다.
 - 영속 속성 하나 = 키 하나·한 줄입니다. 키는 document 속성 registry(`frame_metadata`·`payload_metadata`·`modifier_metadata`)의 `name`이고 줄 순서는 registry 순서입니다. registry가 이름을 바꾸면 파일 키도 따라갑니다.
 - 모르는 키·빠진 키·중복 키·모르는 값·모르는 버전은 거부합니다. 텍스트로 정확히 복원할 수 없는 의미가 있으면 쓰지 않습니다.
+- 읽을 때 mapping의 키 순서는 따지지 않습니다. node 공통 키, `payload`, 문서 node의 `layout`, View mapping이 모두 같습니다. 값은 정규형이어야 하고, 다시 쓰면 키는 registry 순서(`layout`은 longhand 번호 순서)입니다(ADR-0149 결정 4). 목록(sequence) 항목의 순서 규칙은 각 절에 적은 대로 지킵니다.
 - node 목록은 StableId 오름차순이고 형제 표시 순서는 `order_key`가 보존합니다. modifier 목록은 `order` 순서입니다.
 
 ## 값 문법
