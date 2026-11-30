@@ -293,7 +293,8 @@ tokens:                     # id 오름차순, 이름은 set 안에서 유일
 | 리터럴 | `true`, `"문자열"`, `enum(<타입>) <variant>`, `null(<타입>)`, CSS 값(`16px`, `#ff0000`), `gradient(…)`, `shadow(…)`, `resource(<id>)`, `typography(…)` | `null(color)` |
 | node id | child는 부모 id·slot에서 유도한 id가 기본이고 다를 때만 `@<uuid>`, 공유 node는 `^<uuid>` | `(a + b)@<uuid>` |
 
-- 정규형(연산자 양옆 공백 하나, 인자 구분 `, `, 필요한 괄호만)만 받습니다. 중첩 깊이는 64단계까지입니다.
+- 정규형(연산자 양옆 공백 하나, 인자 구분 `, `, 필요한 괄호만)만 받습니다. 식의 AST 깊이는 64단계까지이고(왼쪽 결합 연산
+  줄은 항 수가 깊이), 괄호·단항 접두·호출 인자 같은 문법 중첩은 128단계까지입니다. 넘으면 쓰기와 읽기가 모두 오류입니다.
 - 식 문장이 하나라도 있는 token set·Context·컴포넌트 interface 파일은 `schema_version: "5"`, 없으면 `"4"`입니다. `"4"`
   파일의 옛 표기(token `ast`, Context `default_ast`·`ast`, interface `<접두>_ast`: canonical AST bytes hex)도 계속 읽고,
   다시 쓰면 식 문장입니다. `"4"` 파일의 식 문장과 `"5"` 파일의 hex 표기는 거부합니다.
@@ -312,7 +313,7 @@ variants:
     id: "<Variant id>"
     when:
       - "<변수 id> = enum(3329) 1"
-    properties:                              # 속성 patch, 경로 순
+    properties:                              # 속성 patch, 경로 순(경로를 경로 문법으로 읽은 뒤 " = ")
       - "<node id> 0x0104 = #ff0000"
     structure:                               # 구조 patch, node id 순
       - "<node id> delete"
@@ -347,7 +348,7 @@ bindings:
     id: "<binding StableId>"
     property: "0x0108"                       # 이 node 기준 속성 경로(key 16진, 끝 [index] 또는 ["key"])
     value_type: length
-    owner: "node <StableId>"                 # 또는 "component <StableId>"
+    owner: "node <StableId>"                 # 이 node 자신. 또는 "component <StableId>"
     expression: "<식 root node id>"
     formula: "{token <TokenRef>} * 2"        # 리터럴 하나면 type·value
 ```

@@ -50,10 +50,15 @@ literal  := "true" | "false" | string | "enum(" u32 ") " u32 | "null(" 타입 �
 - 정규형: 이항 연산자 양옆 공백 하나, 인자 구분 `", "`, 결합 수준에 필요한 괄호만. `-`의 피연산자가 숫자로 시작하면
   `-(4px)`(부호 반전)로 써서 음수 리터럴 `-4px`와 구분합니다. 같은 AST는 언제나 같은 문장이고(`format`), 텍스트 원본은 다시 쓴
   문장이 입력과 같을 때만 받습니다(`parse_canonical`, 값 하나 = 정규형 하나).
-- 중첩 깊이(괄호·단항·호출 인자·AST 깊이)는 64단계까지입니다(`MAX_DEPTH`). parser·writer가 재귀이므로 stack을 묶는
-  상한이고, debug 시험 thread 기본 stack(2 MiB)에서 128단계 왕복은 넘치지 않고 192단계는 넘치는 것을 확인해 그 절반으로
-  정했습니다. 왼쪽 결합 연산 줄은 parser가 반복으로 읽습니다. 상한을 넘는 식은 원본에 쓰지 않고(`Unsupported`) 읽기도
-  거부합니다.
+- 식의 AST 깊이(root에서 잎까지 node 수, 공유 node 참조 `^`는 세지 않음)는 64단계까지입니다(`MAX_DEPTH`). writer와
+  parser가 같은 기준으로 셉니다. 64단계 안의 AST는 모양과 관계없이 쓰고 다시 읽으며, 넘는 AST는 쓰기(`Unsupported`)와
+  읽기가 모두 오류입니다. 왼쪽 결합 연산 줄(`1 + 1 + …`)은 parser가 반복으로 읽지만 AST는 항 수만큼 깊어지므로, 감쌀
+  때마다 깊이를 확인해 65항째에서 멈춥니다.
+- parser는 AST node가 아닌 괄호도 재귀로 읽으므로 문법 중첩(괄호·단항 접두·호출 인자·`if`·`match` 자리)을 따로
+  128단계(`MAX_NESTING` = 2 × `MAX_DEPTH`)로 묶습니다. 정규 문장은 AST 한 단계에 문법 중첩을 두 단계까지 쓰므로(부호 반전
+  `-(…)`, id 표기가 붙은 `(…)@<id>`) 64단계 AST를 쓴 문장은 이 상한 안에 듭니다. 또 단항 피연산자·이항 오른쪽·호출
+  인자·`if`·`match` 자리로 내려갈 때, 위에 생길 것이 확정된 node 수로 깊이 초과를 미리 거부해 재귀가 더 깊어지지 않게
+  합니다. 이 두 상한이 parser·writer·id 배정·읽은 tree 해제의 재귀를 모두 묶습니다(Security).
 - 타입 이름은 Context 원본과 같은 이름이며 expressions crate가 정합니다(`ExpressionType::source_name`,
   `TypeSpec::source_name`). Context 원본의 `type_name`·`parse_type`은 이 함수를 부릅니다.
 
@@ -139,6 +144,8 @@ variants:
   값 리터럴입니다. 그래서 `bytes` 항목은 더 쓰지 않습니다.
 - 추가·교체 node의 payload bytes가 node payload 문법으로 정확히 왕복하지 않으면(해석할 수 없는 bytes)만
   `payload_bytes`(hex)로 보존합니다. 읽은 목록은 `VariantOverrideSet` canonical bytes로 다시 확인합니다.
+- 속성 patch 줄은 앞의 속성 경로를 경로 문법으로 먼저 읽고(`text::parse_path_prefix`) 그 뒤에 ` = `를 기대합니다. 경로 끝
+  문자열 key(`["…"]`) 안에 ` = `가 있어도 줄을 잘못 나누지 않습니다.
 
 ### 7. library 컴포넌트의 Context 선언은 root 문서 Context에 두고, library reader가 함께 돌려준다
 
@@ -175,15 +182,20 @@ variants:
 - token·Context·interface·View 파일에 canonical bytes hex 줄이 남지 않습니다(예외: 해석할 수 없는 typography·node payload
   bytes). 식과 Variant override를 원본에서 읽고 고칠 수 있고, 서로 다른 override의 동시 편집은 줄 병합으로 합쳐집니다.
 - 같은 Variant 안 override가 여러 줄이 되어 파일이 길어집니다.
-- AST 깊이가 64단계를 넘는 식은 원본에 쓸 수 없습니다(hex 표기 때는 깊이 제한이 없었음). 그런 식을 만드는 제품 경로는 지금
-  없습니다.
+- AST 깊이가 64단계를 넘는 식은 원본에 쓸 수 없습니다(hex 표기 때는 깊이 제한이 없었음). 그런 식을 받는 입력은 CLI·MCP
+  Context 편집 식 필드의 `ast <hex>`입니다. 이 입력은 식 문장으로 쓸 수 있는지 먼저 확인해 넘는 식을 거부합니다(받으면 다음
+  저장 전체가 실패하기 때문). command canonical bytes를 그대로 넣는 입력(`canonical` 필드)과, 이미 그런 식을 담은 schema 4
+  hex 원본은 확인하지 않습니다. 그 경우 원본은 그대로 열리지만 그 식을 고치거나 지우기 전까지 저장이 `Unsupported`(식이
+  64단계보다 깊음) 오류로 실패합니다(조용한 손실은 없음).
 - interface merge driver(ADR-0145 결정 4)는 item을 표기 그대로 비교합니다. 한쪽은 옛 hex 표기(schema 4), 다른 쪽은 식
   문장(schema 5)인 세 버전을 합치면 결과 item에 두 표기가 섞여 원본 reader가 거부하고, driver는 병합하지 않고 Git 충돌로
   남깁니다(조용한 손실은 없음). 두 브랜치가 한 번씩 새 표기로 저장한 뒤에는 생기지 않습니다.
-- CLI·MCP Context 편집 입력과 조회 출력(`expression_text`, ADR-0114 결정 3)은 그대로 `ast <hex>`를 받고 씁니다. 식 문장 입력은
-  후속입니다.
-- library를 쓰는 프로젝트가 library 컴포넌트의 Context 선언을 받을 수 있습니다. 그 선언으로 최종 값을 계산하고 export index에
-  싣는 일은 후속입니다.
+- CLI·MCP Context 편집 입력과 조회 출력(`expression_text`, ADR-0114 결정 3)은 그대로 `ast <hex>`를 받고 씁니다(입력은 위의 깊이
+  확인을 거침). 식 문장 입력은 후속입니다.
+- library reader(`read_library_root`)는 library 컴포넌트의 Context 선언을 잃지 않고 돌려줍니다. 그러나 library를 쓰는 프로젝트는
+  아직 이 선언을 받지 않습니다. 제품 경로의 유일한 호출처인 export index 공급자(`library_exports::read_library_resources`)는
+  컴포넌트와 token set만 넘기고, export index(`ExportedComponent`)에 Context 자리가 없습니다. 사용 프로젝트의 export index와
+  Context 해석에 싣고 최종 값 계산에 쓰는 일은 후속이며, library 컴포넌트가 Context를 잃는 문제는 그때 닫힙니다.
 
 ## Compatibility
 
@@ -194,7 +206,8 @@ variants:
 - 공개 Rust API: `stellar_expressions::text`(`LiteralSyntax`, `format`, `parse`, `parse_canonical`, `derived_child_id`,
   `value_literal`, `parse_value_literal`, `path_text`, `parse_path_text`, `quote`, `reference_text`, `TextError`),
   `ExpressionType::{source_name, from_source_name}`, `TypeSpec::{source_name, from_source_name}`,
-  `source_v4::formula`, `source_v4::FORMULA_VERSION`, `library_entry::{LibraryRoot, library_context}`. 바뀐 시그니처:
+  `MAX_DEPTH`, `MAX_NESTING`, `parse_path_prefix`, `source_v4::formula`, `source_v4::FORMULA_VERSION`,
+  `library_entry::{LibraryRoot, library_context}`. 바뀐 시그니처:
   `read_library_root`가 `LibraryRoot`를 돌려줍니다(`read_library_resources`는 그대로). `view_data::value_text`는 모든 값을
   씁니다.
 
@@ -203,14 +216,36 @@ variants:
 - 식 문장 쓰기는 AST node 수에 선형이고, 쓴 문장을 한 번 다시 읽어 확인합니다(손실 저장 방지). 원본 읽기는 정규형 확인으로
   문장을 한 번 다시 씁니다. 식은 작아(대부분 수십 node 미만) 원본 열기·저장 비용에서 차지하는 몫이 작습니다. 성능 예산 값은
   바꾸지 않았고 기준 장비 실측은 하지 않았습니다.
+- 작업 기계 실측(release, macOS aarch64, 2026-12-01): 9-node 식(`({token …} + 4px) * 2 - {token …} / 3`)을 가진 계산 token
+  1,000개 set(275,005 bytes)을 20번 읽고 써서 가장 짧은 시간을 3번 잽니다. 깊이 확인(결정 1 개정)을 더하기 전 읽기
+  12.25–12.40 ms, 쓰기 23.18–23.49 ms이고, 더한 뒤 읽기 12.46–12.49 ms, 쓰기 23.37–23.68 ms입니다(차이 약 1%). 결과 bytes는
+  같습니다(시험이 왕복 bytes를 확인).
 
 ## Security
 
-- parser·writer는 재귀이고 중첩 깊이를 64단계로 묶습니다(결정 1). 깊이 100,000의 괄호·`not` 문장이 stack을 넘치기 전에
-  오류가 되는 것을 시험합니다(`deep_formulas_are_bounded`). 원본 파일 상한(1 MiB)이 문장 길이를 묶습니다. 모든 실패는
-  위치와 함께 오류로 돌려주며 panic하지 않습니다. 결과 AST는 기존 구조 검증(`ExpressionAst::new`: id 중복·도달·cycle)을
-  그대로 통과해야 합니다.
+- parser·writer는 재귀이고 AST 깊이 64단계와 parser 문법 중첩 128단계로 묶어, stack이 넘치기 전에 오류를 돌려줍니다(결정
+  1). 왼쪽 결합 연산 줄도 항마다 깊이를 확인합니다. 시험: 10만 항 `+`·`-`·`*`·`and`·`or` 줄은 512 KiB·2 MiB stack thread에서
+  오류이고, 괄호·부호 반전·`not`·`-`·호출 10만 겹도 오류입니다(`deep_formulas_are_bounded_on_small_stacks`). token 원본의
+  10만 항 식 문장도 512 KiB thread에서 오류입니다(`long_formula_lines_are_errors_not_stack_overflows`).
+- 상한 안에서 가장 깊은 문장(괄호 127겹, 부호 반전 63겹, id 표기가 붙은 64단계 부호 반전, 호출 63겹, 오른쪽 중첩 덧셈
+  63겹)을 읽고 다시 쓰는 데 필요한 stack을 작업 기계에서 쟀습니다: release 192 KiB 이하, debug 768 KiB 이하. 시험은 그보다
+  한 단계 큰 stack(release 256 KiB, debug 1 MiB)에서 이 문장들을 읽습니다.
+- 원본 파일 상한(1 MiB)이 문장 길이를 묶습니다. 모든 실패는 위치와 함께 오류로 돌려주며 panic하지 않습니다. 결과 AST는 기존
+  구조 검증(`ExpressionAst::new`: id 중복·도달·cycle)을 그대로 통과해야 합니다.
 
 ## Migration
 
 - 옛 schema 4 원본은 그대로 열립니다. 저장하면 식·Variant를 쓰는 파일만 schema 5로 다시 써집니다. 별도 명령은 없습니다.
+
+## 개정(2026-12-01, 반박 검토 반영)
+
+- **깊이 셈(결정 1)**: 처음 구현의 parser는 괄호·단항만 세고 왼쪽 결합 연산 줄의 AST 깊이를 세지 않았습니다. 그래서
+  `1 + 1 + …` 한 줄이 항 수만큼 깊은 tree가 되어 id 배정·tree 해제 재귀에서 stack이 넘쳤습니다(release 2 MiB thread에서
+  3,000항 줄이 process를 멈춤, 재현 확인). 또 writer는 AST 깊이를, parser는 문법 중첩을 64로 세어 부호 반전 32겹 식을 쓸 수
+  없었습니다. 이제 writer와 parser가 같은 AST 깊이(64)를 세고, parser 문법 중첩은 따로 128로 묶습니다.
+- **입력 확인(Consequences)**: CLI·MCP의 `ast <hex>` 식 입력은 식 문장으로 쓸 수 있는 식만 받습니다.
+- **Variant 속성 patch 줄(결정 6)**: 첫 ` = `에서 줄을 나눠 경로 끝 문자열 key에 ` = `가 있으면 다시 열 수 없던 것을, 경로
+  문법으로 경로 끝을 찾도록 고쳤습니다.
+- **library Context(결정 7, Consequences)**: reader가 Context를 돌려주는 것까지가 이 결정의 범위이고, 사용 프로젝트에 싣는
+  일은 후속임을 명시했습니다.
+- **Security·Performance**: 실제 보장 범위와 작업 기계 실측값으로 고쳤습니다.

@@ -25,11 +25,16 @@ snapshot key)를 바꿉니다.
   `DocumentRecords::bindings`(binding StableId 순)와 `DocumentModel`의 binding 표(binding id → record)를 둡니다.
 - binding은 target 경로의 root인 scene node에 붙습니다. 가이드·layout record처럼 node를 지워도 모델에 남았다가 같은 id의
   node가 돌아오면 다시 보이고, 조회(`binding`, `all_bindings`, `node_bindings`)와 영속 레코드에는 target root가 살아 있는
-  binding만 나옵니다. `set_binding`은 target root가 없는 node이거나 key 없는 경로이거나 다른 살아 있는 binding과 target이
-  같으면 거부합니다.
+  binding만 나옵니다. `set_binding`은 target root가 없는 node이거나 key 없는 경로이거나 node owner가 target root가 아니거나
+  다른 살아 있는 binding과 target이 같으면 거부합니다.
+- owner가 node(`Node`)이면 target root 자신입니다. 일반 node는 Property Drilling 경계가 아니므로(아키텍처 §14.3) 다른 node가
+  binding을 소유할 의미가 없고, 다른 node가 소유하면 그 node만 지웠을 때 target은 살아 있어 binding이 레코드에 남고 소유
+  node가 없는 문서가 됩니다. owner가 target 자신이면 owner를 지우는 것이 곧 target을 지우는 것이라 binding이 함께 가려집니다.
+  컴포넌트 owner(`Component`)는 이 결정이 확인하지 않습니다(결정 7).
 - validator(`binding_record::check_records`): id가 NIL이 아니고 문서의 다른 영속 id(node·문서·페이지·View·modifier·path
-  element·View 변수·Variant)와 겹치지 않음, target root·node owner가 문서 node, target 경로에 key가 있음, 같은 target에
-  binding 하나. source type 검사와 참조 대상 존재(orphan 판정)는 bindings 계층 몫이라 보지 않습니다(ADR-0026 결정 1).
+  element·View 변수·Variant)와 겹치지 않음, target root가 문서 node, node owner가 target root(`ForeignOwner`), target 경로에
+  key가 있음, 같은 target에 binding 하나. source type 검사와 참조 대상 존재(orphan 판정)는 bindings 계층 몫이라 보지
+  않습니다(ADR-0026 결정 1).
 
 ### 2. canonical bytes는 ADR-0026 `ValueBinding` 버전 1과 같다
 
@@ -68,6 +73,11 @@ bindings:                                   # binding StableId 순
   binding canonical bytes(Bytes)입니다. 범주는 `bindings`입니다(`semantic_diff::bindings::category`).
 - merge는 기존 속성 단위 3-way 규칙 그대로입니다: 서로 다른 binding의 동시 편집은 다른 경로라 충돌 없음, 같은 binding을
   양쪽이 다르게 바꾸거나 한쪽이 바꾸고 한쪽이 지우면 그 경로 충돌.
+- 다만 두 쪽이 같은 target 속성에 서로 다른 binding을 두면 경로는 달라도 결과가 "속성 하나에 binding 하나"를 어깁니다.
+  snapshot validator가 이것을 `SnapshotViolation::DuplicateBindingTarget`으로 알리고, merge 결과 검증(XIV.10.8)이 그 속성의
+  binding 변경을 되돌려 binding 경로마다 invalid-result conflict로 남깁니다. 그래서 병합 결과 문서는 언제나 문서 validator를
+  통과하고, 사용자는 병합 오류가 아니라 해결할 수 있는 conflict를 받습니다. 선택 staging도 같은 validator로 이런 결과를
+  거부합니다.
 - 역투영(`document_records`)은 같은 속성에서 record를 다시 만들고, 경로 tail·target root가 값과 다르면 고쳐 넣지 않고
   거부합니다.
 
@@ -76,6 +86,10 @@ bindings:                                   # binding StableId 순
 - `apply-external-snapshot`에 변경 tag 11(`RecordChange::Binding { id, before, after }`)을 더합니다. binding 하나가 한
   단위이고, 새로 넣은 node에 이 session에서 지운 같은 id의 binding이 모델에 남아 있으면 외부 원본에 없는 값이라 지웁니다
   (가이드와 같은 규칙). command codec version은 10입니다(그 tag가 없는 command의 bytes는 version 9와 같음).
+- 모델은 같은 target 속성에 살아 있는 binding을 둘 두지 않으므로, 적용은 바뀌는 binding의 현재 record를 모두 먼저 지운 뒤 새
+  값을 넣습니다. 그래서 같은 속성의 binding을 다른 id의 binding으로 바꾼 외부 원본(예: 두 브랜치가 같은 속성에 서로 다른
+  binding을 만든 뒤의 checkout)과 그 undo가 id 순서와 관계없이 반영됩니다. 결과의 target 유일성은 적용 전 검사(문서
+  validator)가 확인합니다.
   `RecordTarget::Binding`이 창·에이전트 분할(`partition_external`)에서 binding 단위 충돌을 셉니다.
 
 ### 7. 범위 밖
@@ -111,7 +125,8 @@ bindings:                                   # binding StableId 순
 - command codec version 10. history journal은 header의 codec version으로 모르는 tag를 담은 journal의 복원만 포기합니다
   (ADR-0079).
 - 공개 Rust API: `stellar_document::binding_record`, `DocumentRecords::bindings`, `DocumentModel::{binding, all_bindings,
-  node_bindings, set_binding, remove_binding}`, `DocumentViolation::Binding`, `SubtreeSections::bindings`,
+  node_bindings, set_binding, remove_binding}`, `DocumentViolation::Binding`, `BindingViolation`(`ForeignOwner` 포함),
+  `SnapshotViolation::DuplicateBindingTarget`, `SubtreeSections::bindings`,
   `guides::persist::encode_sections(&SubtreeSections)`(시그니처 변경), `SectionError::{Binding, ForeignBinding}`,
   `stellar_semantic_diff::bindings`, `SnapshotError::BindingTargetMissing`, `RecordChange::Binding`,
   `RecordTarget::Binding`, `EditContext::{set_binding, remove_binding}`. `DocumentRecords`·`SubtreeSections` struct
@@ -131,3 +146,14 @@ bindings:                                   # binding StableId 순
 ## Migration
 
 없습니다. binding은 새 선택 데이터이고, 없으면 binding이 없는 것입니다.
+
+## 개정(2026-12-01, 반박 검토 반영)
+
+- **외부 반영 순서(결정 6)**: 처음 구현은 binding 변경을 id 순으로 하나씩 넣어, 같은 속성의 binding을 다른 id로 바꾼 변경이
+  한쪽 id 순서에서는 반영이, 다른 쪽에서는 undo가 "같은 target 속성에 binding이 이미 있습니다"로 실패했습니다(열린 창이
+  Git checkout의 binding 교체를 반영하지 못함). 바뀌는 binding을 모두 먼저 지우고 넣도록 고쳤습니다.
+- **같은 속성의 두 binding 병합(결정 5)**: 처음 구현은 경로가 달라 clean으로 합쳐졌고, 결과 문서는 문서 validator가 거부해
+  병합 오류가 되었습니다. snapshot validator 위반과 invalid-result conflict로 바꿨습니다.
+- **node owner(결정 1)**: 처음 validator는 node owner가 문서 node이기만 하면 받아, target이 아닌 owner node를 지우면 binding만
+  남아 문서 검증이 실패했습니다. node owner를 target root 자신으로 정했습니다. 이 형식으로 저장된 binding은 이 묶음 전에는
+  없었으므로 옮길 데이터는 없습니다.
