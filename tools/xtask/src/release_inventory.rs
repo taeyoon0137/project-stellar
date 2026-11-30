@@ -12,15 +12,17 @@
 //! 2. **빌드 설정**: 앱이 실제로 실행하는 Rust 코어 빌드 명령(Xcode project의 `Build Rust core (cargo)` build
 //!    phase, XVI.9.1)을 읽어 inventory `release_build`(package·`--release`·target)와 맞고 cargo feature를 켜지 않으며
 //!    release package 밖을 빌드하지 않는지 봅니다. release package manifest의 `default` feature가 비어 있고, 번들
-//!    추가 실행 파일에 기능 실행 파일(`stellar-mcp` 등)이 없습니다.
+//!    추가 실행 파일에 기능 실행 파일(`stellar-mcp` 등)이 없습니다. manifest는 crate graph 검사와 같은 제한 TOML
+//!    해석기([`crate::crate_graph::manifest::parse_manifest`])로만 읽고, 해석할 수 없으면 위반입니다.
 //! 3. **링크**: `absent` 기능 crate에 release package가 전이적으로도 도달하지 않습니다(normal·build 의존,
 //!    [`crate::crate_graph::reach::reach_paths`]). `inert` 기능 crate는 실제로 링크되는지 확인해 inventory가 낡지
 //!    않게 합니다.
 //! 4. **셸 경계 API·명령**: C ABI 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 이름(`AppCommand`, 메뉴 명령 ID)에 기능
 //!    이름 조각이 없습니다. 앱이 코어에 닿는 길은 이 셋뿐이므로(ADR-0013) 진입점이 없으면 기능이 꺼져 있습니다.
 //! 5. **고급 Git 쓰기 flag**: 모든 쓰기 기능이 기본 비활성이고 승인된 구현이 없습니다(XXVI.4.2).
-//! 6. `--app`이면 빌드한 앱 번들에 기능 실행 파일 이름이 없습니다. 기능 crate가 만드는 실행 파일(`[[bin]]`,
-//!    `src/main.rs`)은 모두 그 기능의 `executables`에 있어야 합니다(번들 검사가 빠뜨리지 않게).
+//! 6. `--app`이면 빌드한 앱 번들에 기능 실행 파일 이름이 없습니다. 기능 crate가 만드는 실행 파일(Cargo bin
+//!    target: `[[bin]]`·inline `bin = [..]`, 자동 발견 `src/main.rs`·`src/bin/*.rs`·`src/bin/*/main.rs`,
+//!    [`crate::crate_graph::targets`])은 모두 그 기능의 `executables`에 있어야 합니다(번들 검사가 빠뜨리지 않게).
 //!
 //! 종료 코드: 0 통과, 65 위반, 64 입력 오류.
 
@@ -32,9 +34,11 @@ use stellar_project::yaml::{load_restricted, YamlValue};
 use stellar_runtime::app_command::AppCommand;
 
 use crate::crate_graph::manifest::{
-    member_manifests, parse_manifest, scan_workspace, ManifestEdge, ManifestError, WorkspaceGraph,
+    member_manifests, parse_manifest, scan_workspace, ManifestEdge, ManifestError, TargetKind,
+    WorkspaceGraph,
 };
 use crate::crate_graph::reach::reach_paths;
+use crate::crate_graph::targets::package_targets;
 
 /// inventory 경로(저장소 root 기준).
 pub const INVENTORY_PATH: &str = "docs/release/initial-release-features.yaml";
@@ -378,6 +382,9 @@ pub fn check_inventory_rules(inventory: &Inventory, graph: &WorkspaceGraph) -> V
 }
 
 /// release 빌드 설정: `--features` 없음, release package의 `default` feature 비어 있음, 번들 실행 파일 확인.
+///
+/// `default` feature는 crate graph 검사와 같은 manifest 해석기로 읽습니다(`[ features ]`, `"default"`,
+/// `features.default`, `features = { default = .. }` 모두 같은 값). 해석할 수 없는 manifest는 위반입니다.
 pub fn check_build_settings(
     inventory: &Inventory,
     graph: &WorkspaceGraph,
@@ -406,17 +413,27 @@ pub fn check_build_settings(
             ),
         ));
     }
-    if let Some(defaults) = default_features(package_manifest) {
-        if !defaults.is_empty() {
-            out.push(violation(
-                "build-setting",
-                format!(
-                    "{}의 default feature가 비어 있지 않습니다({})",
-                    build.package,
-                    defaults.join(", ")
-                ),
-            ));
+    match parse_manifest(package_manifest) {
+        Ok(parsed) => {
+            let defaults = parsed.default_features.unwrap_or_default();
+            if !defaults.is_empty() {
+                out.push(violation(
+                    "build-setting",
+                    format!(
+                        "{}의 default feature가 비어 있지 않습니다({})",
+                        build.package,
+                        defaults.join(", ")
+                    ),
+                ));
+            }
         }
+        Err(e) => out.push(violation(
+            "build-setting",
+            format!(
+                "{}의 Cargo.toml을 해석하지 못해 default feature를 확인할 수 없습니다: [{}] {}",
+                build.package, e.code, e.message
+            ),
+        )),
     }
     for exe in &build.bundled_executables {
         for feature in &inventory.features {
@@ -432,47 +449,6 @@ pub fn check_build_settings(
         }
     }
     out
-}
-
-/// Cargo manifest의 `[features]` 표 `default` 값(표가 없거나 `default`가 없으면 `None`).
-pub fn default_features(manifest: &str) -> Option<Vec<String>> {
-    let mut inside = false;
-    let mut collecting: Option<String> = None;
-    for raw in manifest.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if let Some(buffer) = collecting.as_mut() {
-            buffer.push_str(line);
-            if line.contains(']') {
-                return Some(parse_string_array(buffer));
-            }
-            continue;
-        }
-        if line.starts_with('[') && !line.starts_with("[[") {
-            inside = line == "[features]";
-            continue;
-        }
-        if inside {
-            if let Some(rest) = line.strip_prefix("default") {
-                let rest = rest.trim_start();
-                if let Some(value) = rest.strip_prefix('=') {
-                    let value = value.trim().to_owned();
-                    if value.contains(']') {
-                        return Some(parse_string_array(&value));
-                    }
-                    collecting = Some(value);
-                }
-            }
-        }
-    }
-    collecting.map(|buffer| parse_string_array(&buffer))
-}
-
-fn parse_string_array(text: &str) -> Vec<String> {
-    text.split('"')
-        .enumerate()
-        .filter(|(i, _)| i % 2 == 1)
-        .map(|(_, s)| s.to_owned())
-        .collect()
 }
 
 /// pbxproj에서 이름이 `phase`인 build phase object의 `shellScript` 값(따옴표 escape를 푼 텍스트).
@@ -1019,57 +995,17 @@ pub fn package_manifests(repo_root: &Path) -> Result<BTreeMap<String, PathBuf>, 
     Ok(out)
 }
 
-/// Cargo package가 만드는 실행 파일 이름(`[[bin]]` 표의 `name`, `src/main.rs`가 있으면 package 이름).
+/// Cargo package가 만드는 실행 파일 이름(bin target, [`crate::crate_graph::targets::package_targets`]).
 ///
-/// `src/bin/` 자동 발견 실행 파일은 해석하지 않고 오류입니다(닫힌 쪽 실패, 기능 crate는 `[[bin]]`으로 선언).
+/// crate graph 검사와 같은 manifest 해석기와 Cargo target 규칙(명시 `[[bin]]`·inline `bin = [..]`, 자동 발견
+/// `src/main.rs`·`src/bin/*.rs`·`src/bin/*/main.rs`, `autobins`)을 씁니다. 해석할 수 없으면 오류입니다.
 pub fn package_binaries(manifest: &Path) -> Result<Vec<String>, String> {
-    let text =
-        std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let mut out = binaries_in_manifest(&text);
-    let dir = manifest.parent().unwrap_or(Path::new("."));
-    if dir.join("src/bin").is_dir() {
-        return Err(format!(
-            "{}: src/bin 자동 발견 실행 파일은 해석하지 않습니다([[bin]]으로 선언합니다)",
-            dir.display()
-        ));
-    }
-    if dir.join("src/main.rs").is_file() {
-        let name = parse_manifest(&text)
-            .map_err(|e| manifest_error(manifest, &e))?
-            .package
-            .ok_or_else(|| format!("{}: [package].name이 없습니다", manifest.display()))?;
-        if !out.contains(&name) {
-            out.push(name);
-        }
-    }
-    Ok(out)
-}
-
-/// manifest 텍스트의 `[[bin]]` 표 `name` 값.
-pub fn binaries_in_manifest(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_bin = false;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.starts_with('[') {
-            in_bin = line == "[[bin]]";
-            continue;
-        }
-        if in_bin {
-            if let Some(value) = toml_string_value(line, "name") {
-                out.push(value);
-                in_bin = false;
-            }
-        }
-    }
-    out
-}
-
-fn toml_string_value(line: &str, key: &str) -> Option<String> {
-    let rest = line.strip_prefix(key)?.trim_start();
-    let value = rest.strip_prefix('=')?.trim();
-    let value = value.strip_prefix('"')?;
-    value.split('"').next().map(str::to_owned)
+    let targets = package_targets(manifest).map_err(|e| format!("[{}] {}", e.code, e.message))?;
+    Ok(targets
+        .into_iter()
+        .filter(|t| t.kind == TargetKind::Bin)
+        .map(|t| t.name)
+        .collect())
 }
 
 /// 기능 crate가 만드는 실행 파일이 모두 그 기능의 `executables`에 있는지(번들 검사가 빠뜨리지 않게).

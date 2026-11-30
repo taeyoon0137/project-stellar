@@ -81,13 +81,66 @@ fn build_settings_reject_features_and_bundled_feature_executables() {
     let v = check_build_settings(&inv, &graph, "");
     let codes: Vec<&str> = v.iter().map(|v| v.code).collect();
     assert_eq!(codes, ["build-setting", "bundled-feature-executable"]);
-    let manifest =
-        "[package]\nname = \"x\"\n\n[features]\ndefault = [\n  \"agent\",\n]\nother = []\n";
-    assert_eq!(default_features(manifest), Some(vec!["agent".to_owned()]));
-    let v = check_build_settings(&inventory(), &graph, manifest);
-    assert_eq!(v.len(), 1, "{v:?}");
-    assert_eq!(default_features("[features]\ndefault = []\n"), Some(vec![]));
-    assert_eq!(default_features("[package]\nname = \"x\"\n"), None);
+}
+
+/// release package의 `default` feature는 crate graph 검사와 같은 manifest 해석기로 읽습니다. 이전 줄 단위 읽기는
+/// 머리글 공백(`[ features ]`), 따옴표 key(`"default"`), dotted key(`features.default`), inline 표를 놓쳐 켜진
+/// default feature를 통과시켰습니다.
+#[test]
+fn default_feature_is_read_by_the_crate_graph_parser() {
+    let graph = scan_workspace(&repo_root()).unwrap();
+    let inv = inventory();
+    let check = |text: &str| check_build_settings(&inv, &graph, text);
+    let head = "[package]\nname = \"stellar-ffi\"\n";
+    let mut enabled: Vec<String> = [
+        "[features]\ndefault = [\n  \"agent\", # 주석\n]\nother = []\n",
+        "[ features ]\ndefault = [\"agent\"]\n",
+        "[features]\n\"default\" = [\"agent\"]\n",
+        "[features]\n'default' = ['agent']\n",
+        "[\"features\"]\ndefault = [\"agent\"]\n",
+    ]
+    .iter()
+    .map(|features| format!("{head}{features}"))
+    .collect();
+    // 표 밖 dotted key와 inline 표(머리글 `[package]` 앞에 둠).
+    for root in [
+        "features.default = [\"agent\"]\n",
+        "features = { default = [\"agent\"] }\n",
+    ] {
+        enabled.push(format!("{root}{head}"));
+    }
+    for text in &enabled {
+        let v = check(text);
+        assert_eq!(v.len(), 1, "{text:?}: {v:?}");
+        assert!(
+            v[0].message
+                .contains("default feature가 비어 있지 않습니다(agent)"),
+            "{text:?}: {v:?}"
+        );
+    }
+    // 해석할 수 없는 manifest는 건너뛰지 않고 위반입니다.
+    for bad in [
+        "[features]\ndefault = \"agent\"\n",
+        "[features.default]\nagent = []\n",
+        "[[features]]\n",
+        "[features]\ndefault = [\"a\"]\ndefault = []\n",
+        "[features]\ndefault = [\"agent\"] other = []\n",
+        "[features]\ndefault.agent = true\n",
+    ] {
+        let text = format!("{head}{bad}");
+        let v = check(&text);
+        assert_eq!(v.len(), 1, "{text:?}: {v:?}");
+        assert!(v[0].message.contains("해석하지 못해"), "{text:?}: {v:?}");
+    }
+    // 빈 default와 default가 없는 manifest는 통과합니다.
+    for ok in [
+        "[features]\ndefault = []\n",
+        "",
+        "[features]\nother = [\"dep:x\"]\n",
+    ] {
+        let text = format!("{head}{ok}");
+        assert!(check(&text).is_empty(), "{text:?}");
+    }
 }
 
 #[test]
@@ -224,8 +277,6 @@ fn app_bundle_scan_finds_feature_executables() {
 /// 기능 crate가 만드는 실행 파일이 executables에 빠지면 낡은 inventory입니다(번들 검사가 그 파일을 못 잡음).
 #[test]
 fn feature_crate_binaries_must_be_listed_as_executables() {
-    let manifest = "[package]\nname = \"stellar-plugin-host\"\n\n[[bin]]\n# 주석\nname = \"stellar-plugin-bindgen\"\npath = \"src/bindgen_cli.rs\"\n\n[lints]\nworkspace = true\n";
-    assert_eq!(binaries_in_manifest(manifest), ["stellar-plugin-bindgen"]);
     let manifests = package_manifests(&repo_root()).unwrap();
     // 저장소: 기능 crate의 실행 파일(stellar-mcp, stellar-agent-host-test-cli, stellar-plugin-bindgen, stellar-plugin-lint)이
     // 모두 적혀 있음.
@@ -252,6 +303,119 @@ fn feature_crate_binaries_must_be_listed_as_executables() {
     assert!(v[0].message.contains("stellar-plugin-bindgen"));
     let v = check_feature_executables(&inventory(), |_| Err("없음".to_owned()));
     assert!(v.iter().all(|v| v.code == "feature-executables") && !v.is_empty());
+}
+
+/// 임시 package(manifest와 빈 소스 파일).
+struct TempPackage(PathBuf);
+
+impl TempPackage {
+    fn new(tag: &str, manifest: &str, files: &[&str]) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "stellar-release-bins-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "fn main() {}\n").unwrap();
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        TempPackage(dir)
+    }
+}
+
+impl Drop for TempPackage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 기능 crate 실행 파일은 crate graph 해석기와 Cargo bin target 규칙으로 찾습니다. 이전 줄 단위 읽기는
+/// `[[ bin ]]`, literal string 이름(`name = '..'`), inline `bin = [..]`을 놓쳐 목록에 없는 실행 파일을 통과시켰고,
+/// `src/bin/` 자동 발견은 해석하지 않았습니다.
+#[test]
+fn feature_executables_follow_cargo_bin_targets() {
+    let head = "[package]\nname = \"stellar-mcp-core\"\nedition = \"2021\"\n";
+    let cases: [(&str, String, &[&str], &[&str]); 5] = [
+        (
+            "literal",
+            format!("{head}[[ bin ]]\nname = 'stellar-mcp-extra'\npath = \"src/x.rs\"\n"),
+            &["src/x.rs"],
+            &["stellar-mcp-extra"],
+        ),
+        (
+            "inline",
+            format!("bin = [{{ name = \"stellar-mcp-extra\", path = \"src/x.rs\" }}]\n{head}"),
+            &["src/x.rs"],
+            &["stellar-mcp-extra"],
+        ),
+        (
+            "auto",
+            head.to_owned(),
+            &[
+                "src/bin/stellar-mcp-extra.rs",
+                "src/bin/stellar-mcp/main.rs",
+            ],
+            &["stellar-mcp", "stellar-mcp-extra"],
+        ),
+        (
+            "main",
+            head.to_owned(),
+            &["src/main.rs"],
+            &["stellar-mcp-core"],
+        ),
+        (
+            "no-autobins",
+            format!("{head}autobins = false\n[[bin]]\nname = \"stellar-mcp\"\n"),
+            &["src/main.rs", "src/bin/stellar-mcp.rs"],
+            &["stellar-mcp"],
+        ),
+    ];
+    let inv = inventory();
+    for (tag, manifest, files, want) in cases {
+        let package = TempPackage::new(tag, &manifest, files);
+        let manifest = package.0.join("Cargo.toml");
+        let mut bins = package_binaries(&manifest).unwrap();
+        bins.sort();
+        assert_eq!(bins, want, "{tag}");
+        // mcp 기능의 executables는 stellar-mcp뿐이므로 다른 실행 파일은 낡은 inventory입니다.
+        let v = check_feature_executables(&inv, |name| {
+            if name == "stellar-mcp-core" {
+                package_binaries(&manifest)
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        let stale = want.iter().filter(|b| **b != "stellar-mcp").count();
+        assert_eq!(v.len(), stale, "{tag}: {v:?}");
+        assert!(
+            v.iter().all(|v| v.code == "inventory-stale"),
+            "{tag}: {v:?}"
+        );
+    }
+    // 이름이 없거나 해석할 수 없는 bin target은 건너뛰지 않고 위반입니다.
+    for (tag, manifest) in [
+        ("no-name", format!("{head}[[bin]]\npath = \"src/x.rs\"\n")),
+        ("table", format!("{head}[bin]\nname = \"stellar-mcp\"\n")),
+        ("number", format!("{head}[[bin]]\nname = 1\n")),
+    ] {
+        let package = TempPackage::new(tag, &manifest, &["src/x.rs"]);
+        let manifest = package.0.join("Cargo.toml");
+        let v = check_feature_executables(&inv, |name| {
+            if name == "stellar-mcp-core" {
+                package_binaries(&manifest)
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        assert_eq!(v.len(), 1, "{tag}: {v:?}");
+        assert_eq!(v[0].code, "feature-executables", "{tag}");
+    }
 }
 
 /// package 이름 → manifest는 crate graph 검사와 같은 해석기로 찾습니다(release package와 기능 crate 전부).

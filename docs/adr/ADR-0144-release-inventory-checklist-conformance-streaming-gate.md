@@ -6,6 +6,9 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 엔진 부분을 다룹니다. 보호 경로(`crates/core-types`·`crates/storage`·`crates/ffi`·`schemas`·`config/performance-budgets.yaml`)는
 바꾸지 않습니다. 기존 ADR 본문은 고치지 않습니다.
 
+- 개정(2026-11-30): 결정 5의 manifest 읽기를 crate graph 검사의 제한 TOML 해석기 하나로 합칩니다. release inventory가
+  따로 두던 줄 단위 manifest 읽기(`default` feature, `[[bin]]` 이름)는 지웁니다.
+
 ## Context
 
 - 초기 릴리스 G8(Phase XVI 완료 조건) 앞에 남은 엔진 쪽 검사가 네 가지입니다. (1) 로드맵 기능(아키텍처 §4.2)이 초기 빌드에
@@ -56,9 +59,13 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
    고급 Git 쓰기 flag(XXVI.4.2)를 검사합니다. `release_build`는 선언으로 끝나지 않고, 앱이 실제로 실행하는 빌드 명령인 Xcode
    project의 `Build Rust core (cargo)` build phase 스크립트와 대조합니다: `cargo build`가 release package만 빌드하고 cargo
    feature(`-F`·`--features`·`--all-features`)를 켜지 않으며, `-p <package> --release --target <target>` 명령이 있어야
-   합니다. 기능 crate가 만드는 실행 파일(`[[bin]]`, `src/main.rs`)은 모두 그 기능의 `executables`에 있어야 하고(`src/bin/`
-   자동 발견은 해석하지 않고 위반), package 이름 → manifest는 crate graph 검사와 같은 manifest 해석기·member 규칙으로
-   찾습니다. build phase나 release package manifest를 읽지 못하면 검사를 건너뛰지 않고 위반입니다(닫힌 쪽 실패).
+   합니다. 기능 crate가 만드는 실행 파일은 모두 그 기능의 `executables`에 있어야 합니다. release package의 `default`
+   feature와 기능 crate 실행 파일은 crate graph 검사와 같은 제한 TOML 해석기(`crate_graph::manifest`)로만 읽습니다. 실행
+   파일은 그 결과에 Cargo target 규칙(`crate_graph::targets`: 명시 `[[bin]]`·inline `bin = [..]`, 자동 발견
+   `src/main.rs`·`src/bin/*.rs`·`src/bin/*/main.rs`, `autobins`, edition 2015의 자동 발견 기본값)을 적용해 찾고, package
+   이름 → manifest도 같은 해석기·member 규칙으로 찾습니다. build phase나 release package manifest를 읽거나 해석하지 못하거나
+   target 선언을 해석하지 못하면(이름 없는 `[[bin]]`, `[bin]`, 문자열이 아닌 `default`) 검사를 건너뛰지 않고 위반입니다(닫힌
+   쪽 실패).
 6. **링크 정책은 두 가지.** `absent`(terminal·mcp·plugin)는 release package가 기능 crate에 normal·build 의존으로 전이적으로도
    도달하면 위반입니다(기존 crate graph 해석기 사용). `inert`(agent·export·codegen·advanced-git-ui)는 링크되는 이유를 적고, 셸
    경계 — C ABI 헤더 식별자, FFI 소스 식별자, 셸 공유 명령 ID(`AppCommand`, 셸 메뉴 명령 이름) — 에 기능 이름 조각이 없어야
@@ -103,6 +110,10 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 - **corpus manifest를 이 lane에서 고침**: 한 줄 갱신이지만 소유 경로 밖이고, 갱신 자체가 리뷰 대상이라 corpus 소유 작업에 둡니다.
 - **기능 crate를 앱 링크에서 제거**(cargo feature로 agent·export 분리): runtime·ops 구조 변경이 크고 사용자가 요청하지 않았습니다.
   진입점 검사로 노출을 막습니다.
+- **release inventory 전용 줄 단위 manifest 읽기**: 같은 manifest를 두 parser가 읽으면 판정이 갈립니다. 줄 단위 읽기는
+  머리글 공백(`[ features ]`·`[[ bin ]]`), 따옴표 key(`"default"`), literal string(`name = 'stellar-mcp'`), dotted
+  key(`features.default`)·inline 표·inline target 배열(`bin = [{ .. }]`)을 놓쳐, 켜진 `default` feature와 목록에 없는 실행
+  파일을 조용히 통과시켰습니다.
 - **빌드 설정을 inventory 선언만으로 판정**: inventory의 `release_build`와 실제 빌드 명령이 따로 바뀔 수 있어 두 번째 기준이
   됩니다. ADR-0098 뒤에도 빈 창 셸의 Xcode project가 Rust 코어를 빌드하므로, 그 build phase 스크립트를 읽어 대조합니다(앱
   디렉터리는 읽기만 하고 바꾸지 않습니다). `scripts/macos/rust_core_phase_check.sh`는 그 phase가 실행되는지만 보고 cargo
@@ -115,7 +126,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 
 - 긍정: 파일 형식 기대 결과가 저장소 검사가 되고 독립 구현을 같은 runner로 판정할 수 있습니다. 로드맵 기능 노출이 빌드 설정·셸
   경계 검사로 고정됩니다. §41 항목마다 증빙 연결이 생깁니다. 스트리밍 중 인터랙션 계약을 headless로 잴 수 있습니다.
-- 부정: `cargo xtask conformance`는 corpus가 갱신될 때까지 1개 실패(종료 65)입니다. 연결된 테스트 이름을 바꾸면 체크리스트
+- 부정: Cargo target 규칙은 bench·example target을 찾지 않고 edition 2015 legacy 경로(`src/<name>.rs`)를 추론하지 않습니다
+  (그런 선언은 오류로 둡니다). `cargo xtask conformance`는 corpus가 갱신될 때까지 1개 실패(종료 65)입니다. 연결된 테스트 이름을 바꾸면 체크리스트
   검사가 실패합니다(의도). 셸 경계 판정은 이름 조각 기반이라 다른 이름의 진입점은 `api_words`에 더해야 잡힙니다.
 - 측정 관찰(DEV-MAC release build, 작업 보고서 XXIX.6.7, 수신 정지를 reader 쪽에서 재도록 고친 뒤): 다른 작업이 함께 도는 부하
   (load average 약 33\~49) 아래에서 측정 20개 모두 UI poll 단일 점유가 2 ms를 넘었습니다(6.9 ms\~1.17 s). 인터랙션은

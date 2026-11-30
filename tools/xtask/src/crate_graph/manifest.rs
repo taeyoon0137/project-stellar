@@ -11,6 +11,10 @@
 //!   `target = { .. }`, `workspace = { dependencies = { .. } }`)
 //! - `package = "..."` 이름 변경과 `[workspace.dependencies]`를 상속하는 `workspace = true`
 //! - 의존의 `path = "..."`(자동 workspace member 판정용)와 루트 `[workspace].members`·`exclude`
+//! - release 검사(XVI.11.8·XVI.11.9, ADR-0144 개정)가 쓰는 값: `[features].default`, target 표(`[lib]`,
+//!   `[[bin]]`·`[[test]]`·`[[bench]]`·`[[example]]`, inline `bin = [{ .. }]`)의 `name`·`path`·
+//!   `required-features`·`test`·`harness`, `[package]`의 `edition`·`autolib`·`autobins`·`autotests`,
+//!   `[workspace.package].edition`. 이 값으로 package의 실제 target을 찾는 일은 [`super::targets`]가 합니다.
 //!
 //! 검사 대상 manifest는 [`scan_workspace`]가 Cargo의 workspace member 규칙(path 의존 자동 member,
 //! `exclude`, root package)대로 모읍니다.
@@ -94,7 +98,7 @@ pub struct ManifestError {
 }
 
 impl ManifestError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(super) fn new(code: &'static str, message: impl Into<String>) -> Self {
         ManifestError {
             code,
             message: message.into(),
@@ -136,6 +140,92 @@ impl DeclaredDep {
     }
 }
 
+/// Cargo target 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TargetKind {
+    /// `[lib]`
+    Lib,
+    /// `[[bin]]`
+    Bin,
+    /// `[[test]]`
+    Test,
+    /// `[[bench]]`
+    Bench,
+    /// `[[example]]`
+    Example,
+}
+
+impl TargetKind {
+    /// 표 이름(`lib`, `bin`, `test`, `bench`, `example`).
+    pub fn table_name(self) -> &'static str {
+        match self {
+            TargetKind::Lib => "lib",
+            TargetKind::Bin => "bin",
+            TargetKind::Test => "test",
+            TargetKind::Bench => "bench",
+            TargetKind::Example => "example",
+        }
+    }
+
+    /// 표 배열(`[[..]]`)로 쓰는 target 종류(`bin`·`test`·`bench`·`example`).
+    fn array_from_segment(segment: &str) -> Option<TargetKind> {
+        match segment {
+            "bin" => Some(TargetKind::Bin),
+            "test" => Some(TargetKind::Test),
+            "bench" => Some(TargetKind::Bench),
+            "example" => Some(TargetKind::Example),
+            _ => None,
+        }
+    }
+}
+
+/// manifest에 선언한 target 표 하나(`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`, `[[example]]`, inline
+/// `bin = [{ .. }]` 포함). 이 검사가 쓰는 key만 담고, 그 밖의 key(`crate-type`, `doc` 등)는 읽지 않습니다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetDecl {
+    pub kind: TargetKind,
+    /// `name`.
+    pub name: Option<String>,
+    /// `path` 원문(package 디렉터리 기준).
+    pub path: Option<String>,
+    /// `required-features`.
+    pub required_features: Option<Vec<String>>,
+    /// `test`.
+    pub test: Option<bool>,
+    /// `harness`.
+    pub harness: Option<bool>,
+}
+
+impl TargetDecl {
+    fn new(kind: TargetKind) -> Self {
+        TargetDecl {
+            kind,
+            name: None,
+            path: None,
+            required_features: None,
+            test: None,
+            harness: None,
+        }
+    }
+}
+
+/// `[package]`의 target 자동 발견 설정(`autolib`·`autobins`·`autotests`). 없으면 `None`(Cargo 기본값).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AutoDiscovery {
+    pub lib: Option<bool>,
+    pub bins: Option<bool>,
+    pub tests: Option<bool>,
+}
+
+/// `[package].edition` 선언.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditionDecl {
+    /// `edition = "2021"`
+    Value(String),
+    /// `edition.workspace = true`(`[workspace.package].edition` 상속)
+    Workspace,
+}
+
 /// 해석된 manifest.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedManifest {
@@ -151,6 +241,18 @@ pub struct ParsedManifest {
     pub workspace_members: Option<Vec<String>>,
     /// `[workspace].exclude`(선언 순서). 없으면 `None`.
     pub workspace_exclude: Option<Vec<String>>,
+    /// `[workspace]` 표가 있는지(workspace 루트 manifest).
+    pub workspace_root: bool,
+    /// `[workspace.package].edition`.
+    pub workspace_edition: Option<String>,
+    /// `[package].edition`. 없으면 `None`(Cargo는 2015로 봄).
+    pub edition: Option<EditionDecl>,
+    /// `[features].default`(cargo 기본 feature). `default` key가 없으면 `None`.
+    pub default_features: Option<Vec<String>>,
+    /// target 표(선언 순서).
+    pub targets: Vec<TargetDecl>,
+    /// target 자동 발견 설정.
+    pub autodiscovery: AutoDiscovery,
 }
 
 /// workspace 내부 의존 edge.
@@ -199,12 +301,16 @@ pub fn parse_manifest(text: &str) -> Result<ParsedManifest, ManifestError> {
     let mut deps: BTreeMap<(DepTable, String), DeclaredDep> = BTreeMap::new();
     let mut header: Vec<String> = Vec::new();
     let mut in_array_table = false;
+    // 지금 머리글이 target 표(`[lib]`, `[[bin]]` 등)이면 그 표의 `parsed.targets` index.
+    let mut target: Option<usize> = None;
 
     for (line, statement) in statements(text)? {
         match statement {
             Statement::Header { array, path } => {
+                target = header_target(&mut parsed, array, &path, line)?;
                 in_array_table = array;
                 header = path;
+                parsed.workspace_root |= header.first().is_some_and(|s| s == "workspace");
                 if !in_array_table {
                     if let Some((table, key, _rest)) = dep_location(&header) {
                         dep_entry(&mut deps, table, key);
@@ -212,6 +318,11 @@ pub fn parse_manifest(text: &str) -> Result<ParsedManifest, ManifestError> {
                 }
             }
             Statement::KeyValue { key, value } => {
+                if let Some(index) = target {
+                    check_single_value(&value, line)?;
+                    apply_target_key(&mut parsed.targets[index], &key, &value, line)?;
+                    continue;
+                }
                 if in_array_table {
                     continue;
                 }
@@ -223,6 +334,271 @@ pub fn parse_manifest(text: &str) -> Result<ParsedManifest, ManifestError> {
     }
     parsed.deps = deps.into_values().collect();
     Ok(parsed)
+}
+
+/// 표 머리글이 target 표면 새 [`TargetDecl`]을 만들고 그 index를 돌려줍니다.
+///
+/// `[lib]`·`[[bin]]`·`[[test]]`·`[[bench]]`·`[[example]]`만 target 표입니다. Cargo가 받지 않는 형태(`[bin]`,
+/// `[[lib]]`, `[bin.x]`, `[lib.x]`)와 `[features]`를 표 배열이나 하위 표로 쓴 형태(`[[features]]`,
+/// `[features.default]`)는 거부합니다(fail closed).
+fn header_target(
+    parsed: &mut ParsedManifest,
+    array: bool,
+    path: &[String],
+    line: usize,
+) -> Result<Option<usize>, ManifestError> {
+    let Some(first) = path.first().map(String::as_str) else {
+        return Ok(None);
+    };
+    let array_kind = TargetKind::array_from_segment(first);
+    match (array, array_kind, path.len()) {
+        (true, Some(kind), 1) => {
+            parsed.targets.push(TargetDecl::new(kind));
+            return Ok(Some(parsed.targets.len() - 1));
+        }
+        (false, None, 1) if first == "lib" => {
+            if parsed.targets.iter().any(|t| t.kind == TargetKind::Lib) {
+                return Err(ManifestError::at(
+                    "manifest-target",
+                    line,
+                    "[lib] 표가 두 번 정의되었습니다",
+                ));
+            }
+            parsed.targets.push(TargetDecl::new(TargetKind::Lib));
+            return Ok(Some(parsed.targets.len() - 1));
+        }
+        _ => {}
+    }
+    if array_kind.is_some() || first == "lib" {
+        return Err(ManifestError::at(
+            "manifest-target",
+            line,
+            format!(
+                "`{}` 머리글은 Cargo target 표 형식이 아닙니다",
+                path.join(".")
+            ),
+        ));
+    }
+    if first == "features" && (array || path.len() > 1) {
+        return Err(ManifestError::at(
+            "manifest-features",
+            line,
+            format!(
+                "`{}` 머리글: [features]는 표 하나여야 합니다",
+                path.join(".")
+            ),
+        ));
+    }
+    Ok(None)
+}
+
+/// target 표의 key 하나를 적용합니다. `name`·`path`(문자열), `required-features`(문자열 배열),
+/// `test`·`harness`(불리언)만 읽고 그 밖의 key는 무시합니다. 이 key의 값이 다른 형식이거나, 같은 key를 두 번
+/// 쓰거나, dotted key로 하위 표를 만들면 거부합니다.
+fn apply_target_key(
+    target: &mut TargetDecl,
+    key: &[String],
+    value: &str,
+    line: usize,
+) -> Result<(), ManifestError> {
+    let label = target.kind.table_name();
+    let invalid = |what: &str| {
+        ManifestError::at(
+            "manifest-target",
+            line,
+            format!("{label} target `{}`: {what}", key.join(".")),
+        )
+    };
+    let [field] = key else {
+        return match key.first().map(String::as_str) {
+            Some("name" | "path" | "required-features" | "test" | "harness") => {
+                Err(invalid("값은 표가 아니어야 합니다"))
+            }
+            _ => Ok(()),
+        };
+    };
+    let duplicate = || invalid("key가 두 번 정의되었습니다");
+    match field.as_str() {
+        "name" | "path" => {
+            let text = string_value(value, line)?.ok_or_else(|| invalid("문자열이어야 합니다"))?;
+            let slot = if field == "name" {
+                &mut target.name
+            } else {
+                &mut target.path
+            };
+            if slot.replace(text).is_some() {
+                return Err(duplicate());
+            }
+        }
+        "required-features" => {
+            let items =
+                string_array(value, line)?.ok_or_else(|| invalid("문자열 배열이어야 합니다"))?;
+            if target.required_features.replace(items).is_some() {
+                return Err(duplicate());
+            }
+        }
+        "test" | "harness" => {
+            let flag = boolean_value(value).ok_or_else(|| invalid("불리언이어야 합니다"))?;
+            let slot = if field == "test" {
+                &mut target.test
+            } else {
+                &mut target.harness
+            };
+            if slot.replace(flag).is_some() {
+                return Err(duplicate());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `true`·`false` 값.
+fn boolean_value(value: &str) -> Option<bool> {
+    match value.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// 표 밖에서 쓴 target 값을 적용합니다: `bin = [{ .. }, ..]`(inline 표 배열)과 `lib.<key>`(dotted key·inline
+/// `lib = { .. }`). 표 배열 종류를 표나 dotted key로 쓰면(`bin = { .. }`, `bin.name = ..`) 거부합니다. 다른
+/// 경로면 `false`를 돌려줍니다.
+fn apply_root_target(
+    parsed: &mut ParsedManifest,
+    full: &[String],
+    value: &str,
+    line: usize,
+) -> Result<bool, ManifestError> {
+    let Some(first) = full.first().map(String::as_str) else {
+        return Ok(false);
+    };
+    if first == "lib" {
+        let index = match parsed
+            .targets
+            .iter()
+            .position(|t| t.kind == TargetKind::Lib)
+        {
+            Some(index) => index,
+            None => {
+                parsed.targets.push(TargetDecl::new(TargetKind::Lib));
+                parsed.targets.len() - 1
+            }
+        };
+        apply_target_key(&mut parsed.targets[index], &full[1..], value, line)?;
+        return Ok(true);
+    }
+    let Some(kind) = TargetKind::array_from_segment(first) else {
+        return Ok(false);
+    };
+    let not_array = || {
+        ManifestError::at(
+            "manifest-target",
+            line,
+            format!("`{first}`는 inline 표의 배열이어야 합니다"),
+        )
+    };
+    if full.len() != 1 {
+        return Err(not_array());
+    }
+    let inner = value
+        .trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .ok_or_else(not_array)?;
+    let pieces = split_top_level(inner, ',');
+    let last = pieces.len() - 1;
+    for (index, piece) in pieces.iter().enumerate() {
+        if piece.trim().is_empty() && index == last {
+            continue;
+        }
+        let entries = inline_table_entries(piece, line)?.ok_or_else(not_array)?;
+        let mut target = TargetDecl::new(kind);
+        for (key, raw) in entries {
+            apply_target_key(&mut target, &key, &raw, line)?;
+        }
+        parsed.targets.push(target);
+    }
+    Ok(true)
+}
+
+/// `[features]`·`[package]`·`[workspace.package]`에서 target 발견과 release 검사에 쓰는 값을 적용합니다:
+/// `features.default`, `package.edition`, `package.autolib`·`autobins`·`autotests`, `workspace.package.edition`.
+/// 처리한 경로면 `true`입니다. 값 형식이 다르거나 같은 key를 두 번 쓰면 거부합니다.
+fn apply_package_setting(
+    parsed: &mut ParsedManifest,
+    full: &[String],
+    value: &str,
+    line: usize,
+) -> Result<bool, ManifestError> {
+    let path: Vec<&str> = full.iter().map(String::as_str).collect();
+    let invalid = |code: &'static str, what: &str| {
+        ManifestError::at(code, line, format!("`{}`: {what}", full.join(".")))
+    };
+    match path.as_slice() {
+        ["features", "default"] => {
+            let items = string_array(value, line)?
+                .ok_or_else(|| invalid("manifest-features", "문자열 배열이어야 합니다"))?;
+            if parsed.default_features.replace(items).is_some() {
+                return Err(invalid("manifest-features", "key가 두 번 정의되었습니다"));
+            }
+        }
+        ["features", "default", ..] => {
+            return Err(invalid(
+                "manifest-features",
+                "default feature는 배열이어야 합니다",
+            ))
+        }
+        ["package", "edition"] => {
+            let decl = match string_value(value, line)? {
+                Some(edition) => EditionDecl::Value(edition),
+                None if inline_table_value(value, "workspace", line)?
+                    .is_some_and(|raw| raw.trim() == "true") =>
+                {
+                    EditionDecl::Workspace
+                }
+                None => {
+                    return Err(invalid(
+                        "manifest-edition",
+                        "문자열이나 { workspace = true }여야 합니다",
+                    ))
+                }
+            };
+            if parsed.edition.replace(decl).is_some() {
+                return Err(invalid("manifest-edition", "key가 두 번 정의되었습니다"));
+            }
+        }
+        ["package", "edition", "workspace"] => {
+            if boolean_value(value) != Some(true) {
+                return Err(invalid("manifest-edition", "true여야 합니다"));
+            }
+            if parsed.edition.replace(EditionDecl::Workspace).is_some() {
+                return Err(invalid("manifest-edition", "key가 두 번 정의되었습니다"));
+            }
+        }
+        ["workspace", "package", "edition"] => {
+            let edition = string_value(value, line)?
+                .ok_or_else(|| invalid("manifest-edition", "문자열이어야 합니다"))?;
+            if parsed.workspace_edition.replace(edition).is_some() {
+                return Err(invalid("manifest-edition", "key가 두 번 정의되었습니다"));
+            }
+        }
+        ["package", flag @ ("autolib" | "autobins" | "autotests")] => {
+            let enabled = boolean_value(value)
+                .ok_or_else(|| invalid("manifest-target", "불리언이어야 합니다"))?;
+            let slot = match *flag {
+                "autolib" => &mut parsed.autodiscovery.lib,
+                "autobins" => &mut parsed.autodiscovery.bins,
+                _ => &mut parsed.autodiscovery.tests,
+            };
+            if slot.replace(enabled).is_some() {
+                return Err(invalid("manifest-target", "key가 두 번 정의되었습니다"));
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// key-value 문장 하나를 적용합니다.
@@ -237,6 +613,7 @@ fn apply_statement(
     line: usize,
 ) -> Result<(), ManifestError> {
     check_single_value(&value, line)?;
+    parsed.workspace_root |= full.first().is_some_and(|s| s == "workspace");
     let mut pending = vec![(full, value)];
     while let Some((full, value)) = pending.pop() {
         if !is_table_container(&full) {
@@ -261,17 +638,25 @@ fn apply_statement(
 }
 
 /// 의존 표 자체(`dependencies`, `target.<spec>.dependencies` 등)이거나 의존 표를 담는 상위 표
-/// (`target`, `target.<spec>`, `workspace`, `workspace.dependencies`, `package`)의 경로인지 여부.
+/// (`target`, `target.<spec>`, `workspace`, `workspace.dependencies`, `package`), 또는 이 해석기가 읽는 값을 담는
+/// 표(`features`, `lib`, `workspace.package`)의 경로인지 여부.
 ///
 /// 이 경로에 값으로 온 inline table은 하위 표와 같으므로 펼쳐 읽어야 합니다. 건너뛰면
-/// `dev-dependencies = { stellar-ffi = { .. } }` 같은 유효한 manifest의 의존을 놓칩니다.
+/// `dev-dependencies = { stellar-ffi = { .. } }`나 `features = { default = [..] }` 같은 유효한 manifest의 값을
+/// 놓칩니다.
 fn is_table_container(path: &[String]) -> bool {
     match path {
         [single] => {
             DepKind::from_segment(single).is_some()
-                || matches!(single.as_str(), "target" | "workspace" | "package")
+                || matches!(
+                    single.as_str(),
+                    "target" | "workspace" | "package" | "features" | "lib"
+                )
         }
-        [first, second] => first == "target" || (first == "workspace" && second == "dependencies"),
+        [first, second] => {
+            first == "target"
+                || (first == "workspace" && matches!(second.as_str(), "dependencies" | "package"))
+        }
         [target, _spec, kind] => target == "target" && DepKind::from_segment(kind).is_some(),
         _ => false,
     }
@@ -322,6 +707,11 @@ fn apply_key_value(
     value: &str,
     line: usize,
 ) -> Result<(), ManifestError> {
+    if apply_package_setting(parsed, full, value, line)?
+        || apply_root_target(parsed, full, value, line)?
+    {
+        return Ok(());
+    }
     if full == ["package", "name"] {
         let name = string_value(value, line)?.ok_or_else(|| {
             ManifestError::at("package-name", line, "[package].name은 문자열이어야 합니다")
@@ -948,7 +1338,7 @@ fn hex_scalar(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
 }
 
 /// 크기 상한을 지켜 manifest를 읽습니다.
-fn read_bounded(path: &Path) -> Result<String, ManifestError> {
+pub(super) fn read_bounded(path: &Path) -> Result<String, ManifestError> {
     let display = path.display();
     let file = File::open(path).map_err(|e| ManifestError::new("io", format!("{display}: {e}")))?;
     let mut text = String::new();
@@ -1296,7 +1686,7 @@ fn build_graph_with(
     })
 }
 
-fn with_path(error: ManifestError, path: &Path) -> ManifestError {
+pub(super) fn with_path(error: ManifestError, path: &Path) -> ManifestError {
     ManifestError {
         code: error.code,
         message: format!("{}: {}", path.display(), error.message),

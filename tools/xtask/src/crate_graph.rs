@@ -12,10 +12,13 @@
 //!   규칙([`reach::FORBIDDEN_REACH`])을 적용합니다.
 //! - [`ai_inventory`]: `stellar` 명령의 도움말 명령과 도달 crate에 AI·MCP·모델·에이전트 관련 이름이 없음을
 //!   검사합니다(XXIV.4.7).
+//! - [`targets`]: 같은 manifest 해석기가 읽은 target 표로 Cargo package의 lib·bin·test target을 찾습니다(release
+//!   inventory와 수용 기준 체크리스트, ADR-0144 개정).
 
 pub mod ai_inventory;
 pub mod manifest;
 pub mod reach;
+pub mod targets;
 
 pub use reach::check_workspace_graph;
 
