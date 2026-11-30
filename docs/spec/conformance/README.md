@@ -153,6 +153,10 @@ corpus는 기준 commit `24728e3`에서 저장소 밖 검증 도구(path 의존 
 `baseline_commit`을 고칩니다. 새 항목의 기대 결과는 `--bless`로 만들지 않고 근거 명세 절에서 정해 적은 뒤 2로
 확인합니다.
 
+다른 구현: `cargo xtask conformance --implementation <실행 파일> [--timeout <초>]`가 같은 corpus를 실행 파일
+규약(`tools/xtask/src/conformance/external.rs`)으로 판정합니다. 오류 이름은 보지 않고 받아들임·거부와 canonical만
+봅니다. 입력 하나마다 시간 제한(기본 10초)이 있고, 넘긴 항목은 그 프로세스를 강제 종료하고 실패로 셉니다.
+
 ## 8. 관찰한 현재 구현 동작
 
 corpus를 만들며 확인한 동작입니다. 명세와 다른 점은 해당 명세에서 다룹니다.

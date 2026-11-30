@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use stellar_document::definitions::DocumentDefinition;
 use stellar_document::modifier::ModifierStack;
@@ -34,8 +35,24 @@ pub enum Outcome {
     Accepted { canonical: Option<bool> },
     /// 거부. 값은 구현이 보고한 오류 이름.
     Rejected(String),
+    /// 구현이 시간 제한 안에 판정을 끝내지 못함(외부 구현, [`super::external`]). corpus 판정에서 항상 실패입니다.
+    TimedOut { limit: Duration },
     /// 구현이 판정하지 못함(실행 실패·형식 밖 출력). corpus 판정에서 항상 실패입니다.
     Failed(String),
+}
+
+impl Outcome {
+    /// 판정하지 못한 결과(`TimedOut`·`Failed`)의 이유. 받아들임·거부는 `None`입니다.
+    pub fn undecided_reason(&self) -> Option<String> {
+        match self {
+            Outcome::Accepted { .. } | Outcome::Rejected(_) => None,
+            Outcome::TimedOut { limit } => Some(format!(
+                "시간 제한 {} ms 안에 끝나지 않음",
+                limit.as_millis()
+            )),
+            Outcome::Failed(reason) => Some(format!("판정 실패: {reason}")),
+        }
+    }
 }
 
 /// reader·writer 구현.

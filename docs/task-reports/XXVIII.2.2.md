@@ -79,3 +79,27 @@
   - `tools/xtask/src/conformance/tests.rs` — `KNOWN_DRIFT`를 비웠습니다. `bless_of_current_corpus_is_identity`(최신 corpus 갱신은 변화 없음)를 더하고, `bless_changes_only_drifted_lines`는 저장소 manifest에서 그 항목의 기대 결과만 옛 값으로 되돌린 사본을 갱신해 그 한 줄만 바뀌는지 봅니다.
 - 고치기 전 실패 확인: 기존 manifest로 되돌려 실행하면 `on_disk_corpus_drift_is_exactly_known`, `bless_result_passes_schema_and_is_judged_consistently`, `bless_of_current_corpus_is_identity`, `bless_changes_only_drifted_lines`, `lenient_names_pass_when_acceptance_matches`가 실패합니다(5 failed).
 - 별도 확인: §2.5·§2.5.1 규칙을 옮긴 저장소 밖 Python 판정기(scratch)로 `document-definition` 항목 9개를 판정해 기대 결과와 모두 같았습니다.
+
+### 외부 구현 시간 제한
+
+- 결함: 외부 구현 실행이 `Command::output()`으로 프로세스 종료와 표준 출력 닫힘을 끝없이 기다려, 멈춘 구현 하나(끝나지 않는 프로세스, 끝났지만 자손이 표준 출력을 잡고 있는 경우)가 runner 전체를 멈췄습니다.
+- 변경 파일:
+  - `tools/xtask/src/conformance/external.rs` — 입력마다 시간 제한(기본 `DEFAULT_TIMEOUT` 10초, `External::with_timeout`). 표준 출력은 읽기 스레드가 읽고, 실행 스레드는 시간 제한까지만 기다린 뒤 직접 자식을 강제 종료·회수하고 `Outcome::TimedOut { limit }`을 돌려줍니다. 표준 출력은 `MAX_OUTPUT_BYTES`(64 KiB)까지 읽고 넘으면 강제 종료하고 `Failed`입니다.
+  - `tools/xtask/src/conformance/official.rs` — 결과 종류 `Outcome::TimedOut { limit }`과 판정하지 못한 결과의 이유 문구 `Outcome::undecided_reason`(판정과 `--bless`가 함께 씀).
+  - `tools/xtask/src/conformance.rs` — `--timeout <초>`(1 이상, `--implementation`과만, 그 밖은 종료 64), `Report::timed_out`, 요약 줄 `실패(시간 제한 초과 N)`.
+  - `docs/spec/conformance/README.md` §7 — 다른 구현 판정과 시간 제한.
+  - `tools/xtask/src/conformance/tests.rs` — `external_program_past_time_limit_times_out`(`exec sleep 30`이 300 ms 제한에서 `TimedOut`), `descendant_holding_stdout_times_out`(출력하고 끝났지만 `sleep 5 &`가 표준 출력을 잡음), `external_output_over_limit_fails`(`exec yes`), `timed_out_entries_fail_and_are_counted`, `timeout_flag_needs_external_implementation_and_positive_seconds`, `timeout_flag_limits_each_external_run`(`--timeout 1`이 실행에 적용됨, 8초 안).
+- 고치기 전 실패 확인: `run_program`만 이전 `Command::output()` 구현으로 되돌리면 앞의 두 시험이 실패합니다. 각각 30초·5초를 기다린 뒤 `Failed("출력이 없습니다")`, `Rejected("Nope")`를 돌려줘 `TimedOut`이 아닙니다.
+- 한계: 강제 종료는 직접 자식만 합니다. 남은 자손은 스스로 끝날 때까지 남고, runner는 기다리지 않습니다(ADR-0144 개정).
+
+### 검증(`DEV-MAC`)
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p xtask --lib conformance` | 19 passed, 0 failed |
+| `cargo test -p xtask` | conformance 밖 2개 실패: `release_inventory::tests::repository_release_build_exposes_no_roadmap_feature`, `feature_crate_binaries_must_be_listed_as_executables`. 원인은 XXI.3.4가 `stellar-plugin-host`에 더한 실행 파일 `stellar-plugin-lint`가 inventory `executables`에 없는 것이며(`inventory-stale`), 이 작업의 변경과 관계없습니다 |
+| `cargo clippy -p xtask --all-targets --locked -- -D warnings` | 경고 0 |
+| `cargo fmt --all -- --check` | 통과 |
+| `cargo xtask conformance` | `68 항목 중 68 통과, 0 실패(시간 제한 초과 0), corpus 오류 0`, 종료 0 |
+| `cargo xtask validate-adr --base 10a599db` | 통과 |
+| `cargo xtask generate-ffi-header --check` | drift 없음 |

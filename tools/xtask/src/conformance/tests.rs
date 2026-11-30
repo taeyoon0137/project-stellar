@@ -1,6 +1,7 @@
 //! conformance runner 시험 (XXVIII.2.2).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::corpus::{expected_result_schema, parse_manifest, Target};
 use super::external::parse_output;
@@ -304,6 +305,154 @@ fn external_program_is_judged_by_protocol() {
         .filter(|(_, official)| matches!(official.outcome, Outcome::Accepted { .. }))
         .count();
     assert_eq!(report.failed(), accepting);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 셸 스크립트 외부 구현. 시험마다 다른 임시 디렉터리를 씁니다(같은 프로세스에서 병렬 실행).
+#[cfg(unix)]
+fn script_implementation(name: &str, body: &str) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir =
+        std::env::temp_dir().join(format!("stellar-conformance-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("impl.sh");
+    std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (dir, script)
+}
+
+/// 끝나지 않는 외부 구현은 시간 제한에서 강제 종료되고 `TimedOut`입니다. runner가 그 구현을 기다리며 멈추지
+/// 않습니다.
+#[cfg(unix)]
+#[test]
+fn external_program_past_time_limit_times_out() {
+    let (dir, script) = script_implementation("hang", "exec sleep 30\n");
+    let limit = Duration::from_millis(300);
+    let ext = external::External::new(&script).with_timeout(limit);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        ext.run(Target::Envelope, b"\x00"),
+        Outcome::TimedOut { limit }
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 출력하고 끝났어도 자손이 표준 출력을 잡고 있으면 끝나지 않은 것입니다. runner는 자손이 끝날 때까지 기다리지
+/// 않고 시간 제한에서 `TimedOut`으로 끝냅니다.
+#[cfg(unix)]
+#[test]
+fn descendant_holding_stdout_times_out() {
+    let (dir, script) = script_implementation("descendant", "echo error:Nope\nsleep 5 &\n");
+    let limit = Duration::from_millis(300);
+    let ext = external::External::new(&script).with_timeout(limit);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        ext.run(Target::Envelope, b"\x00"),
+        Outcome::TimedOut { limit }
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 표준 출력이 상한을 넘으면 더 읽지 않고 강제 종료한 뒤 판정 실패입니다.
+#[cfg(unix)]
+#[test]
+fn external_output_over_limit_fails() {
+    let (dir, script) = script_implementation("flood", "exec yes error:Nope\n");
+    let ext = external::External::new(&script);
+    let outcome = ext.run(Target::Envelope, b"\x00");
+    assert!(
+        matches!(&outcome, Outcome::Failed(reason) if reason.contains("bytes를 넘습니다")),
+        "{outcome:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 시간 제한을 넘긴 항목은 판정 실패이고 보고서가 따로 셉니다.
+#[test]
+fn timed_out_entries_fail_and_are_counted() {
+    struct Hangs;
+    impl Implementation for Hangs {
+        fn name(&self) -> String {
+            "hangs".into()
+        }
+        fn strict_error_names(&self) -> bool {
+            false
+        }
+        fn run(&self, _target: Target, _input: &[u8]) -> Outcome {
+            Outcome::TimedOut {
+                limit: Duration::from_millis(5),
+            }
+        }
+    }
+    let root = repo_root();
+    let report = run_manifest(&root.join(DEFAULT_MANIFEST), &root, &Hangs).unwrap();
+    assert!(!report.verdicts.is_empty());
+    assert_eq!(report.failed(), report.verdicts.len());
+    assert_eq!(report.timed_out(), report.verdicts.len());
+    assert!(!report.passed());
+    assert!(report
+        .verdicts
+        .iter()
+        .all(|v| v.failures == ["시간 제한 5 ms 안에 끝나지 않음"]));
+}
+
+fn cli_args(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// `--timeout`은 외부 구현에만 쓰고 1 이상의 초입니다. 그 밖은 입력 오류(64)이며 아무것도 실행하지 않습니다.
+#[test]
+fn timeout_flag_needs_external_implementation_and_positive_seconds() {
+    let root = repo_root();
+    for bad in [
+        &["--timeout", "5"][..],
+        &["--bless", "--timeout", "5"],
+        &["--implementation", "impl", "--timeout", "0"],
+        &["--implementation", "impl", "--timeout", "abc"],
+        &["--implementation", "impl", "--timeout"],
+    ] {
+        assert_eq!(run_cli(&cli_args(bad), &root).unwrap_err().0, 64, "{bad:?}");
+    }
+}
+
+/// `--timeout`이 외부 구현의 실행마다 적용됩니다. 기본 제한(10초)이면 끝나지 않을 시간 안에 끝납니다.
+#[cfg(unix)]
+#[test]
+fn timeout_flag_limits_each_external_run() {
+    let (dir, script) = script_implementation("cli-timeout", "exec sleep 30\n");
+    std::fs::create_dir_all(dir.join("binary")).unwrap();
+    std::fs::write(dir.join("binary/a.hex"), "00\n").unwrap();
+    let manifest = dir.join("manifest.yaml");
+    std::fs::write(
+        &manifest,
+        minimal_entry("    validity: valid\n    expect: ok\n    canonical: \"true\"\n"),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let args = cli_args(&[
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "--implementation",
+        script.to_str().unwrap(),
+        "--timeout",
+        "1",
+    ]);
+    assert_eq!(run_cli(&args, &dir).unwrap_err().0, 65);
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
