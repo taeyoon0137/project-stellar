@@ -2,7 +2,7 @@
 
 - WBS: XX.5.3
 - 작업명: export가 interaction T0\~T5 경로를 차단하지 않는 background workload benchmark를 추가합니다
-- 상태: 구현 완료 (`[x]` 후보, marker는 통합 때 정합니다) — background thread가 저장 View PNG export를 반복하는 동안 core
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XVI.4.4이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 구현 완료 (`[x]` 후보, marker는 통합 때 정합니다) — background thread가 저장 View PNG export를 반복하는 동안 core
   replay의 interaction sample에 release gate를 적용하는 benchmark와 resource policy 확인을 더했고, 개발 장비 release 측정에서
   gate 위반 0이었습니다. 선행 XVI.4.4가 `[~]`라 계획서 §1.2 규칙 4에 따른 최종 marker는 통합 때 판정합니다.
 - 선행: XVI.4.4 (`[~]`).

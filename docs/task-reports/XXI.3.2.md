@@ -2,7 +2,7 @@
 
 - WBS: XXI.3.2
 - 작업명: TypedArray와 WebAssembly.Memory view helper를 제공하고 memory growth 후 view 갱신 API 문서화
-- 상태: 완료 (`[x]`)
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XXI.3.1이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 완료 (`[x]`)
 - 선행: XXI.3.1
 - 결정: [ADR-0140](../adr/ADR-0140-plugin-sdk-wasm-and-collaboration-api.md) 결정 3
 

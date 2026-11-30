@@ -2,7 +2,7 @@
 
 - WBS: XXI.6.3
 - 작업명: sample collaboration plugin은 검증용으로만 작성하고 Stellar 공식 service는 제공하지 않음
-- 상태: 완료 (`[x]`)
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XXI.6.1이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 완료 (`[x]`)
 - 선행: XXI.6.1, XXI.6.2
 - 결정: [ADR-0140](../adr/ADR-0140-plugin-sdk-wasm-and-collaboration-api.md) 결정 7
 

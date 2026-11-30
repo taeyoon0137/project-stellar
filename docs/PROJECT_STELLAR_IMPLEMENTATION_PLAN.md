@@ -50,6 +50,7 @@
 - **2026-11-24 — 엔진 작업 10개 통합 뒤 marker 반영:** 에이전트 편집 crate, CLI·MCP·Git의 텍스트 원본 읽기·쓰기, Context 제품 경로, 기본값 세트 마무리, 렌더 효과 pass와 PNG 명령, 캔버스 편집 엔진 2, 텍스트·인스턴스 편집, 외부 라이브러리 마무리, 복구·Git 시나리오·터미널, 코드 생성 규칙 통합 작업의 보고서 상태를 행 marker로 옮겼습니다. 보고서가 완료여도 선행이 `[x]`가 아니면 `[~]`로 두고 보고서 상태 줄에 이유를 적었습니다.
 - **2026-11-24 — 엔진 작업 9개 통합 뒤 marker 반영:** chunk cache를 Git 밖으로 옮기기, Context 병합 경로 하나로, 에이전트 앱 연결 2, layout 결과로 그리기, 가이드·View 변수 저장, 외부 라이브러리 연결, 기본값 세트 저장 정리, 텍스트·인스턴스 편집 2, 그림자 품질 작업의 보고서 상태를 행 marker로 옮겼습니다. 보고서가 완료여도 선행이 `[x]`가 아니면 `[~]`로 두고 보고서 상태 줄에 이유를 적었습니다.
 - **2026-11-24 — 엔진 작업 8개 통합 뒤 marker 반영:** 옛 chunk 프로젝트 변환, 에이전트 lease 성능, 인스턴스 구조 무결성, layout 결과 그리기 2, 기본값 세트 revision, 렌더 효과 품질 3, 외부 라이브러리 명령, cache 성능과 GC 작업의 보고서 상태를 행 marker로 옮겼습니다. 보고서가 완료여도 선행이 `[x]`가 아니면 `[~]`로 두고 보고서 상태 줄에 이유를 적었습니다.
+- **2026-12-01 — 엔진 작업 8개와 통합 보완 통합 뒤 marker 반영:** MCP attached backend, 플러그인 SDK, 프로토타입 프리뷰 코어, CLI render·export와 writer 판정, parser worker 격리, 출시 inventory·수용 기준·conformance·스트리밍 게이트, Git·라이브러리 후속, 부분 완료 정리 작업과 통합 뒤 교차 검토 수정(에이전트 lease 경로, 원문 보기 lock, 형식 명세 schema, 시험 사용자 데이터 격리)의 보고서 상태를 행 marker로 옮겼습니다. 보고서가 완료여도 선행이 `[x]`가 아니면 `[~]`로 두고 보고서 상태 줄에 이유를 적었습니다.
 
 ## 1. 원자적 구현·검증 실행 계획
 
@@ -921,7 +922,7 @@ V.10.8\~V.10.10은 2026-11-23에 text-source-codec lane이 임시 번호(TS-R2, 
 
 | ID | 상태 | 구현 지시 | 검증·완료 기준 | 선행 |
 |---|---|---|---|---|
-| IX.9.1 | `[~]` | Button, TextInput, Modal, List, Radio 합성 예제 component library fixture를 만듭니다. | document validator 0 오류. | IX.6, IX.8 |
+| IX.9.1 | `[x]` | Button, TextInput, Modal, List, Radio 합성 예제 component library fixture를 만듭니다. | document validator 0 오류. | IX.6, IX.8 |
 | IX.9.2 | `[~]` | 10단계 nested component property drilling fixture를 만듭니다. | 최종 value provenance가 전체 chain 포함. | IX.4.5 |
 | IX.9.3 | `[x]` | compact/error/dark nullable variant 조합 fixture를 만듭니다. | 예상 override resolution과 ambiguity diagnostic 통과. | IX.7.6 |
 | IX.9.4 | `[ ]` | 위 fixture를 macOS·Windows CI에서 semantic snapshot 비교합니다. | byte-identical. | IX.9.1~IX.9.3 |
@@ -1034,7 +1035,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | X.3.3 | `[x]` | grow, shrink, basis를 구현하고 분배 잔여값 처리 순서를 StableId가 아닌 child visual order로 고정합니다. | reference flex fixture 통과. | X.3.2 |
 | X.3.4 | `[x]` | wrap과 multi-line cross alignment를 구현합니다. | line break·align-content fixture 통과. | X.3.3 |
 | X.3.5 | `[x]` | hidden child와 zero-size child 처리 규칙을 구현합니다. hidden은 flow에서 제외하고 zero-size는 gap 참여 정책을 명시합니다. | fixture 통과. | X.3.2 |
-| X.3.6 | `[~]` | baseline alignment hook을 추가하고 Text baseline이 없는 node는 bottom edge fallback을 사용합니다. | mixed text/image fixture 통과. | X.3.2, X.10.4 |
+| X.3.6 | `[x]` | baseline alignment hook을 추가하고 Text baseline이 없는 node는 bottom edge fallback을 사용합니다. | mixed text/image fixture 통과. | X.3.2, X.10.4 |
 
 ### X.4 Grid
 
@@ -1104,7 +1105,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | X.10.1 | `[x]` | shaped glyph runs를 width constraint에 맞춰 line으로 나누고 cluster를 쪼개지 않습니다. | narrow width, long word, CJK fixture 통과. | X.9.4, X.9.5 |
 | X.10.2 | `[x]` | line height, paragraph spacing, alignment을 적용합니다. | top/middle/bottom은 text box alignment와 분리하여 fixture화. | X.10.1, VI.7.3 |
 | X.10.3 | `[x]` | caret positions, selection rects, hit-test cluster mapping을 생성합니다. | BiDi caret fixture 통과. | X.10.1, X.9.3 |
-| X.10.4 | `[~]` | Text intrinsic width/height와 baseline을 layout intrinsic hook에 연결합니다. | Stack baseline fixture 통과. | X.10.2, X.6.4 |
+| X.10.4 | `[x]` | Text intrinsic width/height와 baseline을 layout intrinsic hook에 연결합니다. | Stack baseline fixture 통과. | X.10.2, X.6.4 |
 | X.10.5 | `[x]` | shaping·line layout cache key에 text hash, style hash, font face hash, width, locale, target profile을 포함합니다. | 한 입력 변경마다 예상 cache miss. | X.10.1, X.8.1 |
 | X.10.6 | `[x]` | 텍스트 일부 편집 시 영향 paragraph와 이후 line만 재배치하는 incremental API를 구현합니다. | 첫 paragraph edit가 독립 두 번째 paragraph를 재shape하지 않습니다. | VI.7.5, X.10.5 |
 | X.10.7 | `[~]` | macOS·Windows 동일 font files로 glyph IDs, advances, line breaks golden 비교를 CI에 추가합니다. | byte-identical logical layout. | X.10.6 |
@@ -1356,7 +1357,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | XII.10.3 | `[x]` | 클릭 선택을 구현합니다. hit test 결과를 현재 편집 범위(Editing Scope)의 직계 자식까지 올려 선택하고, Shift-클릭은 토글 추가, 빈 곳 클릭은 선택 해제, ⌘A는 편집 범위 형제 전체 선택입니다. Escape는 캔버스 명세 3.2절 순서(진행 중 제스처 취소, 그다음 Move가 아닌 도구에서 Move로 복귀, 그다음 편집 범위 한 단계 위, 최상위 편집 범위이면 선택 해제)를 따르며, 이 행은 최상위 편집 범위의 선택 해제를 맡고 편집 범위 한 단계 위는 XII.10.4가 맡습니다. 다중 선택에서 이미 선택된 node를 Option-클릭하면 primary로 지정합니다(캔버스 명세 3.3절, 8장). Fragment는 묶음 단위, ComponentInstance는 한 덩어리로 선택하고 결과는 SetSelection 하나입니다. | `canvas/select-scope-nested` fixture(Root Frame 아래 Frame, Fragment, Rectangle, ComponentInstance 중첩)에서 클릭 위치별 선택 결과와 history 1건 일치, 최상위 편집 범위 Escape의 선택 해제 fixture, Option-클릭 primary 지정 fixture. | XI.3.4, VII.3.2, XII.10.1 |
 | XII.10.4 | `[x]` | 깊은 선택과 편집 범위 이동을 구현합니다. ⌘-클릭은 가장 깊은 선택 가능 node, 더블클릭·Return은 한 단계 아래, Shift-Return은 부모, Tab·Shift-Tab은 OrderKey 순 형제 이동, Shift-더블클릭은 깊은 node 추가이며, 편집 범위가 최상위가 아니면 Escape는 편집 범위를 한 단계 위로 올립니다(캔버스 명세 3.2절). 편집 범위는 WindowViewState에 두고, 선택이 범위 밖으로 나가면 선택의 가장 가까운 공통 조상으로 다시 맞춥니다. | `canvas/select-scope-nested`에서 진입·이탈·형제 순환·사이드바 깊은 선택 후 범위 결과 일치, 범위 변경이 save bytes와 history에 없음. | XII.10.3 |
 | XII.10.5 | `[x]` | select-through 규칙을 구현합니다. pointer down이 현재 선택 bounds 안이면 위에 다른 node가 있어도 드래그는 선택을 옮기고, 움직이지 않고 놓으면 그 위치를 클릭 규칙으로 선택합니다. 잠금·숨김 node는 캔버스 hit에서 통과시키고, 커서 아래 겹친 node 목록(잠금 포함, z 역순)을 문맥 메뉴의 겹친 레이어 고르기 하위 메뉴(Select Overlapping, 캔버스 명세 4.3절)용으로 반환합니다. | 3단 겹침 fixture에서 drag·click·목록 결과 일치, 잠금 node가 캔버스 클릭으로 선택되지 않고 목록에는 존재. | XII.10.3, XI.3.3 |
-| XII.10.6 | `[~]` | 영역 선택(마퀴)을 구현합니다. 빈 캔버스나 Root Frame 빈 영역에서 시작하고, 기본은 영역에 걸친 편집 범위 node, Option은 완전히 포함된 node, ⌘는 가장 깊은 node, Shift는 기존 선택에 더하기(AreaSelectionMode Add)입니다. 진행 중 결과는 transient preview이고 pointer up에서 SetSelection 하나만 만듭니다. | 수식키 4종 matrix fixture 통과, 1,000 move event에서 history 1건, 2만 가시 node fixture에서 갱신 p99 8ms 이하. | VII.3.3, XII.10.3, XI.3.1 |
+| XII.10.6 | `[x]` | 영역 선택(마퀴)을 구현합니다. 빈 캔버스나 Root Frame 빈 영역에서 시작하고, 기본은 영역에 걸친 편집 범위 node, Option은 완전히 포함된 node, ⌘는 가장 깊은 node, Shift는 기존 선택에 더하기(AreaSelectionMode Add)입니다. 진행 중 결과는 transient preview이고 pointer up에서 SetSelection 하나만 만듭니다. | 수식키 4종 matrix fixture 통과, 1,000 move event에서 history 1건, 2만 가시 node fixture에서 갱신 p99 8ms 이하. | VII.3.3, XII.10.3, XI.3.1 |
 | XII.10.7 | `[x]` | hover 미리보기를 구현합니다. 지금 클릭하면 선택될 node(누른 수식키 반영)의 윤곽을 transient overlay로 그리고, 사이드바 레이어 행 hover와 캔버스 hover를 같은 hover 상태로 동기화합니다. hover는 history·저장 대상이 아닙니다. | hover 대상과 클릭 선택 결과가 수식키 조합마다 같다는 property test, 2만 가시 node hover p99 8ms 이하(목표 5ms). | XII.10.3, XII.4.4 |
 | XII.10.8 | `[x]` | 변형 핸들 hit layer를 구현합니다. 모서리·변 크기 핸들, 모서리 바깥 회전 영역, 모서리 안쪽 반경 핸들, padding·gap 핸들 자리의 우선순위(반경, 크기, padding·gap, 회전, 본체 순)와 작은 선택에서 핸들을 숨기는 규칙을 구현하고, 회전된 node는 local 좌표로 계산합니다. | 우선순위·숨김 경계 fixture, 45도 회전 node 핸들 위치 fixture 통과, overlay가 project snapshot에 없음. | XI.3.5, XII.4.4 |
 | XII.10.9 | `[~]` | 크기 조절 제스처를 구현합니다. Shift는 비율 유지(비율 고정 속성이 켜져 있으면 일시 해제), Option은 중심 기준, 반대편을 넘으면 뒤집기(Text는 0에서 멈춤), 다중 선택은 선택 bounds 기준 비례 배치입니다. 뒤집기는 node local 축 기준(핸들이 local 좌표, XII.10.8)으로 Frame의 그 축 `scale` 부호를 바꾸고(캔버스 명세 5.6절), `scale` longhand가 없는 node 종류는 XII.10.44가 정한 반전 표현을 씁니다. 저장된 `transform-origin`은 바꾸지 않고, 고정된 반대편 변의 world 위치가 그대로 남도록 위치(위치 지정 자식은 inset, 흐름 자식은 `translate`)를 보정합니다. 흐름 컨테이너 자식도 조절한 축의 `width`·`height`에 px 값만 쓰고 `flex-*`·`align-self`는 바꾸지 않으며, 변 핸들 더블클릭으로 값을 바꾸는 숨은 전환은 두지 않습니다(ADR-0074 결정 4). 크기 longhand는 IX.11.6 영속 record와 IX.11.3 Shape·Image·Text PropertyKey로 씁니다. 속성 이름과 저장 필드 대응은 `docs/design/property_model.md`를 따르며 pointer up에서 CommandTransaction 하나를 확정합니다. | 수식키·뒤집기·다중 선택·흐름 자식 matrix fixture 통과, migration 노드(`transform-origin: 0 0`) 뒤집기 fixture에서 저장된 origin 불변·고정 변 world 위치 불변·`scale` 부호만 반전, 흐름 자식 결과가 조절한 축의 `width`·`height` px 값만 바꾸고 `flex-*`·`align-self`는 그대로, drag 500 update에서 history 1건, Escape 취소 시 history 0건. | XII.10.8, XII.3.7, VII.4.2, XII.10.2, IX.11.3, IX.11.6, IX.11.9, XII.10.44 |
@@ -1815,7 +1816,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | XVI.7.1 | `[x]` | untrusted mode capability matrix를 코드로 정의합니다: 문서 제한 읽기 허용, Git/terminal/future MCP/external filter/external symlink read 금지. | capability table test 통과. | IV.5.3, XIII.4.5, XIV.1.1 |
 | XVI.7.2 | `[x]` | trust grant/revoke API를 구현하고 OS user data store에 기록합니다. project file/Git config는 변경하지 않습니다. | grant/revoke/reopen fixture 통과. | IV.5.2 |
 | XVI.7.3 | `[x]` | Git hooks, filters, diff/merge driver는 시스템 Git이 실행하되 trusted mode에서만 Git command 자체를 허용합니다. Stellar가 hook 파일을 직접 실행하지 않습니다. | untrusted commit process spawn 0. | XIV.8.5, XVI.7.1 |
-| XVI.7.4 | `[ ]` | file parser worker process 격리 interface를 정의하고 이미지·font parser를 선택적으로 worker에서 실행할 수 있게 합니다. 초기에는 feature flag로 활성화합니다. | parser crash가 app process를 종료하지 않는 integration test. | XI.7.1, XIII.6.1, XII.1.4 |
+| XVI.7.4 | `[x]` | file parser worker process 격리 interface를 정의하고 이미지·font parser를 선택적으로 worker에서 실행할 수 있게 합니다. 초기에는 feature flag로 활성화합니다. | parser crash가 app process를 종료하지 않는 integration test. | XI.7.1, XIII.6.1, XII.1.4 |
 | XVI.7.5 | `[x]` | temp directory permissions와 cleanup을 강화하고 다른 사용자 접근을 금지합니다. | platform permission test 통과. | XIV.2.6, IV.6.2 |
 
 ### XVI.8 로컬 진단·선택적 텔레메트리
@@ -1861,8 +1862,8 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | XVI.11.5 | `[~]` | autosave 중 crash→relaunch→recovery 선택→Git working tree 확인 E2E를 작성합니다. | 미저장 변경 복구, history는 비어 있음. | XIII.8.7 |
 | XVI.11.6 | `[x]` | 동일 프로젝트 두 창에서 다른 편집→첫 창 save→두 번째 창 save alert의 두 선택 경로 E2E를 작성합니다. | 각각 정책 결과 정확. | XII.7.7 |
 | XVI.11.7 | `[ ]` | reference hardware performance gate를 실행하고 G8 release report를 생성합니다. | 모든 required threshold 통과. | XVI.4.6, XVI.11.1~XVI.11.6 |
-| XVI.11.8 | `[ ]` | release feature inventory를 검사해 내장 터미널, MCP, agent, export, plugin, codegen, advanced Git UI가 초기 빌드에 노출되지 않음을 확인합니다. | roadmap feature command/menu/API disabled. | XIV.13.7, XVI.8.6 |
-| XVI.11.9 | `[ ]` | 초기 릴리스 수용 기준 체크리스트를 자동 생성하고 각 항목을 테스트 artifact에 링크합니다. 수동 확인만 있는 항목은 owner와 증거를 명시합니다. | 미증빙 항목 0. | XVI.11.7, XVI.11.8 |
+| XVI.11.8 | `[~]` | release feature inventory를 검사해 내장 터미널, MCP, agent, export, plugin, codegen, advanced Git UI가 초기 빌드에 노출되지 않음을 확인합니다. | roadmap feature command/menu/API disabled. | XIV.13.7, XVI.8.6 |
+| XVI.11.9 | `[~]` | 초기 릴리스 수용 기준 체크리스트를 자동 생성하고 각 항목을 테스트 artifact에 링크합니다. 수동 확인만 있는 항목은 owner와 증거를 명시합니다. | 미증빙 항목 0. | XVI.11.7, XVI.11.8 |
 
 **Phase XVI 완료 조건:** G8 통과 후에만 초기 릴리스 후보를 생성합니다.
 
@@ -2025,9 +2026,9 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 |---|---|---|---|---|
 | XIX.4.1 | `[x]` | agent가 편집 시작 전 target root StableId 목록과 작업 설명을 제출하는 `BeginAgentEdit` tool을 정의합니다. | empty/missing node 거부. | XIX.2.3, XIX.3.4 |
 | XIX.4.2 | `[x]` | 승인 후 각 target node와 전체 descendant를 잠그는 `AgentEditLease`를 생성합니다. | 새로 추가된 descendant 자동 잠금. | XIX.4.1, VI.2.3 |
-| XIX.4.3 | `[~]` | 잠긴 subtree의 속성 변경, 자식 추가·삭제·이동, 상위 삭제·이동을 user command validator가 거부합니다. 조회·선택은 허용합니다. | operation matrix 통과. | XIX.4.2, Phase VII |
+| XIX.4.3 | `[x]` | 잠긴 subtree의 속성 변경, 자식 추가·삭제·이동, 상위 삭제·이동을 user command validator가 거부합니다. 조회·선택은 허용합니다. | operation matrix 통과. | XIX.4.2, Phase VII |
 | XIX.4.4 | `[~]` | 외부 token, component definition, asset 수정은 별도 root lock을 요청해야 합니다. 자동 연쇄 잠금은 하지 않습니다. | unrequested external edit 거부. | XIX.4.2 |
-| XIX.4.5 | `[~]` | 같은 project의 모든 창·프로세스가 local ProjectLockCoordinator로 lease를 공유합니다. 다른 worktree는 별도 project identity로 취급합니다. | multi-window/process fixture 통과. | IV.2.3, XII.2.4 |
+| XIX.4.5 | `[x]` | 같은 project의 모든 창·프로세스가 local ProjectLockCoordinator로 lease를 공유합니다. 다른 worktree는 별도 project identity로 취급합니다. | multi-window/process fixture 통과. | IV.2.3, XII.2.4 |
 | XIX.4.6 | `[~]` | 여러 agent는 겹치지 않는 subtree만 동시에 lock할 수 있습니다. 동일 또는 ancestor/descendant request는 거부합니다. | overlap matrix 통과. | XIX.4.5 |
 | XIX.4.7 | `[~]` | user interaction preview 중인 node는 gesture 종료 후에만 agent lease를 획득합니다. | drag 중 lock 대기 fixture. | XII.3.7, XIX.4.2 |
 
@@ -2038,8 +2039,8 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | XIX.5.1 | `[x]` | agent command proposal은 일반 CommandTransaction closed enum만 사용합니다. raw memory patch와 임의 script는 금지합니다. | unknown command 거부. | XIX.2.3, VII.1.6 |
 | XIX.5.2 | `[~]` | proposed transaction이 lease 범위를 벗어나는 StableId를 수정하면 거부합니다. | scope escape fixture 실패. | XIX.4.2, XIX.5.1 |
 | XIX.5.3 | `[~]` | user preview에는 semantic diff와 validation 결과를 제공하고 승인 전 document state를 변경하지 않습니다. | preview 전후 revision 동일. | XIV.3.10, XIX.5.1 |
-| XIX.5.4 | `[ ]` | 승인된 command는 일반 DocumentThread queue, Binding/Layout/Scene invalidation, autosave 경로로 적용됩니다. | user command와 trace 경로 동일. | XII.1.2, XIX.5.3 |
-| XIX.5.5 | `[ ]` | 한 agent edit lease 동안 여러 승인 batch를 임시 작업 그룹에 모으고 정상 CompleteAgentEdit에서 Undo entry 하나로 확정합니다. | 10 batch→history 1 entry. | VII.4.1, XIX.5.4 |
+| XIX.5.4 | `[~]` | 승인된 command는 일반 DocumentThread queue, Binding/Layout/Scene invalidation, autosave 경로로 적용됩니다. | user command와 trace 경로 동일. | XII.1.2, XIX.5.3 |
+| XIX.5.5 | `[~]` | 한 agent edit lease 동안 여러 승인 batch를 임시 작업 그룹에 모으고 정상 CompleteAgentEdit에서 Undo entry 하나로 확정합니다. | 10 batch→history 1 entry. | VII.4.1, XIX.5.4 |
 
 ### XIX.6 완료·중단과 사용자 되돌리기
 
@@ -2068,7 +2069,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | ID | 상태 | 구현 지시 | 검증·완료 기준 | 선행 |
 |---|---|---|---|---|
 | XIX.8.1 | `[x]` | MCP/agent model에 ShadowWorktree 전용 타입이 없는지 architecture inventory test를 추가합니다. | 일반 ProjectIdentity/Worktree만 존재. | XIX.5.1 |
-| XIX.8.2 | `[ ]` | agent가 terminal에서 직접 파일을 수정하면 일반 외부 파일 변경으로만 처리되고 MCP lease 보호를 우회할 수 있음을 UI 경고 상태로 표현합니다. | direct edit fixture external path 사용. | XVIII.5.1, XIII.3.4 |
+| XIX.8.2 | `[x]` | agent가 terminal에서 직접 파일을 수정하면 일반 외부 파일 변경으로만 처리되고 MCP lease 보호를 우회할 수 있음을 UI 경고 상태로 표현합니다. | direct edit fixture external path 사용. | XVIII.5.1, XIII.3.4 |
 
 ### XIX.9 L2 경계와 backend
 
@@ -2078,9 +2079,9 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | XIX.9.2 | `[~]` | resource 목록(XIX.2.1)과 tool 목록(XIX.2.3)을 `stellar-agent-protocol`의 Rust 정의에서 생성합니다. CommandTransaction 입력 schema는 xtask가 VII.1.6 closed enum에서 생성해 `schemas/`에 두고 agent-protocol은 그 산출물만 포함합니다. tool 이름은 MCP 명세 규칙을 따르고 읽기·파괴 계열에 annotation을 붙입니다. Stellar 사용 안내는 MCP 명세에 따른 instructions로 제공합니다. `schemas/`는 보호 경로이므로 같은 변경에 ADR을 갱신합니다. | `[DEV-MAC]` catalog golden 일치, 생성 schema와 enum variant 일치, agent-protocol의 commands 의존 0. | XIX.9.1, XIX.2.1, XIX.2.3, XIX.5.1 |
 | XIX.9.3 | `[~]` | `stellar-mcp-core`에 headless 읽기 backend를 구현합니다(2026-11-14 제품 소유자 결정). 실행 인자로 고정한 프로젝트 루트 하나만 다루고 tool 인자로 다른 경로를 지정할 수 없습니다. XVI.7 trust store에서 trusted가 확인되지 않으면 모든 tool을 거부합니다. 노출하는 것은 `stellar-ops`의 읽기·검증·dry-run tool뿐이고 쓰기 tool은 tools/list에 넣지 않습니다. | `[DEV-MAC]` untrusted fixture 전 tool 거부, 다른 경로 요청 거부, headless tools/list의 쓰기 tool 0, 실행 전후 프로젝트 파일 hash 동일. | XIX.9.2, XXIV.4.3, XVI.7.2, XIX.3.3 |
 | XIX.9.4 | `[~]` | attached backend를 구현합니다. backend 선택은 앱이 기록한 목록이 아니라 endpoint 실시간 검증(XIX.1.7) 결과로 하고 세션 시작 시 고정합니다. 결합 단위는 WindowSessionId입니다. 외부 클라이언트는 첫 연결 승인 화면에서 창을 고르고, 앱이 시작한 세션은 시작한 창에 묶습니다. 모든 쓰기는 앱의 lease·승인·DocumentThread 경로로 보냅니다. | `[DEV-MAC]` backend 선택 matrix(앱 없음, 검증 실패, 검증 성공) fixture, 다중 창에서 결합 창 외 history 변화 0. | XIX.9.3, XIX.1.7, XIX.1.8, XIX.5.4, XII.2.1 |
-| XIX.9.5 | `[ ]` | tool 결과 종류를 Stellar 승인·lease 모델(XIX.3, XIX.4, 아키텍처 31.3~31.5)의 판정으로 정의합니다(ADR-0005 §3 결과 종류). 결과 범주는 XIX.3·XIX.4 판정을 그대로 나타내도록 이 작업에서 정해 보고서에 기록하며, 거부 사유는 Stellar 판정에서만 옵니다. 응답이 없거나 세션이 끝나면 대기 요청은 거부로 닫습니다. 오래 걸리는 호출과 클라이언트 취소는 MCP 명세를 따르고, 대기 상한은 실측과 MCP 명세로 정해 보고서에 기록합니다. | `[DEV-MAC]` 결과 종류 golden, 대기 상한 초과 fixture에서 거부, 세션 종료 후 대기 요청 0. | XIX.9.4, XIX.4.1 |
+| XIX.9.5 | `[~]` | tool 결과 종류를 Stellar 승인·lease 모델(XIX.3, XIX.4, 아키텍처 31.3~31.5)의 판정으로 정의합니다(ADR-0005 §3 결과 종류). 결과 범주는 XIX.3·XIX.4 판정을 그대로 나타내도록 이 작업에서 정해 보고서에 기록하며, 거부 사유는 Stellar 판정에서만 옵니다. 응답이 없거나 세션이 끝나면 대기 요청은 거부로 닫습니다. 오래 걸리는 호출과 클라이언트 취소는 MCP 명세를 따르고, 대기 상한은 실측과 MCP 명세로 정해 보고서에 기록합니다. | `[DEV-MAC]` 결과 종류 golden, 대기 상한 초과 fixture에서 거부, 세션 종료 후 대기 요청 0. | XIX.9.4, XIX.4.1 |
 | XIX.9.6 | `[~]` | 프로젝트에서 온 문자열을 tool 결과에 넣을 때 아키텍처 37.1 신뢰 경계에 따라 데이터로만 다루고 지시로 해석되지 않게 합니다(ADR-0005 §3). 표현 방식은 MCP 명세를 근거로 정해 보고서에 기록합니다. | `[DEV-MAC]` 지시 형태 문자열을 담은 프로젝트 fixture에서 프로젝트 문자열이 지시로 해석되지 않음(결과 golden 일치). | XIX.9.2 |
-| XIX.9.7 | `[ ]` | MCP tool과 IPC 메시지 중 XVI.7 프로젝트 신뢰 상태, XIX.3 권한 상태, 다른 세션의 lease, 에이전트 모드, 앱 설정, terminal profile, 에이전트 변경 출처 표시·되돌리기(XIX.6.7~XIX.6.10), 명령줄 설치 상태(XXIV.5)에 쓰기 수단을 가진 것이 없음을 검사하는 inventory test를 추가합니다. | `[DEV-MAC]` 변경 불가 대상 쓰기 경로 inventory 0. | XIX.9.2, XIX.3.4, XIX.6.10 |
+| XIX.9.7 | `[~]` | MCP tool과 IPC 메시지 중 XVI.7 프로젝트 신뢰 상태, XIX.3 권한 상태, 다른 세션의 lease, 에이전트 모드, 앱 설정, terminal profile, 에이전트 변경 출처 표시·되돌리기(XIX.6.7~XIX.6.10), 명령줄 설치 상태(XXIV.5)에 쓰기 수단을 가진 것이 없음을 검사하는 inventory test를 추가합니다. | `[DEV-MAC]` 변경 불가 대상 쓰기 경로 inventory 0. | XIX.9.2, XIX.3.4, XIX.6.10 |
 | XIX.9.8 | `[x]` | MCP 클라이언트 등록에 필요한 정보를 제공하되 다른 도구의 설정은 바꾸지 않습니다(ADR-0005 §3). 제공 방식은 MCP 명세를 근거로 정해 보고서에 기록합니다. | `[DEV-MAC]` 연결 정보 golden 일치, 다른 도구 설정 변경 0. | XIX.1.1 |
 | XIX.9.9 | `[~]` | tool 결과 종류와 `stellar`·`stellar-mcp` 종료 코드의 대응을 XXIV.1.2 종료 코드 표에 맞춰 고정합니다. | `[DEV-MAC]` 대응표 golden 일치. | XIX.9.5, XXIV.1.2 |
 | XIX.9.10 | `[~]` | MCP 경로의 자원 사용(호출량, payload 크기, 대기 시간)에 상한을 둡니다. 상한은 아키텍처 6.2~6.4 성능 계약과 Stellar 실측으로 정하고, 구체 한도 목록과 값은 보고서에 기록합니다. 상한을 넘으면 거부하거나 busy로 응답합니다. | `[DEV-MAC]` 한도 초과 fixture별 응답 일치, 한도 목록과 값 보고서 기록. | XIX.9.4 |
@@ -2134,7 +2135,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 |---|---|---|---|---|
 | XX.5.1 | `[ ]` | macOS native export command와 progress/cancel을 연결합니다. | UI smoke. | XX.2.3, XX.4.3 |
 | XX.5.2 | `[!]` | Windows export command를 연결합니다. | UI smoke. | XX.2.3, XX.4.3 |
-| XX.5.3 | `[ ]` | export가 interaction T0~T5 경로를 차단하지 않는 background workload benchmark를 추가합니다. | export 중 interaction p99 gate 유지 또는 명시 resource policy 통과. | XVI.4.4 |
+| XX.5.3 | `[~]` | export가 interaction T0~T5 경로를 차단하지 않는 background workload benchmark를 추가합니다. | export 중 interaction p99 gate 유지 또는 명시 resource policy 통과. | XVI.4.4 |
 
 **Phase XX 완료 조건:** PNG와 텍스트 outline·부분 래스터화 SVG가 결정론적으로 생성됩니다.
 
@@ -2165,10 +2166,10 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 
 | ID | 상태 | 구현 지시 | 검증·완료 기준 | 선행 |
 |---|---|---|---|---|
-| XXI.3.1 | `[ ]` | plugin package WASM module을 WebView JS runtime에서 직접 instantiate하는 SDK loader를 제공합니다. Host IPC를 거치지 않습니다. | JS→WASM add benchmark. | XXI.2.3 |
-| XXI.3.2 | `[ ]` | TypedArray와 WebAssembly.Memory view helper를 제공하고 memory growth 후 view 갱신 API를 문서화합니다. | growth fixture stale view 방지. | XXI.3.1 |
-| XXI.3.3 | `[ ]` | per-node JS↔WASM 호출 대신 batch buffer API 예제를 SDK에 포함합니다. | 10만 value batch benchmark 기준 통과. | XXI.3.2 |
-| XXI.3.4 | `[ ]` | DOM 조작은 JS, 계산은 WASM이라는 책임 경계 lint/example test를 제공합니다. 강제 runtime restriction은 하지 않습니다. | sample plugin 통과. | XXI.3.1 |
+| XXI.3.1 | `[~]` | plugin package WASM module을 WebView JS runtime에서 직접 instantiate하는 SDK loader를 제공합니다. Host IPC를 거치지 않습니다. | JS→WASM add benchmark. | XXI.2.3 |
+| XXI.3.2 | `[~]` | TypedArray와 WebAssembly.Memory view helper를 제공하고 memory growth 후 view 갱신 API를 문서화합니다. | growth fixture stale view 방지. | XXI.3.1 |
+| XXI.3.3 | `[~]` | per-node JS↔WASM 호출 대신 batch buffer API 예제를 SDK에 포함합니다. | 10만 value batch benchmark 기준 통과. | XXI.3.2 |
+| XXI.3.4 | `[~]` | DOM 조작은 JS, 계산은 WASM이라는 책임 경계 lint/example test를 제공합니다. 강제 runtime restriction은 하지 않습니다. | sample plugin 통과. | XXI.3.1 |
 
 ### XXI.4 Host RPC와 권한
 
@@ -2193,9 +2194,9 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 
 | ID | 상태 | 구현 지시 | 검증·완료 기준 | 선행 |
 |---|---|---|---|---|
-| XXI.6.1 | `[ ]` | document snapshot, semantic diff, command apply, session selection/cursor/viewport event API를 plugin SDK에 노출합니다. | sample provider compile. | XXI.4.6 |
+| XXI.6.1 | `[~]` | document snapshot, semantic diff, command apply, session selection/cursor/viewport event API를 plugin SDK에 노출합니다. | sample provider compile. | XXI.4.6 |
 | XXI.6.2 | `[x]` | collaboration metadata는 plugin namespace directory에만 저장하고 core document schema에 넣지 않습니다. | plugin 제거 후 project core open. | XXI.1.1 |
-| XXI.6.3 | `[ ]` | sample collaboration plugin은 검증용으로만 작성하고 Stellar 공식 service는 제공하지 않습니다. | two-instance smoke, core metadata 0. | XXI.6.1, XXI.6.2 |
+| XXI.6.3 | `[~]` | sample collaboration plugin은 검증용으로만 작성하고 Stellar 공식 service는 제공하지 않습니다. | two-instance smoke, core metadata 0. | XXI.6.1, XXI.6.2 |
 
 **Phase XXI 완료 조건:** 플러그인이 격리된 HTML/JS UI와 직접 JS↔WASM 계산, 권한형 Host RPC를 사용합니다.
 
@@ -2253,7 +2254,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 |---|---|---|---|---|
 | XXII.5.1 | `[~]` | 생성 파일 순서, 식별자 escape, formatting을 고정합니다. | same input byte-identical. | XXII.2~XXII.4 |
 | XXII.5.2 | `[~]` | output directory를 temp에 생성 후 atomic replace하거나 generated marker 아래만 수정합니다. 사용자 source를 임의 덮어쓰지 않습니다. | user file preservation fixture. | XXII.5.1 |
-| XXII.5.3 | `[ ]` | generated code 수정분을 Stellar로 다시 가져오지 않는 문서·UI 경고를 제공합니다. | round-trip command 없음. | XXII.5.2 |
+| XXII.5.3 | `[~]` | generated code 수정분을 Stellar로 다시 가져오지 않는 문서·UI 경고를 제공합니다. | round-trip command 없음. | XXII.5.2 |
 
 ---
 
@@ -2299,7 +2300,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | XXIV.1.1 | `[x]` | `stellar-cli`를 app UI와 분리된 binary로 생성하고 core crate만 사용합니다. | headless machine에서 help 실행. | G8 |
 | XXIV.1.2 | `[x]` | exit code와 machine-readable JSON output schema를 정의합니다. stdout/stderr 역할을 분리합니다. | success/error fixture. | XXIV.1.1 |
 | XXIV.1.3 | `[x]` | `validate`, `semantic-diff`, `semantic-merge`, `migrate` 명령을 구현합니다. | fixture corpus 통과. | XIV.3.1\~XIV.3.10, XIV.10.1\~XIV.10.9, V.8.6 |
-| XXIV.1.4 | `[ ]` | Phase XX 이후 `render/export` 명령을 추가합니다. | golden output. | Phase XX |
+| XXIV.1.4 | `[x]` | Phase XX 이후 `render/export` 명령을 추가합니다. | golden output. | Phase XX |
 
 ### XXIV.2 Git custom driver
 
@@ -2326,7 +2327,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | XXIV.4.3 | `[x]` | `stellar inspect`를 확장하고 `stellar query`를 추가합니다. 프로젝트 구조, 문서 트리(cursor 분할), 노드 속성, 토큰, 컴포넌트를 revision과 함께 JSON으로 출력합니다. XXIV.1.2의 기존 inspect 결과 필드는 호환을 유지합니다. 앱 없이 동작하며 파일을 쓰지 않습니다. `stellar-cli`의 직접 의존을 `stellar-ops`·diagnostics로 줄이고(ADR-0005 §8), crate graph 정책의 `stellar-cli` 허용 의존도 ops·diagnostics로 갱신합니다. | `[DEV-MAC]` JSON golden 일치, 20만 node 문서 page 분할 통과, 실행 전후 프로젝트 파일 hash 동일, 기존 inspect fixture 통과, `cargo xtask validate-crate-graph` 통과, `stellar-cli` 직접 의존이 ops·diagnostics뿐. | XXIV.4.1, XXIV.4.2 |
 | XXIV.4.4 | `[~]` | `stellar apply`를 추가합니다. 파일이나 표준 입력으로 CommandTransaction JSON과 base revision을 받아 closed enum으로 검증한 뒤 세대 전환 저장으로 원자적으로 기록하고, generation metadata에 writer 종류 headless CLI를 남깁니다. `--dry-run`은 semantic diff만 출력합니다. storage는 보호 경로이므로 같은 변경에 ADR을 갱신합니다. | `[DEV-MAC]` dry-run 전후 revision 동일, base revision 불일치와 unknown command 거부, 적용 후 reopen semantic snapshot 일치, writer 종류 기록 확인. | XXIV.4.2, VII.1.6, XIV.3.8 |
 | XXIV.4.5 | `[~]` | `stellar-ops` 쓰기 경로에 교차 프로세스 저장 잠금을 추가합니다. 잠금은 프로젝트·Git 밖의 OS 사용자 데이터에 두고, 잠금을 잡은 뒤 generation을 비교하고 교체하며, 잠금 사용 중이면 일시적 실패 종료 코드로 끝냅니다. Git merge driver 모드는 잠금 대상에서 제외합니다. 사용 OS API는 Apple 공식 문서를 근거로 보고서에 기록합니다. | `[DEV-MAC]` 동시 쓰기 fixture 손실 0, 잠금 경합 시 exit 75, merge driver 모드 잠금 미사용. | XXIV.4.4, IV.2.3 |
-| XXIV.4.6 | `[ ]` | 앱이 writer 종류가 앱 창이 아닌 generation을 감지하면 XII.7.5 두 선택지 대신 XIII.3.4 semantic reconciliation으로 처리합니다. 변경이 에이전트 lease와 겹치면 XIX.7.2 절차를 따릅니다. | `[DEV-MAC]` CLI writer generation fixture에서 두 선택지 alert 0, reconciliation 결과 snapshot 일치. | XXIV.4.5, XIII.3.4, XII.7.5 |
+| XXIV.4.6 | `[~]` | 앱이 writer 종류가 앱 창이 아닌 generation을 감지하면 XII.7.5 두 선택지 대신 XIII.3.4 semantic reconciliation으로 처리합니다. 변경이 에이전트 lease와 겹치면 XIX.7.2 절차를 따릅니다. | `[DEV-MAC]` CLI writer generation fixture에서 두 선택지 alert 0, reconciliation 결과 snapshot 일치. | XXIV.4.5, XIII.3.4, XII.7.5 |
 | XXIV.4.7 | `[~]` | `stellar`에 AI·MCP·모델·에이전트 관련 명령과 해당 crate로의 직접·전이 의존이 없음을 검사하는 inventory test를 추가합니다. | `[DEV-MAC]` help 명령 inventory와 전이 도달 금지 검사 통과. | XXIV.4.3, XXIV.4.4, XXIX.1.1 |
 
 ### XXIV.5 macOS 번들 배포와 `stellar` 명령 설치
@@ -2446,7 +2447,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | ID | 상태 | 구현 지시 | 검증·완료 기준 | 선행 |
 |---|---|---|---|---|
 | XXVIII.2.1 | `[~]` | valid/invalid binary/YAML golden corpus를 라이선스와 함께 공개 가능한 형태로 정리합니다. project content는 synthetic만 사용합니다. | corpus manifest 완전. | XXVIII.1.2 |
-| XXVIII.2.2 | `[ ]` | parser/writer conformance runner와 expected result schema를 제공합니다. | official implementation 통과. | XXVIII.2.1 |
+| XXVIII.2.2 | `[~]` | parser/writer conformance runner와 expected result schema를 제공합니다. | official implementation 통과. | XXVIII.2.1 |
 | XXVIII.2.3 | `[x]` | semantic diff/merge conformance corpus와 runner를 제공합니다. | official implementation 통과. | XXVIII.1.3 |
 | XXVIII.2.4 | `[x]` | version compatibility matrix와 deprecation policy를 공개합니다. | historical fixture 검증. | V.8.6 |
 
@@ -2533,7 +2534,7 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | XXIX.6.4 | `[~]` | 에이전트 관련 필드(사용자 입력 문장, 채팅 item, 원문 버퍼 내용, CLI 표준 오류, CLI 실행 파일 경로, CLI가 보고한 계정 식별 정보, 세션 결합 수단, IPC 상대 정보, 출처 색인)를 XVI.8.2 금지 필드 scanner corpus와 XVI.8.6 schema inventory에 추가합니다. 진단, recovery snapshot, 텔레메트리에 이 필드가 들어가지 않고 앱 재시작 후 세션과 출처 표시가 복원되지 않음을 검사합니다. | `[DEV-MAC]` privacy scan 0건, 재시작 후 세션 0·출처 표시 0. | XXIX.6.2, XVI.8.2, XVI.8.6, XIII.8.2 |
 | XXIX.6.5 | `[~]` | ADR-0005 §3 변경 불가 경로 inventory test를 추가합니다. 프로젝트 파일 편집이나 에이전트 경로로 XVI.7 프로젝트 신뢰 상태, XIX.3 권한 상태, 에이전트 모드, 에이전트 변경 출처 표시와 되돌리기를 바꾸는 경로가 없어야 합니다(ADR-0005 Security). | `[DEV-MAC]` 프로젝트 파일 변조 fixture에서 위 상태 변경 0, agent 경로의 출처 표시 정리·되돌리기 호출 0. | XIX.9.7, XXIX.3.3 |
 | XXIX.6.6 | `[~]` | 출력 표시 격리 inventory test를 추가합니다. 터미널 경로(XVIII crate)와 다른 crate·셸·FFI에 공급자별 출력 parser가 없고 터미널 출력이 제품 상태로 해석되지 않음, 디코더가 agent-host 안에만 있음, 디코드 결과 타입에서 CommandTransaction·문서 변경·승인 응답으로 가는 경로 0, agent-host에서 commands·document 전이 도달 0을 함께 검사합니다. | `[DEV-MAC]` 네 검사 모두 0건, 위반 fixture 거부. | XXIX.3.6, XVIII.5.1, XXIX.1.1 |
-| XXIX.6.7 | `[ ]` | 스트리밍 부하 성능 게이트를 추가합니다. 테스트 대역이 최대 속도로 출력하는 동안 캔버스 인터랙션 지연이 6.2~6.4 계약을 지키고, UI 스레드 단일 점유가 2ms 이하이며, 원문 버퍼 상한으로 메모리가 제한되는지 측정합니다. | `[REF-MAC]` 스트리밍 중 인터랙션 trace가 예산 이내, 메모리 상한 유지, 출력 수신 정지 0. | XXIX.6.2, XVI.4.6 |
+| XXIX.6.7 | `[~]` | 스트리밍 부하 성능 게이트를 추가합니다. 테스트 대역이 최대 속도로 출력하는 동안 캔버스 인터랙션 지연이 6.2~6.4 계약을 지키고, UI 스레드 단일 점유가 2ms 이하이며, 원문 버퍼 상한으로 메모리가 제한되는지 측정합니다. | `[REF-MAC]` 스트리밍 중 인터랙션 trace가 예산 이내, 메모리 상한 유지, 출력 수신 정지 0. | XXIX.6.2, XVI.4.6 |
 | XXIX.6.8 | `[ ]` | launch profile별 릴리스 전 수동 검증 절차를 작성합니다. ADR-0005 §4.3 두 불변식과 디코드 결과를 확인하고 결과와 약관 검토 일자를 보고서에 기록합니다. 보고서에는 XVI.8 금지 정보를 넣지 않습니다. | `[DEV-MAC]` profile별 수동 검증 항목 전부 통과 기록, 보고서 privacy scan 0건. | XXIX.6.2, XXIX.2.6 |
 
 **Phase XXIX 완료 조건:** macOS에서 사용자가 시작한 구독 CLI 세션이 Stellar MCP tool만으로 lease·승인 정책을 지키며 편집하고, Stellar는 공급자 인증·자격 증명·사용량에 관여하지 않습니다. 세션이 끝나도 적용 변경은 출처 표시와 함께 남아 사용자가 변경·세션 단위로 직접 되돌릴 수 있고, 채팅 보기(기본)와 원문 보기가 동작하며, 공급자 출력 디코드는 표시 전용으로 격리됩니다.
@@ -2581,8 +2582,8 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 | ID | 상태 | 구현 지시 | 검증·완료 기준 | 선행 |
 |---|---|---|---|---|
 | XXX.4.1 | `[ ]` | macOS 프리뷰 세션을 구현합니다. 캔버스 렌더러로 프리뷰를 그리고, InputEvent를 프로토타입 이벤트로 변환하며, 평가 결과는 transient scene으로 주입합니다. | `[DEV-MAC]` 토글·drag fixture 프리뷰 smoke, project revision 증가 0. | XXX.3.3, XII.3.7, XII.4.1 |
-| XXX.4.2 | `[ ]` | 프리뷰 입력을 입력 재생 파일 형식으로 기록·재생해 같은 값 trace를 재현합니다. 기록 파일은 프로젝트 밖 사용자 위치에만 둡니다. | 기록→재생 trace byte-identical, 프로젝트 working tree 변경 0. | XXX.4.1, XVI.2.2 |
-| XXX.4.3 | `[ ]` | 프리뷰를 View presentation 단위로 열고 View 변수 assignment와 TargetProfile 환경을 고정해 실행합니다. | 같은 View의 두 presentation 프리뷰가 서로 독립된 state를 가짐. | XXX.4.1, IX.7.9, IX.10.7 |
+| XXX.4.2 | `[~]` | 프리뷰 입력을 입력 재생 파일 형식으로 기록·재생해 같은 값 trace를 재현합니다. 기록 파일은 프로젝트 밖 사용자 위치에만 둡니다. | 기록→재생 trace byte-identical, 프로젝트 working tree 변경 0. | XXX.4.1, XVI.2.2 |
+| XXX.4.3 | `[~]` | 프리뷰를 View presentation 단위로 열고 View 변수 assignment와 TargetProfile 환경을 고정해 실행합니다. | 같은 View의 두 presentation 프리뷰가 서로 독립된 state를 가짐. | XXX.4.1, IX.7.9, IX.10.7 |
 
 ### XXX.5 macOS 그래프 편집기 UI
 
@@ -2598,8 +2599,8 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 
 | ID | 상태 | 구현 지시 | 검증·완료 기준 | 선행 |
 |---|---|---|---|---|
-| XXX.6.1 | `[ ]` | 통합 fixture를 만듭니다. motion이 있는 토글 버튼, drag sheet, Context 테마 전환 카드, 10단계 nested component의 공개 포트 연결을 포함합니다. | validator 0 오류, 재생 trace byte-identical. | XXX.3.6, XXX.2.4, XXX.7.13 |
-| XXX.6.2 | `[ ]` | node 1,000개 그래프 편집과 활성 motion이 있는 프리뷰 중 캔버스 인터랙션이 아키텍처 6.2\~6.4 계약을 지키는지 측정합니다. 활성 motion 수 기준은 착수 시 측정으로 정하고, 성능 예산 파일 변경은 ADR로 합니다. | `[REF-MAC]` 인터랙션 trace가 예산 이내. | XXX.6.1, XVI.4.6 |
+| XXX.6.1 | `[~]` | 통합 fixture를 만듭니다. motion이 있는 토글 버튼, drag sheet, Context 테마 전환 카드, 10단계 nested component의 공개 포트 연결을 포함합니다. | validator 0 오류, 재생 trace byte-identical. | XXX.3.6, XXX.2.4, XXX.7.13 |
+| XXX.6.2 | `[~]` | node 1,000개 그래프 편집과 활성 motion이 있는 프리뷰 중 캔버스 인터랙션이 아키텍처 6.2\~6.4 계약을 지키는지 측정합니다. 활성 motion 수 기준은 착수 시 측정으로 정하고, 성능 예산 파일 변경은 ADR로 합니다. | `[REF-MAC]` 인터랙션 trace가 예산 이내. | XXX.6.1, XVI.4.6 |
 | XXX.6.3 | `[~]` | 문서 schema와 프로토타입 registry에 실행 코드, 파일·네트워크, 시스템 시각 접근 경로가 없음을 검사하는 inventory test를 추가합니다. | `[DEV-MAC]` inventory 0건, 위반 fixture 거부. | XXX.1.3, XXX.3.1 |
 
 ### XXX.7 Component Context

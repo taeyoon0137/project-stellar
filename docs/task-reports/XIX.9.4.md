@@ -2,7 +2,7 @@
 
 - WBS: XIX.9.4
 - 작업명: attached backend(endpoint 실시간 검증으로 backend 선택, WindowSessionId 결합, 모든 쓰기를 앱의 lease·승인·DocumentThread 경로로)
-- 상태: 완료 (`[x]`, 엔진 범위) — lane `mcp-attached`(ADR-0139 결정 4)가 backend 선택 matrix, MCP 서버 루프 연결, 다중 창 fixture를 끝냈습니다(아래 "추가 작업"). 선행 XIX.9.3은 `[~]`(선행 사슬 대기)입니다. 이전 기록: 부분 완료 (`[~]`) — 앱 연결의 frame 왕복(bridge 쪽 frame 쓰기, 앱 쪽 연결 감시가 앞단으로 넘김)만 했습니다.
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XIX.9.3, XIX.5.4이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 완료 (`[x]`, 엔진 범위) — lane `mcp-attached`(ADR-0139 결정 4)가 backend 선택 matrix, MCP 서버 루프 연결, 다중 창 fixture를 끝냈습니다(아래 "추가 작업"). 선행 XIX.9.3은 `[~]`(선행 사슬 대기)입니다. 이전 기록: 부분 완료 (`[~]`) — 앱 연결의 frame 왕복(bridge 쪽 frame 쓰기, 앱 쪽 연결 감시가 앞단으로 넘김)만 했습니다.
 - 선행: XIX.9.3, XIX.1.7, XIX.1.8, XIX.5.4, XII.2.1
 - 결정: [ADR-0139](../adr/ADR-0139-mcp-attached-backend-approval-wait-and-direct-edit-warning.md) 결정 4, [ADR-0132](../adr/ADR-0132-agent-lease-judgement-cost-bridge-link-and-fail-closed-observation.md) 결정 2·3, [ADR-0124](../adr/ADR-0124-agent-runtime-host-link-frames-and-observation.md) 결정 3
 

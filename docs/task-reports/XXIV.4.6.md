@@ -3,7 +3,7 @@
 - WBS: XXIV.4.6
 - 작업명: 앱이 writer 종류가 앱 창이 아닌 generation을 감지하면 XII.7.5 두 선택지 대신 XIII.3.4 semantic reconciliation으로
   처리합니다. 변경이 에이전트 lease와 겹치면 XIX.7.2 절차를 따릅니다
-- 상태: 구현 완료 (`[x]` 후보, marker는 통합 때 정합니다) — 외부 writer + dirty 창의 reconciliation 연결(XIII.3.4)은 이미
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XXIV.4.5이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 구현 완료 (`[x]` 후보, marker는 통합 때 정합니다) — 외부 writer + dirty 창의 reconciliation 연결(XIII.3.4)은 이미
   있었고, 이 작업은 판정의 빈틈(창 base와 current 사이에 숨은 CLI generation)을 닫고 CLI writer generation fixture로 완료 기준을
   확인했습니다. 선행 XXIV.4.5는 `[~]`(XXIV.4.4의 writer 종류 field 때문)라 계획서 §1.2 규칙 4에 따른 최종 marker는 통합 때
   판정합니다.

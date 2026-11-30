@@ -2351,9 +2351,9 @@ tasks:
     evidence:
       - environment: DEV-MAC
         locator: "docs/task-reports/V.10.4.md"
-    commit: "bf168cec88e6b2b72f22a8652d16f5836fde396a"
+    commit: "7ed0b828d57233b83007c04337a272d58b59cccb"
     report: "docs/task-reports/V.10.4.md"
-    verified_at: "2026-11-24T05:55:03+09:00"
+    verified_at: "2026-11-24T07:42:03+09:00"
   - id: "V.10.5"
     title: "여러 의미 파일의 temp/fsync/rename 저장 journal과 앞/새 세대 한쪽 복구를 구현합니다. 삭제·rename·디스크 오류도 원본과 미저장 작업을 보호합니다."
     status: reported_done
@@ -4694,10 +4694,15 @@ tasks:
     verified_at: "2026-11-14T11:44:48+09:00"
   - id: "IX.9.1"
     title: "Button, TextInput, Modal, List, Radio 합성 예제 component library fixture를 만듭니다."
-    status: reported_done
+    status: verified
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/IX.9.1.md"
+    commit: "eef06a8e7cd493455089c365b57ac6514cf2033a"
     report: "docs/task-reports/IX.9.1.md"
+    verified_at: "2026-11-24T07:47:58+09:00"
   - id: "IX.9.2"
     title: "10단계 nested component property drilling fixture를 만듭니다."
     status: reported_done
@@ -5427,13 +5432,18 @@ tasks:
     verified_at: "2026-11-14T02:14:07+09:00"
   - id: "X.3.6"
     title: "baseline alignment hook을 추가하고 Text baseline이 없는 node는 bottom edge fallback을 사용합니다."
-    status: reported_done
+    status: verified
     depends_on:
       - "X.3.2"
       - "X.10.4"
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/X.3.6.md"
+    commit: "513942a329c4e8362342636fcce6731b04329e17"
     report: "docs/task-reports/X.3.6.md"
+    verified_at: "2026-11-24T07:57:43+09:00"
   - id: "X.4.1"
     title: "Grid track 타입 Fixed, Fraction, MinContent, MaxContent, MinMax를 정의합니다."
     status: verified
@@ -5892,13 +5902,18 @@ tasks:
     verified_at: "2026-11-14T09:54:35+09:00"
   - id: "X.10.4"
     title: "Text intrinsic width/height와 baseline을 layout intrinsic hook에 연결합니다."
-    status: reported_done
+    status: verified
     depends_on:
       - "X.10.2"
       - "X.6.4"
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/X.10.4.md"
+    commit: "6b662ae6b4cd929878f4d8df4470da4b733e8f08"
     report: "docs/task-reports/X.10.4.md"
+    verified_at: "2026-11-24T07:57:24+09:00"
   - id: "X.10.5"
     title: "shaping·line layout cache key에 text hash, style hash, font face hash, width, locale, target profile을 포함합니다."
     status: verified
@@ -7310,14 +7325,19 @@ tasks:
     verified_at: "2026-11-23T20:53:30+09:00"
   - id: "XII.10.6"
     title: "영역 선택(마퀴)을 구현합니다. 빈 캔버스나 Root Frame 빈 영역에서 시작하고, 기본은 영역에 걸친 편집 범위 node, Option은 완전히 포함된 node, ⌘는 가장 깊은 node, Shift는 기존 선택에 더하기(AreaSelectionMode Add)입니다. 진행 중 결과는 transient preview이고 pointer up에서 SetSelection 하나만 만듭니다."
-    status: reported_done
+    status: verified
     depends_on:
       - "VII.3.3"
       - "XII.10.3"
       - "XI.3.1"
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/XII.10.6.md"
+    commit: "e28d247d6a2de89baa700247874d698ceed9edc8"
     report: "docs/task-reports/XII.10.6.md"
+    verified_at: "2026-11-24T07:50:10+09:00"
   - id: "XII.10.7"
     title: "hover 미리보기를 구현합니다. 지금 클릭하면 선택될 node(누른 수식키 반영)의 윤곽을 transient overlay로 그리고, 사이드바 레이어 행 hover와 캔버스 hover를 같은 hover 상태로 동기화합니다. hover는 history·저장 대상이 아닙니다."
     status: verified
@@ -10459,13 +10479,19 @@ tasks:
     verified_at: "2026-11-23T18:16:51+09:00"
   - id: "XVI.7.4"
     title: "file parser worker process 격리 interface를 정의하고 이미지·font parser를 선택적으로 worker에서 실행할 수 있게 합니다. 초기에는 feature flag로 활성화합니다."
-    status: not_started
+    status: verified
     depends_on:
       - "XI.7.1"
       - "XIII.6.1"
       - "XII.1.4"
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/XVI.7.4.md"
+    commit: "f9d6f01c000df77f460f4858b0d18a2b3bf0224a"
+    report: "docs/task-reports/XVI.7.4.md"
+    verified_at: "2026-11-24T07:36:43+09:00"
   - id: "XVI.7.5"
     title: "temp directory permissions와 cleanup을 강화하고 다른 사용자 접근을 금지합니다."
     status: verified
@@ -10678,20 +10704,22 @@ tasks:
       - DEV-MAC
   - id: "XVI.11.8"
     title: "release feature inventory를 검사해 내장 터미널, MCP, agent, export, plugin, codegen, advanced Git UI가 초기 빌드에 노출되지 않음을 확인합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XIV.13.7"
       - "XVI.8.6"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XVI.11.8.md"
   - id: "XVI.11.9"
     title: "초기 릴리스 수용 기준 체크리스트를 자동 생성하고 각 항목을 테스트 artifact에 링크합니다. 수동 확인만 있는 항목은 owner와 증거를 명시합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XVI.11.7"
       - "XVI.11.8"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XVI.11.9.md"
   - id: "XVIII.1.1"
     title: "`TerminalSessionId`, profile, cwd, environment allowlist, process state를 정의합니다. project 저장·recovery snapshot에는 포함하지 않습니다."
     status: verified
@@ -11205,12 +11233,17 @@ tasks:
     verified_at: "2026-11-23T18:39:04+09:00"
   - id: "XIX.4.3"
     title: "잠긴 subtree의 속성 변경, 자식 추가·삭제·이동, 상위 삭제·이동을 user command validator가 거부합니다. 조회·선택은 허용합니다."
-    status: reported_done
+    status: verified
     depends_on:
       - "XIX.4.2"
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/XIX.4.3.md"
+    commit: "eb895663e5fbe82ef8be496514306f90c069a240"
     report: "docs/task-reports/XIX.4.3.md"
+    verified_at: "2026-11-24T07:44:15+09:00"
   - id: "XIX.4.4"
     title: "외부 token, component definition, asset 수정은 별도 root lock을 요청해야 합니다. 자동 연쇄 잠금은 하지 않습니다."
     status: reported_done
@@ -11221,13 +11254,18 @@ tasks:
     report: "docs/task-reports/XIX.4.4.md"
   - id: "XIX.4.5"
     title: "같은 project의 모든 창·프로세스가 local ProjectLockCoordinator로 lease를 공유합니다. 다른 worktree는 별도 project identity로 취급합니다."
-    status: reported_done
+    status: verified
     depends_on:
       - "IV.2.3"
       - "XII.2.4"
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/XIX.4.5.md"
+    commit: "41688269652a8741b531967c6f000fba8c339b7e"
     report: "docs/task-reports/XIX.4.5.md"
+    verified_at: "2026-11-24T07:42:34+09:00"
   - id: "XIX.4.6"
     title: "여러 agent는 겹치지 않는 subtree만 동시에 lock할 수 있습니다. 동일 또는 ancestor/descendant request는 거부합니다."
     status: reported_done
@@ -11279,20 +11317,22 @@ tasks:
     report: "docs/task-reports/XIX.5.3.md"
   - id: "XIX.5.4"
     title: "승인된 command는 일반 DocumentThread queue, Binding/Layout/Scene invalidation, autosave 경로로 적용됩니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XII.1.2"
       - "XIX.5.3"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XIX.5.4.md"
   - id: "XIX.5.5"
     title: "한 agent edit lease 동안 여러 승인 batch를 임시 작업 그룹에 모으고 정상 CompleteAgentEdit에서 Undo entry 하나로 확정합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "VII.4.1"
       - "XIX.5.4"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XIX.5.5.md"
   - id: "XIX.6.1"
     title: "승인 batch마다 inverse transaction을 보존해 변경 단위·세션 단위 되돌리기(XIX.6.8, XIX.6.9)에 씁니다. full document clone은 금지합니다."
     status: reported_done
@@ -11427,12 +11467,18 @@ tasks:
     verified_at: "2026-11-23T21:23:58+09:00"
   - id: "XIX.8.2"
     title: "agent가 terminal에서 직접 파일을 수정하면 일반 외부 파일 변경으로만 처리되고 MCP lease 보호를 우회할 수 있음을 UI 경고 상태로 표현합니다."
-    status: not_started
+    status: verified
     depends_on:
       - "XVIII.5.1"
       - "XIII.3.4"
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/XIX.8.2.md"
+    commit: "8d5c61d7191f41f3a4b0fe9207478178bc4cded9"
+    report: "docs/task-reports/XIX.8.2.md"
+    verified_at: "2026-11-24T07:33:11+09:00"
   - id: "XIX.9.1"
     title: "`stellar-local-ipc`(`crates/local-ipc`), `stellar-agent-protocol`(`crates/agent-protocol`), `stellar-mcp-core` library(`crates/mcp-core`)를 crate graph 정책과 crate 의존 그래프 문서에 등록합니다. agent-protocol과 local-ipc는 core-types만, mcp-core는 ops·agent-protocol·local-ipc·diagnostics만 의존합니다. `tools/stellar-mcp` package(실행 이름 `stellar-mcp`)의 정책 허용 의존에 `stellar-mcp-core`를 추가하고, 이 실행 파일이 library 진입점만 갖도록 XIX.1.1~XIX.1.3 구현을 이 경계로 옮깁니다."
     status: verified
@@ -11484,12 +11530,13 @@ tasks:
     report: "docs/task-reports/XIX.9.4.md"
   - id: "XIX.9.5"
     title: "tool 결과 종류를 Stellar 승인·lease 모델(XIX.3, XIX.4, 아키텍처 31.3~31.5)의 판정으로 정의합니다(ADR-0005 §3 결과 종류). 결과 범주는 XIX.3·XIX.4 판정을 그대로 나타내도록 이 작업에서 정해 보고서에 기록하며, 거부 사유는 Stellar 판정에서만 옵니다. 응답이 없거나 세션이 끝나면 대기 요청은 거부로 닫습니다. 오래 걸리는 호출과 클라이언트 취소는 MCP 명세를 따르고, 대기 상한은 실측과 MCP 명세로 정해 보고서에 기록합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XIX.9.4"
       - "XIX.4.1"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XIX.9.5.md"
   - id: "XIX.9.6"
     title: "프로젝트에서 온 문자열을 tool 결과에 넣을 때 아키텍처 37.1 신뢰 경계에 따라 데이터로만 다루고 지시로 해석되지 않게 합니다(ADR-0005 §3). 표현 방식은 MCP 명세를 근거로 정해 보고서에 기록합니다."
     status: reported_done
@@ -11500,13 +11547,14 @@ tasks:
     report: "docs/task-reports/XIX.9.6.md"
   - id: "XIX.9.7"
     title: "MCP tool과 IPC 메시지 중 XVI.7 프로젝트 신뢰 상태, XIX.3 권한 상태, 다른 세션의 lease, 에이전트 모드, 앱 설정, terminal profile, 에이전트 변경 출처 표시·되돌리기(XIX.6.7~XIX.6.10), 명령줄 설치 상태(XXIV.5)에 쓰기 수단을 가진 것이 없음을 검사하는 inventory test를 추가합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XIX.9.2"
       - "XIX.3.4"
       - "XIX.6.10"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XIX.9.7.md"
   - id: "XIX.9.8"
     title: "MCP 클라이언트 등록에 필요한 정보를 제공하되 다른 도구의 설정은 바꾸지 않습니다(ADR-0005 §3). 제공 방식은 MCP 명세를 근거로 정해 보고서에 기록합니다."
     status: verified
@@ -11734,11 +11782,12 @@ tasks:
       - DEV-MAC
   - id: "XX.5.3"
     title: "export가 interaction T0~T5 경로를 차단하지 않는 background workload benchmark를 추가합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XVI.4.4"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XX.5.3.md"
   - id: "XXI.1.1"
     title: "`.stellar-plugin` directory package와 `plugin.yaml` schema를 정의합니다. fields: id, version, entry HTML, permissions, host API version, optional WASM modules."
     status: verified
@@ -11809,32 +11858,36 @@ tasks:
     report: "docs/task-reports/XXI.2.4.md"
   - id: "XXI.3.1"
     title: "plugin package WASM module을 WebView JS runtime에서 직접 instantiate하는 SDK loader를 제공합니다. Host IPC를 거치지 않습니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXI.2.3"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXI.3.1.md"
   - id: "XXI.3.2"
     title: "TypedArray와 WebAssembly.Memory view helper를 제공하고 memory growth 후 view 갱신 API를 문서화합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXI.3.1"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXI.3.2.md"
   - id: "XXI.3.3"
     title: "per-node JS↔WASM 호출 대신 batch buffer API 예제를 SDK에 포함합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXI.3.2"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXI.3.3.md"
   - id: "XXI.3.4"
     title: "DOM 조작은 JS, 계산은 WASM이라는 책임 경계 lint/example test를 제공합니다. 강제 runtime restriction은 하지 않습니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXI.3.1"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXI.3.4.md"
   - id: "XXI.4.1"
     title: "Host API를 versioned IDL/WIT 또는 동등 schema로 정의하고 TypeScript/Rust bindings를 생성합니다."
     status: verified
@@ -11939,11 +11992,12 @@ tasks:
       - DEV-MAC
   - id: "XXI.6.1"
     title: "document snapshot, semantic diff, command apply, session selection/cursor/viewport event API를 plugin SDK에 노출합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXI.4.6"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXI.6.1.md"
   - id: "XXI.6.2"
     title: "collaboration metadata는 plugin namespace directory에만 저장하고 core document schema에 넣지 않습니다."
     status: verified
@@ -11959,12 +12013,13 @@ tasks:
     verified_at: "2026-11-23T18:35:57+09:00"
   - id: "XXI.6.3"
     title: "sample collaboration plugin은 검증용으로만 작성하고 Stellar 공식 service는 제공하지 않습니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXI.6.1"
       - "XXI.6.2"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXI.6.3.md"
   - id: "XXII.1.1"
     title: "resolved View를 CSS 기반 속성 record, layout, semantics, state, tokens, target capability가 포함된 `CodegenIR`로 변환합니다(ADR-0025 결정 4.1). CSS 문자열을 다시 parse하지 않고 타입 있는 속성 record(IX.11.6 layout record, IX.11.11 Typography record)를 그대로 쓰며, target capability는 IX.11.19 matrix에서 읽습니다. Context 선언·provision·소비는 XXII.1.6, 상태 머신과 `MotionSpec`은 XXII.1.5가 IR에 더하므로 이 행은 Phase XXX를 기다리지 않습니다."
     status: blocked
@@ -12180,11 +12235,12 @@ tasks:
     report: "docs/task-reports/XXII.5.2.md"
   - id: "XXII.5.3"
     title: "generated code 수정분을 Stellar로 다시 가져오지 않는 문서·UI 경고를 제공합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXII.5.2"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXII.5.3.md"
   - id: "XXIII.1.1"
     title: "SourceRef에 branch, commit, tag, worktree, HEAD, Index, WorkingTree를 정의합니다."
     status: verified
@@ -12370,9 +12426,15 @@ tasks:
     verified_at: "2026-11-14T12:53:05+09:00"
   - id: "XXIV.1.4"
     title: "Phase XX 이후 `render/export` 명령을 추가합니다."
-    status: not_started
+    status: verified
     required_environments:
       - DEV-MAC
+    evidence:
+      - environment: DEV-MAC
+        locator: "docs/task-reports/XXIV.1.4.md"
+    commit: "76ae3ff1711ad487874d62701b5b2c5ab55e88bf"
+    report: "docs/task-reports/XXIV.1.4.md"
+    verified_at: "2026-11-24T07:37:37+09:00"
   - id: "XXIV.2.1"
     title: "Git custom merge driver가 base/ours/theirs/result path를 받아 Semantic Merge를 실행하는 noninteractive mode를 구현합니다."
     status: verified
@@ -12509,13 +12571,14 @@ tasks:
     report: "docs/task-reports/XXIV.4.5.md"
   - id: "XXIV.4.6"
     title: "앱이 writer 종류가 앱 창이 아닌 generation을 감지하면 XII.7.5 두 선택지 대신 XIII.3.4 semantic reconciliation으로 처리합니다. 변경이 에이전트 lease와 겹치면 XIX.7.2 절차를 따릅니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXIV.4.5"
       - "XIII.3.4"
       - "XII.7.5"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXIV.4.6.md"
   - id: "XXIV.4.7"
     title: "`stellar`에 AI·MCP·모델·에이전트 관련 명령과 해당 crate로의 직접·전이 의존이 없음을 검사하는 inventory test를 추가합니다."
     status: reported_done
@@ -12938,11 +13001,12 @@ tasks:
     report: "docs/task-reports/XXVIII.2.1.md"
   - id: "XXVIII.2.2"
     title: "parser/writer conformance runner와 expected result schema를 제공합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXVIII.2.1"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXVIII.2.2.md"
   - id: "XXVIII.2.3"
     title: "semantic diff/merge conformance corpus와 runner를 제공합니다."
     status: verified
@@ -13420,12 +13484,13 @@ tasks:
     report: "docs/task-reports/XXIX.6.6.md"
   - id: "XXIX.6.7"
     title: "스트리밍 부하 성능 게이트를 추가합니다. 테스트 대역이 최대 속도로 출력하는 동안 캔버스 인터랙션 지연이 6.2~6.4 계약을 지키고, UI 스레드 단일 점유가 2ms 이하이며, 원문 버퍼 상한으로 메모리가 제한되는지 측정합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXIX.6.2"
       - "XVI.4.6"
     required_environments:
       - REF-MAC
+    report: "docs/task-reports/XXIX.6.7.md"
   - id: "XXIX.6.8"
     title: "launch profile별 릴리스 전 수동 검증 절차를 작성합니다. ADR-0005 §4.3 두 불변식과 디코드 결과를 확인하고 결과와 약관 검토 일자를 보고서에 기록합니다. 보고서에는 XVI.8 금지 정보를 넣지 않습니다."
     status: not_started
@@ -13628,21 +13693,23 @@ tasks:
       - DEV-MAC
   - id: "XXX.4.2"
     title: "프리뷰 입력을 입력 재생 파일 형식으로 기록·재생해 같은 값 trace를 재현합니다. 기록 파일은 프로젝트 밖 사용자 위치에만 둡니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXX.4.1"
       - "XVI.2.2"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXX.4.2.md"
   - id: "XXX.4.3"
     title: "프리뷰를 View presentation 단위로 열고 View 변수 assignment와 TargetProfile 환경을 고정해 실행합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXX.4.1"
       - "IX.7.9"
       - "IX.10.7"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXX.4.3.md"
   - id: "XXX.5.1"
     title: "편집기 영역을 분할해 캔버스 옆에 그래프 편집 면을 추가합니다. 편집 면은 코어 렌더러 scene으로 그리고(ADR-0025 결정 2.11), 포트 목록·속성 편집·메뉴·툴바·다이얼로그는 네이티브 컨트롤을 씁니다."
     status: not_started
@@ -13688,21 +13755,23 @@ tasks:
       - DEV-MAC
   - id: "XXX.6.1"
     title: "통합 fixture를 만듭니다. motion이 있는 토글 버튼, drag sheet, Context 테마 전환 카드, 10단계 nested component의 공개 포트 연결을 포함합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXX.3.6"
       - "XXX.2.4"
       - "XXX.7.13"
     required_environments:
       - DEV-MAC
+    report: "docs/task-reports/XXX.6.1.md"
   - id: "XXX.6.2"
     title: "node 1,000개 그래프 편집과 활성 motion이 있는 프리뷰 중 캔버스 인터랙션이 아키텍처 6.2\\~6.4 계약을 지키는지 측정합니다. 활성 motion 수 기준은 착수 시 측정으로 정하고, 성능 예산 파일 변경은 ADR로 합니다."
-    status: not_started
+    status: reported_done
     depends_on:
       - "XXX.6.1"
       - "XVI.4.6"
     required_environments:
       - REF-MAC
+    report: "docs/task-reports/XXX.6.2.md"
   - id: "XXX.6.3"
     title: "문서 schema와 프로토타입 registry에 실행 코드, 파일·네트워크, 시스템 시각 접근 경로가 없음을 검사하는 inventory test를 추가합니다."
     status: reported_done

@@ -2,7 +2,7 @@
 
 - WBS: XIX.5.5
 - 작업명: 한 agent edit lease 동안 여러 승인 batch를 임시 작업 그룹에 모으고 정상 CompleteAgentEdit에서 Undo entry 하나로 확정
-- 상태: 완료 (`[x]`) — 선행 VII.4.1은 `[x]`, XIX.5.4는 이 lane에서 구현했습니다.
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XIX.5.4이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 완료 (`[x]`) — 선행 VII.4.1은 `[x]`, XIX.5.4는 이 lane에서 구현했습니다.
 - 선행: VII.4.1, XIX.5.4
 - 결정: [ADR-0139](../adr/ADR-0139-mcp-attached-backend-approval-wait-and-direct-edit-warning.md) 결정 2, ADR-0100
 

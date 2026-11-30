@@ -2,7 +2,7 @@
 
 - WBS: XXI.3.3
 - 작업명: per-node JS↔WASM 호출 대신 batch buffer API 예제를 SDK에 포함
-- 상태: 완료 (`[x]`)
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XXI.3.2이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 완료 (`[x]`)
 - 선행: XXI.3.2
 - 결정: [ADR-0140](../adr/ADR-0140-plugin-sdk-wasm-and-collaboration-api.md) 결정 4
 

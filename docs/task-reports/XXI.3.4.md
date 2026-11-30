@@ -2,7 +2,7 @@
 
 - WBS: XXI.3.4
 - 작업명: DOM 조작은 JS, 계산은 WASM이라는 책임 경계 lint/example test 제공(강제 runtime restriction 없음)
-- 상태: 완료 (`[x]`)
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XXI.3.1이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 완료 (`[x]`)
 - 선행: XXI.3.1
 - 결정: [ADR-0140](../adr/ADR-0140-plugin-sdk-wasm-and-collaboration-api.md) 결정 1·5
 

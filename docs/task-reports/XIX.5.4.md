@@ -2,7 +2,7 @@
 
 - WBS: XIX.5.4
 - 작업명: 승인된 command는 일반 DocumentThread queue, Binding/Layout/Scene invalidation, autosave 경로로 적용
-- 상태: 완료 (`[x]`) — 선행 XII.1.2는 `[x]`, XIX.5.3은 `[~]`(구현 완료, 선행 사슬 대기)입니다. 통합 판정은 원장 규칙을 따릅니다.
+- 상태: 부분 완료 (`[~]`) — 2026-12-01 통합 판정: 이 행의 구현은 끝났지만 선행 XIX.5.3이 `[x]`가 아닙니다. 그 조건이 풀리면 `[x]`. 구현 보고 당시 기록: 완료 (`[x]`) — 선행 XII.1.2는 `[x]`, XIX.5.3은 `[~]`(구현 완료, 선행 사슬 대기)입니다. 통합 판정은 원장 규칙을 따릅니다.
 - 선행: XII.1.2, XIX.5.3
 - 결정: [ADR-0139](../adr/ADR-0139-mcp-attached-backend-approval-wait-and-direct-edit-warning.md) 결정 1
 
