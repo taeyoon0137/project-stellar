@@ -417,3 +417,40 @@ fn a_view_added_on_one_branch_merges_with_a_rename_on_the_other_through_the_driv
     assert_eq!(repo.document_summary(), ("New Name".to_owned(), 2));
     result(&repo.stellar(&["validate", "."]), 0);
 }
+
+/// 두 branch가 View를 하나씩 더하면 문서 원본의 View 목록 끝이 줄 단위로 충돌합니다. driver는 병합하지 않고(일반 Git과
+/// 같이 conflict), conflict 세션은 세 쪽 commit의 원본으로 병합해 unmerged가 0이 됩니다(ADR-0153 결정 2).
+#[test]
+fn views_added_on_both_branches_are_resolved_by_the_conflict_session() {
+    let repo = Repo::new("text-session-views");
+    repo.trust_and_install();
+    repo.branch_with("left", &with_view(&large_document(4), 1));
+    repo.branch_with("right", &with_view(&large_document(4), 2));
+    let merged = repo.git_output(&["merge", "--no-edit", "left"]);
+    assert_eq!(merged.status.code(), Some(1));
+    assert_eq!(
+        repo.unmerged(),
+        vec!["design/document.stellar.yaml".to_owned()]
+    );
+    let listed = result(&repo.stellar(&["merge-driver", "resolve", "."]), 0);
+    let listed = listed.get("result").unwrap();
+    assert!(
+        listed
+            .get("unsupported")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{listed:?}"
+    );
+    let unit = &listed.get("units").unwrap().as_array().unwrap()[0];
+    assert_eq!(string(unit, "kind"), "text-source");
+    assert_eq!(unit.get("writable"), Some(&JsonValue::Bool(true)));
+    result(
+        &repo.stellar(&["merge-driver", "resolve", ".", "--apply"]),
+        0,
+    );
+    assert!(repo.unmerged().is_empty());
+    assert_eq!(repo.document_summary().1, 3);
+    result(&repo.stellar(&["validate", "."]), 0);
+}

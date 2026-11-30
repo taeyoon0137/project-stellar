@@ -8,6 +8,7 @@
 //! **없는 동작**: `merge --continue`·`rebase --continue`·`cherry-pick --continue`·`commit`·`push`와 전역·시스템
 //! config 쓰기는 포트에 없습니다(XIV.12.5, XXIV.2.3). 해결 흐름은 구조적으로 그 명령을 부를 수 없습니다.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,9 @@ impl fmt::Display for GitPortError {
 
 impl std::error::Error for GitPortError {}
 
+/// 세 쪽(base·ours·theirs) commit에서 읽은 파일(포트 호출 폴더 기준 경로 → bytes, [`MergeGit::side_files`]).
+pub type SideFiles = [BTreeMap<String, Vec<u8>>; 3];
+
 /// Semantic Merge 해결·등록이 쓰는 Git 동작.
 pub trait MergeGit {
     /// `git ls-files -u -z`: unmerged 경로와 stage blob(`worktree` 기준 경로).
@@ -95,6 +99,17 @@ pub trait MergeGit {
     /// 저장소 로컬 config 값 쓰기(`git config --local`). 전역·시스템 config는 쓰지 않습니다.
     fn set_local_config(&self, worktree: &Path, key: &str, value: &str)
         -> Result<(), GitPortError>;
+
+    /// 진행 중인 작업(`operation`)의 세 쪽 commit에서 `design/` 아래 텍스트 원본 파일을 읽습니다(ADR-0153 결정 2).
+    /// 세 쪽 commit을 정할 수 없으면 `None`이고, conflict 세션은 작업 트리 문맥으로 물러섭니다. 기본 구현은 `None`입니다.
+    fn side_files(
+        &self,
+        worktree: &Path,
+        operation: GitOperation,
+    ) -> Result<Option<SideFiles>, GitPortError> {
+        let _ = (worktree, operation);
+        Ok(None)
+    }
 }
 
 /// [`GatedGitRunner`] 기반 [`MergeGit`] 제품 구현.
@@ -272,6 +287,14 @@ impl MergeGit for GatedMergeGit {
     ) -> Result<(), GitPortError> {
         self.run(worktree, &[os("config"), os("--local"), os(key), os(value)])
             .map(|_| ())
+    }
+
+    fn side_files(
+        &self,
+        worktree: &Path,
+        operation: GitOperation,
+    ) -> Result<Option<SideFiles>, GitPortError> {
+        super::session::read_side_files(&self.git, worktree, operation)
     }
 }
 

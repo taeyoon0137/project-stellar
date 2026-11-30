@@ -5,7 +5,7 @@
 //! | 경로 | 단위 |
 //! |---|---|
 //! | `design/components/*.stellar.yaml` | 컴포넌트 원본 파일 하나(세 stage blob을 codec으로 읽음) |
-//! | 텍스트 원본 `design/{document,pages/**,assets/catalog,context,tokens/*}.stellar.yaml` | 텍스트 원본 문서 하나(그 경로 전체가 한 단위, ADR-0113 결정 5). 세 쪽 원본 파일 집합은 작업 트리의 나머지 원본과 unmerged 경로의 stage blob으로 만듭니다 |
+//! | 텍스트 원본 `design/{document,pages/**,assets/catalog,context,tokens/*}.stellar.yaml` | 텍스트 원본 문서 하나(그 경로 전체가 한 단위, ADR-0113 결정 5). 세 쪽 원본 파일 집합은 진행 중인 작업의 세 쪽 commit(merge-base·HEAD·MERGE_HEAD 등)의 `design/` 원본입니다(ADR-0153 결정 2). 세 쪽 commit을 정할 수 없는 작업(stash 적용 등)이나 사용자가 원본을 손으로 해결·수정한 뒤에는 작업 트리의 나머지 원본과 unmerged 경로의 stage blob으로 만듭니다 |
 //! | 옛 배치 `design/current`(ADR-0122 이전 Git이 추적하던 cache pointer) | 텍스트 원본 프로젝트면 텍스트 원본 단위가 그 경로를 지워 해결합니다(cache는 Git 밖이고 병합 뒤 열기가 원본에서 다시 만듦). 원본이 없는 옛 chunk 프로젝트면 의미 병합하지 않습니다(이유와 함께 보고) |
 //! | 그 밖의 `stellar.yaml`·`design/` 경로 | 의미 병합하지 않는 Stellar 경로(이유와 함께 보고) |
 //! | 그 밖의 경로 | raw Git conflict(XIV.11.4, Semantic Merge로 해석하지 않음) |
@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use stellar_git_porcelain::object::ObjectId;
+use stellar_git_porcelain::trust::GatedGitRunner;
 use stellar_semantic_diff::codec::{read_value, Reader};
 use stellar_semantic_merge::candidate::{
     allowed_resolutions, CandidateCommand, CandidateSnapshot, Resolution, ResolutionError,
@@ -27,7 +29,7 @@ use stellar_semantic_merge::model::{MergeInput, SemanticConflict};
 use stellar_storage::hash::ContentHash;
 
 use super::component_file::{decode_component_file, is_component_source_path};
-use super::git_port::{GitOperation, GitPortError, MergeGit, UnmergedEntry};
+use super::git_port::{GitOperation, GitPortError, MergeGit, SideFiles, UnmergedEntry};
 use crate::compare::ConflictEntry;
 use crate::core_types::ids::StableId;
 use crate::merge_text::{
@@ -82,6 +84,10 @@ pub(crate) struct TextUnit {
     pub(crate) base: TextMergeBase,
     /// 이 단위가 resolved 처리하는 unmerged 경로(텍스트 원본, 그리고 옛 배치 cache pointer `design/current`는 지워서 해결).
     pub(crate) paths: Vec<PathBuf>,
+    /// 세 쪽 commit 중 어느 한쪽에 있던 원본 파일(`design/` 기준, 세 쪽을 commit에서 읽었을 때만). Git이 깨끗이 합쳐
+    /// 작업 트리에 놓은 다른 쪽 새 파일도 담습니다. ours 파일과 함께 결과에 없으면 지울 후보입니다. 어느 commit에도 없는
+    /// 작업 트리 파일(추적하지 않는 사용자 파일)은 담지 않아 지우지 않습니다.
+    pub(crate) present: BTreeSet<String>,
 }
 
 impl SessionUnit {
@@ -262,6 +268,278 @@ fn observed_hash(root: &Path, relative: &Path) -> Option<ContentHash> {
         .map(|bytes| ContentHash::compute(&bytes))
 }
 
+fn git_text(bytes: Vec<u8>) -> Result<String, GitPortError> {
+    String::from_utf8(bytes).map_err(|_| GitPortError("UTF-8이 아닌 Git 출력".into()))
+}
+
+/// 고정 argv로 Git을 실행합니다(`core.fsmonitor=false`). 종료 코드와 stdout을 돌려줍니다.
+fn git_run(
+    git: &GatedGitRunner,
+    worktree: &Path,
+    args: &[&str],
+) -> Result<(Option<i32>, Vec<u8>), GitPortError> {
+    let mut argv: Vec<std::ffi::OsString> = vec!["-c".into(), "core.fsmonitor=false".into()];
+    argv.extend(args.iter().map(std::ffi::OsString::from));
+    let output = git
+        .run(&argv, worktree)
+        .map_err(|e| GitPortError(format!("git 실행 실패: {e}")))?;
+    Ok((output.exit_code, output.stdout))
+}
+
+/// `rev`가 가리키는 commit(없으면 `None`).
+fn commit_of(
+    git: &GatedGitRunner,
+    worktree: &Path,
+    rev: &str,
+) -> Result<Option<ObjectId>, GitPortError> {
+    let spec = format!("{rev}^{{commit}}");
+    let (code, stdout) = git_run(git, worktree, &["rev-parse", "--verify", "-q", &spec])?;
+    if code != Some(0) {
+        return Ok(None);
+    }
+    ObjectId::parse(git_text(stdout)?.trim())
+        .map(Some)
+        .ok_or_else(|| GitPortError("rev-parse 출력 형식".into()))
+}
+
+/// 두 commit의 merge base(공통 조상이 없으면 `None`). merge base가 여럿이면 Git이 고른 하나입니다.
+fn merge_base(
+    git: &GatedGitRunner,
+    worktree: &Path,
+    ours: &ObjectId,
+    theirs: &ObjectId,
+) -> Result<Option<ObjectId>, GitPortError> {
+    let (code, stdout) = git_run(
+        git,
+        worktree,
+        &["merge-base", ours.as_str(), theirs.as_str()],
+    )?;
+    match code {
+        Some(0) => ObjectId::parse(git_text(stdout)?.trim())
+            .map(Some)
+            .ok_or_else(|| GitPortError("merge-base 출력 형식".into())),
+        Some(1) => Ok(None),
+        code => Err(GitPortError(format!("git merge-base: 종료 {code:?}"))),
+    }
+}
+
+/// 진행 중인 작업의 세 쪽 commit(base·ours·theirs). `None` 항목은 빈 tree입니다(공통 조상 없음, root commit의
+/// cherry-pick·revert). 정할 수 없으면 `None`입니다.
+#[allow(clippy::type_complexity)]
+fn side_commits(
+    git: &GatedGitRunner,
+    worktree: &Path,
+    operation: GitOperation,
+) -> Result<Option<[Option<ObjectId>; 3]>, GitPortError> {
+    let Some(ours) = commit_of(git, worktree, "HEAD")? else {
+        return Ok(None);
+    };
+    // cherry-pick·rebase는 고른 commit의 부모 → 고른 commit을, revert는 되돌릴 commit → 그 부모를 ours 위에 적용합니다.
+    let picked = |head: &str| -> Result<Option<(Option<ObjectId>, ObjectId)>, GitPortError> {
+        Ok(match commit_of(git, worktree, head)? {
+            Some(commit) => Some((commit_of(git, worktree, &format!("{head}^"))?, commit)),
+            None => None,
+        })
+    };
+    let (base, theirs) = match operation {
+        GitOperation::Merge => {
+            let Some(theirs) = commit_of(git, worktree, "MERGE_HEAD")? else {
+                return Ok(None);
+            };
+            (merge_base(git, worktree, &ours, &theirs)?, Some(theirs))
+        }
+        GitOperation::CherryPick => match picked("CHERRY_PICK_HEAD")? {
+            Some((parent, commit)) => (parent, Some(commit)),
+            None => return Ok(None),
+        },
+        GitOperation::Rebase => match picked("REBASE_HEAD")? {
+            Some((parent, commit)) => (parent, Some(commit)),
+            None => return Ok(None),
+        },
+        GitOperation::Revert => match picked("REVERT_HEAD")? {
+            Some((parent, commit)) => (Some(commit), parent),
+            None => return Ok(None),
+        },
+        GitOperation::None => return Ok(None),
+    };
+    Ok(Some([base, Some(ours), theirs]))
+}
+
+/// 병합이 멈춘 뒤 사용자가 `design/` 원본을 손으로 해결했거나(`git add`·`git rm`, index의 resolve-undo 기록) 고친(작업
+/// 트리가 index와 다름, unmerged 경로 제외) 파일이 있는지. 세 쪽 commit에서 다시 계산한 결과는 그 손작업을 모르므로,
+/// 있으면 conflict 세션은 작업 트리 문맥으로 물러섭니다(ADR-0153 결정 2).
+fn sources_changed_by_hand(git: &GatedGitRunner, worktree: &Path) -> Result<bool, GitPortError> {
+    let is_source = |path: &[u8]| path.ends_with(b".stellar.yaml");
+    let (code, stdout) = git_run(
+        git,
+        worktree,
+        &["ls-files", "--resolve-undo", "-z", "--", DESIGN_PREFIX],
+    )?;
+    if code != Some(0) {
+        return Err(GitPortError(format!(
+            "git ls-files --resolve-undo: 종료 {code:?}"
+        )));
+    }
+    let resolved = stdout
+        .split(|b| *b == 0)
+        .filter_map(|record| {
+            record
+                .iter()
+                .position(|b| *b == b'\t')
+                .map(|at| &record[at + 1..])
+        })
+        .any(is_source);
+    if resolved {
+        return Ok(true);
+    }
+    // `git diff`는 stat 정보만 바뀐 파일을 메모리에서 다시 확인하므로 내용이 같은 파일을 고친 것으로 보지 않습니다.
+    let (code, stdout) = git_run(
+        git,
+        worktree,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            "--",
+            DESIGN_PREFIX,
+        ],
+    )?;
+    if code != Some(0) {
+        return Err(GitPortError(format!("git diff: 종료 {code:?}")));
+    }
+    let fields: Vec<&[u8]> = stdout.split(|b| *b == 0).collect();
+    let pairs: Vec<(&[u8], &[u8])> = fields
+        .chunks(2)
+        .filter_map(|pair| match pair {
+            [status, path] if !path.is_empty() => Some((*status, *path)),
+            _ => None,
+        })
+        .collect();
+    let unmerged: BTreeSet<&[u8]> = pairs
+        .iter()
+        .filter(|(status, _)| *status == b"U")
+        .map(|(_, path)| *path)
+        .collect();
+    Ok(pairs
+        .iter()
+        .any(|(_, path)| is_source(path) && !unmerged.contains(path)))
+}
+
+/// 진행 중인 작업의 세 쪽 commit에서 `worktree` 기준 `design/` 아래 `.stellar.yaml` 파일을 읽습니다([`MergeGit::side_files`]
+/// 제품 구현, ADR-0153 결정 2). 파일 수·크기 상한은 작업 트리 원본 읽기와 같습니다. symlink·submodule 항목은 원본으로
+/// 읽지 않고 오류입니다. 세 쪽 commit을 정할 수 없거나 사용자가 원본을 손으로 해결·수정했으면 `None`입니다.
+pub fn read_side_files(
+    git: &GatedGitRunner,
+    worktree: &Path,
+    operation: GitOperation,
+) -> Result<Option<SideFiles>, GitPortError> {
+    use stellar_git_porcelain::object::FileModeKind;
+    use stellar_git_porcelain::snapshot::blob::{read_blobs_with_limits, BlobLimits};
+    use stellar_git_porcelain::snapshot::tree::parse_ls_tree;
+    use stellar_project::document_io::source_v4::project::{MAX_PROJECT_BYTES, MAX_PROJECT_FILES};
+
+    let Some(commits) = side_commits(git, worktree, operation)? else {
+        return Ok(None);
+    };
+    if sources_changed_by_hand(git, worktree)? {
+        return Ok(None);
+    }
+    let mut listed: Vec<Vec<(String, ObjectId)>> = Vec::new();
+    for commit in &commits {
+        let mut files = Vec::new();
+        if let Some(commit) = commit {
+            // 경로는 실행 폴더(프로젝트 root) 기준입니다(`--full-name` 없음).
+            let (code, stdout) = git_run(
+                git,
+                worktree,
+                &["ls-tree", "-r", "-z", commit.as_str(), "--", DESIGN_PREFIX],
+            )?;
+            if code != Some(0) {
+                return Err(GitPortError(format!("git ls-tree: 종료 {code:?}")));
+            }
+            let entries = parse_ls_tree(&stdout).map_err(|e| GitPortError(e.to_string()))?;
+            for entry in entries {
+                let path = std::str::from_utf8(entry.path.as_bytes())
+                    .map_err(|_| GitPortError("UTF-8이 아닌 원본 경로".into()))?
+                    .to_owned();
+                if !path.ends_with(".stellar.yaml") {
+                    continue;
+                }
+                if !matches!(
+                    entry.kind(),
+                    Some(FileModeKind::Regular | FileModeKind::Executable)
+                ) {
+                    return Err(GitPortError(format!(
+                        "텍스트 원본 경로가 일반 파일이 아닙니다: {path}"
+                    )));
+                }
+                files.push((path, entry.oid));
+            }
+            if files.len() > MAX_PROJECT_FILES {
+                return Err(GitPortError("텍스트 원본 파일 수 상한 초과".into()));
+            }
+        }
+        listed.push(files);
+    }
+    let oids: Vec<ObjectId> = listed
+        .iter()
+        .flatten()
+        .map(|(_, oid)| oid.clone())
+        .collect();
+    let limits = BlobLimits {
+        max_blob_bytes: stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
+        max_batch_bytes: MAX_PROJECT_BYTES,
+        max_total_bytes: 3 * MAX_PROJECT_BYTES,
+    };
+    let blobs = read_blobs_with_limits(git, worktree, &oids, &limits)
+        .map_err(|e| GitPortError(e.to_string()))?;
+    let mut sides: SideFiles = Default::default();
+    for (side, files) in sides.iter_mut().zip(listed) {
+        let mut total = 0u64;
+        for (path, oid) in files {
+            let bytes = blobs
+                .get(&oid)
+                .cloned()
+                .ok_or_else(|| GitPortError(format!("blob을 읽지 못했습니다: {path}")))?;
+            total += bytes.len() as u64;
+            side.insert(path, bytes);
+        }
+        if total > MAX_PROJECT_BYTES {
+            return Err(GitPortError("텍스트 원본 크기 상한 초과".into()));
+        }
+    }
+    Ok(Some(sides))
+}
+
+/// 세 쪽 commit에서 읽은 파일(프로젝트 기준 경로 → bytes)을 텍스트 원본 파일 집합(`design/` 기준, 기본값 세트 제외)으로
+/// 바꿉니다. 작업 트리 원본 읽기([`read_source_dir`](stellar_project::document_io::session::read_source_dir))와 같은
+/// 파일만 담습니다.
+fn tree_sides(sides: SideFiles) -> Result<TextSides, String> {
+    let convert = |files: BTreeMap<String, Vec<u8>>| -> Result<BTreeMap<String, String>, String> {
+        let mut out = BTreeMap::new();
+        for (path, bytes) in files {
+            let Some(relative) = design_relative(Path::new(&path)) else {
+                continue;
+            };
+            if relative.starts_with(stellar_project::document_io::session::STYLE_DEFAULTS_PREFIX) {
+                continue;
+            }
+            let text =
+                String::from_utf8(bytes).map_err(|_| format!("UTF-8이 아닌 원본: {path}"))?;
+            out.insert(relative, text);
+        }
+        Ok(out)
+    };
+    let [base, ours, theirs] = sides;
+    Ok(TextSides {
+        base: convert(base)?,
+        ours: convert(ours)?,
+        theirs: convert(theirs)?,
+    })
+}
+
 impl ConflictSession {
     /// 프로젝트 루트 `root`(Git 작업 트리 안)의 conflict 세션을 엽니다. 작업 트리·index는 읽기만 합니다.
     pub fn open(git: &dyn MergeGit, root: &Path) -> Result<ConflictSession, SessionError> {
@@ -283,8 +561,8 @@ impl ConflictSession {
             .iter()
             .any(|entry| entry.path == Path::new(CURRENT_POINTER));
         if !text_paths.is_empty() || (text_project && cache_conflict) {
-            match Self::text_source(git, root, &entries)? {
-                Ok((input, base)) => {
+            match Self::text_source(git, root, &entries, operation)? {
+                Ok((input, base, present)) => {
                     let mut paths = text_paths.clone();
                     if let Some(entry) = entries
                         .iter()
@@ -298,7 +576,11 @@ impl ConflictSession {
                         .cloned()
                         .unwrap_or_else(|| PathBuf::from(CURRENT_POINTER));
                     let mut unit = Self::unit(root, path, UnitKind::TextSource, input)?;
-                    unit.text = Some(TextUnit { base, paths });
+                    unit.text = Some(TextUnit {
+                        base,
+                        paths,
+                        present,
+                    });
                     units.push(unit);
                 }
                 Err(reason) => {
@@ -380,19 +662,59 @@ impl ConflictSession {
         })
     }
 
-    /// 텍스트 원본 단위의 세 쪽 파일 집합: 작업 트리의 원본(unmerged 경로 제외)에 unmerged 텍스트 원본·컴포넌트 원본의
-    /// stage blob을 더합니다(ADR-0113 결정 5).
+    /// 텍스트 원본 단위의 세 쪽 파일 집합(ADR-0153 결정 2): 진행 중인 작업의 세 쪽 commit의 `design/` 원본
+    /// ([`MergeGit::side_files`])입니다. 한쪽이 새 원본 파일(View 등)을 더하거나 지워도 세 쪽이 각자 맞는 파일 집합이라
+    /// 그대로 읽힙니다. 세 쪽 commit을 정할 수 없으면 작업 트리의 원본(unmerged 경로 제외)에 unmerged 텍스트 원본·컴포넌트
+    /// 원본의 stage blob을 더합니다(ADR-0113 결정 5). 함께 돌려주는 값은 세 쪽 commit에 있던 원본 파일 목록입니다
+    /// ([`TextUnit::present`], 작업 트리 문맥이면 빈 목록).
     #[allow(clippy::type_complexity)]
     fn text_source(
         git: &dyn MergeGit,
         root: &Path,
         entries: &[UnmergedEntry],
-    ) -> Result<Result<(MergeInput, TextMergeBase), String>, SessionError> {
+        operation: GitOperation,
+    ) -> Result<Result<(MergeInput, TextMergeBase, BTreeSet<String>), String>, SessionError> {
         let design = root.join(DESIGN_PREFIX.trim_end_matches('/'));
-        let mut context = match stellar_project::document_io::session::read_source_dir(&design) {
-            Ok(files) => files,
-            Err(e) => return Ok(Err(format!("작업 트리 텍스트 원본을 읽을 수 없음: {e}"))),
+        let mut present = BTreeSet::new();
+        let sides = match git.side_files(root, operation) {
+            Ok(Some(sides)) => match tree_sides(sides) {
+                Ok(sides) => {
+                    for files in [&sides.base, &sides.ours, &sides.theirs] {
+                        present.extend(files.keys().cloned());
+                    }
+                    sides
+                }
+                Err(reason) => return Ok(Err(reason)),
+            },
+            Ok(None) => {
+                let context = match stellar_project::document_io::session::read_source_dir(&design)
+                {
+                    Ok(files) => files,
+                    Err(e) => return Ok(Err(format!("작업 트리 텍스트 원본을 읽을 수 없음: {e}"))),
+                };
+                match Self::working_tree_sides(git, root, entries, context)? {
+                    Ok(sides) => sides,
+                    Err(reason) => return Ok(Err(reason)),
+                }
+            }
+            Err(e) => {
+                return Ok(Err(format!(
+                    "세 쪽 commit의 텍스트 원본을 읽을 수 없음: {e}"
+                )))
+            }
         };
+        Ok(prepare_text_merge(&sides)
+            .map(|(input, base)| (input, base, present))
+            .map_err(|e| e.to_string()))
+    }
+
+    /// 세 쪽 commit을 정할 수 없을 때의 세 쪽 파일 집합: 작업 트리 문맥(unmerged 경로 제외)에 stage blob을 더합니다.
+    fn working_tree_sides(
+        git: &dyn MergeGit,
+        root: &Path,
+        entries: &[UnmergedEntry],
+        mut context: BTreeMap<String, String>,
+    ) -> Result<Result<TextSides, String>, SessionError> {
         let mut sides = TextSides::default();
         let unmerged: Vec<(String, &UnmergedEntry)> = entries
             .iter()
@@ -421,7 +743,7 @@ impl ConflictSession {
                 }
             }
         }
-        Ok(prepare_text_merge(&sides).map_err(|e| e.to_string()))
+        Ok(Ok(sides))
     }
 
     /// 프로젝트 루트.
@@ -618,7 +940,9 @@ impl ConflictSession {
                             add.push(path);
                         }
                     }
-                    for relative in text.base.ours().keys() {
+                    let candidates: BTreeSet<&String> =
+                        text.base.ours().keys().chain(&text.present).collect();
+                    for relative in candidates {
                         let path = project_path(relative);
                         // 컴포넌트 원본(정의·interface)과 추가 root 문서는 이 결과 밖이라 지우지 않습니다(ADR-0145
                         // 결정 4).
