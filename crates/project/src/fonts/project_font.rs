@@ -13,6 +13,9 @@
 //! 4. 저장된 content 파일을 다시 probe합니다. content 파일은 hash로 검증된 bytes이므로 face 수와
 //!    이름은 이 결과를 씁니다. 1과 형식이 다르면(복사 도중 원본 교체) 거부합니다. 이때 이미 쓴
 //!    content는 어떤 record도 참조하지 않으므로 asset GC(XIII.5.6)가 회수합니다.
+//! 5. 호출자가 넘긴 글꼴 검사([`FontFaceCheck`], ADR-0160)로 저장된 content의 모든 face를 검사합니다. worker 정책이면
+//!    shaping parser(face 로드·cmap·shaping·외곽선)를 worker process에서 실행하고, 실패하면 record를 만들지 않습니다
+//!    (content는 4와 같이 asset GC가 회수). in-process 정책([`super::check::InProcessFonts`])은 검사하지 않습니다.
 //!
 //! # binary 형식 (canonical tagged record, R6)
 //!
@@ -51,6 +54,7 @@ use stellar_storage::canonical::encode::{CanonicalEncoder, EncodeError, Field};
 use stellar_text::font::{FontFaceRef, FontFileHash, FontSource, ParseFontFileHashError};
 use stellar_text::registry::{FontFaceKey, FontHandle, FontRegistry, FontRegistryError};
 
+use super::check::{FontCheckFailure, FontFaceCheck};
 use super::license::{
     validate_license_field, FontLicenseInfo, FontLicenseState, LicenseChangeOrigin, LicenseField,
     LicenseFieldError, LicenseTransitionError,
@@ -258,12 +262,15 @@ impl ProjectFontRecord {
 
     /// catalog의 asset id/hash와 저장 객체의 실제 bytes를 검증한 뒤 shaping용 기본 face를 엽니다.
     /// 요청한 face의 axes는 style과 합쳐 shaping할 때 적용합니다.
+    ///
+    /// 앱 process가 bytes를 shaping parser로 열기 전에 `check`(ADR-0160)를 거칩니다. 검사가 실패하면 열지 않습니다.
     pub fn load_face(
         &self,
         reference: &FontFaceRef,
         catalog: &stellar_assets::catalog::AssetCatalog,
         store: &AssetStore,
         policy: &AssetImportPolicy,
+        check: &dyn FontFaceCheck,
     ) -> Result<stellar_text::shaping::FontFace, ProjectFaceError> {
         if reference.source() != FontSource::Project
             || reference.file_hash() != self.file_hash
@@ -287,6 +294,9 @@ impl ProjectFontRecord {
             )
             .map_err(ProjectFaceError::Store)?
             .ok_or(ProjectFaceError::MissingAsset)?;
+        check
+            .check(&bytes, reference.face_index())
+            .map_err(ProjectFaceError::Check)?;
         stellar_text::shaping::FontFace::from_bytes(bytes, reference.face_index())
             .map_err(ProjectFaceError::Font)
     }
@@ -611,6 +621,13 @@ pub enum ProjectFontImportError {
     },
     /// record 생성 실패.
     Record(ProjectFontRecordError),
+    /// 저장된 content의 face가 글꼴 검사(ADR-0160)를 통과하지 못했습니다. record를 만들지 않았습니다.
+    FaceCheck {
+        /// 검사한 face index.
+        face_index: u32,
+        /// 실패.
+        failure: FontCheckFailure,
+    },
 }
 
 impl fmt::Display for ProjectFontImportError {
@@ -635,6 +652,10 @@ impl fmt::Display for ProjectFontImportError {
                 "import 도중 폰트 원본이 바뀌었습니다: {probed} → {stored}"
             ),
             ProjectFontImportError::Record(e) => write!(f, "{e}"),
+            ProjectFontImportError::FaceCheck {
+                face_index,
+                failure,
+            } => write!(f, "폰트 face {face_index}: {failure}"),
         }
     }
 }
@@ -652,6 +673,8 @@ pub enum ProjectFaceError {
     Store(ImportError),
     /// bytes가 shaping 가능한 SFNT가 아닙니다.
     Font(stellar_text::shaping::FontLoadError),
+    /// 글꼴 검사(ADR-0160)가 실패해 열지 않았습니다.
+    Check(FontCheckFailure),
 }
 
 impl fmt::Display for ProjectFaceError {
@@ -661,6 +684,7 @@ impl fmt::Display for ProjectFaceError {
             Self::MissingAsset => f.write_str("검증된 프로젝트 글꼴 파일이 없습니다"),
             Self::Store(e) => write!(f, "{e}"),
             Self::Font(e) => write!(f, "{e}"),
+            Self::Check(e) => write!(f, "{e}"),
         }
     }
 }
@@ -693,13 +717,15 @@ pub(super) fn probe_file(
 
 /// 외부 폰트 파일을 Project Font로 import합니다(모듈 문서의 순서).
 ///
-/// `asset_id`는 호출자가 발급한 새 에셋 id입니다. `license`는 사용자 입력을 그대로 기록합니다.
+/// `asset_id`는 호출자가 발급한 새 에셋 id입니다. `license`는 사용자 입력을 그대로 기록합니다. `check`는 가져올
+/// 프로젝트의 격리 정책에 맞는 글꼴 검사입니다(ADR-0160).
 pub fn import_project_font(
     store: &AssetStore,
     policy: &AssetImportPolicy,
     asset_id: AssetId,
     source: &Path,
     license: FontLicenseInfo,
+    check: &dyn FontFaceCheck,
 ) -> Result<ImportedProjectFont, ProjectFontImportError> {
     let metadata = std::fs::metadata(source).map_err(|e| ProjectFontImportError::Source {
         kind: e.kind(),
@@ -744,6 +770,29 @@ pub fn import_project_font(
             stored: stored.format,
         });
     }
+    if check.enabled() {
+        // hash로 검증한 저장 content를 검사합니다(복사 뒤 원본이 바뀌어도 record가 가리키는 bytes를 봄).
+        let record = &asset.record;
+        let bytes = store
+            .read_content(
+                &record.content_hash,
+                record.size,
+                policy.max_file_size_bytes(),
+            )
+            .map_err(ProjectFontImportError::Import)?
+            .ok_or(ProjectFontImportError::StoredContent(FontParseError::Io {
+                kind: ErrorKind::NotFound,
+                message: "저장된 폰트 content가 없습니다".into(),
+            }))?;
+        for face_index in 0..stored.faces.len() as u32 {
+            check.check(&bytes, face_index).map_err(|failure| {
+                ProjectFontImportError::FaceCheck {
+                    face_index,
+                    failure,
+                }
+            })?;
+        }
+    }
 
     let file_hash = FontFileHash::from_sha256_digest(*asset.record.content_hash.digest());
     let embedding = stored.faces.iter().map(|face| face.embedding).collect();
@@ -766,6 +815,7 @@ mod tests {
         stellar_assets::origin::OriginKey::generate().expect("출처 key 생성")
     }
     use super::*;
+    use crate::fonts::check::InProcessFonts;
     use crate::fonts::sfnt::EmbeddingLevel;
     use crate::fonts::test_fixtures::{
         family_faces, os2_table, sfnt_face, sfnt_face_with_tables, ttc, TempDir, SIG_TRUETYPE,
@@ -841,8 +891,15 @@ mod tests {
         std::fs::write(&source, &bytes).unwrap();
         let store = AssetStore::new(&project.path).with_origin_key(test_origin_key());
 
-        let imported =
-            import_project_font(&store, &shipped_policy(), asset(1), &source, license()).unwrap();
+        let imported = import_project_font(
+            &store,
+            &shipped_policy(),
+            asset(1),
+            &source,
+            license(),
+            &InProcessFonts,
+        )
+        .unwrap();
         let font = &imported.font;
         // font file hash = 에셋 content hash = 원본 bytes의 SHA-256.
         let expected = ContentHash::compute(&bytes);
@@ -888,6 +945,7 @@ mod tests {
             asset(2),
             &source,
             FontLicenseInfo::new(),
+            &InProcessFonts,
         )
         .unwrap();
         assert_eq!(again.asset.outcome, ImportOutcome::Deduplicated);
@@ -913,6 +971,7 @@ mod tests {
             asset(3),
             &source,
             FontLicenseInfo::new(),
+            &InProcessFonts,
         )
         .unwrap();
         assert_eq!(imported.font.format(), FontFileFormat::TrueType);
@@ -928,7 +987,14 @@ mod tests {
         let text = project.path.join("notes.ttf");
         std::fs::write(&text, b"not a font at all").unwrap();
         assert_eq!(
-            import_project_font(&store, &shipped_policy(), asset(1), &text, license()),
+            import_project_font(
+                &store,
+                &shipped_policy(),
+                asset(1),
+                &text,
+                license(),
+                &InProcessFonts
+            ),
             Err(ProjectFontImportError::NotAFont(
                 FontParseError::UnknownSignature {
                     signature: *b"not "
@@ -941,7 +1007,8 @@ mod tests {
                 &shipped_policy(),
                 asset(1),
                 &project.path.join("missing.ttf"),
-                license()
+                license(),
+                &InProcessFonts
             ),
             Err(ProjectFontImportError::Source {
                 kind: ErrorKind::NotFound,
@@ -954,7 +1021,8 @@ mod tests {
                 &shipped_policy(),
                 asset(1),
                 &project.path,
-                license()
+                license(),
+                &InProcessFonts
             ),
             Err(ProjectFontImportError::NotAFile)
         );
@@ -968,7 +1036,14 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            import_project_font(&store, &images_only, asset(1), &font, license()),
+            import_project_font(
+                &store,
+                &images_only,
+                asset(1),
+                &font,
+                license(),
+                &InProcessFonts
+            ),
             Err(ProjectFontImportError::MediaTypeNotAllowed { .. })
         ));
         let rejecting = AssetImportPolicy::from_config_str(
@@ -976,7 +1051,14 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            import_project_font(&store, &rejecting, asset(1), &font, license()),
+            import_project_font(
+                &store,
+                &rejecting,
+                asset(1),
+                &font,
+                license(),
+                &InProcessFonts
+            ),
             Err(ProjectFontImportError::Policy(
                 PolicyViolation::MediaTypeNotAllowed { .. }
             ))
@@ -987,10 +1069,128 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            import_project_font(&store, &tiny, asset(1), &font, license()),
+            import_project_font(&store, &tiny, asset(1), &font, license(), &InProcessFonts),
             Err(ProjectFontImportError::Import(ImportError::TooLarge { .. }))
         ));
         assert_eq!(assets_dir_files(&project.path), 0);
+    }
+
+    /// face마다 검사 bytes·index를 기록하고, 정한 face에서 거부하는 시험용 검사.
+    struct RecordingCheck {
+        reject_face: Option<u32>,
+        seen: std::sync::Mutex<Vec<(ContentHash, u32)>>,
+    }
+
+    impl RecordingCheck {
+        fn new(reject_face: Option<u32>) -> RecordingCheck {
+            RecordingCheck {
+                reject_face,
+                seen: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn seen(&self) -> Vec<(ContentHash, u32)> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl FontFaceCheck for RecordingCheck {
+        fn check(&self, bytes: &[u8], face_index: u32) -> Result<(), FontCheckFailure> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((ContentHash::compute(bytes), face_index));
+            if self.reject_face == Some(face_index) {
+                return Err(FontCheckFailure::Rejected(
+                    stellar_text::isolate::FontProbeError::Load(
+                        stellar_text::shaping::FontLoadError::NotSfnt,
+                    ),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    /// 격리 검사(ADR-0160)는 저장된 content의 모든 face를 보고, 한 face라도 실패하면 record를 만들지 않습니다.
+    #[test]
+    fn import_checks_every_stored_face_and_rejects_on_the_first_failure() {
+        let project = TempDir::new("project");
+        let source = project.path.join("Fixture.ttc");
+        let bytes = ttc(&family_faces("Fixture Sans"));
+        std::fs::write(&source, &bytes).unwrap();
+        let store = AssetStore::new(&project.path).with_origin_key(test_origin_key());
+
+        let passing = RecordingCheck::new(None);
+        let imported = import_project_font(
+            &store,
+            &shipped_policy(),
+            asset(1),
+            &source,
+            license(),
+            &passing,
+        )
+        .unwrap();
+        let hash = ContentHash::compute(&bytes);
+        assert_eq!(imported.asset.record.content_hash, hash);
+        assert_eq!(passing.seen(), [(hash, 0), (hash, 1), (hash, 2)]);
+
+        let rejecting = RecordingCheck::new(Some(1));
+        let failed = import_project_font(
+            &store,
+            &shipped_policy(),
+            asset(2),
+            &source,
+            license(),
+            &rejecting,
+        );
+        assert_eq!(
+            failed,
+            Err(ProjectFontImportError::FaceCheck {
+                face_index: 1,
+                failure: FontCheckFailure::Rejected(stellar_text::isolate::FontProbeError::Load(
+                    stellar_text::shaping::FontLoadError::NotSfnt
+                )),
+            })
+        );
+        assert_eq!(rejecting.seen(), [(hash, 0), (hash, 1)]);
+    }
+
+    /// 열기 전 검사(ADR-0160)가 실패하면 shaping parser로 열지 않고, 검사는 요청한 face index의 저장 bytes를 봅니다.
+    #[test]
+    fn load_face_opens_only_bytes_that_passed_the_check() {
+        let project = TempDir::new("project");
+        let source = project.path.join("Fixture.ttc");
+        std::fs::write(&source, ttc(&family_faces("Fixture Sans"))).unwrap();
+        let store = AssetStore::new(&project.path).with_origin_key(test_origin_key());
+        let imported = import_project_font(
+            &store,
+            &shipped_policy(),
+            asset(1),
+            &source,
+            license(),
+            &InProcessFonts,
+        )
+        .unwrap();
+        let mut catalog = stellar_assets::catalog::AssetCatalog::new();
+        catalog
+            .insert(imported.font.asset_id(), imported.asset.record.clone())
+            .unwrap();
+        let reference = imported.font.face_ref(2).unwrap();
+        let rejecting = RecordingCheck::new(Some(2));
+        assert!(matches!(
+            imported
+                .font
+                .load_face(&reference, &catalog, &store, &shipped_policy(), &rejecting),
+            Err(ProjectFaceError::Check(FontCheckFailure::Rejected(_)))
+        ));
+        assert_eq!(rejecting.seen(), [(imported.asset.record.content_hash, 2)]);
+    }
+
+    /// in-process 정책은 검사를 위해 저장 content를 다시 읽지 않습니다(기존 동작).
+    #[test]
+    fn in_process_import_does_not_check() {
+        assert!(!InProcessFonts.enabled());
+        assert_eq!(InProcessFonts.check(b"not a font", 9), Ok(()));
     }
 
     #[test]
@@ -1228,6 +1428,7 @@ mod tests {
                 asset(4),
                 &source,
                 FontLicenseInfo::new(),
+                &InProcessFonts,
             )
             .unwrap();
             assert_eq!(imported.font.license_state(), FontLicenseState::Unknown);

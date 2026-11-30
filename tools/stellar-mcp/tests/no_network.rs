@@ -4,8 +4,9 @@
 //!
 //! - 소스에 TCP·UDP socket API와 `std::net` 사용이 없습니다. 로컬 IPC는
 //!   `std::os::unix::net`(Unix domain socket)만 씁니다.
-//! - L2 manifest는 workspace 내부 `crates/` path 의존만 사용합니다. ops 전이 경로의 기존
-//!   승인 YAML·텍스트 의존만 예외로 확인합니다. 어떤 내부 crate에 의존할 수 있는지(허용 edge)는
+//! - L2 manifest는 workspace 내부 `crates/` path 의존만 사용합니다. 예외는 ops가 쓰는 parser worker library
+//!   (`tools/stellar-parser-worker`, ADR-0160) 하나이고, 그 소스도 같은 network API 검사를 받습니다. ops 전이 경로의
+//!   기존 승인 YAML·텍스트 의존만 외부 의존 예외로 확인합니다. 어떤 내부 crate에 의존할 수 있는지(허용 edge)는
 //!   crate graph 정책(`tools/xtask/src/crate_graph.rs`)이 정하므로 이 검사는 목록을 두지 않습니다.
 
 use std::collections::BTreeSet;
@@ -73,6 +74,8 @@ fn dependency_closure() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace = root.join("../..").canonicalize().unwrap();
     let crates_dir = workspace.join("crates");
+    // `crates/` 밖의 내부 library 예외(ADR-0160: ops → parser worker job).
+    let parser_worker = workspace.join("tools/stellar-parser-worker");
     let mut seen = BTreeSet::new();
     let mut stack = vec![root.canonicalize().unwrap()];
     while let Some(dir) = stack.pop() {
@@ -115,7 +118,7 @@ fn dependency_closure() -> Vec<PathBuf> {
             });
             let target = dir.join(path).canonicalize().unwrap();
             assert!(
-                target.starts_with(&crates_dir),
+                target.starts_with(&crates_dir) || target == parser_worker,
                 "{}: {}는 crates/ 아래여야 함",
                 dir.display(),
                 dep.name

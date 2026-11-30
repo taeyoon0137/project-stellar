@@ -16,6 +16,14 @@
 //! - **이미지**: generation의 asset metadata chunk와 asset content store에서 PNG 내용을 읽습니다(symlink를 따르지
 //!   않는 저장소 읽기). PNG가 아닌 이미지는 CPU target·SVG writer 모두 해석하지 못하므로
 //!   [`ViewExportError::UnsupportedImage`]로 거부합니다.
+//! - **이미지 해석 위치(ADR-0160)**: 준비 단계가 그리는 이미지 asset마다 PNG를 한 번 끝까지 decode해 검사합니다. 위치는
+//!   호출자가 넘긴 정책([`crate::parser_isolation`])이고, 기본 진입점은 사용자 설정과 프로젝트 신뢰로 정합니다(신뢰하지
+//!   않은 프로젝트는 worker process). 검사 결과는 asset마다 한 번만 만들고 사전 진단·렌더·SVG writer가 같이 씁니다.
+//!   - typed 거부(잘린 PNG 등)는 두 정책에서 같고, 이전처럼 읽을 수 없는 이미지(없는 이미지 진단)입니다.
+//!   - worker가 결과를 내지 못하면(worker 없음·crash·시간·메모리 상한) [`ViewExportError::Rejected`]이고 파일을 쓰지
+//!     않습니다. `accept_issues`로도 넘기지 않고, in-process로 대신 해석하지 않습니다.
+//!   - 렌더(CPU target)는 검사를 통과한 같은 bytes를 같은 decoder 상한([`DecodeLimits::default`])으로 앱 안에서 다시
+//!     decode합니다. decoder는 결정론적이므로 worker를 통과한 입력은 같은 경로를 같은 결과로 지납니다.
 //! - **래스터 경계(SVG)**: headless 도구에는 offscreen rasterizer가 없습니다([`NoRasterizer`]). 래스터 경계가 필요한
 //!   기능(shadow·blur·Normal이 아닌 blend)은 사전 진단이 형식 차단으로 거부합니다([`ViewExportError::Rejected`]).
 //!   CPU target도 그 효과를 그리지 않으므로 근사하지 않습니다(ADR-0142 결정 1).
@@ -24,7 +32,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::core_types::clock::ManualClock;
 use crate::core_types::color::Color;
@@ -36,7 +44,7 @@ use stellar_export::capture::{
     AssetRevision, CaptureError, EncodedImage, ExportAssetSource, ExportCapture, FontRevision,
     ImageMedia, ResourcePins, SceneSource,
 };
-use stellar_export::png::{decode_png, DecodeLimits};
+use stellar_export::png::DecodeLimits;
 use stellar_export::preflight::{
     ConfirmedExport, ExportPreflight, PreflightInput, PreflightRejection, TargetCapabilityReport,
 };
@@ -53,6 +61,9 @@ use stellar_scene::SceneResourceRef;
 use stellar_storage::chunk::kinds::KIND_ASSET_METADATA;
 use stellar_storage::chunk::store::ChunkStore;
 use stellar_storage::hash::ContentHash;
+
+use crate::parser_isolation::{ParserIsolation, WorkerDiagnostic, WorkerFailure};
+use stellar_parser_worker::png::{check_png_isolated, PngCheckJob};
 
 use crate::core_types::ids::StableId;
 use crate::error::DocumentReadError;
@@ -156,14 +167,71 @@ impl fmt::Display for ViewExportError {
 
 impl std::error::Error for ViewExportError {}
 
+/// 이미지 asset 하나의 검사 결과. `Ok(None)`은 읽을 수 없는 이미지(없음·PNG 아님·typed 거부)입니다.
+type CheckedImage = Result<Option<EncodedImage>, WorkerDiagnostic>;
+
 /// generation의 이미지 asset 내용(asset id → metadata chunk hash).
 pub(crate) struct GenerationAssets {
     root: PathBuf,
     revision: AssetRevision,
     chunks: BTreeMap<StableId, ContentHash>,
+    /// PNG 해석 위치(ADR-0160).
+    parsers: ParserIsolation,
+    /// asset마다 한 번 만든 검사 결과(사전 진단·렌더·SVG writer가 같이 씀).
+    images: Mutex<BTreeMap<StableId, CheckedImage>>,
 }
 
 impl GenerationAssets {
+    /// 고정 generation의 asset 내용을 정책에 따라 검사합니다. 같은 asset은 한 번만 검사합니다.
+    fn image(&self, asset: StableId) -> CheckedImage {
+        if let Some(found) = self
+            .images
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&asset)
+        {
+            return found.clone();
+        }
+        let checked = self.check_image(asset);
+        self.images
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(asset)
+            .or_insert(checked)
+            .clone()
+    }
+
+    fn check_image(&self, asset: StableId) -> CheckedImage {
+        let Some(record) = self.record(asset) else {
+            return Ok(None);
+        };
+        if record.media_type.as_str() != ImageMedia::Png.mime() {
+            return Ok(None);
+        }
+        let Ok(Some(bytes)) = AssetStore::new(&self.root).read_content(
+            &record.content_hash,
+            record.size,
+            MAX_PNG_ASSET_BYTES,
+        ) else {
+            return Ok(None);
+        };
+        // 렌더가 앱 안에서 다시 decode할 때와 같은 상한입니다(`stellar_export::raster` 이미지 해석).
+        let job = PngCheckJob {
+            bytes,
+            limits: DecodeLimits::default(),
+        };
+        let Ok(summary) = check_png_isolated(&self.parsers, &job)? else {
+            return Ok(None);
+        };
+        Ok(EncodedImage::new(
+            ImageMedia::Png,
+            Arc::from(job.bytes),
+            summary.width,
+            summary.height,
+        )
+        .ok())
+    }
+
     fn record(&self, asset: StableId) -> Option<AssetRecord> {
         let hash = self.chunks.get(&asset)?;
         let bytes = ChunkStore::new(&self.root)
@@ -181,22 +249,22 @@ impl ExportAssetSource for GenerationAssets {
         if revision != self.revision {
             return None;
         }
-        let record = self.record(asset.id())?;
-        if record.media_type.as_str() != ImageMedia::Png.mime() {
-            return None;
-        }
-        let bytes = AssetStore::new(&self.root)
-            .read_content(&record.content_hash, record.size, MAX_PNG_ASSET_BYTES)
-            .ok()??;
-        let decoded = decode_png(&bytes, DecodeLimits::default()).ok()?;
-        EncodedImage::new(
-            ImageMedia::Png,
-            Arc::from(bytes),
-            decoded.width,
-            decoded.height,
-        )
-        .ok()
+        // worker 실패는 준비 단계([`prepare_view`])가 먼저 거부하므로 여기까지 오지 않습니다. 오더라도 쓰지 않습니다.
+        self.image(asset.id()).ok().flatten()
     }
+}
+
+/// worker 실패를 내보내기 거부 문장으로 바꿉니다.
+fn worker_rejection(asset: StableId, diagnostic: &WorkerDiagnostic) -> ViewExportError {
+    let hint = match diagnostic.failure {
+        WorkerFailure::SpawnFailed(_) => {
+            " (parser worker 실행 파일이 필요합니다. 신뢰한 프로젝트이거나 STELLAR_PARSER_ISOLATION=in-process이면 앱 안에서 해석합니다)"
+        }
+        _ => "",
+    };
+    ViewExportError::Rejected(format!(
+        "이미지 asset {asset}를 격리 해석하지 못했습니다: {diagnostic}{hint}"
+    ))
 }
 
 /// 진행 허가까지 준비한 저장 View.
@@ -213,11 +281,13 @@ pub(crate) struct PreparedView {
     pub unapplied_variant_patches: usize,
 }
 
-/// 저장 View를 `format` 내보내기 진행 허가까지 준비합니다(모듈 문서 규칙).
+/// 저장 View를 `format` 내보내기 진행 허가까지 준비합니다(모듈 문서 규칙). 이미지 asset은 `parsers` 위치에서
+/// 검사합니다.
 pub(crate) fn prepare_view(
     snapshot: &ProjectSnapshot,
     request: &ViewExportRequest,
     format: ExportFormat,
+    parsers: &ParserIsolation,
 ) -> Result<PreparedView, ViewExportError> {
     let generation = snapshot.generation().ok_or(ViewExportError::Unsaved)?;
     let generation_number = generation.manifest().generation;
@@ -295,6 +365,8 @@ pub(crate) fn prepare_view(
             .filter(|p| p.kind == KIND_ASSET_METADATA && p.schema_version == 1)
             .map(|p| (p.chunk_id.stable_id(), p.content_hash))
             .collect(),
+        parsers: parsers.clone(),
+        images: Mutex::new(BTreeMap::new()),
     };
     let capture = ExportCapture::new(
         export_request,
@@ -317,6 +389,9 @@ pub(crate) fn prepare_view(
                         asset: asset.id(),
                         media: record.media_type.as_str().to_string(),
                     });
+                }
+                if let Err(diagnostic) = assets.image(asset.id()) {
+                    return Err(worker_rejection(asset.id(), &diagnostic));
                 }
             }
         }

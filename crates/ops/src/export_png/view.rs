@@ -7,6 +7,9 @@
 //! # PNG 규칙
 //!
 //! - 준비 규칙(저장 generation만, 빠진 node·사전 진단 확인, 이미지, revision 고정)은 [`crate::export_view`]에 있습니다.
+//! - **이미지 asset 해석 위치**: 기본 진입점은 사용자 설정과 프로젝트 신뢰로 정합니다(신뢰하지 않은 프로젝트는 worker
+//!   process, ADR-0160). `_with` 진입점은 정책을 직접 받습니다. CLI(`stellar export png`)와 MCP(`document.export_png`)는
+//!   기본 진입점을 씁니다.
 //! - **target**: CPU target([`SoftwareTarget`])입니다. headless 도구는 GPU backend에 닿지 않습니다(ADR-0005 §8).
 //!   CPU target이 아직 그리지 않는 효과(drop shadow, layer blur, Normal이 아닌 blend)는 근사하지 않고 렌더 오류입니다.
 
@@ -29,6 +32,7 @@ use crate::core_types::ids::StableId;
 use crate::error::DocumentReadError;
 use crate::export_view::{prepare_view, ViewExportError, ViewExportRequest};
 pub use crate::export_view::{SkippedNode, BASE_PROFILE};
+use crate::parser_isolation::{snapshot_parser_isolation, ParserIsolation};
 use crate::snapshot::ProjectSnapshot;
 
 /// 저장 View PNG 내보내기 요청.
@@ -253,10 +257,24 @@ pub fn prepare_view_png(
     snapshot: &ProjectSnapshot,
     request: &ViewPngRequest,
 ) -> Result<PreparedViewPng, ViewPngError> {
+    prepare_view_png_with(snapshot, request, &snapshot_parser_isolation(snapshot))
+}
+
+/// [`prepare_view_png`]에 이미지 asset 해석 위치를 직접 넘긴 버전.
+pub fn prepare_view_png_with(
+    snapshot: &ProjectSnapshot,
+    request: &ViewPngRequest,
+    parsers: &ParserIsolation,
+) -> Result<PreparedViewPng, ViewPngError> {
     // profile 이름은 scene·진단보다 먼저 검사합니다(잘못된 요청은 문서를 읽지 않고 거부).
     let options = PngOptions::from_names(&request.profile, 8)
         .map_err(|error| ViewPngError::InvalidRequest(error.to_string()))?;
-    let prepared = prepare_view(snapshot, &request.view_request(), ExportFormat::Png)?;
+    let prepared = prepare_view(
+        snapshot,
+        &request.view_request(),
+        ExportFormat::Png,
+        parsers,
+    )?;
     let target = Arc::new(SoftwareTarget::new(prepared.assets, Arc::new(NoText)));
     Ok(PreparedViewPng {
         export: prepared.export,
@@ -284,7 +302,16 @@ pub fn export_view_png(
     snapshot: &ProjectSnapshot,
     request: &ViewPngRequest,
 ) -> Result<ViewPngOutcome, ViewPngError> {
-    let prepared = prepare_view_png(snapshot, request)?;
+    export_view_png_with(snapshot, request, &snapshot_parser_isolation(snapshot))
+}
+
+/// [`export_view_png`]에 이미지 asset 해석 위치를 직접 넘긴 버전.
+pub fn export_view_png_with(
+    snapshot: &ProjectSnapshot,
+    request: &ViewPngRequest,
+    parsers: &ParserIsolation,
+) -> Result<ViewPngOutcome, ViewPngError> {
+    let prepared = prepare_view_png_with(snapshot, request, parsers)?;
     let job = PngExport::start(prepared.export.clone(), prepared.target(), prepared.options)
         .map_err(ViewPngError::Save)?;
     let saved = job.finish().map_err(ViewPngError::Save)?;
@@ -313,7 +340,16 @@ pub fn render_view_png(
     snapshot: &ProjectSnapshot,
     request: &ViewPngRequest,
 ) -> Result<RenderedViewPng, ViewPngError> {
-    let prepared = prepare_view_png(snapshot, request)?;
+    render_view_png_with(snapshot, request, &snapshot_parser_isolation(snapshot))
+}
+
+/// [`render_view_png`]에 이미지 asset 해석 위치를 직접 넘긴 버전.
+pub fn render_view_png_with(
+    snapshot: &ProjectSnapshot,
+    request: &ViewPngRequest,
+    parsers: &ParserIsolation,
+) -> Result<RenderedViewPng, ViewPngError> {
+    let prepared = prepare_view_png_with(snapshot, request, parsers)?;
     let file = render_png(
         &prepared.export,
         prepared.target.as_ref(),
@@ -343,3 +379,6 @@ pub fn png_base64(file: &PngFile) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod isolation_tests;

@@ -133,3 +133,19 @@ library가 새로 생깁니다. frame은 같은 build 안에서만 쓰며 판 �
    링크 정책 판정은 바뀌지 않습니다.
 
 - 호환성: 이 개정은 후속 작업의 범위만 정합니다. 코드·저장 형식·FFI 변경은 없습니다.
+
+## 개정(2026-12-01, 호출 지점 연결과 PNG 검사 job)
+
+1. **호출 지점 연결은 ADR-0160이 정합니다.** Consequences의 후속 중 정책 연결과 설정 key는 ADR-0160으로 닫습니다. 저장 View
+   내보내기의 이미지 asset, 앱 runtime의 project 글꼴 loader, project 글꼴 가져오기가 사용자 설정(`STELLAR_PARSER_ISOLATION`)과
+   프로젝트 신뢰로 정한 정책을 씁니다. 신뢰하지 않은 프로젝트의 기본은 worker이고, worker가 결과를 내지 못하면 in-process로
+   대신 해석하지 않습니다. 정책 값 `ParserIsolation`의 기본값(in-process)과 `from_flag`는 그대로입니다. 앱 bundle에 worker를
+   넣는 일은 여전히 후속입니다(이 ADR 개정 2026-11-30, ADR-0144 개정).
+2. **parser 종류 `PngCheck`(code 3)를 더합니다.** 결정 3의 종류 목록에 PNG 검사가 생깁니다. parser는 결정 6과 같은
+   `decode_png`이고, 결과는 pixel 없는 크기·형식(`PngSummary`)입니다. 거부 값과 payload codec은 PNG decode와 같습니다.
+   frame은 같은 build의 host와 worker 사이에서만 쓰므로 판 번호(1)는 올리지 않습니다. 모르는 code를 받은 worker는
+   지금처럼 응답 없이 끝납니다(65).
+3. Consequences의 "호출 지점을 연결할 때 decoder 상한과 worker 상한을 함께 정합니다"는 내보내기 이미지 asset에서
+   `DecodeLimits::default()`(앱 안 렌더 재해석과 같은 값)와 `WorkerLimits::default()`로 정했습니다(ADR-0160 결정 3·5).
+
+- 호환성: 저장 형식·FFI 변경 없음. worker frame에 종류 값 하나가 늘어납니다.
