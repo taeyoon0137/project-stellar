@@ -51,7 +51,7 @@
 | 앱 창 저장 뒤에 숨은 CLI generation: 판정 `External`·`ReconciliationPending`, 두 선택지 실행 거부, reconciliation 결과에 세 변경, 저장 뒤 새로 연 창과 semantic snapshot 일치(`external_change::tests::cli_generation_hidden_behind_an_app_save_is_reconciled_not_two_choices`) | 통과(수정 전 실패 확인) |
 | 사슬이 모두 앱 창 저장이면 두 선택지 유지(`chain_of_app_window_saves_keeps_the_two_choices`) | 통과 |
 | 같은 번호 고아 manifest, GC로 지워진 중간 manifest, base 없는 창: 외부(`unknown_or_ambiguous_intermediate_generations_are_external`) | 통과 |
-| lease와 겹치는 CLI 외부 변경: 세션 `LeaseConflict`, lease 0, 에이전트 변경 자동 삭제 0, 자동 rollback 없음(`agent_observe::tests::overlapping_external_change_ends_the_session_and_keeps_agent_work`), 겹치지 않으면 세션 유지(`non_overlapping_external_change_keeps_the_session`) | 통과 |
+| lease와 겹치는 외부 변경(처음에는 다른 잠금 디렉터리의 CLI, 2026-11-30부터 텍스트 원본 직접 쓰기, XIX.7.2 수정 절): 세션 `LeaseConflict`, lease 0, 에이전트 변경 자동 삭제 0, 자동 rollback 없음(`agent_observe::tests::overlapping_external_change_ends_the_session_and_keeps_agent_work`), 겹치지 않으면 세션 유지(`non_overlapping_external_change_keeps_the_session`) | 통과 |
 | 기존 stale·외부 변경 시험(`window_session::stale_tests`, `source_tests`, `reconcile::tests`) | 통과 |
 
 ## 차이(작업 지시와 다른 점)

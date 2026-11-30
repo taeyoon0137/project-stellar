@@ -113,7 +113,7 @@ fn stellar_apply_and_the_app_window_see_the_same_lease() {
     let project = saved_project("lease-cli");
     let locks = TempDir::new("lease-cli-locks");
     let mut session = open(&project, &locks, 1);
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut agent = WindowAgentEdit::default();
     let mut window = AgentWindow::new(&mut session, &mut agent);
     let agent_session = AgentSessionId(sid(700));
     window
@@ -170,7 +170,7 @@ fn a_lease_request_waits_for_the_users_gesture_and_is_granted_after_it_ends() {
     let project = saved_project("lease-gesture");
     let locks = TempDir::new("lease-gesture-locks");
     let mut session = open(&project, &locks, 1);
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut agent = WindowAgentEdit::default();
     let mut window = AgentWindow::new(&mut session, &mut agent);
     window.begin_gesture(sid(800), &[sid(11)]).unwrap();
     let agent_session = AgentSessionId(sid(700));
@@ -208,4 +208,123 @@ fn a_lease_request_waits_for_the_users_gesture_and_is_granted_after_it_ends() {
         other => panic!("gesture 거부가 아님: {other:?}"),
     }
     assert!(!window.session().gesture_active());
+}
+
+#[test]
+fn user_edits_read_leases_without_creating_the_coordination_directory() {
+    // ADR-0146 개정(2026-11-30): 판정용 읽기는 조정 디렉터리가 없으면 만들지 않고 빈 목록으로 판정합니다(`stellar apply`와
+    // 같은 규칙). 조작 표시는 다른 창·프로세스의 lease 요청이 봐야 하므로 만듭니다. 디렉터리가 있는데 읽을 수 없으면
+    // 편집을 거부합니다(fail closed).
+    let project = saved_project("lease-no-create");
+    let locks = TempDir::new("lease-no-create-locks");
+    let mut session = open(&project, &locks, 1);
+    let leases_dir = locks
+        .path()
+        .join(stellar_commands::lock::coordinator::LEASE_DIR);
+    let tx = rename(session.document().unwrap(), 1, 12, "편집");
+    session.apply(&tx, history_label::NONE).unwrap();
+    assert!(session.undo().unwrap());
+    assert!(session.redo().unwrap());
+    assert!(
+        !leases_dir.exists(),
+        "사용자 편집·Undo·Redo는 조정 디렉터리를 만들지 않음"
+    );
+
+    session.begin_gesture(sid(800), &[sid(12)]).unwrap();
+    assert!(leases_dir.exists(), "조작 표시는 조정 디렉터리를 만듦");
+    assert!(session.end_gesture());
+
+    // 조정 디렉터리에 읽을 수 없는 항목(디렉터리)이 있으면 판정할 수 없으므로 거부합니다.
+    let coordinator = coordinator(&project, &locks);
+    std::fs::create_dir_all(coordinator.dir().join("lease-broken.txt")).unwrap();
+    let revision = session.revision();
+    let tx = rename(session.document().unwrap(), 2, 12, "거부");
+    match session.apply(&tx, history_label::NONE) {
+        Err(WindowSessionEditError::Leases(_)) => {}
+        other => panic!("조정자 읽기 실패 거부가 아님: {other:?}"),
+    }
+    assert_eq!(session.revision(), revision);
+    assert_eq!(name_of(&session, 12), "편집");
+}
+
+#[test]
+fn use_current_window_does_not_write_over_a_leased_agent_change_saved_by_another_window() {
+    // ADR-0146 개정(2026-11-30): 다른 창의 자동 저장에 lease 안 에이전트 batch가 들어 있으면, 이 창의 두 선택지 "이 창
+    // 버전으로 저장"이 그 node를 옛 값으로 되쓰지 않고 이유와 함께 거부합니다. lease가 끝나면 같은 선택이 그대로 씁니다.
+    use stellar_agent_edit::attached::edit::agent_transaction;
+    use stellar_commands::command::Command;
+    use stellar_storage::generation::current::read_current_pointer;
+
+    let project = saved_project("lease-use-current");
+    let locks = TempDir::new("lease-use-current-locks");
+    let mut a = open(&project, &locks, 1);
+    let mut b = open(&project, &locks, 2);
+    let tx = rename(b.document().unwrap(), 2, 12, "B 편집");
+    b.apply(&tx, history_label::NONE).unwrap();
+
+    let mut agent = WindowAgentEdit::default();
+    let agent_session = AgentSessionId(sid(700));
+    let lease = LeaseId(sid(900));
+    {
+        let mut window = AgentWindow::new(&mut a, &mut agent);
+        window
+            .start_session(agent_session, SessionOrigin::ExternalClient, "외부", 10)
+            .unwrap();
+        let targets = LeaseTargets {
+            document: sid(1),
+            targets: vec![sid(11)],
+            externals: Vec::new(),
+        };
+        window.submit_lease(agent_session, lease, &targets).unwrap();
+        assert_eq!(
+            window
+                .approve_lease(lease, UserUiAction::from_user_interface())
+                .unwrap(),
+            LeaseState::Granted
+        );
+        let tx = agent_transaction(
+            window.session().revision(),
+            lease,
+            CommandId::from_stable_id(StableId::new_v7(1, 0x0d0d, 1)),
+            vec![Command::rename_node(sid(11), "에이전트".to_string())],
+        );
+        let proposal = window.queue_proposal(agent_session, tx).unwrap();
+        window
+            .apply_proposal(agent_session, proposal, UserUiAction::from_user_interface())
+            .unwrap();
+    }
+    // 창 A의 자동 저장과 같은 쓰기: 에이전트 batch가 디스크에 들어갑니다.
+    assert!(a.save_now().unwrap().written);
+    assert_eq!(
+        b.stale_state().unwrap(),
+        Some((WriterProvenance::AppWindow, StaleResolution::Choose))
+    );
+    let before = read_current_pointer(project.path()).unwrap();
+    match b.resolve_stale(StaleSaveChoice::UseCurrentWindow) {
+        Err(StaleResolveError::Leased(violation)) => {
+            assert_eq!(violation.node, sid(11));
+            assert_eq!(violation.reason, ViolationReason::Leased(lease));
+        }
+        other => panic!("lease 거부가 아님: {other:?}"),
+    }
+    assert_eq!(
+        read_current_pointer(project.path()).unwrap(),
+        before,
+        "아무것도 쓰지 않음"
+    );
+    assert!(b.has_unsaved_changes(), "B 편집은 메모리에 남음");
+    assert_eq!(name_of(&b, 12), "B 편집");
+
+    // 에이전트가 끝내 lease가 풀리면 같은 선택이 이 창 버전을 씁니다(두 선택지 의미 그대로).
+    AgentWindow::new(&mut a, &mut agent)
+        .complete(
+            agent_session,
+            CommandId::from_stable_id(StableId::new_v7(2, 0x0d0d, 2)),
+        )
+        .unwrap();
+    assert!(matches!(
+        b.resolve_stale(StaleSaveChoice::UseCurrentWindow),
+        Ok(StaleResolved::Saved(_))
+    ));
+    assert!(!b.has_unsaved_changes());
 }

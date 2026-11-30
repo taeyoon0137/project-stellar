@@ -71,7 +71,7 @@ XIII.3.4 semantic reconciliation(ADR-0110)이 창 session에 생겨, 그 경로�
 |---|---|
 | `cargo test -p stellar-agent-edit` | 통과 |
 | `cargo test -p stellar-runtime --lib agent_observe` | 통과 |
-| `overlapping_external_change_ends_the_session_and_keeps_agent_work`(실제 `stellar apply` 외부 writer) | 통과: reconciliation 두 선택지(semantic conflict 경로), `LeaseConflict` 종료, lease 0, 문서 revision 그대로, 에이전트 변경 자동 삭제 0, 출처 표시 유지 |
+| `overlapping_external_change_ends_the_session_and_keeps_agent_work`(처음에는 다른 잠금 디렉터리의 `stellar apply` 외부 writer, 아래 "수정 (2026-11-30)" 절) | 통과: reconciliation 두 선택지(semantic conflict 경로), `LeaseConflict` 종료, lease 0, 문서 revision 그대로, 에이전트 변경 자동 삭제 0, 출처 표시 유지 |
 | `non_overlapping_external_change_keeps_the_session` | 통과: 외부 변경 반영, 세션·lease 유지, 표시 그대로 |
 | `overlapping_external_change_ends_session_without_deleting_agent_change`(agent-edit) | 통과 |
 
@@ -113,3 +113,21 @@ XIII.3.4 semantic reconciliation(ADR-0110)이 창 session에 생겨, 그 경로�
 
 - cache로 연 창이 원본을 읽기 전에 바뀐 asset(image 파일은 문서 원본 파일)은 문서 원본 경로의 외부 변경으로만 보입니다.
 - 다른 프로세스가 쥔 lease는 그 프로세스가 같은 변경을 보고 끝낸다고 봅니다(앞 작업과 같음).
+
+## 수정 (2026-11-30, 에이전트 lease 교차 검토)
+
+- 결정: [ADR-0139](../adr/ADR-0139-mcp-attached-backend-approval-wait-and-direct-edit-warning.md) 개정 3,
+  [ADR-0146](../adr/ADR-0146-partial-rows-user-lease-judgement-and-text-engine-inputs.md) 결정 3·개정 1.
+- 관찰 시험(`agent_observe_tests`)은 lease 안 node를 바꾸는 외부 writer를 창·에이전트와 다른 잠금 디렉터리의 `stellar apply`로
+  흉내 냈습니다. `stellar apply`는 같은 조정자에서 lease를 읽어 거부하므로(ADR-0146 결정 3) 제품에서는 없는 경로였습니다. 창·
+  에이전트·CLI가 잠금 디렉터리 하나를 쓰게 맞추고, lease를 우회하는 외부 writer(`overlapping_external_change_ends_the_session_and_keeps_agent_work`,
+  `unreadable_lease_table_ends_leased_sessions_fail_closed`)는 텍스트 원본 파일 직접 쓰기로 흉내 냅니다. lease 밖 node의
+  `stellar apply`(`non_overlapping_external_change_keeps_the_session`)는 그대로입니다.
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-runtime --lib agent_observe` | 9 passed |
+
+| 검사 | 결과 |
+|---|---|
+| 같은 잠금 디렉터리에서 예전처럼 `stellar apply`로 흉내 냄 | 두 시험이 apply 단계(lease 거부, 조정자 읽기 실패)에서 실패. 직접 쓰기 흉내로 통과 |

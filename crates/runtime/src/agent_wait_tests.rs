@@ -17,7 +17,7 @@ use crate::agent_frame::AgentFrontEnd;
 use crate::agent_io::AgentReply;
 use crate::app::{AppRuntime, WindowSessionHandle};
 use crate::app_window_tests::{open_project, open_window};
-use crate::window_session::test_fixtures::{saved_project, sid, TempDir};
+use crate::window_session::test_fixtures::{locks_at, saved_project, sid, TempDir};
 use stellar_agent_protocol::host::HostRefusal;
 use stellar_agent_protocol::outcome::ResultKind;
 
@@ -42,7 +42,7 @@ fn app(tag: &str) -> App {
     let (window, _, _) = open_window(&app, owner);
     let dir = locks.path().to_path_buf();
     app.with_agent_edit(window, move |w| {
-        *w.agent = WindowAgentEdit::with_lock_dir(dir);
+        w.session.set_lock_dir(locks_at(&dir));
     })
     .unwrap()
     .wait_timeout(WAIT)
@@ -357,8 +357,7 @@ fn status_round_trip_is_far_below_the_wait_margin() {
 fn gesture_retry_conflict_closes_the_request_as_lease_conflict() {
     // gesture 때문에 기다리던 lease 요청을 gesture 뒤 다시 시도했을 때 다른 lease와 겹치면, 사용자 승인 때 겹친 경우와
     // 같이 세션에서 떼고 판정 `lease-conflict`를 남깁니다(XIX.4.6, XIX.4.7, XIX.9.5).
-    use crate::window_session::test_fixtures::{identity, window};
-    use crate::window_session::ProjectWindowSession;
+    use crate::window_session::test_fixtures::open_with_locks;
     use stellar_agent_edit::agent_history::SessionOrigin;
     use stellar_agent_edit::lease::{LeaseServiceError, LeaseTargets};
     use stellar_commands::lock::coordinator::Gesture;
@@ -366,8 +365,8 @@ fn gesture_retry_conflict_closes_the_request_as_lease_conflict() {
 
     let project = saved_project("agent-wait-retry-conflict");
     let locks = TempDir::new("agent-wait-retry-conflict-locks");
-    let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut session = open_with_locks(&project, &locks, 1);
+    let mut agent = WindowAgentEdit::default();
     let mut w = AgentWindow::new(&mut session, &mut agent);
     let targets = LeaseTargets {
         document: sid(1),
@@ -491,4 +490,96 @@ fn approved_proposal_still_applying_at_the_limit_answers_applied() {
             .display_name
     });
     assert_eq!(name, "둘째 batch");
+}
+
+#[test]
+fn a_gesture_replaced_by_the_next_one_does_not_expire_the_waiting_request() {
+    // ADR-0146 개정(2026-11-30): 다음 조작 표시(`begin_gesture`)가 진행 중 표시를 조용히 끝내도, 기다리던 lease 요청은 상한
+    // 닫기 전에 조정자를 다시 봐 획득합니다(`approval-expired`로 닫지 않음).
+    use crate::window_session::test_fixtures::open_with_locks;
+    use stellar_agent_edit::agent_history::SessionOrigin;
+    use stellar_agent_edit::lease::LeaseTargets;
+    use stellar_commands::lock::lease::LeaseId;
+
+    let project = saved_project("agent-wait-gesture-replaced");
+    let locks = TempDir::new("agent-wait-gesture-replaced-locks");
+    let mut session = open_with_locks(&project, &locks, 1);
+    let mut agent = WindowAgentEdit::default();
+    let mut w = AgentWindow::new(&mut session, &mut agent);
+    w.begin_gesture(sid(800), &[sid(11)]).unwrap();
+    let id = AgentSessionId(sid(740));
+    w.start_session(id, SessionOrigin::ExternalClient, "외부", 1)
+        .unwrap();
+    let lease = LeaseId(sid(941));
+    let targets = LeaseTargets {
+        document: sid(1),
+        targets: vec![sid(11)],
+        externals: Vec::new(),
+    };
+    w.submit_lease(id, lease, &targets).unwrap();
+    assert!(matches!(
+        w.approve_lease(lease, ui()),
+        Ok(LeaseState::WaitingForGesture(_))
+    ));
+    // 다른 node의 다음 조작이 앞 표시를 끝냅니다(그 자리에서 다시 시도하지 않음).
+    w.begin_gesture(sid(801), &[sid(12)]).unwrap();
+    assert_eq!(
+        w.expire_pending(id, PendingTarget::Lease(lease)),
+        PendingStatus::Decided(Verdict::LeaseGranted)
+    );
+    assert_eq!(w.agent().sessions().lease(id), Some(lease));
+}
+
+#[test]
+fn a_gesture_ending_in_another_window_grants_the_waiting_request_before_the_limit() {
+    // ADR-0146 개정(2026-11-30): gesture는 프로젝트 조정자에 걸리므로 다른 창의 조작도 이 창의 lease 승인을 기다리게 합니다.
+    // 그 조작이 다른 창에서 끝나면 기다리던 요청은 승인 대기 상태 조회에서 다시 시도해 상한 전에 `lease-granted`입니다.
+    let project = saved_project("agent-wait-other-window");
+    let locks = TempDir::new("agent-wait-other-window-locks");
+    let app = AppRuntime::start().unwrap();
+    let owner = open_project(&app, project.path());
+    let (a, _, _) = open_window(&app, owner);
+    let (b, _, _) = open_window(&app, owner);
+    for window in [a, b] {
+        let dir = locks.path().to_path_buf();
+        on(&app, window, move |w| {
+            w.session.set_lock_dir(locks_at(&dir))
+        });
+    }
+    let f = App {
+        _project: project,
+        _locks: locks,
+        app: std::sync::Arc::new(app),
+        window: a,
+    };
+    let limit = Duration::from_secs(4);
+    let (mut front, conn, session) = connected(&f, limit);
+    let app = std::sync::Arc::clone(&f.app);
+    let user = std::thread::spawn(move || {
+        let deadline = Instant::now() + WAIT;
+        while on(&app, a, move |w| w.agent().sessions().lease(session)).is_none() {
+            assert!(Instant::now() < deadline, "lease 요청이 오지 않음");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // 창 B에서 node 11 조작을 시작한 채 창 A에서 승인하면 기다립니다.
+        on(&app, b, |w| w.begin_gesture(sid(800), &[sid(11)]).unwrap());
+        let state = on(&app, a, move |w| {
+            let lease = w.agent().sessions().lease(session).unwrap();
+            w.approve_lease(lease, ui()).unwrap()
+        });
+        assert!(
+            matches!(state, LeaseState::WaitingForGesture(_)),
+            "{state:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        // 창 B의 조작 끝은 창 B의 에이전트만 다시 시도합니다(기다리던 요청은 창 A에 있음).
+        on(&app, b, |w| w.end_gesture().len())
+    });
+    let started = Instant::now();
+    assert_eq!(
+        front.handle(conn, begin(1), WAIT),
+        Ok(AgentReply::LeaseRequested(LeaseState::Granted))
+    );
+    assert!(started.elapsed() < limit, "상한 전에 승인");
+    assert_eq!(user.join().unwrap(), 0);
 }

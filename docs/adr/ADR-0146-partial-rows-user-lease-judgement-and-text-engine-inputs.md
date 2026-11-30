@@ -129,3 +129,70 @@ lease 목록으로 같은 판정을 하는 일")와 IX.11.12 보고서 차이 �
 
 - 저장 데이터 migration은 없습니다. text 엔진 struct literal 호출자는 새 field를 기본값(`None`, `LetterSpacing::Normal`)으로
   채웁니다.
+
+## 개정(2026-11-30, 에이전트 lease 교차 검토)
+
+통합 뒤 교차 검토가 사용자 편집·외부 쓰기 경로에서 찾은 문제를 고치며 아래를 정합니다. 위 결정 본문은 그대로 두고 이 절이
+우선합니다.
+
+1. **조정자 위치는 창 session 하나에서 정합니다(결정 2·3 보완).** 창의 에이전트 편집 상태(`WindowAgentEdit`)가 따로 갖던
+   잠금 디렉터리 설정(`with_lock_dir`)을 없앴습니다. 에이전트 lease 요청은 조정자를 창 session의 저장 잠금 디렉터리
+   (`ProjectWindowSession::lock_dir`)에서 엽니다. 그래서 창 판정·조작 표시·에이전트 lease가 늘 같은 위치입니다. 이전에는
+   창 session만 다른 디렉터리로 열면 에이전트가 OS 기본 위치에 lease를 잡아 같은 창의 사용자 편집이 그 lease를 보지
+   못했습니다. 시험은 창을 `load_with_lock_dir`로 열고, 앱 runtime이 연 창은 시험 전용 `set_lock_dir`로 같은 값을 둡니다.
+2. **판정용 읽기는 조정 디렉터리를 만들지 않습니다(결정 2 수정).** 사용자 편집·preview·Undo·Redo 판정과 아래 3의 판정은
+   이 프로젝트 key의 조정 디렉터리가 없으면 만들지 않고 빈 목록으로 판정합니다. 결정 3의 `stellar apply`와 같은 규칙이고,
+   연 뒤 디렉터리가 지워졌을 때도 같습니다. 디렉터리가 있는데 읽지 못하면(입출력 오류, 손상 항목) 이전처럼 편집을
+   거부합니다(fail closed). 위치(경로·key)는 처음 한 번 정해 두므로 디렉터리가 없는 동안 편집 비용은 `stat` 하나입니다.
+   조정 디렉터리는 조작 표시(gesture)를 쓸 때와 창의 에이전트 편집 상태가 조정자를 열 때(lease 요청, 세션 종료 절차)만
+   만듭니다. 표시는 다른 창·프로세스의 lease 요청이 봐야 하므로 없으면 만듭니다.
+3. **UseCurrentWindow도 lease를 판정합니다(새 결정).** stale 두 선택지의 "이 창 버전으로 저장"(`resolve_stale` →
+   `save_over_judged`)은 최신 디스크 문서 전체를 이 창 문서로 바꿉니다. 다른 창의 자동 저장에 lease 안 에이전트 batch가
+   들어 있으면 판정 없이 그 node를 옛 값으로 되썼습니다. 이제 쓰기 전에 조정자 lease 목록(2의 규칙)을 읽고, 최신 디스크
+   문서에서 이 창 문서로 가는 차이를 외부 원본 반영과 같은 `ApplyExternalSnapshot` 하나로 만들어 최신 문서 사본에 사용자
+   편집으로 판정합니다(`execute_leased_as`, 판정 경로 하나). 차이가 활성 lease subtree(또는 lease root 조상의 이동)와
+   겹치면 `StaleResolveError::Leased(위반)`이고 아무것도 쓰지 않습니다. 조정자를 읽지 못하면 `StaleResolveError::Leases`,
+   차이를 만들거나 실행하지 못하면 `Unjudged` 위반입니다(fail closed). 이 창 자신의 에이전트 세션이 쥔 lease도 구분하지
+   않습니다. 결정 1과 같이 사용자 동작은 어떤 lease 안도 바꾸지 않으므로, 그 경우 에이전트가 끝난 뒤에 고릅니다.
+4. **gesture 뒤 다시 시도는 기다리는 쪽 조회가 합니다(결정 4 보완).** gesture는 프로젝트 조정자 항목이라 같은 프로젝트의
+   다른 창·다른 프로세스의 lease 요청도 `WaitingForGesture`로 둡니다. 그런데 표시를 끝내는 쪽(다른 창, 다른 프로세스, 다음
+   `begin_gesture`가 조용히 끝낸 표시)은 그 요청을 모르고, `AgentWindow::end_gesture`는 이 창의 요청만 다시 시도했습니다.
+   그래서 25 s 상한(`APPROVAL_WAIT`)에서 `approval-expired`로 닫힐 수 있었습니다. 이제 승인 대기 상태 조회
+   (`AgentWindow::poll_pending`, 앞단의 `Status` 요청)와 상한 닫기(`expire_pending`)가 gesture 대기 요청을 먼저 다시
+   시도합니다(`retry_waiting_leases`). 앞단은 판정 신호 또는 1 s 재확인마다 조회하므로 조작이 끝난 뒤 1 s 안에 획득합니다.
+   `AgentWindow::end_gesture`의 이 창 즉시 재시도는 그대로입니다. 다시 시도는 문서를 바꾸지 않습니다(ADR-0139 결정 5).
+5. **속성 연속 조작(scrub)을 사용자 조작으로 표시합니다(결정 4 연결).** 속성 패널 scrub(`edit_selection_property`의
+   연속·끝 단계)은 preview를 여는 첫 단계에서 선택 node로 `begin_gesture`를 부릅니다. 선택이 활성 lease와 겹쳐 표시를
+   쓸 수 없으면(`GestureBlocked`: lease 안 node 또는 lease root의 조상) 표시 없이 진행하고, 바꿀 수 있는지는 확정 입력과
+   같은 history 판정(결정 1)이 정합니다. 그래서 lease root 조상의 크기처럼 확정 입력이 바꿀 수 있는 속성은 scrub도 바꾸고,
+   lease 안 node의 scrub은 확정 입력과 같은 `HistoryUnavailable`로 거부합니다. 표시가 없는 동안 겹치지 않는 다른 lease
+   요청은 기다리지 않고 승인될 수 있습니다. 그 lease가 선택의 다른 node를 덮으면 다음 단계 판정이 scrub을 거부하고(확정
+   입력과 같은 결과), 선택 가운데 겹치지 않는 node만 따로 표시하지는 않습니다. 조정자를 읽거나 쓰지 못하면(`Leases`)
+   이전처럼 거부합니다.
+   preview가 닫히면(끝, 취소, 거부된 요청, 다른 단계) `AgentWindow::end_gesture`로 표시를 풀고 이 창의 기다리던 요청을
+   다시 시도하며, 다시 시도한 요청이 있으면 판정 신호를 깨웁니다. 캔버스 pointer 조작 연결은 그대로 UI 재설계 때입니다.
+
+### 대안
+
+- **gesture가 끝나는 모든 경로에서 프로젝트의 모든 창을 다시 시도**: 같은 프로세스의 창에만 닿고 다른 프로세스의 gesture
+  끝은 볼 수 없습니다. 기다리는 쪽 조회는 끝난 곳과 관계없이 조정자를 보므로 모든 경우를 덮습니다.
+- **job마다(상태 게시 앞) 대기 요청 다시 시도**: 조회보다 자주 조정 디렉터리를 읽고, 기다리는 쪽이 없을 때도 읽습니다.
+- **UseCurrentWindow의 lease 겹침을 reconciliation으로 보냄**: 이 writer는 앱 창이라 병합 base·결과 규칙(ADR-0110)이 맞지
+  않습니다. lease 안 변경은 에이전트가 끝난 뒤 같은 선택이나 UseLatestDisk로 정보를 잃지 않고 받을 수 있어 거부가 단순합니다.
+- **판정용 읽기도 디렉터리를 만듦(이전)**: 에이전트를 쓰지 않아도 모든 사용자 편집이 사용자 데이터 영역에 디렉터리를 만들고,
+  그 생성이 실패하면 편집을 거부했습니다. 디렉터리가 없으면 lease를 잡은 쪽이 없으므로 빈 목록이 같은 판정입니다.
+
+### 결과
+
+- 같은 창의 사용자 편집과 에이전트 lease가 시험·제품 모두 같은 조정자를 봅니다.
+- 이 창 버전으로 저장이 다른 창의 lease 안 에이전트 변경을 덮지 않습니다.
+- 다른 창·프로세스에서 끝난 gesture 때문에 기다리던 lease 요청이 상한 전에 승인됩니다.
+- 에이전트를 쓰지 않는 프로젝트의 사용자 편집은 lease 조정 디렉터리를 만들지 않습니다. 속성 scrub은 조작 표시를 위해
+  만듭니다(`docs/release/initial-release-features.yaml` agent 항목 reason).
+
+### 호환·성능
+
+- 파일 포맷·schema·FFI 변화는 없습니다. 공개 API: `WindowAgentEdit::with_lock_dir` 삭제(시험만 사용), `StaleResolveError`에
+  `Leased`·`Leases` 갈래, `AgentWindow::poll_pending` 추가.
+- lease가 없는 프로젝트의 편집 비용은 조정 디렉터리 `stat` 하나로 같습니다. 상태 조회는 gesture 대기 요청이 있을 때만
+  조정자를 읽습니다. UseCurrentWindow 판정은 이 문서에 lease가 있을 때만 최신 문서 사본을 만들어 판정합니다.

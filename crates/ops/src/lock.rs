@@ -122,6 +122,16 @@ pub fn lease_location(
     ))
 }
 
+/// 이 프로젝트 key의 lease 조정 디렉터리([`lease_location`]의 `base`·`key`)가 없는지. 없으면 lease를 잡은 쪽이 없으므로
+/// 판정용 읽기(`stellar apply`, 앱 창의 사용자 편집 판정)는 조정자를 열지(만들지) 않고 빈 목록으로 판정합니다(ADR-0146
+/// 결정 3·개정 2026-11-30). 다른 프로젝트가 `agent-leases`를 만들었어도 이 key 디렉터리까지 봅니다.
+pub fn lease_dir_missing(base: &Path, key: &str) -> bool {
+    matches!(
+        std::fs::symlink_metadata(base.join(key)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    )
+}
+
 /// 조정자 조회 실패를 저장 잠금 오류로 옮깁니다(같은 종료 코드 경로, ADR-0146 결정 3).
 pub fn coordinator_error(
     error: stellar_commands::lock::coordinator::CoordinatorError,

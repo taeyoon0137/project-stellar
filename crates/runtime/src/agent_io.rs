@@ -414,7 +414,7 @@ fn run(window: &mut AgentWindow<'_>, prepared: Prepared) -> Result<AgentReply, A
             Ok(AgentReply::Ended(Some(Box::new(report))))
         }
         Prepared::Status { session, target } => {
-            Ok(AgentReply::Pending(window.pending_status(session, target)))
+            Ok(AgentReply::Pending(window.poll_pending(session, target)))
         }
         Prepared::Expire { session, target } => {
             Ok(AgentReply::Pending(window.expire_pending(session, target)))

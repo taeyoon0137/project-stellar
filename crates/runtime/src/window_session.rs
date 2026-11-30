@@ -840,6 +840,12 @@ pub enum StaleResolveError {
     Save(WindowSessionSaveError),
     /// UseLatestDisk 읽기 실패. 메모리 편집을 유지합니다.
     Load(WindowSessionLoadError),
+    /// UseCurrentWindow가 최신 디스크 문서를 이 창 문서로 바꾸면 에이전트 lease 안 node가 바뀝니다(ADR-0146 개정
+    /// 2026-11-30). lease를 쥔 에이전트의 변경을 옛 값으로 되쓰게 되므로 아무것도 쓰지 않았습니다. lease가 끝난 뒤 다시
+    /// 고르거나 UseLatestDisk를 고릅니다. 판정은 사용자 편집과 같은 [`stellar_commands::lock::lease::execute_leased_as`]입니다.
+    Leased(stellar_commands::lock::lease::LeaseViolation),
+    /// 에이전트 lease 조정자를 읽지 못해 판정할 수 없으므로 쓰지 않았습니다(fail closed, ADR-0146 결정 2).
+    Leases(stellar_commands::lock::coordinator::CoordinatorError),
 }
 
 impl fmt::Display for StaleResolveError {
@@ -853,6 +859,13 @@ impl fmt::Display for StaleResolveError {
             }
             StaleResolveError::Save(error) => write!(f, "{error}"),
             StaleResolveError::Load(error) => write!(f, "{error}"),
+            StaleResolveError::Leased(violation) => write!(
+                f,
+                "최신 디스크의 에이전트 lease 안 내용을 이 창 버전으로 덮을 수 없습니다: {violation}"
+            ),
+            StaleResolveError::Leases(error) => {
+                write!(f, "에이전트 lease를 확인할 수 없어 쓰지 않았습니다: {error}")
+            }
         }
     }
 }
@@ -985,9 +998,9 @@ pub struct ProjectWindowSession {
     pub(crate) agent_watch: crate::agent_observe::AgentWatch,
     /// 문서를 연 뒤 lock 기준으로 로드한 외부 library(XV.5.5, ADR-0127 결정 1).
     libraries: std::sync::Arc<crate::library::WindowLibraries>,
-    /// 이 프로젝트의 모든 창·프로세스가 공유하는 에이전트 lease 관찰기(XIX.4.5, ADR-0146 결정 2). 첫 사용자 편집 때
-    /// 저장 잠금 디렉터리 아래 조정자를 엽니다.
-    leases: Option<stellar_commands::lock::coordinator::LeaseWatch>,
+    /// 이 프로젝트의 모든 창·프로세스가 공유하는 에이전트 lease 조정자 연결(XIX.4.5, ADR-0146 결정 2·4). 위치는 저장
+    /// 잠금 디렉터리(`lock_dir`) 하나에서 정하고, 이 창의 에이전트 편집 상태도 같은 위치를 씁니다.
+    leases: LeaseLink,
     /// 진행 중인 사용자 조작 표시(XIX.4.7, ADR-0146 결정 4). 끝나면 풀고 기다리던 lease 요청을 다시 시도합니다.
     gesture: Option<stellar_commands::lock::coordinator::HeldGesture>,
 }
@@ -1021,6 +1034,19 @@ impl fmt::Debug for LockDir {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("LockDir")
     }
+}
+
+/// 창의 에이전트 lease 조정자 연결(ADR-0146 결정 2·4, 개정 2026-11-30).
+///
+/// 위치(`<저장 잠금 디렉터리>/agent-leases`, identity key)는 처음 쓸 때 한 번 정합니다. 판정용 읽기는 조정 디렉터리가
+/// 없으면 만들지 않고 빈 목록으로 판정합니다(`stellar apply`와 같은 규칙, 결정 3). 조정 디렉터리는 조작 표시(gesture)를 쓸
+/// 때와 이 창의 에이전트 편집 상태가 조정자를 열 때(lease 요청, 세션 종료 절차)만 만듭니다.
+#[derive(Debug, Default)]
+struct LeaseLink {
+    /// 조정자 위치. 바깥 `None`은 아직 정하지 않음, 안쪽 `None`은 OS 사용자 데이터 위치가 없어 참여할 조정자가 없음.
+    location: Option<Option<(std::path::PathBuf, String)>>,
+    /// 연 조정자의 lease 목록 관찰기.
+    watch: Option<stellar_commands::lock::coordinator::LeaseWatch>,
 }
 
 /// 디스크 원본·cache 관찰값(stale 판정, ADR-0088).
@@ -1114,6 +1140,46 @@ fn read_disk_document(
         return Err(WindowSessionLoadError::ConcurrentSave);
     }
     Ok(Some(DiskDocument { loaded, document }))
+}
+
+/// UseCurrentWindow가 최신 디스크 문서(`latest`)를 이 창 문서(`window`)로 바꿀 때의 lease 판정(ADR-0146 개정 2026-11-30).
+///
+/// 두 문서의 차이를 외부 원본 반영과 같은 [`ApplyExternalSnapshot`] 하나로 만들어 최신 문서 사본에 사용자 편집으로
+/// 판정합니다(`execute_leased_as`, 창 history·`stellar apply`와 같은 판정 경로). 차이가 활성 lease subtree(또는 lease root의
+/// 조상 이동)와 겹치면 그 위반입니다. 차이를 만들거나 실행할 수 없으면 판정할 수 없으므로 거부합니다(fail closed,
+/// [`ViolationReason::Unjudged`]). 이 문서에 lease가 없으면 사본을 만들지 않습니다.
+///
+/// [`ViolationReason::Unjudged`]: stellar_commands::lock::lease::ViolationReason::Unjudged
+fn overwrite_leases(
+    latest: DocumentModel,
+    window: &DocumentModel,
+    leases: &stellar_commands::lock::lease::LeaseTable,
+) -> Result<(), stellar_commands::lock::lease::LeaseViolation> {
+    use stellar_commands::lock::lease::{
+        execute_leased_as, Actor, LeaseViolation, LeasedExecutionError, ViolationReason,
+    };
+    if !leases.covers_document(latest.document_id()) {
+        return Ok(());
+    }
+    let unjudged = LeaseViolation {
+        node: StableId::NIL,
+        reason: ViolationReason::Unjudged,
+    };
+    let apply = ApplyExternalSnapshot::between_models(&latest, window).map_err(|_| unjudged)?;
+    if apply.is_empty() {
+        return Ok(());
+    }
+    // 판정만 하는 사본입니다. 결과 문서·history는 버리고, 쓰기는 이 창 문서 snapshot으로 합니다.
+    let mut state = DocumentState::new(latest);
+    let transaction = apply.into_transaction(
+        CommandId::from_stable_id(crate::agent_session::fresh_id()),
+        state.revision(),
+    );
+    match execute_leased_as(&mut state, &transaction, leases, Some(Actor::User)) {
+        Ok(_) => Ok(()),
+        Err(LeasedExecutionError::Lease(violation)) => Err(violation),
+        Err(_) => Err(unjudged),
+    }
 }
 
 /// generation의 이미지 asset metadata chunk(asset id → hash).
@@ -1231,7 +1297,7 @@ impl ProjectWindowSession {
             external_conflict: None,
             agent_watch: Default::default(),
             libraries: Default::default(),
-            leases: None,
+            leases: LeaseLink::default(),
             gesture: None,
         }
     }
@@ -1609,14 +1675,17 @@ impl ProjectWindowSession {
     }
 
     /// 이 창의 저장 잠금 디렉터리(Save Now·열기 뒤 맞춤 쓰기). 유휴 GC도 같은 디렉터리를 잡습니다(ADR-0145 결정 7).
+    /// 에이전트 lease 조정자 위치도 이 값 하나에서 정합니다(창 판정·조작 표시와 이 창의 에이전트 편집 상태, ADR-0146 개정).
     pub(crate) fn lock_dir(&self) -> &LockDir {
         &self.lock_dir
     }
 
-    /// 저장 잠금 디렉터리를 바꿉니다(시험의 임시 디렉터리 등).
+    /// 저장 잠금 디렉터리를 바꿉니다(앱 runtime이 연 창을 쓰는 시험의 임시 디렉터리). 직접 여는 창은
+    /// [`ProjectWindowSession::load_with_lock_dir`]를 씁니다. 이미 정한 lease 조정자 위치도 버립니다.
     #[cfg(test)]
     pub(crate) fn set_lock_dir(&mut self, lock_dir: LockDir) {
         self.lock_dir = lock_dir;
+        self.leases = LeaseLink::default();
     }
 
     /// 문서를 연 뒤 로드한 외부 library(열기 진단·사전 검사, XV.5.5).
@@ -1670,61 +1739,99 @@ impl ProjectWindowSession {
     }
 
     /// 이 프로젝트의 모든 창·프로세스가 쥔 에이전트 lease를 읽어 다음 사용자 편집의 판정 입력으로 둡니다(XIX.4.3·
-    /// XIX.4.5, ADR-0146 결정 2). 기록·preview·Undo·Redo 앞에서 부릅니다. 조정자는 이 창의 저장 잠금 디렉터리 아래에
-    /// 처음 한 번 엽니다. 읽지 못하면 판정할 수 없으므로 편집을 거부합니다(fail closed).
+    /// XIX.4.5, ADR-0146 결정 2). 기록·preview·Undo·Redo 앞에서 부릅니다. 읽지 못하면 판정할 수 없으므로 편집을
+    /// 거부합니다(fail closed).
     ///
-    /// OS 사용자 데이터 위치를 알 수 없으면(`HOME` 없음) 이 프로세스가 참여할 조정자가 없고 저장도 할 수 없으므로
-    /// 빈 목록으로 판정합니다(ADR-0146 결정 2).
+    /// 조정 디렉터리가 없으면 lease를 잡은 쪽이 없으므로 만들지 않고 빈 목록으로 판정합니다(`stellar apply`와 같은 규칙,
+    /// ADR-0146 개정 2026-11-30). OS 사용자 데이터 위치를 알 수 없으면(`HOME` 없음) 이 프로세스가 참여할 조정자가 없고
+    /// 저장도 할 수 없으므로 역시 빈 목록입니다.
     pub(crate) fn refresh_leases(&mut self) -> Result<(), WindowSessionEditError> {
-        let table = match self.lease_watch()? {
-            Some(watch) => watch
-                .current()
-                .map_err(WindowSessionEditError::Leases)?
-                .clone(),
-            None => stellar_commands::lock::lease::LeaseTable::new(),
-        };
+        let table = self
+            .current_leases()
+            .map_err(WindowSessionEditError::Leases)?;
         self.history.set_leases(table);
         Ok(())
     }
 
+    /// 지금 활성 lease 목록([`ProjectWindowSession::refresh_leases`]와 같은 규칙). 조정 디렉터리를 만들지 않습니다.
+    fn current_leases(
+        &mut self,
+    ) -> Result<
+        stellar_commands::lock::lease::LeaseTable,
+        stellar_commands::lock::coordinator::CoordinatorError,
+    > {
+        let Some(watch) = self.lease_watch(false)? else {
+            return Ok(stellar_commands::lock::lease::LeaseTable::new());
+        };
+        let read = watch.current().cloned();
+        match read {
+            Ok(table) => Ok(table),
+            Err(error) => {
+                // 연 뒤 조정 디렉터리가 지워졌으면 여는 때와 같이 lease를 잡은 쪽이 없습니다. 다음 읽기가 다시 봅니다.
+                let gone = matches!(
+                    &self.leases.location,
+                    Some(Some((base, key))) if stellar_ops::lock::lease_dir_missing(base, key)
+                );
+                if gone {
+                    self.leases.watch = None;
+                    return Ok(stellar_commands::lock::lease::LeaseTable::new());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// 조정자 관찰기. 위치는 처음 한 번 정합니다. `create`가 거짓이면(판정용 읽기) 조정 디렉터리가 없을 때 만들지 않고
+    /// `None`입니다. 참이면(조작 표시를 씀) 없을 때 소유자 전용으로 만듭니다. OS 사용자 데이터 위치가 없으면 `None`입니다.
     fn lease_watch(
         &mut self,
-    ) -> Result<Option<&mut stellar_commands::lock::coordinator::LeaseWatch>, WindowSessionEditError>
-    {
+        create: bool,
+    ) -> Result<
+        Option<&mut stellar_commands::lock::coordinator::LeaseWatch>,
+        stellar_commands::lock::coordinator::CoordinatorError,
+    > {
         use stellar_commands::lock::coordinator::{
             CoordinatorError, LeaseWatch, ProjectLockCoordinator,
         };
-        if self.leases.is_none() {
-            let unavailable = |error: LockError| {
-                WindowSessionEditError::Leases(match error {
-                    LockError::Io { path, kind } => CoordinatorError::Io {
-                        op: "위치",
-                        path,
-                        kind,
-                    },
-                    _ => CoordinatorError::Io {
-                        op: "위치",
-                        path: std::path::PathBuf::new(),
-                        kind: std::io::ErrorKind::NotFound,
-                    },
-                })
+        if self.leases.location.is_none() {
+            let unavailable = |error: LockError| match error {
+                LockError::Io { path, kind } => CoordinatorError::Io {
+                    op: "위치",
+                    path,
+                    kind,
+                },
+                _ => CoordinatorError::Io {
+                    op: "위치",
+                    path: std::path::PathBuf::new(),
+                    kind: std::io::ErrorKind::NotFound,
+                },
             };
-            let dir = match self.lock_dir.get() {
-                Ok(dir) => dir,
-                Err(LockError::NoUserDataDir) => return Ok(None),
+            let location = match self.lock_dir.get() {
+                Ok(dir) => Some(
+                    stellar_ops::lock::lease_location(
+                        &dir,
+                        self.identity.project_id(),
+                        self.identity.canonical_target(),
+                    )
+                    .map_err(unavailable)?,
+                ),
+                Err(LockError::NoUserDataDir) => None,
                 Err(error) => return Err(unavailable(error)),
             };
-            let (base, key) = stellar_ops::lock::lease_location(
-                &dir,
-                self.identity.project_id(),
-                self.identity.canonical_target(),
-            )
-            .map_err(unavailable)?;
-            let coordinator = ProjectLockCoordinator::open(&base, &key)
-                .map_err(WindowSessionEditError::Leases)?;
-            self.leases = Some(LeaseWatch::new(coordinator));
+            self.leases.location = Some(location);
         }
-        Ok(self.leases.as_mut())
+        let Some(Some((base, key))) = &self.leases.location else {
+            return Ok(None);
+        };
+        if self.leases.watch.is_none() {
+            // 판정용 읽기는 조정 디렉터리를 만들지 않습니다(`stellar apply`와 같은 규칙 하나).
+            if !create && stellar_ops::lock::lease_dir_missing(base, key) {
+                return Ok(None);
+            }
+            let coordinator = ProjectLockCoordinator::open(base, key)?;
+            self.leases.watch = Some(LeaseWatch::new(coordinator));
+        }
+        Ok(self.leases.watch.as_mut())
     }
 
     /// 사용자 조작 미리보기(drag·크기 조절·scrub)를 시작한다고 조정자에 표시합니다(XIX.4.7, ADR-0146 결정 4). 대상
@@ -1748,8 +1855,12 @@ impl ProjectWindowSession {
             .iter()
             .filter_map(|node| SubtreeLock::capture(model, *node))
             .collect();
-        let Some(watch) = self.lease_watch()? else {
-            // 조정자가 없으면 기다릴 lease 요청도 없습니다(같은 위치 규칙).
+        // 표시는 다른 창·프로세스의 lease 요청이 봐야 하므로 조정 디렉터리가 없으면 만듭니다.
+        let Some(watch) = self
+            .lease_watch(true)
+            .map_err(WindowSessionEditError::Leases)?
+        else {
+            // 참여할 조정자가 없으면(OS 사용자 데이터 위치 없음) 기다릴 lease 요청도 없습니다.
             return Ok(());
         };
         let held = watch
@@ -1774,8 +1885,9 @@ impl ProjectWindowSession {
         Ok(())
     }
 
-    /// 사용자 조작 표시를 끝냅니다(pointer up·취소). 표시가 없었으면 `false`입니다. 기다리던 에이전트 lease 요청은
-    /// 호출자가 이 뒤에 다시 시도합니다([`crate::agent_edit::AgentWindow::end_gesture`]).
+    /// 사용자 조작 표시를 끝냅니다(pointer up·취소). 표시가 없었으면 `false`입니다. 이 창의 에이전트가 기다리던 lease
+    /// 요청은 [`crate::agent_edit::AgentWindow::end_gesture`]가 바로 다시 시도하고, 다른 창·프로세스가 기다리던 요청은 그
+    /// 요청의 승인 대기 상태 조회가 조정자를 다시 봐 다시 시도합니다(ADR-0146 개정 2026-11-30).
     pub fn end_gesture(&mut self) -> bool {
         match self.gesture.take() {
             // 풀지 못한 항목 파일은 잠금이 풀려 다음 조회가 지웁니다(조정자 규칙).
@@ -2132,7 +2244,9 @@ impl ProjectWindowSession {
     ///
     /// 디스크가 이 창의 base와 같으면(stale이 아님) [`StaleResolveError::NotStale`], 디스크 generation·원본을 외부
     /// writer가 만들었으면 두 선택지 대신 reconciliation 대기이므로 [`StaleResolveError::ReconciliationRequired`]
-    /// 입니다(결정 2). 어느 실패에서도 이 창 문서·history는 그대로입니다.
+    /// 입니다(결정 2). UseCurrentWindow가 덮을 최신 디스크 내용이 에이전트 lease 안이면 [`StaleResolveError::Leased`],
+    /// lease 조정자를 읽지 못하면 [`StaleResolveError::Leases`]입니다(ADR-0146 개정 2026-11-30). 어느 실패에서도 이 창
+    /// 문서·history는 그대로입니다.
     pub fn resolve_stale(
         &mut self,
         choice: StaleSaveChoice,
@@ -2159,10 +2273,12 @@ impl ProjectWindowSession {
             // UseCurrentWindow는 writer 출처를 판정한 그 generation·원본 위에서만 씁니다. 판정 뒤 다른 writer(외부
             // 포함)가 저장했으면 다시 stale입니다(ADR-0083 결정 1·2).
             Some((judged, _, StaleResolution::Choose)) => match choice {
-                StaleSaveChoice::UseCurrentWindow => self
-                    .save_over_judged(judged, lock_dir)
-                    .map(StaleResolved::Saved)
-                    .map_err(StaleResolveError::Save),
+                StaleSaveChoice::UseCurrentWindow => {
+                    // 덮을 최신 디스크 내용이 에이전트 lease 안인지 사용자 편집과 같은 조정자·판정으로 봅니다.
+                    let leases = self.current_leases().map_err(StaleResolveError::Leases)?;
+                    self.save_over_judged(judged, &leases, lock_dir)
+                        .map(StaleResolved::Saved)
+                }
                 StaleSaveChoice::UseLatestDisk => self
                     .reload_latest_disk()
                     .map(|discarded_history_entries| StaleResolved::Reloaded {
@@ -2181,17 +2297,19 @@ impl ProjectWindowSession {
         &mut self,
         judged: ContentHash,
         lock_dir: impl FnOnce() -> Result<std::path::PathBuf, LockError>,
-    ) -> Result<SaveOutcome, WindowSessionSaveError> {
+    ) -> Result<SaveOutcome, StaleResolveError> {
         let source = self
             .source
             .base()
             .and_then(|base| document_source_moved(&self.identity, base))
             .map(|(mark, _)| mark);
+        let leases = self.current_leases().map_err(StaleResolveError::Leases)?;
         self.save_over_judged(
             DiskMark {
                 manifest: Some(judged),
                 source,
             },
+            &leases,
             lock_dir,
         )
     }
@@ -2208,8 +2326,10 @@ impl ProjectWindowSession {
     fn save_over_judged(
         &mut self,
         judged: DiskMark,
+        leases: &stellar_commands::lock::lease::LeaseTable,
         lock_dir: impl FnOnce() -> Result<std::path::PathBuf, LockError>,
-    ) -> Result<SaveOutcome, WindowSessionSaveError> {
+    ) -> Result<SaveOutcome, StaleResolveError> {
+        let save = StaleResolveError::Save;
         let Some(document) = self.document.as_ref() else {
             return Ok(SaveOutcome {
                 generation: self.generation_number(),
@@ -2229,20 +2349,22 @@ impl ProjectWindowSession {
             })) => {
                 let root = self.identity.canonical_target();
                 let loaded = load_current_generation(root, self.identity.project_id())
-                    .map_err(WindowSessionSaveError::Reload)?;
+                    .map_err(|error| save(WindowSessionSaveError::Reload(error)))?;
                 Some(DiskDocument {
                     loaded,
                     document: None,
                 })
             }
-            Err(error) => return Err(WindowSessionSaveError::Rebase(Box::new(error))),
+            Err(error) => return Err(save(WindowSessionSaveError::Rebase(Box::new(error)))),
         };
         let found = disk.as_ref().map(|disk| disk.loaded.manifest_hash);
         if found != judged.manifest {
-            return Err(WindowSessionSaveError::Stale(BaseCheckError::StaleBase {
-                expected: judged.manifest,
-                found,
-            }));
+            return Err(save(WindowSessionSaveError::Stale(
+                BaseCheckError::StaleBase {
+                    expected: judged.manifest,
+                    found,
+                },
+            )));
         }
         // 원본: 판정한 원본과 지금 원본이 같아야 하고, 그 파일 hash가 새 기대 hash입니다. 문서 밖 의미는 writer가 그
         // 원본에서 다시 읽습니다.
@@ -2254,10 +2376,10 @@ impl ProjectWindowSession {
                     let paths = moved
                         .map(|(_, now)| base.changed_paths(&now).into_iter().collect())
                         .unwrap_or_default();
-                    return Err(WindowSessionSaveError::SourceStale { paths });
+                    return Err(save(WindowSessionSaveError::SourceStale { paths }));
                 }
                 if moved.as_ref().map(|(mark, _)| *mark) == Some(SourceMark::Unreadable) {
-                    return Err(source_error("텍스트 원본을 읽지 못했습니다"));
+                    return Err(save(source_error("텍스트 원본을 읽지 못했습니다")));
                 }
                 Some(match moved {
                     Some((_, now)) => TextCapture {
@@ -2271,17 +2393,26 @@ impl ProjectWindowSession {
                 })
             }
         };
-        let (base, owned_chunks) = match disk {
-            Some(disk) => (
-                Some(disk.loaded),
-                disk.document.map(|(_, chunks)| chunks).unwrap_or_default(),
-            ),
-            None => (None, BTreeSet::new()),
+        let (base, latest, owned_chunks) = match disk {
+            Some(disk) => match disk.document {
+                Some((model, chunks)) => (Some(disk.loaded), Some(model), chunks),
+                None => (Some(disk.loaded), None, BTreeSet::new()),
+            },
+            None => (None, None, BTreeSet::new()),
         };
+        // 이 창 문서로 바꿀 때 바뀌는 node가 에이전트 lease 안이면 쓰지 않습니다(ADR-0146 개정 2026-11-30). 다른 창의 자동
+        // 저장에 lease 안 에이전트 batch가 들어 있으면 그 node를 옛 값으로 되쓰게 되기 때문입니다. 최신 generation에 이
+        // 문서가 없으면 덮을 내용이 없습니다.
+        if let Some(latest) = latest {
+            overwrite_leases(latest, document.state.model(), leases)
+                .map_err(StaleResolveError::Leased)?;
+        }
         let revision = document.state.revision();
-        let snapshot = self
-            .snapshot_of(document)
-            .map_err(|error| WindowSessionSaveError::Serialize(SerializeError::Model(error)))?;
+        let snapshot = self.snapshot_of(document).map_err(|error| {
+            save(WindowSessionSaveError::Serialize(SerializeError::Model(
+                error,
+            )))
+        })?;
         let capture = SaveCapture {
             identity: self.identity.clone(),
             base: base.clone(),
@@ -2295,7 +2426,7 @@ impl ProjectWindowSession {
                 self.style_defaults_base.clone(),
             ),
         };
-        let written = capture.write(lock_dir)?;
+        let written = capture.write(lock_dir).map_err(save)?;
         let wrote = written.saved.is_some();
         let source_files = written.text.as_ref().map_or(0, |text| text.files);
         let cache_stale = written.cache_stale;
@@ -2378,8 +2509,8 @@ impl ProjectWindowSession {
         if self.history.history().preview_active() {
             return ExternalSync::Deferred;
         }
+        let (mark, writer, resolution) = current;
         if self.has_unsaved_changes() {
-            let (mark, writer, resolution) = current;
             if resolution == StaleResolution::ReconciliationPending {
                 // 외부 writer 변경과 로컬 편집: semantic reconciliation(XIII.3.4, ADR-0110 결정 1).
                 return self.reconcile_external(command, mark, writer);
@@ -2422,10 +2553,11 @@ impl ProjectWindowSession {
                 return ExternalSync::Rejected(ExternalRejection::Records(error.to_string()))
             }
         };
-        // clean 창의 문서는 base와 같습니다(ADR-0124 결정 5: lease를 쥔 세션이 있을 때만 관찰값을 만듦).
+        // clean 창의 문서는 base와 같습니다(ADR-0124 결정 5: lease를 쥔 세션이 있을 때만 관찰값을 만듦). 직접 파일 편집
+        // 경고는 writer 판정(ADR-0142 결정 5)이 외부일 때만 셉니다(다른 앱 창의 저장은 세지 않음, ADR-0139 개정).
         let mut watch = std::mem::take(&mut self.agent_watch);
         let current = self.model_of();
-        watch.note_external(|| {
+        watch.note_external(writer, || {
             Some((
                 stellar_ops::diff::DocumentSource::of_model(current).ok()?,
                 incoming.clone(),
@@ -2585,7 +2717,7 @@ impl ProjectWindowSession {
         };
         // 외부 변경 관찰값(ADR-0124 결정 5): 병합 결과와 관계없이 lease 겹침을 판정합니다.
         if let (Ok(base), Some(model)) = (&base, disk.model.as_ref()) {
-            self.agent_watch.note_external(|| {
+            self.agent_watch.note_external(writer, || {
                 Some((
                     base.clone(),
                     stellar_ops::diff::DocumentSource::of_model(model).ok()?,
@@ -2657,6 +2789,11 @@ impl ProjectWindowSession {
             }
         };
         let (_, library) = SourceLibrary::split(project);
+        // 직접 파일 편집 경고(XIX.8.2): 이 원본을 쓴 writer가 외부일 때만 셉니다. 앱 창 저장은 원본 digest를 기록합니다.
+        self.agent_watch.note_write(writer_provenance(
+            self.identity.canonical_target(),
+            &files.base.digest(),
+        ));
         self.source = SourceMode::Text {
             base: files.base,
             library: Some(std::sync::Arc::new(library)),
@@ -2788,6 +2925,26 @@ pub(crate) mod test_fixtures {
     /// 결정론적 id.
     pub fn sid(n: u64) -> StableId {
         StableId::new_v7(n, 0, n)
+    }
+
+    /// `dir`로 고정한 저장 잠금 디렉터리. 에이전트 lease 조정자도 이 아래에 있습니다(창·에이전트·CLI가 같은 위치).
+    pub fn locks_at(dir: &Path) -> super::LockDir {
+        let dir = dir.to_path_buf();
+        super::LockDir::new(move || Ok(dir.clone()))
+    }
+
+    /// 저장 잠금 디렉터리를 `locks`로 고정해 창 `n`을 엽니다.
+    pub fn open_with_locks(
+        project: &TempDir,
+        locks: &TempDir,
+        n: u64,
+    ) -> super::ProjectWindowSession {
+        super::ProjectWindowSession::load_with_lock_dir(
+            identity(project.path()),
+            window(n),
+            locks_at(locks.path()),
+        )
+        .unwrap()
     }
 
     pub fn window(n: u64) -> WindowSessionId {

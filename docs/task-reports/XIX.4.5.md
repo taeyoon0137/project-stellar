@@ -89,3 +89,19 @@
 
 - 행 범위의 구현과 검증 열(multi-window/process fixture)은 이 절로 끝났습니다. 선행 XII.2.4는 `[x]`입니다.
 - 이 보고서를 담은 `Task(XIX.4.5)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.
+
+## 수정 (2026-11-30, 에이전트 lease 교차 검토)
+
+- 결정: [ADR-0146](../adr/ADR-0146-partial-rows-user-lease-judgement-and-text-engine-inputs.md) 개정 1.
+- 조정자 위치 설정이 창 session(`ProjectWindowSession::lock_dir`)과 에이전트 편집 상태(`WindowAgentEdit::with_lock_dir`) 두
+  곳이었습니다. 창 session만 다른 디렉터리로 열면 에이전트가 OS 기본 위치에 lease를 잡아 같은 창의 사용자 편집이 그 lease를
+  보지 못했습니다. `WindowAgentEdit`의 설정을 없애고 에이전트 lease 요청이 창 session의 잠금 디렉터리에서 조정자를 엽니다.
+  시험은 창을 `load_with_lock_dir`(앱 runtime이 연 창은 시험 전용 `set_lock_dir`)로 열어 한 위치를 씁니다.
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-runtime --lib` | 517 passed, 9 ignored |
+
+| 검사 | 결과 |
+|---|---|
+| 같은 창의 에이전트 lease를 창 사용자 편집과 `stellar apply`가 같은 조정자에서 봄(`stellar_apply_and_the_app_window_see_the_same_lease`, 창만 잠금 디렉터리를 정함) | 통과. 에이전트가 OS 기본 위치를 쓰게 되돌리면 실패 |

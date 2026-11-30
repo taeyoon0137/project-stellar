@@ -12,9 +12,12 @@ use stellar_core_types::ids::StableId;
 use stellar_ops::apply::{apply, ApplyMode, ApplyRequest, CommandInput};
 use stellar_ops::lock::LockPolicy;
 use stellar_ops::snapshot::open_snapshot;
+use stellar_project::external_change::source::TextSourceSession;
 
 use super::*;
-use crate::window_session::test_fixtures::{identity, rename, saved_project, sid, window, TempDir};
+use crate::window_session::test_fixtures::{
+    open_with_locks, rename, saved_project, sid, window, TempDir,
+};
 use crate::window_session::{ExternalSync, ProjectWindowSession};
 
 fn ui() -> UserUiAction {
@@ -31,22 +34,20 @@ fn lease() -> LeaseId {
 
 struct Fixture {
     project: TempDir,
-    _agent_locks: TempDir,
-    cli_locks: TempDir,
+    /// 창·에이전트·CLI가 함께 쓰는 잠금 디렉터리(제품 경로는 모두 OS 사용자 데이터의 잠금 디렉터리).
+    locks: TempDir,
     session: ProjectWindowSession,
     agent: WindowAgentEdit,
 }
 
 fn fixture(tag: &str) -> Fixture {
     let project = saved_project(tag);
-    let agent_locks = TempDir::new(&format!("{tag}-agent-locks"));
-    let cli_locks = TempDir::new(&format!("{tag}-cli-locks"));
-    let session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let agent = WindowAgentEdit::with_lock_dir(agent_locks.path().to_path_buf());
+    let locks = TempDir::new(&format!("{tag}-locks"));
+    let session = open_with_locks(&project, &locks, 1);
+    let agent = WindowAgentEdit::default();
     Fixture {
         project,
-        _agent_locks: agent_locks,
-        cli_locks,
+        locks,
         session,
         agent,
     }
@@ -89,7 +90,8 @@ fn user_rename(window: &mut AgentWindow<'_>, command: u64, node: u64, name: &str
     window.session.apply(&tx, 0).unwrap();
 }
 
-/// `stellar apply`(headless)로 node 이름을 바꿉니다(외부 writer).
+/// 같은 잠금 디렉터리를 쓰는 `stellar apply`(headless)로 node 이름을 바꿉니다(외부 writer). lease 안 node는 거부되므로
+/// lease 밖 node에만 씁니다(ADR-0146 결정 3).
 fn cli_rename(f: &Fixture, node: u64, name: &str) {
     let request = ApplyRequest {
         base_revision: open_snapshot(f.project.path()).unwrap().revision(),
@@ -104,10 +106,19 @@ fn cli_rename(f: &Fixture, node: u64, name: &str) {
         &request,
         ApplyMode::Write,
         &LockPolicy::Required {
-            dir: f.cli_locks.path().to_path_buf(),
+            dir: f.locks.path().to_path_buf(),
         },
     )
     .unwrap();
+}
+
+/// 외부 writer의 node 이름 변경: 텍스트 원본 파일을 직접 고쳐 씁니다(편집기·Git과 같은 경로). lease 조정자를 보지 않으므로
+/// lease 안 node도 바뀝니다.
+fn direct_rename(f: &Fixture, node: u64, name: &str) {
+    let mut text = TextSourceSession::open(f.project.path(), window(77)).unwrap();
+    let tx = rename(text.document(), 900 + node, node, name);
+    text.apply(&tx).unwrap();
+    text.save().unwrap();
 }
 
 #[test]
@@ -119,6 +130,14 @@ fn user_edits_reach_the_provenance_index_at_state_publication() {
     user_rename(&mut window, 50, 12, "먼저");
     assert_eq!(window.session.agent_watch.len(), 0, "관찰 비용 0");
     let batch = agent_batch(&mut window);
+    // lease 동안에는 사용자가 그 subtree를 바꿀 수 없으므로(창과 에이전트가 같은 조정자) 완료해 lease를 풉니다. 완료된
+    // batch도 표시는 남습니다.
+    window
+        .complete(
+            session_id(),
+            stellar_commands::id::CommandId::from_stable_id(StableId::new_v7(2, 0x0d0d, 2)),
+        )
+        .unwrap();
     drain(&mut window);
     assert!(
         window.session.agent_watch.changes,
@@ -188,7 +207,7 @@ fn overlapping_external_change_ends_the_session_and_keeps_agent_work() {
         );
         batch
     };
-    cli_rename(&f, 11, "외부");
+    direct_rename(&f, 11, "외부");
     let revision = f.session.revision();
     let sync = f
         .session
@@ -466,10 +485,10 @@ fn unreadable_lease_table_ends_leased_sessions_fail_closed() {
         drain(&mut window);
     }
     // 조정 디렉터리에 읽을 수 없는 lease 항목(디렉터리)을 두면 lease 표 읽기가 실패합니다.
-    let coordinator = find_lease_dir(f._agent_locks.path()).expect("lease 조정 디렉터리");
+    let coordinator = find_lease_dir(f.locks.path()).expect("lease 조정 디렉터리");
     std::fs::create_dir_all(coordinator.join("lease-broken.txt")).unwrap();
     assert!(f.agent.lease_table().is_err(), "lease 표 읽기 실패");
-    cli_rename(&f, 12, "외부");
+    direct_rename(&f, 12, "외부");
     assert!(matches!(sync(&mut f, 84), ExternalSync::Applied { .. }));
     let mut window = AgentWindow::new(&mut f.session, &mut f.agent);
     let ended = drain(&mut window);
