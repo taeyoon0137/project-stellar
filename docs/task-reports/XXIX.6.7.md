@@ -81,3 +81,4 @@ DEV-MAC(Apple M3 Max, 36 GiB) release build 관찰입니다. 비판적 검토 �
 - `SessionOutput`이 원문 보기 준비를 lock 안에서 해 그동안 수신과 UI poll을 막습니다(release 관찰 21\~80 ms). UI poll은 lock 획득을 오래 기다릴 수 있습니다(관찰 최대 1.17 s, 부하와 분리 안 함). lock 밖 준비(복사 후 변환), UI가 lock을 기다리지 않는 증분 전달 같은 수정은 agent-host 작업 몫입니다(이 작업의 소유 경로 밖).
 - UI poll이 한 번에 가져오는 채팅 item 수에 상한이 없습니다(`chat_since`). 부하가 크면 한 poll의 복사량이 커집니다. frame당 상한을 둘지는 UI 재설계와 agent-host 작업에서 정합니다.
 - 부하 없는 같은 재생과의 비교(기준선)는 이 게이트가 내지 않습니다. 같은 장비에서 `cargo xtask replay run`으로 따로 잽니다.
+- 메모리 판정은 원문 버퍼가 스스로 보고하는 길이(`raw_stats().len`)가 상한 이하인지만 봅니다. `RawBuffer::push`가 같은 lock 안에서 매번 상한으로 자르므로 이 값은 구조상 상한을 넘을 수 없어, "원문 상한 초과 0"은 측정 결과라기보다 그 구조의 확인입니다. 프로세스 메모리(채팅 목록, 디코더 줄 버퍼, 100 ms마다 만드는 원문 보기 표시 텍스트 복사, `Vec` 용량)는 재지 않습니다. 검증 기준 "메모리 상한 유지"를 실제로 재려면 측정 방법(예: 할당 계수기, phys_footprint)과 예산 key(`config/performance-budgets.yaml`, 보호 경로)가 필요합니다(두 번째 검토에서 확인).
