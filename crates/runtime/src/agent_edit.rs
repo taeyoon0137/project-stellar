@@ -383,6 +383,23 @@ impl<'a> AgentWindow<'a> {
         retried
     }
 
+    /// 사용자 조작 미리보기를 시작합니다([`ProjectWindowSession::begin_gesture`], XIX.4.7). 대상이 lease 안이면
+    /// 거부합니다. 표시가 남아 있는 동안 겹치는 에이전트 lease 요청은 승인해도 기다립니다.
+    pub fn begin_gesture(
+        &mut self,
+        gesture: stellar_core_types::ids::StableId,
+        nodes: &[stellar_core_types::ids::StableId],
+    ) -> Result<(), WindowSessionEditError> {
+        self.session.begin_gesture(gesture, nodes)
+    }
+
+    /// 사용자 조작 표시를 끝내고, 그 조작 때문에 기다리던 lease 요청을 지금 문서로 다시 시도합니다(XIX.4.7,
+    /// ADR-0146 결정 4). 결과는 다시 시도한 요청별 상태입니다.
+    pub fn end_gesture(&mut self) -> Vec<(LeaseId, Result<LeaseState, LeaseServiceError>)> {
+        self.session.end_gesture();
+        self.retry_waiting_leases()
+    }
+
     /// 사용자 승인을 기다리는 제안을 둡니다. 문서는 바뀌지 않습니다.
     pub fn queue_proposal(
         &mut self,

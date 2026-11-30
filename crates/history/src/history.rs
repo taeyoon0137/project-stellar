@@ -12,9 +12,10 @@
 
 use stellar_commands::change::ChangeSet;
 use stellar_commands::id::CommandOrigin;
+use stellar_commands::lock::lease::{execute_leased_as, Actor, LeaseTable, LeasedExecutionError};
 use stellar_commands::selection::{SelectionPolicy, SetSelection, WindowViewState};
 use stellar_commands::state::DocumentState;
-use stellar_commands::transaction::CommandTransaction;
+use stellar_commands::transaction::{AppliedTransaction, CommandTransaction};
 use stellar_core_types::clock::MonotonicClock;
 
 use crate::entry::{
@@ -74,6 +75,9 @@ pub struct History {
     replaying: bool,
     /// 이 sequence 미만 항목은 journal에 기록하지 않습니다(XXV.1.4 기준점 변경 이전 항목).
     journal_floor: u64,
+    /// 문서 편집 판정에 쓰는 이 프로젝트의 활성 에이전트 lease(XIX.4.3, ADR-0146 결정 1). 비어 있으면 판정 없이
+    /// 실행합니다. 창 세션이 commit 전에 조정자에서 읽어 넣습니다([`History::set_leases`]).
+    leases: LeaseTable,
 }
 
 impl History {
@@ -105,6 +109,17 @@ impl History {
             policy,
             ..History::default()
         }
+    }
+
+    /// 다음 문서 편집의 lease 판정 입력을 바꿉니다(XIX.4.3·XIX.4.5, ADR-0146 결정 1). 기록·preview·Undo·Redo가
+    /// 모두 이 목록으로 [`execute_leased_as`] 판정을 거칩니다.
+    pub fn set_leases(&mut self, leases: LeaseTable) {
+        self.leases = leases;
+    }
+
+    /// 지금 lease 판정 입력.
+    pub fn leases(&self) -> &LeaseTable {
+        &self.leases
     }
 
     /// grouping 정책.
@@ -205,7 +220,7 @@ impl History {
         }
         let mut sequences = self.sequences.clone();
         let sequence = sequences.allocate()?;
-        let applied = doc.execute_transaction(transaction)?;
+        let applied = execute(&self.leases, doc, transaction, false)?;
         self.sequences = sequences;
         self.open_group = None;
         // 같은 창에서 새 command가 확정되면 redo 갈래는 폐기됩니다(VII.5.3).
@@ -280,7 +295,7 @@ impl History {
             });
             return Ok(changes);
         }
-        let applied = doc.execute_transaction(transaction)?;
+        let applied = execute(&self.leases, doc, transaction, false)?;
         self.redo.clear();
         if let Some(HistoryEntry {
             grouping,
@@ -443,7 +458,8 @@ impl History {
                     Direction::Undo => inverse,
                     Direction::Redo => forward,
                 };
-                match doc.execute_transaction(&transaction.rebased(doc.revision())) {
+                let rebased = transaction.rebased(doc.revision());
+                match execute(&self.leases, doc, &rebased, true) {
                     Ok(applied) => {
                         view.prune_removed(&applied.changes);
                         Some(applied.changes)
@@ -453,7 +469,7 @@ impl History {
                             Direction::Undo => self.entries.push(entry),
                             Direction::Redo => self.redo.push(entry),
                         }
-                        return Err(error.into());
+                        return Err(error);
                     }
                 }
             }
@@ -549,7 +565,7 @@ impl History {
         combined
             .requests
             .extend(transaction.requests.iter().cloned());
-        let applied = doc.execute_transaction(&combined)?;
+        let applied = execute(&self.leases, doc, &combined, false)?;
         // 결합 역 transaction의 앞쪽 n개가 새 transaction의 역입니다(역순 실행).
         let mut inverse = applied.inverse;
         inverse.requests.truncate(transaction.requests.len());
@@ -585,6 +601,28 @@ impl History {
         });
         Ok(Some(sequence))
     }
+}
+
+/// transaction을 lease 판정과 함께 실행합니다. 사용자 출처이거나 `replay`이면 사용자 편집으로 판정합니다
+/// (Undo·Redo는 지금 키를 누른 사용자의 편집, ADR-0146 결정 1). 판정 거부는 문서와 revision을 실행 전으로
+/// 되돌린 뒤 [`HistoryError::Lease`]입니다.
+fn execute(
+    leases: &LeaseTable,
+    doc: &mut DocumentState,
+    transaction: &CommandTransaction,
+    replay: bool,
+) -> Result<AppliedTransaction, HistoryError> {
+    // 기록·preview는 사용자 출처만 판정합니다. 에이전트 출처 편집은 자기 lease로 판정하는 `crate::agent` 경로가
+    // 적용하고, 시스템·migration 출처는 판정 대상이 아닙니다(`Actor::of`).
+    let actor = if replay || transaction.origin == CommandOrigin::User {
+        Some(Actor::User)
+    } else {
+        None
+    };
+    execute_leased_as(doc, transaction, leases, actor).map_err(|error| match error {
+        LeasedExecutionError::Transaction(error) => HistoryError::Transaction(error),
+        other => HistoryError::Lease(other),
+    })
 }
 
 #[cfg(test)]
@@ -1435,6 +1473,109 @@ mod tests {
                 history.len(),
                 entries_before - 2,
                 "정리는 항목을 만들지 않음"
+            );
+        }
+    }
+
+    mod lease {
+        //! 사용자 편집 lease 판정(XIX.4.3, ADR-0146 결정 1).
+
+        use super::*;
+        use stellar_commands::id::WindowSessionId;
+        use stellar_commands::lock::lease::{
+            Lease, LeaseId, LeaseTable, SubtreeLock, ViolationReason,
+        };
+
+        fn table(doc: &DocumentState, root: u64) -> LeaseTable {
+            let mut table = LeaseTable::new();
+            table
+                .insert(Lease {
+                    id: LeaseId(sid(700)),
+                    subtrees: vec![SubtreeLock::capture(doc.model(), sid(root)).unwrap()],
+                    externals: Vec::new(),
+                })
+                .unwrap();
+            table
+        }
+
+        fn rejected(error: HistoryError) -> ViolationReason {
+            match error {
+                HistoryError::Lease(LeasedExecutionError::Lease(violation)) => violation.reason,
+                other => panic!("lease 거부가 아님: {other:?}"),
+            }
+        }
+
+        #[test]
+        fn record_preview_and_undo_inside_a_lease_are_rejected_without_effect() {
+            let mut doc = small_state();
+            let mut view = WindowViewState::new(WindowSessionId::from_stable_id(sid(500)));
+            let mut history = History::new();
+            // lease 전 사용자 편집 하나(13 이름).
+            let t = tx(&doc, 900, Command::rename_node(sid(13), "전"));
+            history.record_document(&mut doc, &t, None).unwrap();
+            history.set_leases(table(&doc, 11));
+            let revision = doc.revision();
+
+            // 잠긴 subtree(11 아래 13)의 기록은 거부되고 문서·history가 그대로입니다.
+            let t = tx(&doc, 901, Command::rename_node(sid(13), "후"));
+            let error = history.record_document(&mut doc, &t, None).unwrap_err();
+            assert_eq!(rejected(error), ViolationReason::Leased(LeaseId(sid(700))));
+            assert_eq!(doc.revision(), revision);
+            assert_eq!(doc.model().record(sid(13)).unwrap().display_name, "전");
+            assert_eq!(history.len(), 1);
+
+            // 연속 입력 grouping과 preview도 같은 판정입니다.
+            let clock = stellar_core_types::clock::ManualClock::new(0);
+            let key = GroupingKey::PointerGesture { gesture: 1 };
+            let error = history
+                .record_grouped(&mut doc, &t, key, &clock)
+                .unwrap_err();
+            assert!(matches!(error, HistoryError::Lease(_)));
+            history.begin_pointer_gesture(2).unwrap();
+            let error = history.update_preview(&mut doc, &t).unwrap_err();
+            assert!(matches!(error, HistoryError::Lease(_)));
+            history.cancel_preview(&mut doc).unwrap();
+            assert_eq!(doc.revision(), revision);
+
+            // lease 밖(12) 편집은 그대로 됩니다.
+            let t = tx(&doc, 902, Command::rename_node(sid(12), "밖"));
+            history.record_document(&mut doc, &t, None).unwrap();
+            assert_eq!(history.len(), 2);
+
+            // Undo는 출처와 관계없이 사용자 편집입니다: 12 되돌리기는 되고, 그다음 13 되돌리기는 거부되며 항목이 남습니다.
+            history.undo(&mut doc, &mut view).unwrap();
+            let revision = doc.revision();
+            let error = history.undo(&mut doc, &mut view).unwrap_err();
+            assert!(matches!(error, HistoryError::Lease(_)));
+            assert_eq!(doc.revision(), revision);
+            assert_eq!(history.len(), 1, "거부된 항목은 undo stack에 남습니다");
+
+            // lease가 풀리면 같은 Undo가 됩니다.
+            history.set_leases(LeaseTable::new());
+            history.undo(&mut doc, &mut view).unwrap();
+            assert_ne!(doc.model().record(sid(13)).unwrap().display_name, "전");
+        }
+
+        #[test]
+        fn agent_origin_entries_are_undone_as_the_user() {
+            let mut doc = small_state();
+            let mut view = WindowViewState::new(WindowSessionId::from_stable_id(sid(500)));
+            let mut history = History::new();
+            history.set_leases(table(&doc, 11));
+            // 에이전트(lease 700)가 자기 범위에서 편집합니다.
+            let provenance = AgentProvenance::new(sid(700));
+            let t = CommandTransaction::new(
+                CommandId::from_stable_id(sid(903)),
+                CommandOrigin::FutureAgent(provenance),
+            )
+            .with_command(doc.revision(), Command::rename_node(sid(13), "에이전트"));
+            history.record_document(&mut doc, &t, None).unwrap();
+            // 사용자의 Undo는 lease 안 편집이라 거부됩니다.
+            let error = history.undo(&mut doc, &mut view).unwrap_err();
+            assert!(matches!(error, HistoryError::Lease(_)));
+            assert_eq!(
+                doc.model().record(sid(13)).unwrap().display_name,
+                "에이전트"
             );
         }
     }

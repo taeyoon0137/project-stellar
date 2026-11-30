@@ -31,6 +31,7 @@ use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use stellar_core_types::ids::StableId;
 
@@ -253,6 +254,14 @@ impl ProjectLockCoordinator {
         Ok(self.live()?.leases)
     }
 
+    /// 활성 lease 목록과 그 순간 조정 디렉터리의 수정 시각. 항목 생성·삭제는 모두 coordinator 잠금 안에서 하므로,
+    /// 같은 잠금 안에서 읽은 수정 시각이 같으면 그 뒤 항목 목록도 같습니다([`LeaseWatch`]).
+    fn leases_with_mark(&self) -> Result<(LeaseTable, Option<SystemTime>), CoordinatorError> {
+        let _guard = lock_coordinator(&self.dir)?;
+        let live = self.scan()?;
+        Ok((live.leases, dir_mark(&self.dir)))
+    }
+
     /// lease를 획득합니다. 다른 lease나 진행 중 gesture와 겹치면 아무것도 쓰지 않고 거부합니다(XIX.4.6·XIX.4.7).
     pub fn try_acquire(&self, lease: Lease) -> Result<HeldLease, AcquireError> {
         lease.check_shape().map_err(AcquireError::Shape)?;
@@ -395,6 +404,55 @@ impl ProjectLockCoordinator {
         }
         Ok(live)
     }
+}
+
+/// 사용자 편집 판정용 lease 목록 관찰기(XIX.4.3·XIX.4.5, ADR-0146 결정 2).
+///
+/// 사용자 편집은 commit마다 이 프로젝트의 모든 창·프로세스의 lease를 봐야 합니다. 관찰기는 마지막으로 읽은 목록이
+/// 비어 있고 조정 디렉터리의 수정 시각이 그때와 같으면 디렉터리를 다시 읽지 않습니다. 목록이 비어 있지 않으면
+/// 쥔 프로세스가 끝났는지(파일 잠금) 매번 확인해야 하므로 늘 다시 읽습니다. 그래서 lease가 없는 프로젝트의 편집
+/// 비용은 디렉터리 `stat` 하나입니다.
+#[derive(Debug)]
+pub struct LeaseWatch {
+    coordinator: ProjectLockCoordinator,
+    seen: Option<SystemTime>,
+    table: LeaseTable,
+}
+
+impl LeaseWatch {
+    /// 조정자를 관찰합니다. 첫 [`LeaseWatch::current`]는 늘 디렉터리를 읽습니다.
+    pub fn new(coordinator: ProjectLockCoordinator) -> LeaseWatch {
+        LeaseWatch {
+            coordinator,
+            seen: None,
+            table: LeaseTable::new(),
+        }
+    }
+
+    /// 조정자.
+    pub fn coordinator(&self) -> &ProjectLockCoordinator {
+        &self.coordinator
+    }
+
+    /// 지금 활성 lease 목록. 읽지 못하면 오류이고, 호출자는 판정할 수 없으므로 편집을 거부합니다(fail closed).
+    pub fn current(&mut self) -> Result<&LeaseTable, CoordinatorError> {
+        let mark = dir_mark(self.coordinator.dir());
+        let unchanged = self.table.is_empty() && mark.is_some() && self.seen == mark;
+        if !unchanged {
+            self.seen = None;
+            let (table, mark) = self.coordinator.leases_with_mark()?;
+            self.table = table;
+            self.seen = mark;
+        }
+        Ok(&self.table)
+    }
+}
+
+/// 조정 디렉터리의 수정 시각(읽지 못하면 `None`, 그때는 늘 다시 읽음).
+fn dir_mark(dir: &Path) -> Option<SystemTime> {
+    std::fs::symlink_metadata(dir)
+        .and_then(|meta| meta.modified())
+        .ok()
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), CoordinatorError> {

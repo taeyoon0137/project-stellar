@@ -285,6 +285,7 @@ fn run(case: &Case) -> (Vec<u128>, TextLayout) {
             chain: chain.resolve(&set.registry),
             shaping: ShapingStyle::new(s.features.clone(), s.variations.clone()),
             font_size: FontSize::from_px(s.px).expect("크기"),
+            letter_spacing: stellar_core_types::typography::LetterSpacing::Normal,
         })
         .collect();
     let spans: Vec<Vec<StyleSpan>> = case
@@ -309,6 +310,7 @@ fn run(case: &Case) -> (Vec<u128>, TextLayout) {
             text: p.text,
             spans,
             base_direction: p.base,
+            strut_style: None,
             style: p.style,
         })
         .collect();

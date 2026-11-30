@@ -2,7 +2,7 @@
 
 - WBS: XIX.4.7
 - 작업명: user interaction preview 중인 node는 gesture 종료 후에만 agent lease 획득
-- 상태: 부분 완료 (`[~]`)
+- 상태: 부분 완료 (`[~]`) — 2026-11-24 partial-sweep: 창 gesture 표시와 대기 lease 재시도를 연결해 이 행의 남은 범위는 끝났습니다. 선행 XII.3.7이 `[~]`라 `[x]`로 올리지 않습니다(아래 "작업 (2026-11-24, partial-sweep)"). 이전 기록: 부분 완료 (`[~]`)
 - 선행: XII.3.7, XIX.4.2
 - 결정: [ADR-0093](../adr/ADR-0093-agent-permission-and-edit-lease.md)
 
@@ -47,3 +47,31 @@
 
 - `286d8c4c`
 - `52aa2c2a`
+
+## 작업 (2026-11-24, partial-sweep): 창 gesture 표시와 대기 요청 재시도 연결
+
+### 한 일
+
+- 결정: [ADR-0146](../adr/ADR-0146-partial-rows-user-lease-judgement-and-text-engine-inputs.md) 결정 4.
+- `crates/runtime/src/window_session.rs`: `begin_gesture(id, nodes)`가 조작 대상 subtree를 조정자에 gesture로 표시하고, lease 안
+  node(또는 lease root의 조상)이면 `WindowSessionEditError::GestureBlocked`로 시작을 거부합니다. `end_gesture`가 표시를 풉니다.
+  창 세션이 같은 조정자(XIX.4.5)를 쓰므로 다른 창·프로세스의 lease 요청도 이 표시를 봅니다.
+- `crates/runtime/src/agent_edit.rs`: `AgentWindow::begin_gesture`, `AgentWindow::end_gesture`(표시를 푼 뒤 그 조작 때문에
+  기다리던 lease 요청을 지금 문서로 `retry_waiting`). 셸 pointer down·up은 UI 재설계 때 이 두 함수를 부릅니다.
+
+### 실행한 검증
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-runtime --lib lease_tests` | 3 passed |
+| `cargo test -p stellar-commands --lib lock::coordinator` | 통과(`lease_waits_for_gesture_end` 포함) |
+
+| 검사 | 결과 |
+|---|---|
+| drag 중인 node의 lease 승인은 `WaitingForGesture`이고 잠그지 않음, gesture 끝 뒤 재시도로 `Granted`, lease 안 node에서는 gesture 시작 거부(`a_lease_request_waits_for_the_users_gesture_and_is_granted_after_it_ends`) | 통과 |
+
+### 남은 조건
+
+- 이 행의 남은 범위(runtime gesture 시작·종료 연결과 재시도)는 끝났습니다. 선행 XII.3.7(interaction preview 앱 경로)이
+  `[~]`라 계획 1.2 규칙 4에 따라 `[~]`이고, XII.3.7이 `[x]`가 되면 이 커밋을 근거로 `[x]`입니다.
+- 이 보고서를 담은 `Task(XIX.4.7)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.

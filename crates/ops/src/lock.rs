@@ -95,6 +95,51 @@ pub fn lock_key(project_id: StableId, root: &Path) -> Result<String, LockError> 
     Ok(identity_lock_key(&identity))
 }
 
+/// 프로젝트 identity의 에이전트 lease 조정자(XIX.4.5, ADR-0093 결정 12)를 엽니다. `lock_dir`은 저장 잠금
+/// 디렉터리이고 조정 디렉터리는 그 아래 [`stellar_commands::lock::coordinator::LEASE_DIR`]입니다. key는 저장 잠금과
+/// 같은 identity key라 다른 worktree는 다른 조정자입니다. 앱 창·에이전트 편집·`stellar apply`가 모두 이 함수로
+/// 엽니다(ADR-0146 결정 3).
+pub fn lease_coordinator(
+    lock_dir: &Path,
+    project_id: StableId,
+    root: &Path,
+) -> Result<stellar_commands::lock::coordinator::ProjectLockCoordinator, LockError> {
+    let (base, key) = lease_location(lock_dir, project_id, root)?;
+    stellar_commands::lock::coordinator::ProjectLockCoordinator::open(&base, &key)
+        .map_err(coordinator_error)
+}
+
+/// lease 조정자 위치(`<lock_dir>/agent-leases`, identity key). 조정자를 여는 모든 쪽이 이 값을 씁니다.
+pub fn lease_location(
+    lock_dir: &Path,
+    project_id: StableId,
+    root: &Path,
+) -> Result<(PathBuf, String), LockError> {
+    let key = lock_key(project_id, root)?;
+    Ok((
+        lock_dir.join(stellar_commands::lock::coordinator::LEASE_DIR),
+        key,
+    ))
+}
+
+/// 조정자 조회 실패를 저장 잠금 오류로 옮깁니다(같은 종료 코드 경로, ADR-0146 결정 3).
+pub fn coordinator_error(
+    error: stellar_commands::lock::coordinator::CoordinatorError,
+) -> LockError {
+    use stellar_commands::lock::coordinator::CoordinatorError;
+    match error {
+        CoordinatorError::Io { path, kind, .. } => LockError::Io { path, kind },
+        CoordinatorError::NotADirectory(path) | CoordinatorError::Corrupt(path) => LockError::Io {
+            path,
+            kind: io::ErrorKind::InvalidData,
+        },
+        CoordinatorError::InvalidKey => LockError::Io {
+            path: PathBuf::new(),
+            kind: io::ErrorKind::InvalidInput,
+        },
+    }
+}
+
 fn project_identity(project_id: StableId, root: &Path) -> Result<ProjectIdentity, LockError> {
     ProjectIdentity::new(project_id, root).map_err(|e| LockError::Io {
         path: root.to_path_buf(),

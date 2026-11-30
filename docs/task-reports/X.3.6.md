@@ -2,7 +2,7 @@
 
 - WBS: X.3.6
 - 작업명: baseline alignment hook을 추가하고 Text baseline이 없는 node는 bottom edge fallback을 사용
-- 상태: 부분 완료 (`[~]`) — 2026-11-23 plan-revision 계획서 판정: 선행 X.10.4(`[~]`)가 `[x]`가 아님(계획 1.2 규칙 4). 보고 당시 기록: 완료 (`[x]`)
+- 상태: 완료 (`[x]`) — 2026-11-24 partial-sweep: 선행 X.10.4가 끝났고 실제 text 엔진 fixture로 mixed text/image를 확인했습니다(아래 "확인 (2026-11-24, partial-sweep)"). 이전 기록: 부분 완료 (`[~]`) — 2026-11-23 plan-revision 계획서 판정: 선행 X.10.4(`[~]`)가 `[x]`가 아님(계획 1.2 규칙 4). 보고 당시 기록: 완료 (`[x]`)
 - 결정: ADR-0076 결정 6(X.10.4·X.3.6 항목)
 - 선행: X.3.2(`[x]`), X.10.4(이 lane 커밋 `55a2edb1`, layout 쪽 hook·전파 완료. `stellar-text` 구현체 연결은 X.10.4
   보고서의 남은 항목)
@@ -52,3 +52,28 @@
 
 - `last baseline`, `wrap-reverse` container의 baseline 정렬(마지막 baseline 의미), grid item baseline은 받지 않거나
   첫 baseline으로만 다룹니다(grid는 `Unsupported`).
+
+## 확인 (2026-11-24, partial-sweep): 실제 text 엔진으로 mixed text/image
+
+### 한 일
+
+- 이 행을 막던 선행 X.10.4의 남은 항목(`stellar-text` 구현체 연결)이 runtime `canvas::layout_text` hook(ADR-0134 결정 1)으로
+  해소되었고, 같은 날 X.10.4 커밋이 실제 text 엔진 결과로 baseline 정렬을 확인하는 fixture를 더했습니다
+  (`crates/runtime/src/canvas/layout_text/tests.rs` `baseline_flex_row_aligns_text_baselines_and_an_image_bottom`). 그
+  fixture가 이 행의 검증 열(mixed text/image)도 확인합니다. 이 커밋은 코드를 바꾸지 않습니다.
+
+### 실행한 검증
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-runtime --lib baseline_flex_row`(샌드박스 해제, macOS 시스템 글꼴) | 1 passed |
+
+| 검사 | 결과 |
+|---|---|
+| 16px·32px Text의 첫 baseline이 한 줄, baseline 없는 Image의 아래 변이 같은 줄(bottom edge fallback) | 통과 |
+| layout 엔진의 baseline hook·fallback 단위 시험(앞 절) | 통과(기존) |
+
+### 남은 조건
+
+- 행 지시와 검증 열을 채웠고 선행 X.3.2·X.10.4가 `[x]`입니다(X.10.4는 같은 브랜치 `Task(X.10.4)` 커밋).
+- 이 보고서를 담은 `Task(X.3.6)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.

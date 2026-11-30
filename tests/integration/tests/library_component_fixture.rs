@@ -3,7 +3,7 @@
 //! document test-support의 합성 fixture(`component_library_fixture`·`fixture_scene`)를 **영속 문서 레코드**
 //! (`NodePayload::ComponentInstance`)로 옮깁니다. 같은 레코드에서 읽은 instance payload는 fixture library의
 //! PropertyOverride 규칙(IX.2.3, `check_payload_overrides`)과 instance 펼침(IX.3, `InstanceExpansion::walk`)을 통과합니다.
-//! 제품 문서 validator(`validate_document`) 0 오류 확인은 validator 결함 때문에 아직 실패합니다(아래 ignore 사유).
+//! 같은 레코드가 제품 문서 validator(`validate_document`)를 오류 0으로 통과합니다.
 
 use stellar_core_types::ids::StableId;
 use stellar_core_types::text::UserText;
@@ -124,11 +124,9 @@ fn persisted_fixture_instances_follow_library_rules() {
 
 /// 계획서 IX.9.1 검증 열 "document validator 0 오류".
 ///
-/// 지금은 실패합니다: 제품 validator(`validate_document`, VI.10.1)는 부모가 Frame·Fragment일 때만 자식을 허용해서, Modal
-/// instance가 body slot에 투영하는 instance 소유 Text(IX.3 slot override)를 `ParentNotContainer`로 거부합니다. validator가
-/// ComponentInstance의 slot content 자식을 받도록 고쳐지면(document crate, 이 작업 소유 밖) `#[ignore]`를 지웁니다.
+/// 제품 validator(`validate_document`, VI.10.1)는 Modal instance가 body slot에 투영하는 instance 소유 Text(IX.3 slot
+/// content)를 ComponentInstance의 자식으로 받습니다. 처음 이 시험을 넣을 때는 `ParentNotContainer`로 거부해 ignore였습니다.
 #[test]
-#[ignore = "document validator가 instance 소유 slot content를 ParentNotContainer로 거부(IX.9.1 보고서 finding)"]
 fn composed_component_library_fixture_passes_document_validator() {
     let records = persisted_document().to_records().expect("영속 레코드");
     let diagnostics = validate_document(&records).expect("document validator 0 오류");

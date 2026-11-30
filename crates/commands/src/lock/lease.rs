@@ -745,7 +745,20 @@ pub fn execute_leased(
     transaction: &CommandTransaction,
     table: &LeaseTable,
 ) -> Result<AppliedTransaction, LeasedExecutionError> {
-    let Some(actor) = Actor::of(transaction.origin) else {
+    execute_leased_as(state, transaction, table, Actor::of(transaction.origin))
+}
+
+/// [`execute_leased`]와 같고 판정 주체를 호출자가 정합니다(ADR-0146 결정 1).
+///
+/// 창 Undo·Redo 재생은 기록된 항목의 출처와 관계없이 지금 키를 누른 사용자의 편집이므로 [`Actor::User`]로
+/// 판정합니다. `None`이면 판정 없이 실행합니다(시스템·migration 출처와 같음).
+pub fn execute_leased_as(
+    state: &mut DocumentState,
+    transaction: &CommandTransaction,
+    table: &LeaseTable,
+    actor: Option<Actor>,
+) -> Result<AppliedTransaction, LeasedExecutionError> {
+    let Some(actor) = actor else {
         return state
             .execute_transaction(transaction)
             .map_err(LeasedExecutionError::Transaction);

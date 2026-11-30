@@ -162,6 +162,13 @@ pub fn paragraph_styles(input: &ParagraphInput<'_>, style_count: usize) -> Vec<u
     if !first_known && style_count > 0 {
         used.push(0);
     }
+    // 문단 root inline box style(strut, IX.11.12)도 결과(기본 metric)를 바꿉니다.
+    if let Some(strut) = input
+        .strut_style
+        .filter(|index| usize::try_from(*index).is_ok_and(|i| i < style_count))
+    {
+        used.push(strut);
+    }
     used.sort_unstable();
     used.dedup();
     used
@@ -187,6 +194,13 @@ pub fn style_hash(input: &ParagraphInput<'_>, styles: &[TextStyleSpec<'_>]) -> H
     for span in input.spans {
         write_span(&mut h, span);
     }
+    match input.strut_style {
+        None => h.write_u8(0),
+        Some(index) => {
+            h.write_u8(1);
+            h.write_u32(index);
+        }
+    }
     let used = paragraph_styles(input, styles.len());
     h.write_u64(used.len() as u64);
     for index in used {
@@ -207,8 +221,27 @@ pub fn style_hash(input: &ParagraphInput<'_>, styles: &[TextStyleSpec<'_>]) -> H
             h.write_bytes(&variation.tag.bytes());
             h.write_bytes(&variation.value.to_le_bytes());
         }
+        write_letter_spacing(&mut h, style.letter_spacing);
     }
     Hash128(h.finish())
+}
+
+fn write_letter_spacing(
+    h: &mut StableHasher,
+    spacing: stellar_core_types::typography::LetterSpacing,
+) {
+    use stellar_core_types::typography::LetterSpacing;
+    match spacing {
+        LetterSpacing::Normal => h.write_u8(0),
+        LetterSpacing::Px(v) => {
+            h.write_u8(1);
+            h.write_bytes(&v.get().to_bits().to_le_bytes());
+        }
+        LetterSpacing::Em(v) => {
+            h.write_u8(2);
+            h.write_bytes(&v.get().to_bits().to_le_bytes());
+        }
+    }
 }
 
 fn write_face_ref(h: &mut StableHasher, face: &FontFaceRef) {
@@ -485,11 +518,13 @@ mod tests {
             chain: chain.resolve(&fx.set.registry),
             shaping: ShapingStyle::new(i.features.clone(), vec![]),
             font_size: FontSize::from_px(i.size).expect("크기"),
+            letter_spacing: stellar_core_types::typography::LetterSpacing::Normal,
         }];
         let input = ParagraphInput {
             text: &i.text,
             spans: &i.spans,
             base_direction: i.base,
+            strut_style: None,
         };
         let locale = LanguageTag::parse(i.locale).expect("locale");
         let shaping = ShapingCacheKey::new(
@@ -602,12 +637,14 @@ mod tests {
             text: "a",
             spans: &spans,
             base_direction: BaseDirection::LeftToRight,
+            strut_style: None,
         };
         let hash_now = |fx: &Fixture| {
             let spec = TextStyleSpec {
                 chain: chain.resolve(&fx.set.registry),
                 shaping: ShapingStyle::default(),
                 font_size: FontSize::from_px(16).expect("크기"),
+                letter_spacing: stellar_core_types::typography::LetterSpacing::Normal,
             };
             font_face_hash(&input, &[spec], &fx.set.faces)
         };
@@ -664,6 +701,7 @@ mod tests {
                     text,
                     spans,
                     base_direction: BaseDirection::LeftToRight,
+                    strut_style: None,
                 },
                 count,
             )

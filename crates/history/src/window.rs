@@ -73,6 +73,11 @@ impl WindowHistory {
         &mut self.history
     }
 
+    /// 다음 문서 편집의 lease 판정 입력을 바꿉니다([`History::set_leases`], ADR-0146 결정 1).
+    pub fn set_leases(&mut self, leases: stellar_commands::lock::lease::LeaseTable) {
+        self.history.set_leases(leases);
+    }
+
     /// 이 창의 view 상태(선택).
     pub fn view(&self) -> &WindowViewState {
         &self.view

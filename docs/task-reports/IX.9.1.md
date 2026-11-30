@@ -2,7 +2,7 @@
 
 - WBS: IX.9.1
 - 작업명: Button, TextInput, Modal, List, Radio 합성 예제 component library fixture
-- 상태: 부분 완료 (`[~]`) — 2026-11-23 library-finish, 아래 "작업 (2026-11-23, library-finish)" 절. 이전 기록: `[~]` 유지 — 남은 범위·결함 있음(2026-11-23 재판정, 아래 "재판정" 절). 이전 기록: 부분 완료 (`[~]`) — 이 fixture에 접근성 tree golden과 IX.8.5 접근성 진단 0건 확인이 아직 없고, scene document validator(VI.10.1)는 ComponentInstance를 표현하지 못해 "document validator 0 오류"를 컴포넌트 계층 검사기로만 확인했습니다(아래 "후속 수정 (리뷰 반영)", "통합 후 확인").
+- 상태: 완료 (`[x]`) — 2026-11-24 partial-sweep: document validator 0 오류 시험을 상시 시험으로 돌렸습니다(아래 "작업 (2026-11-24, partial-sweep)"). 이전 기록: 부분 완료 (`[~]`) — 2026-11-23 library-finish, 아래 "작업 (2026-11-23, library-finish)" 절. 이전 기록: `[~]` 유지 — 남은 범위·결함 있음(2026-11-23 재판정, 아래 "재판정" 절). 이전 기록: 부분 완료 (`[~]`) — 이 fixture에 접근성 tree golden과 IX.8.5 접근성 진단 0건 확인이 아직 없고, scene document validator(VI.10.1)는 ComponentInstance를 표현하지 못해 "document validator 0 오류"를 컴포넌트 계층 검사기로만 확인했습니다(아래 "후속 수정 (리뷰 반영)", "통합 후 확인").
 - 선행: IX.6(`[x]` 전체), IX.8(section 단위 선행. 작성 당시 미착수라 완화 적용, 통합 후 IX.8.1\~IX.8.6 모두 `[x]` — 아래 "차이"·"통합 후 확인" 참고)
 
 ## 필수 실행 환경
@@ -158,3 +158,29 @@
 - 결함 finding(document crate `validate.rs`, 소유 밖): validator가 ComponentInstance의 instance 소유 slot content 자식을 받아야 합니다.
   고치면 `#[ignore]`를 지우고 이 행을 `[x]`로 올립니다.
 - 접근성 tree golden은 문서 → 접근성 source tree 제품 bridge(XII.8.3)가 없어 넣지 않았습니다. 계획서 검증 열은 validator 0 오류입니다.
+
+## 작업 (2026-11-24, partial-sweep): validator 0 오류 시험 활성화
+
+### 한 일
+
+- 앞 절의 finding(validator가 instance 소유 slot content를 `ParentNotContainer`로 거부)은 XII.10.34 작업(`d212a71e`, Slot
+  content 문서 규칙)이 document validator를 고쳐 해소되었습니다. 이 작업은 validator를 바꾸지 않았고, ignore였던
+  `composed_component_library_fixture_passes_document_validator`의 `#[ignore]`와 낡은 설명을 지워 상시 시험으로 돌렸습니다
+  (`tests/integration/tests/library_component_fixture.rs`).
+
+### 실행한 검증
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-integration-tests --test library_component_fixture` | 2 passed, 0 ignored |
+
+| 검사 | 결과 |
+|---|---|
+| **document validator 0 오류**: Button·TextInput·Modal·List·Radio 합성 fixture의 영속 레코드가 `validate_document`를 미해결 0으로 통과(`composed_component_library_fixture_passes_document_validator`) | 통과 |
+| 영속 레코드의 instance 5개가 override 규칙·펼침 통과(`persisted_fixture_instances_follow_library_rules`) | 통과 |
+
+### 남은 조건
+
+- 행 지시와 검증 열(document validator 0 오류)을 채웠습니다. 선행 IX.6·IX.8의 모든 행은 `[x]`입니다.
+- 접근성 tree golden은 검증 열에 없고, 문서 → 접근성 source tree bridge(XII.8.3)와 함께 다룹니다.
+- 이 보고서를 담은 `Task(IX.9.1)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.

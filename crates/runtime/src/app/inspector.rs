@@ -225,6 +225,8 @@ fn edit_property(
                 .name()
                 .bytes()
                 .fold(0u64, |h, b| h.rotate_left(5) ^ u64::from(b));
+            // 연속 조작도 commit과 같은 lease 판정을 거칩니다(XIX.4.3, ADR-0146 결정 2).
+            window.refresh_leases().map_err(view_failure)?;
             window
                 .history
                 .begin_scrub(control)

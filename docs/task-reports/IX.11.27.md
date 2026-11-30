@@ -3,7 +3,7 @@
 - WBS: IX.11.27
 - 작업명: 영속 command `SetStyleDefaults`(활성 세트 변경)와 `UnsetProperty`(명시 값 지우기), persistent-commands 대역
   끝 번호와 command codec version 3(ADR-0082 결정 4·5, Compatibility)
-- 상태: 부분 완료 (`[~]`) — command·codec·undo·property test·옛 codec journal·모르는 command 봉인은 확인했습니다. "세트
+- 상태: 부분 완료 (`[~]`) — 2026-11-24 partial-sweep: 앱 창·`stellar apply`·CLI 세 저장 경로 모두 세트 변경이 `stellar.yaml` 한 줄임을 확인해 이 행의 범위는 끝났습니다. 선행 IX.11.25가 `[~]`라 `[x]`로 올리지 않습니다(아래 "작업 (2026-11-24, partial-sweep)"). 이전 기록: 부분 완료 (`[~]`) — command·codec·undo·property test·옛 codec journal·모르는 command 봉인은 확인했습니다. "세트
   변경 뒤 저장 diff가 한 줄"은 CLI `style-defaults set` 경로에서만 성립하고, `stellar apply`(`ops::apply`) 경로는
   generation 파일 두 개를 함께 바꿉니다(아래 "차이").
 - 결정: ADR-0086 결정 10, ADR-0087 결정 2, ADR-0115 결정 4
@@ -60,3 +60,31 @@
 
 - 위 `ops::apply` 수정 전까지 앱·`stellar apply`로 세트만 바꾸면 Git diff가 세 파일입니다.
 - 선행 IX.11.25(엔진이 세트로 푼 값만 받음)가 `[ ]`입니다.
+
+## 작업 (2026-11-24, partial-sweep): 세 저장 경로의 "diff 한 줄" 확인
+
+### 한 일
+
+- 앞 절의 차이(`stellar apply`가 세트 변경 때 generation 파일을 함께 바꿈)는 style-apply-revision 작업(ADR-0128 결정 1·2)이
+  `ops::apply`에서 문서 레코드가 그대로인 transaction의 generation 저장을 건너뛰게 해 해소되었습니다.
+- 앱 창 저장 경로에는 같은 확인이 없어 시험을 더했습니다(`crates/runtime/src/window_session/source_tests.rs`
+  `a_window_save_of_only_a_style_defaults_change_changes_one_manifest_line`). 제품 코드는 바꾸지 않았습니다.
+
+### 실행한 검증
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-runtime --lib a_window_save_of_only_a_style_defaults_change` | 1 passed |
+| `cargo test -p stellar-ops --lib a_style_defaults_only_transaction_writes_one_manifest_line_and_no_generation` | 통과(기존 시험) |
+
+| 검사 | 결과 |
+|---|---|
+| 앱 창에서 `SetStyleDefaults`만 적용하고 저장하면 바뀐 파일이 `stellar.yaml` 하나, 바뀐 줄이 `style_defaults: react-native` 하나 | 통과 |
+| `stellar apply`로 세트만 바꾸면 `stellar.yaml` 한 줄, generation 없음(ADR-0128 시험) | 통과 |
+| CLI `stellar style-defaults set` 한 줄(앞 절) | 통과(기존) |
+
+### 남은 조건
+
+- 이 행의 검증 열 다섯 항목을 모두 채웠습니다. 선행 IX.11.25가 `[~]`라 계획 1.2 규칙 4에 따라 `[~]`이고, IX.11.25가 `[x]`가
+  되면 이 커밋을 근거로 `[x]`입니다.
+- 이 보고서를 담은 `Task(IX.11.27)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.

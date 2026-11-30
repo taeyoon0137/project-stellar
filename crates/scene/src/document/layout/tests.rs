@@ -599,6 +599,38 @@ fn react_native_defaults_lay_out_every_frame_as_a_column() {
     assert_eq!(transform_of(&built, 12), translate(0., 30.));
 }
 
+#[test]
+fn the_same_flex_document_follows_the_css_and_react_native_flex_defaults() {
+    // 검증 기준(IX.11.25 "`react-native` 세트에서 같은 문서의 flex 기본 배치가 RN 기대값과 같음"): `display: flex`만
+    // 명시한 30×30 container에 20×20 Frame 둘. 기대값 출처:
+    // - `css`: CSS Flexbox 1 §5.1 `flex-direction` initial `row`, §7.1 `flex-shrink` initial 1. 넘친 10px을 두 item이
+    //   같은 비율로 줄여 폭 15, x 0·15(자동 최소 크기는 내용이 없어 0, §4.5).
+    // - `react-native`: RN 문서 "Layout with Flexbox"의 `flexDirection` 기본 `column`과 `flexShrink` 기본 0. 세로로 쌓이고
+    //   줄지 않아 y 0·20, 크기 20×20(넘침).
+    let mut model = empty_model();
+    for record in [
+        node(11, Some(10), 0x10, frame(30., 30., 0., 0.)),
+        node(21, Some(11), 0x10, frame(20., 20., 0., 0.)),
+        node(22, Some(11), 0x20, frame(20., 20., 0., 0.)),
+    ] {
+        model.insert_node(record).unwrap();
+    }
+    set_layout(&mut model, 11, &[("display", "flex")]);
+
+    let built = document_scene_source(&model, sid(10), SceneSourceOptions::default()).unwrap();
+    assert_eq!(transform_of(&built, 21), translate(0., 0.));
+    assert_eq!(transform_of(&built, 22), translate(15., 0.));
+    assert_eq!(frame_size(&built, 21), Size2::new(15., 20.).unwrap());
+    assert_eq!(frame_size(&built, 22), Size2::new(15., 20.).unwrap());
+
+    model.set_style_defaults("react-native");
+    let built = document_scene_source(&model, sid(10), SceneSourceOptions::default()).unwrap();
+    assert_eq!(transform_of(&built, 21), translate(0., 0.));
+    assert_eq!(transform_of(&built, 22), translate(0., 20.));
+    assert_eq!(frame_size(&built, 21), Size2::new(20., 20.).unwrap());
+    assert_eq!(frame_size(&built, 22), Size2::new(20., 20.).unwrap());
+}
+
 fn text_payload(text: &str) -> NodePayload {
     NodePayload::Text(
         TextPayload::new(UserText::new(text), vec![Paragraph { style: 0 }], vec![]).unwrap(),

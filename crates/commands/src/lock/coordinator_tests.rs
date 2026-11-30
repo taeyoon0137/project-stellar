@@ -269,3 +269,25 @@ fn child_process_holds_lease() {
     }
     held.release().unwrap();
 }
+
+#[test]
+fn lease_watch_sees_new_and_released_leases_from_another_handle() {
+    // 검증 기준(XIX.4.5, ADR-0146 결정 2): 관찰기는 다른 창이 잡고 푼 lease를 다음 조회에서 봅니다. 목록이 비어 있고
+    // 디렉터리가 그대로면 다시 읽지 않지만, 그 사이 생긴 항목은 디렉터리 수정 시각으로 알아챕니다.
+    let temp = TempDir::new("watch");
+    let mut watch = LeaseWatch::new(ProjectLockCoordinator::open(&temp.0, KEY).unwrap());
+    let other = ProjectLockCoordinator::open(&temp.0, KEY).unwrap();
+    assert!(watch.current().unwrap().is_empty());
+    assert!(watch.current().unwrap().is_empty());
+    let held = other.try_acquire(lease(910, &[13])).unwrap();
+    assert!(
+        watch.current().unwrap().get(LeaseId(sid(910))).is_some(),
+        "새 lease를 봅니다"
+    );
+    held.release().unwrap();
+    assert!(watch.current().unwrap().is_empty(), "푼 lease는 사라집니다");
+    let again = other.try_acquire(lease(911, &[12])).unwrap();
+    assert!(watch.current().unwrap().get(LeaseId(sid(911))).is_some());
+    drop(again);
+    assert!(watch.current().unwrap().is_empty());
+}

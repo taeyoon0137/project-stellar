@@ -2,7 +2,7 @@
 
 - WBS: XIX.4.3
 - 작업명: 잠긴 subtree의 편집을 user command validator가 거부(조회·선택 허용)
-- 상태: 부분 완료 (`[~]`)
+- 상태: 완료 (`[x]`) — 2026-11-24 partial-sweep: 앱 창 history와 `stellar apply`가 같은 판정으로 lease 안 사용자 편집을 거부합니다(아래 "작업 (2026-11-24, partial-sweep)"). 이전 기록: 부분 완료 (`[~]`)
 - 선행: XIX.4.2, Phase VII
 - 결정: [ADR-0093](../adr/ADR-0093-agent-permission-and-edit-lease.md)
 
@@ -50,3 +50,42 @@
 ## 근거 커밋
 
 - `537dbbd7`
+
+## 작업 (2026-11-24, partial-sweep): 앱 창 사용자 편집 경로의 lease 판정
+
+### 한 일
+
+- 결정: [ADR-0146](../adr/ADR-0146-partial-rows-user-lease-judgement-and-text-engine-inputs.md) 결정 1·2.
+- `crates/commands/src/lock/lease.rs`: 판정 주체를 호출자가 정하는 `execute_leased_as`. `execute_leased`는 이 함수를 출처
+  주체로 부릅니다(판정 경로 하나).
+- `crates/history/src/{history,entry,window}.rs`: `History`가 lease 목록(`set_leases`)을 갖고, 기록(`record_document`,
+  `record_grouped`)·preview(`update_preview`)·Undo·Redo가 `execute_leased_as`로 실행합니다. 사용자 출처와 Undo·Redo
+  재생은 사용자로 판정하고, 에이전트 출처는 자기 lease로 판정하는 `stellar_history::agent` 경로가 맡습니다. 거부는
+  `HistoryError::Lease`이고 문서·revision·history가 그대로입니다. 거부된 Undo 항목은 stack에 남습니다.
+- `crates/runtime/src/window_session.rs`: `refresh_leases`가 기록·Undo·Redo 앞에서 조정자의 lease를 읽어 history에
+  넣습니다. 조정자를 읽지 못하면 `WindowSessionEditError::Leases`로 거부합니다(fail closed). OS 사용자 데이터 위치를 모르면
+  조정자가 없으므로 빈 목록입니다. `crates/runtime/src/app/inspector.rs`: 속성 연속 조작(scrub) 시작도 같은 판정을 거칩니다.
+- `stellar apply` 경로는 XIX.4.5 보고서의 같은 날 절입니다.
+
+### 실행한 검증
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-history` | lib 57 passed |
+| `cargo test -p stellar-commands --lib` | 268 passed, 6 ignored |
+| `cargo test -p stellar-runtime --lib`(샌드박스 해제, 기본 잠금 디렉터리 사용) | 478 passed 뒤 실패 1건(`HOME` 없는 자식 프로세스 fixture)을 고친 뒤 `window_session` 51 passed |
+| `cargo clippy -p stellar-commands -p stellar-history -p stellar-ops -p stellar-agent-edit -p stellar-runtime --all-targets --locked -- -D warnings` | 경고 0 |
+
+| 검사 | 결과 |
+|---|---|
+| history의 기록·grouping·preview·Undo가 lease 안이면 거부되고 문서·revision·항목 수가 그대로, lease 밖은 허용, 풀린 뒤 같은 Undo 성공(`record_preview_and_undo_inside_a_lease_are_rejected_without_effect`) | 통과 |
+| 에이전트 출처 항목의 Undo도 사용자로 판정해 lease 안이면 거부(`agent_origin_entries_are_undone_as_the_user`) | 통과 |
+| 같은 프로젝트의 두 앱 창에서 lease 안 사용자 편집·Undo 거부, lease 밖 허용, 푼 뒤 허용(`every_window_of_the_project_rejects_user_edits_inside_another_processs_lease`) | 통과 |
+| 같은 창의 에이전트가 승인받은 lease 안 사용자 편집 거부(`stellar_apply_and_the_app_window_see_the_same_lease`) | 통과 |
+| operation matrix(`user_operation_matrix_on_leased_subtree`, 기존 18 case) | 통과 |
+
+### 남은 조건
+
+- 행 범위(사용자 command validator 거부, 조회·선택 허용)와 검증 열(operation matrix)을 앱 창·CLI 경로까지 채웠습니다. 셸 UI가
+  거부를 어떻게 보이는지는 UI 재설계 때 정합니다.
+- 이 보고서를 담은 `Task(XIX.4.3)` 커밋(브랜치 `lane/partial-sweep`)이 근거 커밋입니다.
