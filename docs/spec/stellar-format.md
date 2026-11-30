@@ -83,6 +83,8 @@ big-endian입니다.
 - 에셋 파일은 원본 bytes 그대로여야 파일 이름의 hash와 맞습니다. 그래서 기본 `.gitattributes`의 마지막 줄
   `assets/** -text`가 `assets/` 아래 파일의 Git 줄 끝 변환을 끕니다(ADR-0159 결정 1). 이 줄이 없는 기존 프로젝트는
   `stellar diagnose`가 `asset-line-endings` 경고를 내고, `stellar assets attributes <프로젝트>`가 줄을 더합니다(결정 5).
+  줄은 앞으로 할 commit만 막으므로, 이미 줄 끝이 바뀐 채 commit된 에셋은 원본 bytes를 가진 작업 트리에서 다시 commit해야
+  합니다(그 파일은 줄을 더한 뒤 `git status`에 수정됨으로 보임).
 - 어떤 node도 참조하지 않는 이미지 record와 어떤 record도 가리키지 않는 에셋 파일은 자동으로 지우지 않습니다(undo가 되살릴 수
   있음). `stellar diagnose`가 `unreferenced-asset`(정보)으로 알리고, `stellar assets gc <프로젝트> [--dry-run]`이 catalog에서
   record를 빼고 파일을 유예 시간 뒤 지웁니다(ADR-0159 결정 5).

@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | `gc` | 어떤 문서·컴포넌트 node도 참조하지 않는 이미지 record를 catalog에서 빼고, 어떤 record도 가리키지 않는 `assets/` 파일을 유예 시간(`config/storage-gc.yaml`) 뒤 지움 | catalog 원본·cache·`assets/`(저장 잠금 안) |
 //! | `gc --dry-run` | 같은 판정으로 뺄 record와 지울 파일만 보고 | 없음 |
-//! | `attributes` | `.gitattributes` 끝에 `assets/** -text`를 더함(이미 보호되면 그대로) | `.gitattributes` |
+//! | `attributes` | `.gitattributes` 끝에 `assets/** -text`를 더함(이미 보호되면 그대로). 더했으면 이미 commit된 텍스트형 에셋을 다시 commit하라는 정보 진단(`asset-recommit`)을 냄 | `.gitattributes` |
 //!
 //! 이미지 node를 지워도 record와 파일은 자동으로 지우지 않습니다(앱 undo가 되살릴 수 있음). 정리는 이 명령뿐입니다.
 
@@ -21,6 +21,9 @@ use stellar_ops::asset_cleanup::{
 use stellar_ops::git_cache::Rebuild;
 
 const USAGE: &str = "assets gc <프로젝트> [--dry-run] | attributes <프로젝트>";
+
+/// `attributes`가 줄을 더했을 때 알리는 후속 작업(ADR-0159 Migration).
+const RECOMMIT_NOTE: &str = "이 줄은 앞으로 할 commit만 보호합니다. 줄을 더하기 전에 commit된 SVG 같은 텍스트형 에셋은 Git에 줄 끝이 바뀐 채 들어 있을 수 있습니다. 원본 bytes를 가진 이 작업 트리에서 `.gitattributes`와 함께 `git status`에 수정됨으로 보이는 `assets/` 파일을 다시 commit하세요. 줄 끝이 바뀐 채 받은 사본(clone)에서는 고칠 수 없습니다";
 
 fn count(n: usize) -> JsonValue {
     JsonValue::int(i64::try_from(n).unwrap_or(i64::MAX))
@@ -147,6 +150,16 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         [operation, project] if operation == "attributes" && !project.starts_with("--") => {
             let report = asset_cleanup::protect_line_endings(Path::new(project))
                 .map_err(|e| fail(project, e))?;
+            // 줄은 앞으로 할 commit만 막습니다. 이미 줄 끝이 바뀐 채 commit된 에셋은 다시 commit해야 고쳐집니다.
+            let diagnostics = if report.added {
+                vec![Diagnostic {
+                    severity: Severity::Info,
+                    code: "asset-recommit",
+                    message: RECOMMIT_NOTE.to_string(),
+                }]
+            } else {
+                Vec::new()
+            };
             Ok(Success {
                 result: JsonValue::object(vec![
                     ("operation", JsonValue::string("attributes")),
@@ -157,7 +170,7 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                     ),
                     ("added", JsonValue::Bool(report.added)),
                 ]),
-                diagnostics: Vec::new(),
+                diagnostics,
             })
         }
         _ => Err(usage()),

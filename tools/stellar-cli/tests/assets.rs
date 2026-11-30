@@ -29,6 +29,22 @@ fn result(value: &JsonValue) -> &JsonValue {
     value.get("result").expect("result")
 }
 
+/// envelope `diagnostics`의 code 목록.
+fn diagnostic_codes(value: &JsonValue) -> Vec<String> {
+    value
+        .get("diagnostics")
+        .and_then(JsonValue::as_array)
+        .unwrap()
+        .iter()
+        .map(|d| {
+            d.get("code")
+                .and_then(JsonValue::as_str)
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
 /// `diagnose --kind <kind>`의 진단 code 목록.
 fn codes(home: &Path, root: &str, kind: &str) -> Vec<String> {
     let (code, envelope) = stellar(home, &["diagnose", root, "--kind", kind]);
@@ -73,12 +89,15 @@ fn diagnose_and_assets_commands_find_and_fix_asset_problems() {
         result(&envelope).get("added").and_then(JsonValue::as_bool),
         Some(true)
     );
+    // 줄을 더하면 이미 commit된 텍스트형 에셋을 다시 commit해야 한다고 알립니다(리뷰 지적).
+    assert_eq!(diagnostic_codes(&envelope), ["asset-recommit"]);
     assert!(codes(&home, root, "asset-line-endings").is_empty());
     let (_, again) = stellar(&home, &["assets", "attributes", root]);
     assert_eq!(
         result(&again).get("added").and_then(JsonValue::as_bool),
         Some(false)
     );
+    assert!(diagnostic_codes(&again).is_empty());
 
     // 어떤 record도 가리키지 않는 에셋 파일(유예 시간보다 오래됨).
     let orphan =

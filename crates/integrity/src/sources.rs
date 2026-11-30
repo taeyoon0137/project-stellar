@@ -628,7 +628,7 @@ pub fn unreferenced_assets(records: &[StableId], files: &[String]) -> Contributi
 }
 
 /// `.gitattributes`가 `assets/` 아래 파일의 줄 끝 변환을 끄지 않으면 경고 하나를 냅니다(프로젝트 단위). 판정은 호출자가
-/// 합니다.
+/// 합니다. 줄은 앞으로 할 commit만 막으므로 이미 commit된 에셋을 다시 commit해야 한다는 것도 설명에 넣습니다.
 pub fn asset_line_endings(protected: bool) -> Contribution {
     let diagnostics = if protected {
         Vec::new()
@@ -643,7 +643,7 @@ pub fn asset_line_endings(protected: bool) -> Contribution {
             "asset-text-conversion",
             "assets",
             format!(
-                "`.gitattributes`가 에셋 폴더의 줄 끝 변환을 끄지 않아 SVG 같은 텍스트형 에셋이 commit 뒤 원본 bytes와 달라질 수 있습니다(`{ASSETS_ATTRIBUTES_COMMAND}`로 `assets/** -text` 추가)"
+                "`.gitattributes`가 에셋 폴더의 줄 끝 변환을 끄지 않아 SVG 같은 텍스트형 에셋이 commit 뒤 원본 bytes와 달라질 수 있습니다(`{ASSETS_ATTRIBUTES_COMMAND}`로 `assets/** -text` 추가). 이미 commit된 텍스트형 에셋은 줄을 더한 뒤 원본 bytes를 가진 작업 트리에서 다시 commit해야 고쳐집니다"
             ),
         )]
     };

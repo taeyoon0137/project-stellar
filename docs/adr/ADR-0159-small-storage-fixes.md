@@ -99,6 +99,11 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
      `.gitattributes`에 `assets/**`(또는 `/assets/**`) 패턴과 `-text`·`binary`를 가진 줄이 있고 그 뒤 줄에 `text`·`text=…`·
      `!text`가 없으면 보호된 것으로 봅니다. `stellar assets attributes <프로젝트>`가 끝에 `assets/** -text`를 더합니다(이미
      보호되면 그대로, 읽은 뒤 바뀌었으면 쓰지 않음). 열기·저장은 `.gitattributes`를 바꾸지 않습니다.
+   - 이 줄은 앞으로 할 commit만 막습니다. 줄을 더하기 전에 줄 끝이 바뀐 채 commit된 텍스트형 에셋은 원본 bytes를 가진
+     작업 트리에서 다시 commit해야 고쳐집니다. 그래서 `stellar assets attributes`는 줄을 더했을 때 정보 진단
+     `asset-recommit`으로 이를 알리고, `asset-line-endings` 진단 설명에도 같은 내용을 넣습니다. 영향받은 파일 목록은 내지
+     않습니다. 목록을 정확히 만들려면 Git index blob을 읽어야 하는데, 이 명령은 Git을 실행하지 않고(신뢰하지 않은
+     프로젝트에서도 같은 결과) 그 파일은 줄을 더한 뒤 `git status`에 수정됨으로 보이기 때문입니다.
 
 ## Alternatives
 
@@ -144,8 +149,11 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
 - 지운 이미지의 record·파일과 record 없는 파일이 `diagnose`에 보이고 `stellar assets gc`로 정리됩니다(시험
   `diagnose_reports_unreferenced_record_and_files_and_gc_cleans_them`, `diagnose_and_assets_commands_find_and_fix_asset_problems`).
   컴포넌트 정의만 가리키는 record는 지우지 않습니다(시험 `records_referenced_only_by_component_definitions_are_kept`).
-- 기존 프로젝트의 `.gitattributes`에 에셋 줄이 없으면 `diagnose`가 경고하고 `stellar assets attributes`가 고칩니다(시험
-  `line_ending_diagnostic_and_explicit_fix_for_existing_projects`).
+- 기존 프로젝트의 `.gitattributes`에 에셋 줄이 없으면 `diagnose`가 경고하고 `stellar assets attributes`가 줄을 더합니다(시험
+  `line_ending_diagnostic_and_explicit_fix_for_existing_projects`). 이미 줄 끝이 바뀐 채 commit된 에셋은 줄만 더해서는
+  고쳐지지 않고, 원본 bytes를 가진 작업 트리에서 다시 commit해야 합니다. 재현(시스템 Git, 전역 설정 없음): 옛
+  `.gitattributes`로 CRLF SVG를 commit하고 줄을 더해 commit하면 원래 작업 트리의 `git status`에 그 SVG가 ` M`으로 보이고
+  clone한 쪽 hash는 여전히 이름과 다릅니다. 그 작업 트리에서 다시 commit한 뒤 clone하면 hash가 이름과 같습니다.
 - 앱 창에서 같은 이미지를 다시 가져온 뒤 저장 전에 `stellar assets gc`가 돌아도, 재사용한 파일은 유예 시간 안이라
   지우지 않습니다(시험 `gc_keeps_an_old_orphan_that_an_unsaved_import_just_reused`,
   `dedup_import_refreshes_modified_time_of_the_reused_file`, `dedup_import_puts_an_old_orphan_back_inside_grace`). 그래서
@@ -185,6 +193,8 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
 
 ## Migration
 
-- 기존 프로젝트의 `.gitattributes`는 자동으로 바꾸지 않습니다. `diagnose`가 알리고 `stellar assets attributes`가 고칩니다.
+- 기존 프로젝트의 `.gitattributes`는 자동으로 바꾸지 않습니다. `diagnose`가 알리고 `stellar assets attributes`가 줄을
+  더합니다. 그 뒤 원본 bytes를 가진 작업 트리에서 `.gitattributes`와 함께 `git status`에 수정됨으로 보이는 `assets/`
+  파일을 다시 commit합니다. 줄 끝이 바뀐 채 받은 사본(clone)에서는 원본 bytes가 없어 고칠 수 없습니다.
 - 이미 쌓인 참조 없는 record·파일은 `stellar assets gc`로 정리합니다(형식 변경 없음).
 - 옛 형식 Target Profile 항목은 그대로 읽고 씁니다. 현재 형식으로 바꿀 값을 알 수 없어 migration step을 두지 않습니다.
