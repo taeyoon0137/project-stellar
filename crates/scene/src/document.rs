@@ -1757,9 +1757,18 @@ pub fn scene_edits<'a>(
     }
     // 8. 편집: 이전과 다른 node만 Upsert. 새 목록에서 빠진 자식(지운 node·빠진 node·다른 부모로 간 node 제외)도
     //    source에서 지웁니다.
-    let listed: HashSet<SceneKey> = upserts
-        .values()
-        .flat_map(|node| node.children.iter().copied())
+    // 자식 목록이 그대로인 node(대부분)는 자식 이동·제거와 무관하므로 목록이 바뀐 node만 봅니다.
+    let relisted: Vec<(&SceneKey, &SourceNode)> = upserts
+        .iter()
+        .filter(|(key, node)| {
+            source
+                .get(**key)
+                .is_none_or(|previous| previous.children != node.children)
+        })
+        .collect();
+    let listed: HashSet<SceneKey> = relisted
+        .iter()
+        .flat_map(|(_, node)| node.children.iter().copied())
         .collect();
     for id in &removed {
         collect_keys(source, SceneKey::node(*id), &mut gone);
@@ -1768,13 +1777,10 @@ pub fn scene_edits<'a>(
     for id in &left {
         collect_keys(source, SceneKey::node(*id), &mut gone);
     }
-    for (key, node) in &upserts {
-        if let Some(previous) = source.get(*key) {
+    for (key, _) in &relisted {
+        if let Some(previous) = source.get(**key) {
             for child in &previous.children {
-                if !node.children.contains(child)
-                    && !upserts.contains_key(child)
-                    && !listed.contains(child)
-                {
+                if !upserts.contains_key(child) && !listed.contains(child) {
                     collect_keys(source, *child, &mut gone);
                 }
             }
