@@ -141,7 +141,8 @@ Accepted (2026-11-23).
   - `asset-line-endings`(12): 프로젝트 `.gitattributes`가 `assets/` 아래 파일의 Git 줄 끝 변환을 끄지 않음(code
     `asset-text-conversion`). 경고 수준이고 `stellar assets attributes`가 줄을 더합니다.
 - 결정 7(headless 수집 범위)에 두 생산자를 더합니다. 둘 다 프로젝트 단위 외부 생산자(origin `unreferenced-assets`,
-  `asset-line-endings`)이고 footprint는 문서 변경과 무관합니다. 판정은 `stellar_ops::asset_cleanup`이 텍스트 원본 전체와
-  `.gitattributes`로 하고, `diagnose_snapshot`이 결과를 넣습니다. 진단에는 파일 경로를 넣지 않고 content hash와 asset
-  StableId만 씁니다.
+  `asset-line-endings`)이고 footprint는 문서 변경과 무관합니다. 판정은 `stellar_ops::asset_cleanup`이 열린 snapshot의 문서
+  읽기(cache 부분 로딩 포함), 컴포넌트 원본, catalog 파일과 `.gitattributes`로 하고, `diagnose_snapshot`이 결과를 넣습니다.
+  텍스트 원본 전체를 다시 해석하는 일은 정리 명령(`stellar assets gc`)에서만 합니다(ADR-0159 결정 5). 진단에는 파일 경로를
+  넣지 않고 content hash와 asset StableId만 씁니다.
 - remediation action inventory는 바꾸지 않습니다. 두 종류는 명시 CLI 명령으로 정리하며 action이 없습니다.

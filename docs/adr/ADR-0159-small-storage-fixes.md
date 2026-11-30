@@ -44,7 +44,10 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
    - 그 자리에 어떤 항목이든(끊긴 symlink 포함) 있으면 만들지 않습니다. 끊긴 symlink의 대상을 만들지 않으므로 기존 읽기의
      symlink 규칙이 그대로 적용됩니다. 부모는 실제 경로로 해석해 그 안에 만듭니다(쓰기가 부모를 해석하는 위치와 같음).
    - CLI 경로(`stellar_ops::component_source::create`)는 폴더가 없으면 부모 폴더로 프로젝트를 찾아 저장 잠금과 chunk
-     검사를 먼저 합니다. 폴더를 만든 뒤 단계가 실패하면 이번에 만든 빈 폴더를 지웁니다.
+     검사를 먼저 합니다. 폴더를 만든 뒤 단계가 실패하면 이번에 만든 빈 폴더를 지웁니다(시험
+     `failed_create_in_missing_folder_leaves_no_empty_folder`).
+   - 제품에서 컴포넌트 원본을 새로 만드는 경로는 이 CLI 경로(`stellar component-source create`) 하나입니다. 앱 runtime에서
+     `component_source::create`를 부르는 곳은 시험 모듈뿐이고, FFI·MCP에는 생성 경로가 없습니다(grep).
 
 3. **QA 샘플 example은 지우지 않고 제품 저장 순서로 고친다(S23).**
    - 문서를 `session::commit`으로 텍스트 원본(Git 원본)에 쓰고, `cache::rebuild_from_text`로 그 원본에서 cache와 짝 표시를
