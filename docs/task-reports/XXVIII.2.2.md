@@ -56,11 +56,11 @@
 
 ## 차이(작업 지시와 다른 점)
 
-- **corpus 기대 결과 한 항목이 낡았습니다.** `document-definition-trailing`(문서 정의 뒤 1 byte)은 corpus 기준 commit `24728e3`에서 `Malformed[trailing bytes]`였지만, 지금은 문서 정의 뒤 bytes를 Text style 표로 읽으므로 `Malformed[Text style 표 형식]`으로 거부합니다. 거부 판정은 같고 오류 이유만 바뀌었습니다. 이 어긋남은 runner가 처음 잡은 것입니다(XXVIII.2.1 보고서 "오류 enum을 바꾸면 manifest를 다시 만들어야 하며, 이를 강제하는 저장소 검사는 없습니다"). corpus는 이 작업의 소유 경로가 아니어서 고치지 않았습니다. corpus 소유 작업이 `cargo xtask conformance --bless`를 실행하면 그 한 줄만 바뀌고 runner가 통과합니다(시험으로 확인).
+- **corpus 기대 결과 한 항목이 낡았습니다.** `document-definition-trailing`(문서 정의 뒤 1 byte)은 corpus 기준 commit `24728e3`에서 `Malformed[trailing bytes]`였지만, 지금은 문서 정의 뒤 bytes를 Text style 표로 읽으므로 `Malformed[Text style 표 형식]`으로 거부합니다. 거부 판정은 같고 오류 이유만 바뀌었습니다. 이 어긋남은 runner가 처음 잡은 것입니다(XXVIII.2.1 보고서 "오류 enum을 바꾸면 manifest를 다시 만들어야 하며, 이를 강제하는 저장소 검사는 없습니다"). corpus는 이 작업의 소유 경로가 아니어서 고치지 않았습니다. corpus 소유 작업이 `cargo xtask conformance --bless`를 실행하면 그 한 줄만 바뀌고 runner가 통과합니다(시험으로 확인). 다만 이 어긋남은 이름만의 문제가 아닙니다. 의미 명세 §2.5(`docs/spec/stellar-semantic-model.md`)는 decoder가 "끝 잔여 bytes"를 거부해야 한다고만 적고 있고, 기준 구현은 지금 문서 정의 뒤 유효한 Text style 표를 받아들입니다. 명세를 따른 독립 구현은 그 입력을 거부하므로, `--bless`만 하면 명세와 기준 구현의 차이가 가려집니다. §2.5 갱신과 Text style 표가 붙은 정의(받아들임·잘린 표 거부) corpus 항목 추가를 함께 해야 합니다(두 번째 검토에서 확인).
 - manifest 형식 문서(`docs/spec/conformance/README.md` §4·§5·§7)에 runner·schema·갱신 절차를 적는 일은 같은 이유로 하지 않았습니다. 규칙의 기준은 이 보고서, ADR-0144, `--schema` 출력입니다.
 
 ## 남은 위험 / 한계
 
-- corpus 갱신(`--bless` 실행)과 README §7 문구 갱신은 corpus 소유 작업 몫입니다. 그 전까지 `cargo xtask conformance`는 종료 65입니다.
+- corpus 갱신(`--bless` 실행)과 README §7 문구 갱신, 의미 명세 §2.5의 Text style 표 반영과 그 corpus 항목 추가는 corpus·명세 소유 작업 몫입니다. 그 전까지 `cargo xtask conformance`는 종료 65입니다.
 - 오류 이름은 `Debug` 표현에서 만듭니다. 오류 타입이 `Debug`를 손으로 구현해 variant 모양과 다르게 쓰면 이름이 달라지고 runner가 어긋남으로 보고합니다(조용히 통과하지는 않음).
 - 외부 구현 규약은 입력마다 프로세스를 하나 띄웁니다. corpus가 수천 항목으로 커지면 batch 규약이 필요합니다.

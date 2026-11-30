@@ -44,6 +44,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
    줄 불변) 바뀐 항목을 보고합니다. corpus 소유 작업이 실행하고 바뀐 줄을 리뷰합니다. 저장소 corpus의
    `document-definition-trailing`은 Text style 표 도입 뒤 오류 이유가 `trailing bytes`에서 `Text style 표 형식`으로 바뀌어
    지금 어긋나 있습니다. corpus는 이 lane의 소유 경로가 아니라 고치지 않고, 시험이 이 어긋남을 정확히 하나로 고정합니다.
+   이 어긋남은 이름만의 차이가 아닙니다. 의미 명세 §2.5는 끝 잔여 bytes를 거부한다고만 적고 기준 구현은 문서 정의 뒤 유효한
+   Text style 표를 받아들이므로, `--bless`만으로 닫지 않고 §2.5와 corpus 항목(Text style 표가 붙은 정의)을 함께 고칩니다.
 
 ### release feature inventory (XVI.11.8)
 

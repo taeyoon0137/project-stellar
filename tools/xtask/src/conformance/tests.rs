@@ -23,8 +23,10 @@ fn official_report() -> Report {
 /// 저장소 corpus에서 기대 결과가 공식 구현과 어긋난 항목(corpus 기준 commit 뒤 기준 구현이 바뀜).
 ///
 /// `document-definition-trailing`: 문서 정의 뒤 bytes를 Text style 표로 읽게 된 뒤(text_styles) 오류 이유가
-/// `trailing bytes`에서 `Text style 표 형식`으로 바뀌었습니다. 거부 판정은 같습니다. corpus 소유 작업이
-/// `cargo xtask conformance --bless`로 갱신하면 이 목록을 비웁니다(ADR-0144 결정 4).
+/// `trailing bytes`에서 `Text style 표 형식`으로 바뀌었습니다. 거부 판정은 같습니다. 다만 의미 명세 §2.5는
+/// 아직 "끝 잔여 bytes는 거부"라고만 적고 있어, 기준 구현이 문서 정의 뒤 유효한 Text style 표를 받아들이는 것은
+/// 명세와 다릅니다. 이름만 갱신(`--bless`)하면 이 차이가 가려지므로, corpus·명세 소유 작업이 §2.5와 corpus
+/// 항목(Text style 표가 붙은 정의 등)을 함께 고친 뒤 이 목록을 비웁니다(ADR-0144 결정 4).
 const KNOWN_DRIFT: [&str; 1] = ["document-definition-trailing"];
 
 fn failing_ids(report: &Report) -> Vec<String> {
