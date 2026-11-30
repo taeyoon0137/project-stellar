@@ -310,8 +310,30 @@ fn build_phase_is_read_from_the_xcode_project_and_matches_release_build() {
         format!("{release} --all-features"),
         format!("{release}\ncargo build -p stellar-mcp --release"),
         format!("{release}\ncargo build --release"),
+        // 붙여 쓴 짧은 옵션과 묶음.
+        format!("{release} -Fagent"),
+        format!("{release} -rFagent"),
+        format!("{release}\ncargo build -pstellar-mcp"),
+        // 한 줄에 이어 쓴 두 번째 명령, `\`로 다음 줄에 넘긴 인자.
+        format!("{release} && cargo build -p stellar-mcp --release"),
+        format!("{release};cargo build -p stellar-mcp"),
+        format!("{release} \\\n  --features agent"),
+        // 별칭·toolchain·전역 옵션을 쓴 cargo build.
+        format!("{release}\ncargo b -p stellar-mcp"),
+        format!("{release}\ncargo +nightly build -p stellar-ffi --features agent"),
+        format!("{release}\ncargo --locked build -p stellar-ffi -F agent"),
+        format!("{release}\n\"$HOME/.cargo/bin/cargo\" build -p stellar-mcp"),
     ] {
         assert_eq!(codes(&bad), ["build-setting"], "{bad}");
+    }
+    // 같은 명령을 `\`로 나눠 쓰거나 짧은 옵션을 써도 release_build 명령입니다. cargo를 부르지 않는 낱말
+    // (`command -v cargo`, 문자열 속 cargo)은 build 명령이 아닙니다.
+    for good in [
+        "cargo build -p stellar-ffi \\\n  --release --target aarch64-apple-darwin",
+        "cargo build -pstellar-ffi -r --target aarch64-apple-darwin -j 8 -Zunstable-options",
+        "if ! command -v cargo >/dev/null 2>&1; then echo \"cargo not found\" >&2; fi\ncargo build -p stellar-ffi --release --target aarch64-apple-darwin",
+    ] {
+        assert!(codes(good).is_empty(), "{good}: {:?}", codes(good));
     }
     // inventory와 다른 release 명령(target·profile·package)은 release_build 불일치입니다.
     for other in [

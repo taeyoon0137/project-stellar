@@ -503,15 +503,133 @@ pub fn build_phase_script(pbxproj: &str, phase: &str) -> Option<String> {
     None
 }
 
-/// 셸 명령 구분자(그 뒤 낱말은 같은 cargo 명령의 인자가 아님).
-const SHELL_SEPARATORS: [&str; 5] = [";", "&&", "||", "|", "&"];
+/// 셸 스크립트를 단순 명령 문장으로 나눕니다.
+///
+/// 주석(`#` 뒤)을 지우고, 줄 끝 `\` 이음은 한 줄로 합치고, 명령 구분자(`;`·`&&`·`||`·`|`·`&`)로 나눕니다. 구분자가
+/// 낱말에 붙어 있어도(`darwin;`) 나눕니다. 한 줄에 이어 쓴 두 번째 명령이나 다음 줄로 넘긴 인자를 놓치지 않기 위한
+/// 것이고, 셸 문법 전체(따옴표 안 구분자, 변수 전개)를 해석하지는 않습니다.
+fn shell_statements(script: &str) -> Vec<String> {
+    let mut logical = Vec::new();
+    let mut pending = String::new();
+    for line in script.lines() {
+        let code = line.split('#').next().unwrap_or("").trim_end();
+        match code.strip_suffix('\\') {
+            Some(head) => {
+                pending.push_str(head);
+                pending.push(' ');
+            }
+            None => {
+                pending.push_str(code);
+                logical.push(std::mem::take(&mut pending));
+            }
+        }
+    }
+    logical.push(pending);
+    logical
+        .iter()
+        .flat_map(|line| line.split([';', '&', '|']))
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 문장이 `cargo build`(별칭 `b`, `+toolchain`·전역 옵션 허용) 명령이면 build 인자를 돌려줍니다.
+fn cargo_build_args(words: &[&str]) -> Option<Vec<String>> {
+    let at = words.iter().position(|word| {
+        let word = word.trim_matches(|c| c == '"' || c == '\'');
+        word == "cargo" || word.ends_with("/cargo")
+    })?;
+    let mut i = at + 1;
+    while let Some(word) = words.get(i) {
+        if word.starts_with('+') || word.starts_with('-') {
+            // 값을 다음 낱말로 받는 전역 옵션(`-C <dir>`, `-Z <flag>`, `--config <v>`, `--color <when>`).
+            if matches!(*word, "-C" | "-Z" | "--config" | "--color") {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    match words.get(i) {
+        Some(&"build") | Some(&"b") => {
+            Some(words[i + 1..].iter().map(|w| (*w).to_owned()).collect())
+        }
+        _ => None,
+    }
+}
+
+/// `cargo build` 인자에서 읽은 빌드 설정.
+#[derive(Debug, Default)]
+struct BuildArgs {
+    packages: Vec<String>,
+    target: Option<String>,
+    release: bool,
+    features: bool,
+}
+
+/// `cargo build` 인자를 읽습니다. 긴 옵션은 `--flag value`·`--flag=value`, 짧은 옵션은 붙여 쓴 값(`-Fagent`,
+/// `-pstellar-mcp`)과 묶음(`-rF agent`)도 읽습니다.
+fn parse_build_args(args: &[String], profile: &str) -> BuildArgs {
+    let mut out = BuildArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(long) = arg.strip_prefix("--") {
+            let (flag, inline) = match long.split_once('=') {
+                Some((flag, value)) => (flag, Some(value.to_owned())),
+                None => (long, None),
+            };
+            let mut value = || {
+                inline.clone().or_else(|| {
+                    i += 1;
+                    args.get(i).cloned()
+                })
+            };
+            match flag {
+                "package" => out.packages.push(value().unwrap_or_default()),
+                "target" => out.target = value(),
+                "release" => out.release = true,
+                "profile" => out.release |= value().as_deref() == Some(profile),
+                "features" | "all-features" => out.features = true,
+                _ => {}
+            }
+        } else if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+            for (at, c) in cluster.char_indices() {
+                // 값을 받는 짧은 옵션: 묶음의 나머지가 값이고, 비어 있으면 다음 낱말이 값입니다.
+                if matches!(c, 'p' | 'F' | 'j' | 'Z' | 'C') {
+                    let rest = &cluster[at + c.len_utf8()..];
+                    let value = if rest.is_empty() {
+                        i += 1;
+                        args.get(i).cloned().unwrap_or_default()
+                    } else {
+                        rest.to_owned()
+                    };
+                    match c {
+                        'p' => out.packages.push(value),
+                        'F' => out.features = true,
+                        _ => {}
+                    }
+                    break;
+                }
+                if c == 'r' {
+                    out.release = true;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
 
 /// Rust 코어 build phase 스크립트의 `cargo build` 명령이 inventory `release_build`와 맞는지 검사합니다.
 ///
 /// - `cargo build`가 하나 이상 있고, 모두 release package만 빌드하며(`-p`/`--package`), cargo feature를 켜지
-///   않습니다(`-F`·`--features`·`--all-features`).
+///   않습니다(`-F`·`--features`·`--all-features`, 붙여 쓴 짧은 옵션 포함).
 /// - 그 가운데 `-p <package> --release --target <target>` 명령(inventory `release_build`)이 있습니다.
 ///
+/// 스크립트는 [`shell_statements`]로 명령 문장마다 나눠 봅니다(한 줄의 여러 명령, `\` 줄 이음).
 /// 스크립트가 없으면(`None`) 검사를 건너뛰지 않고 위반입니다(닫힌 쪽 실패).
 pub fn check_build_phase(inventory: &Inventory, script: Option<&str>) -> Vec<Violation> {
     let build = &inventory.build;
@@ -524,48 +642,18 @@ pub fn check_build_phase(inventory: &Inventory, script: Option<&str>) -> Vec<Vio
     let mut out = Vec::new();
     let mut commands = 0;
     let mut release_commands = 0;
-    for line in script.lines() {
-        let code = line.split('#').next().unwrap_or("");
-        let words: Vec<&str> = code.split_whitespace().collect();
-        let Some(at) = words
-            .windows(2)
-            .position(|pair| pair[0] == "cargo" && pair[1] == "build")
-        else {
+    for statement in shell_statements(script) {
+        let words: Vec<&str> = statement.split_whitespace().collect();
+        let Some(args) = cargo_build_args(&words) else {
             continue;
         };
         commands += 1;
-        let args: Vec<&str> = words[at + 2..]
-            .iter()
-            .copied()
-            .take_while(|word| !SHELL_SEPARATORS.contains(word))
-            .collect();
-        let mut packages = Vec::new();
-        let mut target = None;
-        let mut release = false;
-        let mut features = false;
-        let mut i = 0;
-        while i < args.len() {
-            let (flag, inline) = match args[i].split_once('=') {
-                Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
-                _ => (args[i], None),
-            };
-            let mut value = || {
-                inline.or_else(|| {
-                    i += 1;
-                    args.get(i).copied()
-                })
-            };
-            match flag {
-                "-p" | "--package" => packages.push(value().unwrap_or("")),
-                "--target" => target = value(),
-                "--release" => release = true,
-                "--profile" => release |= value() == Some(build.profile.as_str()),
-                "-F" | "--features" | "--all-features" => features = true,
-                _ => {}
-            }
-            i += 1;
-        }
-        let statement = code.trim();
+        let BuildArgs {
+            packages,
+            target,
+            release,
+            features,
+        } = parse_build_args(&args, &build.profile);
         if features {
             out.push(violation(
                 "build-setting",
@@ -581,7 +669,10 @@ pub fn check_build_phase(inventory: &Inventory, script: Option<&str>) -> Vec<Vio
                 ),
             ));
         }
-        if release && target == Some(build.target.as_str()) && packages == [build.package.as_str()]
+        if release
+            && target.as_deref() == Some(build.target.as_str())
+            && packages.len() == 1
+            && packages[0] == build.package
         {
             release_commands += 1;
         }

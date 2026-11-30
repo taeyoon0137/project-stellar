@@ -53,7 +53,7 @@
 - `link_policy_catches_absent_crate_reach_and_stale_inert`(runtime 경유 terminal 도달 경로 보고, dev 의존 제외, 낡은 inert 보고).
 - `entry_points_on_shell_surface_are_rejected`(헤더 export 함수, FFI 소스 agent 경로, `git.stash` 명령 위반; `stellar_window_canvas_png`는 통과), `surface_allow_is_exact_name`.
 - `feature_crate_binaries_must_be_listed_as_executables`(`[[bin]]` 해석, 저장소 기능 crate 실행 파일 전부 적힘, `stellar-plugin-bindgen`을 빼면 위반, manifest 없음 위반), `package_manifests_use_the_crate_graph_parser`.
-- `build_phase_is_read_from_the_xcode_project_and_matches_release_build`: pbxproj object 정의에서만 스크립트를 읽음(목록 참조·다른 phase 무시), 저장소 phase가 `release_build`와 맞음, `--features`·`-F`·`--all-features`·다른 package·package 없는 `cargo build`는 위반, target·`--release`가 다르면 `release_build` 불일치, phase 없음 위반.
+- `build_phase_is_read_from_the_xcode_project_and_matches_release_build`: pbxproj object 정의에서만 스크립트를 읽음(목록 참조·다른 phase 무시), 저장소 phase가 `release_build`와 맞음, `--features`·`-F`·`--all-features`·다른 package·package 없는 `cargo build`는 위반, 붙여 쓴 짧은 옵션(`-Fagent`, `-rFagent`, `-pstellar-mcp`), 한 줄에 `&&`·`;`로 이은 두 번째 명령, `\`로 다음 줄에 넘긴 인자, `cargo b`·`cargo +toolchain build`·`cargo --locked build`·경로로 부른 cargo도 같은 규칙으로 봄, `command -v cargo`·문자열 속 cargo는 build 명령이 아님, target·`--release`가 다르면 `release_build` 불일치, phase 없음 위반.
 - `identifier_parts_and_words`, `code_identifiers_skip_comments_and_strings`, `advanced_git_write_flags_are_off`, `app_bundle_scan_finds_feature_executables`.
 
 ## 성능
@@ -64,7 +64,7 @@
 
 - 계획서는 "초기 빌드"를 말하지만 macOS 셸 UI는 ADR-0098로 지워졌습니다. 메뉴는 셸 공유 명령 ID(`AppCommand`)로, API는 C ABI 헤더와 FFI 소스로 판정합니다. 셸을 다시 만들면 셸 메뉴 명령도 이 명령 ID를 쓰므로 같은 검사가 적용됩니다.
 - 빌드 설정은 Xcode project의 Rust 코어 build phase 스크립트(실제 빌드 명령)와 Cargo manifest에서 읽고 inventory `release_build`와 대조합니다. 앱 디렉터리는 읽기만 합니다. `scripts/macos/rust_core_phase_check.sh`(XVI.9.1)는 그 phase가 Xcode 환경에서 실행되는지 보고, cargo 인자 판정은 이 검사가 합니다.
-- 비판적 검토에서 처음 구현이 `release_build`를 inventory 선언으로만 확인해 실제 build phase에 `--features`나 다른 package가 들어가도 통과하던 것을 고쳤습니다. 기능 crate manifest를 `crates/`·`tools/` 줄 검색으로 찾던 별도 경로도 crate graph 해석기로 바꿨습니다.
+- 비판적 검토에서 처음 구현이 `release_build`를 inventory 선언으로만 확인해 실제 build phase에 `--features`나 다른 package가 들어가도 통과하던 것을 고쳤습니다. 기능 crate manifest를 `crates/`·`tools/` 줄 검색으로 찾던 별도 경로도 crate graph 해석기로 바꿨습니다. 두 번째 검토에서는 그 대조가 줄마다 첫 `cargo build`만 보고 정확한 낱말(`-F`, `-p`)만 읽어, `-Fagent`처럼 붙여 쓴 옵션, `&&`로 이은 두 번째 명령, `\`로 다음 줄에 넘긴 `--features`를 놓치던 것을 고쳤습니다(스크립트를 명령 문장으로 나눈 뒤 cargo 짧은 옵션 규칙대로 읽음).
 - agent·export·codegen·고급 Git 코드는 앱에 링크됩니다. 노출하지 않는 근거는 진입점 부재이며, crate를 앱 링크에서 빼는 구조 변경은 하지 않았습니다(ADR-0144 결정 6).
 
 ## 남은 위험 / 한계
