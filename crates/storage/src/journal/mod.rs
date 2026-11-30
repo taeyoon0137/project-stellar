@@ -11,7 +11,8 @@
 //!    [`JournalError::Stale`]입니다.
 //! 3. `.stellar/journal/tx-<id>/manifest`(대상 목록·기대 hash·새 hash)를 temp/fsync/rename으로 씁니다.
 //! 4. 원본 사본 `orig/<번호>`와 새 내용 `new/<번호>`를 쓰고 fsync합니다. 그다음 staging 디렉터리를 sync합니다.
-//! 5. 대상마다 디렉터리 identity와 기대 hash를 다시 확인하고 rename(교체)·hard link(새 파일)·삭제합니다.
+//! 5. 대상마다 디렉터리 identity와 기대 hash를 다시 확인하고 rename(교체)·hard link(새 파일, 없는 볼륨은 확인 뒤
+//!    rename)·삭제합니다.
 //! 6. 대상 부모 디렉터리를 sync하고 commit marker `committed`를 씁니다. marker가 새 세대 확정 지점입니다.
 //! 7. 거래 디렉터리를 `trash-<id>`로 옮기고 지웁니다.
 //!
@@ -26,6 +27,9 @@
 //! # 남는 한계
 //!
 //! - 마지막 확인과 rename 사이에 비협조적 외부 writer가 대상을 바꾸는 짧은 창은 남습니다(`source_file`과 같음).
+//! - 새 파일은 hard link로 게시해 마지막 순간 생긴 항목을 교체하지 않습니다. hard link가 없는 볼륨(macOS의 exFAT
+//!   등)에서는 대상이 없음을 다시 확인한 뒤 rename하므로, 그 볼륨에서는 새 파일에도 같은 짧은 창이 남습니다(ADR-0149
+//!   결정 8).
 //! - 저장 중 만든 빈 부모 디렉터리는 되돌릴 때 지우지 않습니다.
 //! - 대상 비교 key는 ASCII 대소문자만 접습니다. Unicode 정규화가 다른 같은 이름은 거부하지 못합니다.
 
@@ -42,7 +46,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::atomic_file::{
-    sync_parent_dir, write_file_atomic, write_file_atomic_observed_with_permissions, NoopObserver,
+    hard_link, links_unsupported, publish_new, sync_parent_dir, write_file_atomic,
+    write_file_atomic_observed_with_permissions, NoopObserver,
 };
 use crate::fs_guard::{
     ensure_real_dirs, existing_real_dirs, read_regular_file, same_dir, DirGuard, FileIdentity,
@@ -890,9 +895,9 @@ fn publish(tx: &Path, i: usize, item: &Staged<'_>, entry: &Entry) -> io::Result<
             if entry.expected.is_some() {
                 std::fs::rename(&source, &item.target)
             } else {
-                // 새 파일은 마지막 순간 생긴 항목도 교체하지 않도록 hard link로 게시합니다.
-                std::fs::hard_link(&source, &item.target)?;
-                std::fs::remove_file(&source)
+                // 새 파일은 마지막 순간 생긴 항목도 교체하지 않도록 hard link로 게시합니다. hard link가 없는 볼륨은
+                // 대상이 없음을 다시 확인한 뒤 rename합니다(ADR-0149 결정 8).
+                publish_new(&source, &item.target)
             }
         }
         Op::Delete => std::fs::remove_file(&item.target),
@@ -948,7 +953,7 @@ enum Action {
     Keep,
     /// 대상을 지웁니다.
     Remove,
-    /// journal 파일(`orig` 또는 `new`)을 대상으로 옮깁니다. `replace`면 rename, 아니면 hard link.
+    /// journal 파일(`orig` 또는 `new`)을 대상으로 옮깁니다. `replace`면 rename, 아니면 hard link(없는 볼륨은 사본).
     Install { from_orig: bool, replace: bool },
     /// 앞·새 세대 어느 쪽도 아니라 건드리지 않습니다.
     Conflict,
@@ -1024,15 +1029,18 @@ fn resolve(
                     continue;
                 };
                 // journal 파일이 없거나 손상됐으면 대상을 건드리지 않습니다.
-                let valid = match read_regular_file(&source, content.len, Link::NoFollow) {
-                    Ok(bytes) => Content::of(&bytes) == content,
-                    Err(e) if e.kind() == ErrorKind::NotFound || Refusal::of(&e).is_some() => false,
+                let bytes = match read_regular_file(&source, content.len, Link::NoFollow) {
+                    Ok(bytes) if Content::of(&bytes) == content => bytes,
+                    Ok(_) => {
+                        conflicts.push(entry.path.clone());
+                        continue;
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound || Refusal::of(&e).is_some() => {
+                        conflicts.push(entry.path.clone());
+                        continue;
+                    }
                     Err(e) => return Err(io_error(&source, e).into()),
                 };
-                if !valid {
-                    conflicts.push(entry.path.clone());
-                    continue;
-                }
                 let existed = existing_real_dirs(root, parent_components)
                     .map_err(|e| io_error(&target, e))?
                     .is_some();
@@ -1045,7 +1053,7 @@ fn resolve(
                 if replace {
                     std::fs::rename(&source, &target).map_err(|e| io_error(&target, e))?;
                 } else {
-                    match std::fs::hard_link(&source, &target) {
+                    match install_new(&source, &target, &bytes) {
                         Ok(()) => {}
                         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                             conflicts.push(entry.path.clone());
@@ -1063,6 +1071,25 @@ fn resolve(
         sync_parent_dir(&parent).map_err(|e| io_error(&parent, e))?;
     }
     Ok(conflicts)
+}
+
+/// 복구가 없는 대상에 journal 파일(`source`, 내용 `bytes`)을 설치합니다. journal 파일은 남깁니다(다시 중단돼도 같은
+/// 판정을 하도록). hard link로 설치하고, hard link가 없는 볼륨에서는 같은 권한의 사본을 temp로 쓰고 fsync한 뒤 대상이
+/// 없음을 확인하고 게시합니다(ADR-0149 결정 8). 대상이 이미 있으면 `AlreadyExists`입니다.
+fn install_new(source: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    match hard_link(source, target) {
+        Err(error) if links_unsupported(&error) => {
+            let permissions = std::fs::symlink_metadata(source)?.permissions();
+            write_file_atomic_observed_with_permissions(
+                target,
+                bytes,
+                &mut NoopObserver,
+                Some(permissions),
+                false,
+            )
+        }
+        other => other,
+    }
 }
 
 pub(crate) fn recover_observed(

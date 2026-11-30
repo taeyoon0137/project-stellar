@@ -21,6 +21,30 @@ pub fn read_resolved(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     read_regular_file(path, limit, Link::Resolved)
 }
 
+/// AppleDouble 파일 머리(magic number `00 05 16 07`).
+const APPLE_DOUBLE_MAGIC: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
+
+/// `path`가 macOS AppleDouble 파일인지: 이름이 `._`로 시작하고 내용이 AppleDouble 머리로 시작합니다.
+///
+/// macOS는 exFAT처럼 확장 속성을 담지 못하는 볼륨에 파일마다 `._<이름>`을 만들어 속성을 담습니다(exFAT에서 확인).
+/// 원본이 아니므로 원본 목록은 이 파일을 건너뜁니다(ADR-0149 결정 7). 이름만 같고 내용이 다른 파일(정상 원본은 NUL로
+/// 시작할 수 없음)과 symlink·디렉터리는 AppleDouble로 보지 않습니다.
+pub fn is_apple_double(path: &Path) -> io::Result<bool> {
+    use std::io::Read;
+    let named = path
+        .file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"._"));
+    if !named || !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(false);
+    }
+    let mut head = [0_u8; 4];
+    match std::fs::File::open(path)?.read_exact(&mut head) {
+        Ok(()) => Ok(head == APPLE_DOUBLE_MAGIC),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 struct Expected<'a> {
     path: &'a Path,
     hash: Option<ContentHash>,
@@ -70,7 +94,9 @@ fn check_expected(path: &Path, expected: Option<ContentHash>, limit: u64) -> io:
 /// 기존 파일 교체에는 마지막 검사와 rename 사이의 비협조적 외부 writer race가 남습니다.
 /// 여러 writer의 동시 저장을 직렬화하는 프로젝트 잠금은 호출자 책임입니다.
 /// 부모 fsync 또는 link 후 temp 제거 오류는 대상 게시 후 반환될 수 있습니다.
-/// 오류 후에는 실제 원본을 다시 읽어야 합니다. hard link 미지원 파일 시스템은 오류로 거부합니다.
+/// 오류 후에는 실제 원본을 다시 읽어야 합니다. hard link가 없는 볼륨(macOS의 exFAT 등)에서는 새 파일을 대상이
+/// 없음을 다시 확인한 뒤 rename으로 게시하므로, 그 볼륨에서는 새 파일에도 확인과 rename 사이의 짧은 창이 남습니다
+/// (ADR-0149 결정 8).
 /// 기존 파일의 권한은 temp handle에 복사하고 새 파일은 기본 생성 권한을 사용합니다.
 pub fn write_checked(
     path: &Path,
@@ -354,5 +380,37 @@ mod tests {
             );
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn new_sources_are_created_on_volumes_without_hard_links() {
+        let dir = TempDir::new("stellar-source-file-no-links");
+        let path = dir.path.join("view.stellar.yaml");
+        crate::atomic_file::test_support::without_links(|| {
+            write_checked(&path, b"original", None, 64).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+            let error = write_checked(&path, b"replacement", None, 64).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        });
+    }
+
+    #[test]
+    fn apple_double_files_are_recognized_by_name_and_header() {
+        let dir = TempDir::new("stellar-source-file-apple-double");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        // exFAT 볼륨에서 macOS가 만든 파일의 머리(`00 05 16 07 00 02 00 00 "Mac OS X"`).
+        let header = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ";
+        assert!(is_apple_double(&write("._view.stellar.yaml", header)).unwrap());
+        // 이름만 같은 정상 원본, 머리만 같은 다른 이름, 짧은 파일은 아닙니다.
+        assert!(!is_apple_double(&write("._card.stellar.yaml", b"format: x\n")).unwrap());
+        assert!(!is_apple_double(&write("view.stellar.yaml", header)).unwrap());
+        assert!(!is_apple_double(&write("._short.stellar.yaml", b"\x00\x05")).unwrap());
+        std::fs::create_dir(dir.path.join("._dir")).unwrap();
+        assert!(!is_apple_double(&dir.path.join("._dir")).unwrap());
     }
 }

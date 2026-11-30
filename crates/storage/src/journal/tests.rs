@@ -741,3 +741,92 @@ fn different_ignore_rule_is_not_overwritten() {
     );
     assert_eq!(snapshot(&dir.path), old_tree());
 }
+
+/// hard link가 없는 볼륨(macOS의 exFAT 등)에서도 새 파일을 만드는 저장과, 어느 단계에서 중단돼도 복구가 정확히 한 세대를
+/// 만듭니다(ADR-0149 결정 8). 고치기 전에는 새 파일 게시가 link 오류(os error 45)로 실패해 새 View 파일을 만드는 저장이
+/// 되돌려졌습니다.
+#[test]
+fn volumes_without_hard_links_publish_and_recover_new_files() {
+    use crate::atomic_file::test_support::without_links;
+    without_links(|| {
+        let dir = fixture("journal-no-links");
+        let report = commit(&dir.path, &changes(), LIMIT).unwrap();
+        assert_eq!((report.written, report.deleted), (4, 2));
+        assert_eq!(snapshot(&dir.path), new_tree());
+        assert!(journal_names(&dir.path).is_empty());
+        // journal 디렉터리의 ignore 규칙도 새 파일입니다.
+        assert_eq!(
+            std::fs::read(dir.path.join(".stellar/journal/.gitignore")).unwrap(),
+            b"*\n"
+        );
+    });
+    // 복구의 새 파일 설치(앞 세대 되돌림의 삭제 복원, 새 세대 마무리의 새 파일)도 hard link 없이 됩니다.
+    let steps = recorded_steps("journal-no-links-record");
+    for (index, at) in steps.iter().enumerate() {
+        without_links(|| {
+            let dir = fixture("journal-no-links-crash");
+            let _ = commit_observed(
+                &dir.path,
+                &changes(),
+                LIMIT,
+                &mut FaultAt::new(index, Fault::Crash),
+            );
+            let names = journal_names(&dir.path);
+            if matches!(at, Step::Publish(_)) && names.len() == 1 {
+                // marker가 있는데 반영이 덜 된 거래는 새 세대로 끝냅니다.
+                let tx = dir.path.join(".stellar/journal").join(&names[0]);
+                std::fs::write(tx.join(MARKER_FILE), MARKER).unwrap();
+                recover(&dir.path).unwrap();
+                assert_eq!(snapshot(&dir.path), new_tree(), "{at:?}");
+            } else {
+                recover(&dir.path).unwrap();
+                let expected = if *at == Step::Cleanup {
+                    new_tree()
+                } else {
+                    old_tree()
+                };
+                assert_eq!(snapshot(&dir.path), expected, "{at:?}");
+            }
+            assert!(journal_names(&dir.path).is_empty(), "{at:?}");
+        });
+    }
+}
+
+/// 실제 hard link 없는 볼륨에서의 확인(수동). exFAT 디스크 이미지를 붙인 폴더를 주고 실행합니다.
+///
+/// ```text
+/// STELLAR_TEST_NO_LINK_DIR=<exFAT 폴더> cargo test -p stellar-storage -- --ignored real_volume_without_hard_links
+/// ```
+#[test]
+#[ignore = "hard link가 없는 볼륨(exFAT 등) 폴더를 STELLAR_TEST_NO_LINK_DIR로 주어야 합니다"]
+fn real_volume_without_hard_links() {
+    let Some(base) = std::env::var_os("STELLAR_TEST_NO_LINK_DIR") else {
+        panic!("STELLAR_TEST_NO_LINK_DIR가 없습니다");
+    };
+    let root =
+        std::path::PathBuf::from(base).join(format!("journal-no-link-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let probe = root.join("probe");
+    std::fs::write(&probe, b"x").unwrap();
+    let linked = std::fs::hard_link(&probe, root.join("probe-link"));
+    assert!(
+        linked
+            .as_ref()
+            .is_err_and(crate::atomic_file::links_unsupported),
+        "hard link를 지원하지 않는 볼륨이어야 합니다: {linked:?}"
+    );
+    std::fs::remove_file(&probe).unwrap();
+    write_tree(&root, &old_tree());
+    let result = commit(&root, &changes(), LIMIT);
+    // macOS가 이 볼륨에 만드는 AppleDouble 파일(`._<이름>`)은 저장 결과가 아닙니다.
+    let mut after = snapshot(&root);
+    after.retain(|path, _| {
+        !path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with("._"))
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result.unwrap();
+    assert_eq!(after, new_tree());
+}

@@ -3,7 +3,8 @@
 ## Status
 
 Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고성과 오류 위치)의 결정입니다. 형식 명세
-§14.1·§14.2, [`text-source-v4.md`](../spec/text-source-v4.md), golden corpus 기대값을 함께 고칩니다.
+§14.1·§14.2, [`text-source-v4.md`](../spec/text-source-v4.md), golden corpus 기대값을 함께 고칩니다. 보호 경로
+`crates/storage`(`atomic_file`, `journal`, `source_file`)를 결정 7·8 때문에 바꿉니다. 저장 형식은 바꾸지 않습니다.
 
 ## Context
 
@@ -27,6 +28,13 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
   열기 경로(`ops::snapshot`, `TextSourceSession::open`)는 모든 파일을 바뀐 파일로 넘겨 그 추정이 사실상 쓰이지 않았습니다.
 - merge driver 없이 `git merge`가 남긴 충돌 표시(`<<<<<<<` 등)는 표시 다음 줄의 `simple key expect ':'` 문법 오류로
   보였고 충돌이라는 안내가 없었습니다. 텍스트 원본은 Git 병합이 주 경로라 가장 자주 만날 깨짐입니다.
+- 16 MB exFAT 디스크 이미지(`hdiutil create -fs ExFAT`)에 프로젝트를 `cp -R`하면 macOS가 파일·폴더마다 AppleDouble 파일
+  (`._<이름>`, 머리 `00 05 16 07`)을 만들었고(이번 재현에서 72개), 원본 목록이 `._*.stellar.yaml`을 원본으로 읽어 문서 읽기
+  전체가 `UTF-8이 아닌 텍스트 원본`으로 실패했습니다. 컴포넌트 원본 폴더 목록도 같았습니다.
+- 같은 볼륨에서 `ln`은 `Operation not supported`(macOS `ENOTSUP`, os error 45, `<sys/errno.h>`의 45, `link(2)` 문서의
+  "The underlying file system does not support this call")로 실패합니다. 저장 journal과 `source_file::write_checked`는 새
+  파일을 hard link로 게시하므로 새 원본 파일을 만드는 저장(View 추가, 컴포넌트 만들기, journal의 ignore 규칙)이 실패했습니다.
+  Rust의 `ErrorKind`는 이 오류를 `Uncategorized`로 분류합니다(같은 볼륨에서 `std::fs::hard_link`로 확인).
 
 ## Decision
 
@@ -71,6 +79,17 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
    오류의 `diagnose`도 같은 검사를 먼저 합니다. 검사는 읽기에 실패했을 때만 하므로 정상 열기 비용이 없고, 제한 YAML
    loader 공용 규칙이 아니라 텍스트 원본 경로의 규칙입니다(`stellar.yaml` 등 다른 입력의 `=======` 키 같은 값은 그대로
    loader 규칙을 따름).
+7. **AppleDouble 파일은 원본이 아닙니다.** 이름이 `._`로 시작하고 내용이 AppleDouble 머리 `00 05 16 07`로 시작하는 정규
+   파일(`stellar_storage::source_file::is_apple_double`)은 다중 파일 원본 목록(`read_dir`)과 컴포넌트 원본 폴더 목록에서
+   건너뜁니다. 원본 집합·digest·외부 변경 감지·저장의 base에 들어가지 않으므로 저장이 지우지도 않습니다. 이름만 `._`인
+   보통 텍스트는 원본으로 읽습니다(정상 원본은 NUL로 시작할 수 없으므로 두 경우가 겹치지 않음). 그래서 `._`로 시작하는
+   이름의 컴포넌트 파일도 잃지 않습니다.
+8. **hard link가 없는 볼륨에서는 확인 뒤 rename으로 새 파일을 게시합니다.** 새 파일 게시(`atomic_file::publish_new`:
+   `source_file::write_checked`의 새 원본, journal의 새 대상·ignore 규칙)는 hard link를 먼저 시도하고, link가 macOS `ENOTSUP`
+   (45)이나 `ErrorKind::Unsupported`로 실패하면 대상이 없음을 다시 확인한 뒤 rename합니다. 대상이 있으면 지금처럼
+   `AlreadyExists`입니다. journal 복구의 새 파일 설치는 journal 파일을 남겨야 하므로(다시 중단돼도 같은 판정), 같은 경우
+   같은 권한의 사본을 temp로 쓰고 fsync한 뒤 같은 방식으로 게시합니다. 이 볼륨에서는 확인과 rename 사이에 비협조적 외부
+   writer가 만든 대상을 교체하는 짧은 창이 남습니다. 기존 파일 교체의 남은 창(ADR-0078 "남는 한계")과 같은 종류입니다.
 
 ## Alternatives
 
@@ -83,6 +102,9 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 | 오류 메시지 문자열에 `경로:줄:열`만 붙임 | 진단·CLI가 위치를 다시 문자열에서 떼어 내야 합니다. 구조로 실었습니다 |
 | `ops` 열기 경로가 `diagnose`에 넘기는 "바뀐 파일"을 base와 다른 파일로 좁힘 | 열기에는 파일별 base hash가 없고(stamp는 전체 digest), 위치를 오류에 싣자 추정이 필요 없어졌습니다. 열기 경로 구조는 바꾸지 않았습니다 |
 | 충돌 표시 검사를 `load_restricted`에 넣음 | `stellar.yaml`·잠금 파일 등 다른 제한 YAML 입력에서 `=======` 같은 키가 지금은 문법상 받아들여질 수 있어 오탐 여부를 확인하지 못했습니다. 텍스트 원본에서는 이런 줄이 최상위 키 자리라 받아들여질 수 없고, 실패한 읽기에서만 보므로 오탐이 결과를 바꾸지 않습니다 |
+| `._`로 시작하는 이름을 모두 건너뜀 | 사용자가 그런 이름의 컴포넌트를 만들면 그 원본이 조용히 사라집니다. 머리까지 봐서 AppleDouble만 뺐습니다 |
+| hard link 오류면 저장을 거부하고 안내만 함 | USB 드라이브로 프로젝트를 옮기는 흔한 경우에 새 View·컴포넌트를 만들 수 없습니다. 남는 창은 기존 파일 교체와 같은 종류라 받아들였습니다 |
+| macOS `renamex_np(RENAME_EXCL)`로 대상이 없을 때만 rename | `man 2 renamex_np`는 `RENAME_EXCL`이 그 기능을 지원하는 파일 시스템(`VOL_CAP_INT_RENAME_EXCL`)에서만 된다고 적고, exFAT의 지원 여부는 확인하지 못했습니다. storage crate는 외부 의존성 없이 std만 씁니다 |
 | 열 기준을 0부터로 문서를 고침 | `LoaderError`·`SourceDiagnostic` 문서와 `non-printable`·`lookahead-too-large`가 이미 1부터이고, 줄도 1부터입니다. 문서를 따르는 쪽으로 맞췄습니다 |
 
 ## Consequences
@@ -94,6 +116,10 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
   (`library_exports`, `ops::text_source`, `external_change::source`).
 - 1 MiB 초과 원본은 Io(exit 74)에서 Invalid(exit 65, `file-too-large`)로 바뀌었습니다. library export 읽기에서는 `Io`
   대신 `Corrupt`입니다.
+- exFAT 볼륨에 옮긴 프로젝트를 열고 새 원본 파일을 만드는 저장을 할 수 있습니다. 그 볼륨에서 새 파일 게시의 경쟁
+  보호는 확인 뒤 rename으로 약해집니다.
+- Linux의 FAT 계열 볼륨이 hard link 실패를 어떤 errno로 내는지는 확인하지 못했습니다. `ErrorKind::Unsupported`가 아니면
+  그 볼륨에서는 지금처럼 오류입니다.
 
 ## Compatibility
 
@@ -104,6 +130,7 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 ## Performance
 
 - BOM 확인은 첫 문자 비교 한 번입니다. 열 보정은 오류 경로에서만 합니다.
+- AppleDouble 판정은 이름이 `._`로 시작하는 `.stellar.yaml` 파일에서만 머리 4 bytes를 읽습니다.
 - 오류 위치와 충돌 표시는 읽기에 실패했을 때만 찾습니다. 성공한 열기·외부 변경 반영의 비용은 그대로입니다.
 - 위치 tree는 `load_restricted_located`를 부를 때만 만듭니다. 열기·저장의 `decode`는 그대로 `load_restricted`입니다.
   디스크 node 줄 범위(`open_dir`, `--source-span`)는 View·Frame·컴포넌트 파일을 한 번 더 읽습니다. 저장(`encode`)의
@@ -111,6 +138,9 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 
 ## Security
 
+- 새 파일 게시의 대체 경로는 hard link가 실패했다는 오류 종류(macOS `ENOTSUP`, `Unsupported`)에서만 탑니다. 권한·공간 등
+  다른 오류는 그대로 오류입니다. 대체 경로도 symlink를 따라가지 않는 `symlink_metadata`로 대상이 없음을 확인합니다.
+- AppleDouble 판정은 symlink를 따라가지 않고(정규 파일만), 머리 4 bytes만 읽습니다.
 - 크기 상한은 BOM을 포함한 bytes로 셉니다. BOM을 하나만 떼므로 BOM을 여러 개 붙여 검사를 우회할 수 없습니다.
 - NUL 같은 제어 문자 거부(Git이 보는 내용과 Stellar가 읽는 내용을 같게 하는 규칙)는 그대로입니다. 떼는 것은 맨 앞
   BOM 하나뿐이고 그 뒤 내용은 bytes 그대로 읽습니다. 외부 변경 감지는 파일 bytes hash로 하므로 BOM을 더하거나 빼는

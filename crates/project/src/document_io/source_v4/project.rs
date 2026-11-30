@@ -1080,6 +1080,12 @@ fn collect(
         if kind.is_dir() {
             collect(root, &path, &relative, out, budget)?;
         } else if name.ends_with(EXT) {
+            // macOS가 exFAT 같은 볼륨에 만드는 AppleDouble 파일은 원본이 아닙니다(ADR-0149 결정 7).
+            if source_file::is_apple_double(&path)
+                .map_err(|e| TextSourceError::from(e).at(relative.as_str(), None, None))?
+            {
+                continue;
+            }
             if out.len() == MAX_PROJECT_FILES {
                 return Err(invalid(format!(
                     "텍스트 원본 파일 수 상한 {MAX_PROJECT_FILES}개를 넘습니다"
@@ -1103,7 +1109,8 @@ fn collect(
     Ok(())
 }
 
-/// `design` 폴더의 `.stellar.yaml` 파일을 모두 읽습니다. symlink는 거부합니다.
+/// `design` 폴더의 `.stellar.yaml` 파일을 모두 읽습니다. symlink는 거부합니다. AppleDouble 파일(`._` 이름과 그 머리)은
+/// 원본이 아니라 건너뜁니다.
 pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceError> {
     if fs::symlink_metadata(design)?.file_type().is_symlink() {
         return Err(invalid("design 폴더가 symlink입니다"));

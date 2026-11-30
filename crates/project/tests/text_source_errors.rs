@@ -360,3 +360,55 @@ fn read_errors_name_the_file() {
         (B, Some(line), Some(19))
     );
 }
+
+/// exFAT 같은 볼륨에서 macOS가 만든 AppleDouble 파일(`._<이름>`)은 원본이 아닙니다(ADR-0149 결정 7). 고치기
+/// 전에는 그 파일을 원본으로 읽어 `허용되지 않는 문자 U+0000`·`UTF-8이 아닌 텍스트 원본`으로 문서 읽기 전체가
+/// 실패했습니다.
+#[test]
+fn apple_double_files_are_not_sources() {
+    use stellar_project::document_io::component_source;
+
+    // exFAT 볼륨에서 macOS가 만든 파일의 머리.
+    let apple_double = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x02\xff\xfe".to_vec();
+    let dir = TempDir::new("text-source-apple-double");
+    let design = dir.path.join("design");
+    for (path, text) in files() {
+        let target = design.join(&path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, text).unwrap();
+        let name = target.file_name().unwrap().to_string_lossy().into_owned();
+        std::fs::write(target.with_file_name(format!("._{name}")), &apple_double).unwrap();
+    }
+    let read = read_dir(&design).unwrap();
+    assert_eq!(read, files(), "AppleDouble 파일은 원본 집합에 없습니다");
+    decode(&read).unwrap();
+
+    // 이름만 `._`인 보통 텍스트 파일은 원본으로 읽습니다(참조하지 않은 파일로 거부).
+    std::fs::write(
+        design.join("pages/page/._extra.stellar.yaml"),
+        "format: x\n",
+    )
+    .unwrap();
+    let read = read_dir(&design).unwrap();
+    assert!(read.contains_key("pages/page/._extra.stellar.yaml"));
+    let error = decode(&read).unwrap_err();
+    assert_eq!(
+        error.location().map(|at| at.path.as_str()),
+        Some("pages/page/._extra.stellar.yaml")
+    );
+
+    // 컴포넌트 원본 폴더도 같습니다.
+    let components = dir.path.join("components");
+    std::fs::create_dir(&components).unwrap();
+    let source = component_source::ComponentSource::new(
+        "00000000-0101-7000-8000-000000000101".parse().unwrap(),
+        "Card".into(),
+        "00000000-0102-7000-8000-000000000102".parse().unwrap(),
+    )
+    .unwrap();
+    let (path, _) = component_source::create(&components, &source).unwrap();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    std::fs::write(components.join(format!("._{name}")), &apple_double).unwrap();
+    let (library, files) = component_source::read_library(&components).unwrap();
+    assert_eq!((library.iter().count(), files.len()), (1, 1));
+}
