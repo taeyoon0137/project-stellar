@@ -40,6 +40,12 @@ viewport가 바뀌므로 매 frame 전체 compile이었습니다. ADR-0090은 �
    - 문맥: 효과 경계 방식, clip capability. 바뀌면 모든 재사용 상태를 버리고 전체 compile합니다.
    - 보기 상태: viewport 크기, world → device 변환, 가시 후보 목록. 바뀌면 세대(epoch)를 올립니다. 이전 세대에 정한 구간을
      재사용할 때 그 안 draw 후보의 viewport 값만 다시 정합니다. 처음 compile과 같은 함수(`resolve_slot`)를 씁니다.
+   - 가시 후보 목록이 있으면, 이전 세대에 정한 구간 중 subtree z 범위(`z..=last_z`)에 가시 후보가 하나도 없는 구간은 그 안
+     draw 후보를 하나씩 다시 정하지 않고 그리는 것 0으로 정합니다. subtree 안 node의 z는 모두 그 범위 안에 있으므로(scene
+     z-order 불변식) `resolve_slot`을 하나씩 부른 결과와 같습니다. 건너뛴 구간 안 값은 이전 세대 그대로 남지만, 그리는 것이
+     0인 구간은 펼치지 않고 다음 세대에는 다시 정하므로 읽히지 않습니다. 범위 조회는 z 오름차순 가시 후보 목록
+     (`visible_candidates` 결과는 복사하지 않음)에서 앞 조회 위치부터 이어 찾습니다. 구간을 paint 순서로 묻기 때문입니다.
+     건너뛴 draw 후보는 `refreshed_draws`에 세지 않습니다.
    - 효과 경계 결정(XI.4.4) 재사용은 viewport와 가시 후보에 기대므로 세대가 바뀌면 버립니다. 효과 node 경로는 지금처럼
      frame마다 node 단위로 걷습니다.
    - 한 번짜리 compile이 아니면 모든 frame에서 구간을 남깁니다. 문맥이 바뀐 뒤 첫 frame은 전체 compile이고, 두 번째 frame부터
@@ -98,8 +104,9 @@ viewport가 바뀌므로 매 frame 전체 compile이었습니다. ADR-0090은 �
 - Hover·선택처럼 scene과 입력이 같은 frame은 plan과 batch를 다시 쓰고 compile하지 않습니다.
 - 남은 O(draw 수) 비용: viewport가 바뀐 frame의 viewport 값 다시 정하기, 출력 draw 만들기, 효과 항목, batching, 직전 plan 해제.
 - 구간은 지금 그리지 않는 draw 후보(가시 후보 밖, clip `Culled`)도 담습니다. 상태는 숨김이 아닌 내용 node 수에 비례합니다.
-  가시 후보로 크게 줄인 화면에서 구간을 펼칠 때 그리는 것이 없는 구간은 건너뛰지만, 그리는 것이 있는 구간은 그 안 후보를
-  모두 봅니다. viewport가 바뀐 frame은 재사용한 구간 안 후보 전체를 다시 정합니다(이전 전체 compile도 node 전체를 걸었음).
+  viewport가 바뀐 frame은 가시 후보와 z 범위가 겹치는 구간의 후보를 모두 다시 정하고, 겹치지 않는 구간은 건너뜁니다. 겹치는
+  구간 안의 화면 밖 후보는 하나씩 봅니다. 가시 후보 목록이 없으면 겹침을 알 수 없으므로 재사용한 구간의 후보 전체를 다시
+  정합니다(이전 전체 compile도 node 전체를 걸었음).
 - 앱 render thread는 아직 `FrameCompiler`를 쓰지 않습니다(ADR-0090 결정 7, UI 재설계 때 연결). 이번 측정은 core replay입니다.
 
 ## Compatibility

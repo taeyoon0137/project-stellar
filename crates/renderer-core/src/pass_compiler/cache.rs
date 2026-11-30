@@ -27,6 +27,8 @@
 //! 후보 포함 여부)을 나눠 둡니다. viewport 크기·world → device 변환이나 가시 후보 목록이 바뀌면 세대(`epoch`)가
 //! 올라갑니다. 재사용한 구간이 이전 세대에서 정해졌으면 그 안 draw 후보의 viewport 값만 다시 정합니다
 //! ([`resolve_slot`](super::resolve_slot), 처음 compile과 같은 함수). 그래서 Pan·Zoom도 node를 다시 걷지 않습니다.
+//! 가시 후보 목록이 구간 subtree의 z 범위 안 node를 하나도 담지 않으면 그 구간은 draw 후보를 하나씩 보지 않고
+//! 그리는 것 0으로 정합니다(화면 밖 구간).
 //!
 //! ## 무효화
 //!
@@ -357,6 +359,11 @@ impl FrameWork<'_> {
 
     /// 구간이 이번 세대에서 그리는 draw 수. 이전 세대에서 정한 구간이면 그 안 draw 후보의 viewport 값을 다시
     /// 정합니다(안쪽 구간 포함, 처음 compile과 같은 [`resolve_slot`]).
+    ///
+    /// 가시 후보 목록이 구간 subtree의 z 범위 안 node를 하나도 담지 않으면 그 안 draw 후보를 하나씩 보지 않고
+    /// 그리는 것 0으로 정합니다([`resolve_slot`]도 모두 그리지 않음). 이때 그 안 draw 후보와 안쪽 구간의 값은
+    /// 이전 세대 그대로 남지만, 그리는 것이 0인 구간은 펼치지 않고([`emit_piece`](Self::emit_piece)) 다음
+    /// 세대에서는 다시 정하므로 읽히지 않습니다.
     pub(crate) fn resolve_piece(
         &mut self,
         id: PieceId,
@@ -371,10 +378,15 @@ impl FrameWork<'_> {
         }
         let epoch = self.epoch;
         let mut stack: Vec<Pending> = Vec::new();
-        match self.pieces.get(id) {
+        match self.pieces.get_mut(id) {
             Some(piece) if piece.epoch == epoch => {
                 self.reuse.reused_draws += piece.drawn as u64;
                 return piece.drawn;
+            }
+            Some(piece) if !env.lists_any_in(&piece.node) => {
+                piece.epoch = epoch;
+                piece.drawn = 0;
+                return 0;
             }
             Some(_) => stack.push(Pending {
                 id,
@@ -424,11 +436,15 @@ impl FrameWork<'_> {
             if let Some(top) = stack.last_mut() {
                 top.next += 1;
             }
-            match self.pieces.get(child) {
+            match self.pieces.get_mut(child) {
                 Some(inner) if inner.epoch == epoch => {
                     if let Some(top) = stack.last_mut() {
                         top.drawn += inner.drawn;
                     }
+                }
+                Some(inner) if !env.lists_any_in(&inner.node) => {
+                    inner.epoch = epoch;
+                    inner.drawn = 0;
                 }
                 Some(_) => stack.push(Pending {
                     id: child,

@@ -620,6 +620,57 @@ fn visibility_list_filters_draws_but_keeps_layer_boundaries() {
 }
 
 #[test]
+fn visible_z_range_lookup_matches_a_scan_in_any_query_order() {
+    // 가시 후보 z 범위 조회(ADR-0156)는 앞 조회 위치에서 이어 찾지만, 어떤 순서로 물어도 목록 전체를 훑은 결과와
+    // 같습니다.
+    let mut rng = Rng(0x0156_0002_5eed_0001);
+    for round in 0..200 {
+        let count = rng.below(40) as usize;
+        let mut z: Vec<ZOrder> = (0..count).map(|_| ZOrder(rng.below(120))).collect();
+        z.sort_unstable();
+        let visible = VisibleZ {
+            set: z.iter().copied().collect(),
+            sorted: SortedZ::Owned(z.clone()),
+            cursor: Cell::new(0),
+        };
+        // 앞 30번은 paint 순서(시작 z가 커지는 순서)로, 뒤 30번은 무작위 순서로 묻습니다.
+        let mut start = 0u64;
+        for step in 0..60 {
+            if step < 30 {
+                start += rng.below(6);
+            } else {
+                start = rng.below(130);
+            }
+            let end = start + rng.below(10);
+            let expected = z.iter().any(|at| (start..=end).contains(&at.0));
+            assert_eq!(
+                visible.any_in(ZOrder(start), ZOrder(end)),
+                expected,
+                "round {round} step {step}"
+            );
+        }
+    }
+
+    // 직접 만든 목록이 z 오름차순이 아니면 정렬한 사본으로 찾습니다.
+    let scene = snapshot(&[
+        rect(1, [1.0, 1.0, 2.0, 2.0], opaque(1.0, 0.0, 0.0)),
+        rect(2, [40.0, 1.0, 2.0, 2.0], opaque(0.0, 1.0, 0.0)),
+        rect(3, [4.0, 4.0, 2.0, 2.0], opaque(0.0, 0.0, 1.0)),
+    ]);
+    let viewport = viewport_with(16.0, 16.0, IDENTITY);
+    let index = SceneSpatialIndex::build(&scene);
+    let mut list = visible_candidates(&index, &viewport);
+    assert!(matches!(VisibleZ::of(&list).sorted, SortedZ::Items(_)));
+    list.items.reverse();
+    let reversed = VisibleZ::of(&list);
+    assert!(matches!(reversed.sorted, SortedZ::Owned(_)));
+    let [first, second, third] = [0, 1, 2].map(|at| nodes(&scene)[at].z());
+    assert!(reversed.any_in(third, third));
+    assert!(!reversed.any_in(second, second));
+    assert!(reversed.any_in(first, first));
+}
+
+#[test]
 fn deep_nested_effects_compile_without_recursion() {
     // 600단 중첩(짝수 단은 opacity 효과): scope stack과 순회가 모두 반복문입니다.
     let mut leaf = rect(200, [1.0, 1.0, 2.0, 2.0], opaque(1.0, 0.0, 0.0));

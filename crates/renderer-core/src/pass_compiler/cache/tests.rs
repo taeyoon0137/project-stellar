@@ -796,3 +796,48 @@ fn inner_subtrees_stay_reusable_after_a_frame_that_reused_their_parent() {
     assert_eq!(reuse.reused_subtrees, 49);
     assert_eq!(reuse.visited_nodes, 1 + 49 + 1 + 4);
 }
+
+#[test]
+fn pieces_outside_the_visible_list_skip_their_draw_candidates() {
+    // 가시 후보 목록이 구간 subtree의 z 범위 안 node를 하나도 담지 않으면 그 구간은 draw 후보를 하나씩 다시 정하지
+    // 않습니다. 결과는 전체 compile과 같고, 건너뛴 구간은 화면에 다시 들어오면 다시 정합니다.
+    let roots = vec![group(251, [0.0, 0.0, 100.0, 50.0], cards())];
+    let mut scene = snapshot(&roots);
+    let mut compiler = FrameCompiler::new();
+    // world x 범위 [dx, dx + 30]을 보는 viewport(card 열은 x = 0, 10, …, 90이고 폭 9).
+    let at = |dx: f32| viewport_with(30.0, 50.0, [1.0, 0.0, 0.0, 1.0, -dx, 0.0]);
+    let mut check = |scene: &SceneSnapshot, viewport: &Viewport, step: &str| {
+        let index = SceneSpatialIndex::build(scene);
+        let visible = visible_candidates(&index, viewport);
+        let mut compile = input(scene, viewport, EffectBoundaries::Minimal);
+        compile.visible = Some(&visible);
+        let plan = compiler.compile(&compile).unwrap();
+        assert_eq!(
+            format!("{plan:?}"),
+            format!("{:?}", compile_frame(&compile).unwrap()),
+            "{step}"
+        );
+        compiler.last_reuse()
+    };
+    let first = check(&scene, &at(0.0), "first");
+    assert!(first.context_changed);
+    // 열 0~3(card 20개)만 보입니다. 나머지 card 30개 구간은 건너뛰고 보이는 card의 사각형 80개만 다시 정합니다.
+    let left = check(&scene, &at(5.0), "left");
+    assert!(left.view_changed);
+    assert_eq!(left.reused_subtrees, 1);
+    assert_eq!(left.refreshed_draws, 80);
+    // 열 4~7: 앞 frame에서 건너뛴 card를 다시 정합니다.
+    let right = check(&scene, &at(45.0), "right");
+    assert_eq!(right.refreshed_draws, 80);
+    // 같은 viewport에서 보이는 card 5의 사각형 하나만 바꿉니다. 건너뛴 card도 이번 세대 값(그리는 것 0)으로 재사용합니다.
+    let mut edited_roots = roots.clone();
+    edited_roots[0].children[5].children[1].paint.fills = vec![opaque(0.9, 0.0, 0.0)];
+    scene = replaced(&scene, &snapshot(&edited_roots), &[0, 5, 1]);
+    let edited = check(&scene, &at(45.0), "edited");
+    assert!(!edited.view_changed);
+    assert_eq!(edited.reused_subtrees, 49);
+    assert_eq!(edited.refreshed_draws, 0);
+    // 왼쪽으로 돌아가면 그 사이 건너뛴 card를 다시 정합니다.
+    let back = check(&scene, &at(5.0), "back");
+    assert_eq!(back.refreshed_draws, 80);
+}

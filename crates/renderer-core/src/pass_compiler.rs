@@ -39,13 +39,14 @@
 //!
 //! snapshot은 명시적 stack으로 순회하므로 깊은 tree에서도 호출 stack을 쓰지 않습니다.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
 use stellar_scene::node::Visibility;
 use stellar_scene::stack::{Opacity, Paint, PaintLayer, SceneBlendMode};
-use stellar_scene::visibility::{DrawList, Viewport};
+use stellar_scene::visibility::{DrawItem, DrawList, Viewport};
 use stellar_scene::{SceneContent, SceneNode, SceneSnapshot, ZOrder};
 
 use crate::clip_plan::{
@@ -616,6 +617,88 @@ struct ClipMemo {
     recent: [Option<(ClipMemoKey, ClipDecision)>; RECENT_CLIPS],
 }
 
+/// z 오름차순 가시 후보 z 목록.
+enum SortedZ<'i> {
+    /// 이미 z 오름차순인 가시 후보 목록(`visible_candidates` 결과, 복사 없음).
+    Items(&'i [DrawItem]),
+    /// 직접 만든 목록을 정렬한 z.
+    Owned(Vec<ZOrder>),
+}
+
+impl SortedZ<'_> {
+    fn len(&self) -> usize {
+        match self {
+            SortedZ::Items(items) => items.len(),
+            SortedZ::Owned(z) => z.len(),
+        }
+    }
+
+    fn at(&self, index: usize) -> ZOrder {
+        match self {
+            SortedZ::Items(items) => items[index].z,
+            SortedZ::Owned(z) => z[index],
+        }
+    }
+}
+
+/// 가시 후보 z(XI.3.2).
+struct VisibleZ<'i> {
+    /// node 하나를 묻는 색인.
+    set: HashSet<ZOrder, AddrBuild>,
+    /// z 범위를 묻는 오름차순 목록.
+    sorted: SortedZ<'i>,
+    /// 마지막 범위 조회가 찾은 위치. compile은 구간을 paint 순서(z 오름차순)로 물으므로 보통 앞으로만 움직입니다.
+    cursor: Cell<usize>,
+}
+
+impl<'i> VisibleZ<'i> {
+    fn of(list: &'i DrawList) -> VisibleZ<'i> {
+        // `visible_candidates`는 z 오름차순으로 돌려주지만, 직접 만든 목록도 받습니다.
+        let sorted = if list.items.is_sorted_by_key(|item| item.z) {
+            SortedZ::Items(&list.items)
+        } else {
+            let mut z = list.z_orders();
+            z.sort_unstable();
+            SortedZ::Owned(z)
+        };
+        VisibleZ {
+            set: list.items.iter().map(|item| item.z).collect(),
+            sorted,
+            cursor: Cell::new(0),
+        }
+    }
+
+    /// `first..=last` 안 z가 하나라도 있으면 참입니다.
+    fn any_in(&self, first: ZOrder, last: ZOrder) -> bool {
+        let len = self.sorted.len();
+        let cursor = self.cursor.get().min(len);
+        // `first` 이상인 첫 위치를 [low, high) 안에서 찾습니다. high는 목록 끝이거나 z가 `first` 이상인 위치입니다.
+        let (mut low, mut high) = if cursor > 0 && self.sorted.at(cursor - 1) >= first {
+            // 앞 조회보다 앞 범위: 앞 조회 위치 앞에서 찾습니다.
+            (0, cursor - 1)
+        } else {
+            // paint 순서 조회: 앞 조회 위치부터 간격을 두 배씩 늘려 `first` 이상인 위치를 넘습니다.
+            let (mut low, mut high, mut step) = (cursor, cursor, 1usize);
+            while high < len && self.sorted.at(high) < first {
+                low = high + 1;
+                high = high.saturating_add(step);
+                step = step.saturating_mul(2);
+            }
+            (low, high.min(len))
+        };
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.sorted.at(mid) < first {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        self.cursor.set(low);
+        low < len && self.sorted.at(low) <= last
+    }
+}
+
 /// compile 한 번의 고정 입력.
 struct FrameEnv<'i> {
     viewport: &'i Viewport,
@@ -623,13 +706,24 @@ struct FrameEnv<'i> {
     surface_height: u32,
     clip_caps: ClipCapabilities,
     /// 가시 후보 z(XI.3.2). `None`이면 숨김이 아닌 모든 node를 그립니다.
-    visible: Option<HashSet<ZOrder, AddrBuild>>,
+    visible: Option<VisibleZ<'i>>,
 }
 
 impl FrameEnv<'_> {
     /// 가시 후보 목록이 `z`를 포함하면(목록이 없으면 항상) 참입니다.
     fn listed(&self, z: ZOrder) -> bool {
-        self.visible.as_ref().is_none_or(|set| set.contains(&z))
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible.set.contains(&z))
+    }
+
+    /// 가시 후보 목록이 `node` subtree의 z 범위(`z..=last_z`) 안 node를 하나라도 담으면(목록이 없으면 항상)
+    /// 참입니다. 거짓이면 subtree 안 draw 후보는 모두 [`listed`](Self::listed)가 거짓입니다(subtree z는 그 범위
+    /// 안에 있음, scene z-order 불변식).
+    fn lists_any_in(&self, node: &SceneNode) -> bool {
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible.any_in(node.z(), node.last_z()))
     }
 
     /// `node`의 clip을 `from_depth`부터 계획하고, scissor로 정확한지도 돌려줍니다. 같은 clip stack(구조 공유)과
@@ -749,9 +843,7 @@ fn compile_with(
         surface_width,
         surface_height,
         clip_caps: input.clip_caps,
-        visible: input
-            .visible
-            .map(|list| list.items.iter().map(|item| item.z).collect()),
+        visible: input.visible.map(VisibleZ::of),
     };
     let is_visible =
         |node: &SceneNode| node.hit().visibility == Visibility::Visible && env.listed(node.z());
