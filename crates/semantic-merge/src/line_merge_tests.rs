@@ -229,3 +229,16 @@ fn independent_region_edits_always_merge_to_both_edits() {
         );
     }
 }
+
+/// 반복되는 줄 사이에서 두 쪽이 같은 줄 하나를 지우면 한 번만 지웁니다. 두 차이가 같은 변경을 다른 자리에 두면(정규화
+/// 없이) 사이의 안정 줄 때문에 두 영역으로 나뉘어 두 줄이 지워졌습니다.
+#[test]
+fn the_same_deletion_inside_repeated_lines_is_applied_once() {
+    let base = ["e", "a", "c", "e", "c", "a", "a", "a", "z"];
+    let ours = ["e", "a", "c", "e", "c", "a", "a", "z"];
+    let theirs = ["e", "n", "a", "c", "e", "c", "a", "a", "z"];
+    assert_eq!(
+        clean(&base, &ours, &theirs),
+        text(&["e", "n", "a", "c", "e", "c", "a", "a", "z"])
+    );
+}

@@ -5,7 +5,8 @@
 //! 영역은 그 값을 받고, 두 쪽이 다르게 바꾼 영역이 하나라도 있으면 충돌입니다.
 //!
 //! 1. 세 bytes를 줄(끝의 `\n` 포함, 마지막 줄은 `\n`이 없을 수 있음)로 나눕니다. 같은 bytes의 줄은 같은 번호입니다.
-//! 2. base↔ours, base↔theirs의 최장 공통 부분열을 Myers 차이(선형 공간 가운데 snake 분할)로 구합니다.
+//! 2. base↔ours, base↔theirs의 최장 공통 부분열을 Myers 차이(선형 공간 가운데 snake 분할)로 구하고, 바뀐 묶음을 같은 줄이
+//!    이어지는 한 아래로 밀어 자리를 정규화합니다(같은 변경이 두 차이에서 같은 자리에 놓임).
 //! 3. 두 대응 모두에 짝이 있는 base 줄이 **안정 줄**이고, 안정 줄 사이(또는 앞뒤 끝)의 나머지가 **불안정 영역**입니다.
 //!    불안정 영역마다 ours가 base와 같으면 theirs를, theirs가 base와 같으면 ours를, 두 쪽이 같으면 그 값을 받습니다.
 //!    아니면 충돌입니다.
@@ -140,10 +141,63 @@ fn base_matches(base: &[u32], other: &[u32], budget: &mut u64) -> Option<Vec<Opt
     };
     diff.conquer(0, base.len(), 0, other.len(), &mut pairs)?;
     let mut out = vec![None; base.len()];
-    for (i, j) in pairs {
+    for (i, j) in slide_down(base, other, &pairs) {
         out[i] = Some(j);
     }
     Some(out)
+}
+
+/// 바뀐 묶음(hunk)을 같은 줄이 이어지는 한 아래로 밀어 자리를 정규화합니다. 같은 변경은 base↔ours, base↔theirs 차이에서
+/// 같은 자리에 놓여, 반복되는 줄 사이에서 한 변경이 두 자리로 나뉘어 두 번 들어가지 않습니다. 묶음 `[sa, ea) × [sb, eb)`
+/// 뒤의 대응 쌍 `(ea, eb)`를 묶음 앞으로 옮길 수 있으면(`a[sa] == a[ea]`, `b[sb] == b[eb]`, 빈 쪽은 조건 없음) 옮기고, 뒤
+/// 묶음과 닿으면 합칩니다. 대응 수(최장 공통 부분열 길이)와 순서는 그대로입니다.
+fn slide_down(a: &[u32], b: &[u32], pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut ma = vec![false; a.len()];
+    let mut mb = vec![false; b.len()];
+    for &(i, j) in pairs {
+        ma[i] = true;
+        mb[j] = true;
+    }
+    let next = |flags: &[bool], from: usize| {
+        (from..flags.len())
+            .find(|&k| flags[k])
+            .unwrap_or(flags.len())
+    };
+    let (mut i, mut j) = (0, 0);
+    loop {
+        while i < a.len() && j < b.len() && ma[i] && mb[j] {
+            i += 1;
+            j += 1;
+        }
+        if i >= a.len() && j >= b.len() {
+            break;
+        }
+        let (mut sa, mut sb) = (i, j);
+        let (mut ea, mut eb) = (next(&ma, i), next(&mb, j));
+        while ea < a.len()
+            && eb < b.len()
+            && (sa == ea || a[sa] == a[ea])
+            && (sb == eb || b[sb] == b[eb])
+        {
+            if sa != ea {
+                ma[sa] = true;
+                ma[ea] = false;
+            }
+            if sb != eb {
+                mb[sb] = true;
+                mb[eb] = false;
+            }
+            sa += 1;
+            sb += 1;
+            ea = next(&ma, sa);
+            eb = next(&mb, sb);
+        }
+        i = ea;
+        j = eb;
+    }
+    let a_matched = (0..a.len()).filter(|&k| ma[k]);
+    let b_matched = (0..b.len()).filter(|&k| mb[k]);
+    a_matched.zip(b_matched).collect()
 }
 
 /// Myers 차이 계산 상태(선형 공간 가운데 snake 분할).
