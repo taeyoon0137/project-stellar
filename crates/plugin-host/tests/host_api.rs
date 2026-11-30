@@ -27,6 +27,7 @@ fn each_namespace_has_one_capability() {
         (Namespace::Git, Some(Permission::GitRead)),
         (Namespace::File, Some(Permission::File)),
         (Namespace::Network, Some(Permission::Network)),
+        (Namespace::Session, Some(Permission::DocumentRead)),
     ];
     assert_eq!(by_namespace.len(), expected.len());
     for (namespace, permission) in expected {
@@ -183,6 +184,14 @@ fn every_method_result_matches_idl() {
 
     let info = dispatcher.call("host.info", &json("{}")).unwrap();
     result_conforms(&idl, Method::HostInfo, &info);
+
+    // 협업 확장점(ADR-0140 결정 6).
+    let watched = dispatcher.call("document.watch", &json("{}")).unwrap();
+    result_conforms(&idl, Method::DocumentWatch, &watched);
+    let changes = dispatcher.call("document.changes", &json("{}")).unwrap();
+    result_conforms(&idl, Method::DocumentChanges, &changes);
+    let state = dispatcher.call("session.state", &json("{}")).unwrap();
+    result_conforms(&idl, Method::SessionState, &state);
 }
 
 #[test]

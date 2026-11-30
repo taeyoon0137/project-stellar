@@ -217,6 +217,58 @@
         { "name": "status", "type": "u64" },
         { "name": "text", "type": "string" }
       ]
+    },
+    {
+      "name": "DocumentWatch",
+      "fields": [
+        { "name": "revision", "type": "revision" }
+      ]
+    },
+    {
+      "name": "DocumentChanges",
+      "fields": [
+        { "name": "base_revision", "type": "revision" },
+        { "name": "revision", "type": "revision" },
+        { "name": "change_count", "type": "u64" },
+        { "name": "changes", "type": "DiffEntry[]" },
+        { "name": "truncated", "type": "bool" }
+      ]
+    },
+    {
+      "name": "CursorState",
+      "fields": [
+        { "name": "view", "type": "id" },
+        { "name": "x", "type": "number" },
+        { "name": "y", "type": "number" }
+      ]
+    },
+    {
+      "name": "ViewportState",
+      "fields": [
+        { "name": "view", "type": "id" },
+        { "name": "x", "type": "number" },
+        { "name": "y", "type": "number" },
+        { "name": "width", "type": "number" },
+        { "name": "height", "type": "number" },
+        { "name": "zoom", "type": "number" }
+      ]
+    },
+    {
+      "name": "SessionState",
+      "fields": [
+        { "name": "sequence", "type": "u64" },
+        { "name": "document", "type": "id", "optional": true },
+        { "name": "selection", "type": "id[]" },
+        { "name": "selection_total", "type": "u64" },
+        { "name": "cursor", "type": "CursorState", "optional": true },
+        { "name": "viewport", "type": "ViewportState", "optional": true }
+      ]
+    },
+    {
+      "name": "DocumentChangedEvent",
+      "fields": [
+        { "name": "revision", "type": "revision" }
+      ]
     }
   ],
   "namespaces": [
@@ -231,7 +283,9 @@
       "name": "document",
       "description": "문서 snapshot 읽기.",
       "methods": [
-        { "name": "read_snapshot", "permission": "document.read", "params": [], "result": "ProjectSnapshot", "description": "프로젝트 revision과 문서·페이지·View 개요(ops::query::project_structure)." }
+        { "name": "read_snapshot", "permission": "document.read", "params": [], "result": "ProjectSnapshot", "description": "프로젝트 revision과 문서·페이지·View 개요(ops::query::project_structure)." },
+        { "name": "watch", "permission": "document.read", "params": [], "result": "DocumentWatch", "description": "지금 프로젝트를 이 session의 semantic 기준점으로 잡습니다(ADR-0140 결정 6)." },
+        { "name": "changes", "permission": "document.read", "params": [], "result": "DocumentChanges", "description": "기준점에서 지금까지의 semantic diff(stellar diff와 같은 투영)를 돌려주고 기준점을 지금으로 옮깁니다. 기준점이 없으면 not-watching." }
       ]
     },
     {
@@ -321,6 +375,17 @@
       "methods": [
         { "name": "fetch", "permission": "network", "params": [ { "name": "url", "type": "string", "required": true } ], "result": "NetworkResponse", "description": "https GET." }
       ]
+    },
+    {
+      "name": "session",
+      "description": "앱 편집 session 상태(현재 문서·선택·커서·viewport) 읽기. 값은 앱이 씁니다.",
+      "methods": [
+        { "name": "state", "permission": "document.read", "params": [], "result": "SessionState", "description": "현재 문서, 선택(최대 1,000개와 전체 수), 커서(View 좌표), viewport." }
+      ]
     }
+  ],
+  "events": [
+    { "name": "document.changed", "permission": "document.read", "payload": "DocumentChangedEvent", "min_interval_ms": 100, "description": "프로젝트 revision이 바뀌었습니다. 변경 내용은 document.changes로 가져옵니다." },
+    { "name": "session.changed", "permission": "document.read", "payload": "SessionState", "min_interval_ms": 100, "description": "편집 session 상태가 바뀌었습니다. 100ms 안의 변경은 최신 값 하나로 합칩니다." }
   ]
 }

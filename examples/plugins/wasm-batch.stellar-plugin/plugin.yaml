@@ -1,0 +1,9 @@
+manifest_version: 1
+id: com.example.wasm-batch
+version: 0.1.0
+name: WASM batch 예제
+entry: ui/index.html
+host_api: 1
+permissions: []
+wasm:
+  - path: wasm/compute.wasm

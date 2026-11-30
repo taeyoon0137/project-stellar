@@ -1,4 +1,4 @@
-//! IDL → Rust·TypeScript binding 생성 (XXI.4.1, ADR-0097 결정 6).
+//! IDL → Rust binding과 JavaScript client·TypeScript 선언 생성 (XXI.4.1, ADR-0097 결정 6, ADR-0140 결정 1).
 //!
 //! 출력은 결정적입니다(IDL 선언 순). 생성 파일은 [`crate::generated_files`] 표로 쓰고 drift test가 비교합니다.
 
@@ -9,8 +9,11 @@ use crate::idl::{Idl, ParamType, TypeRef};
 /// 생성 Rust 파일 경로.
 pub const RUST_PATH: &str = "crates/plugin-host/src/generated/host_api.rs";
 
-/// 생성 TypeScript 파일 경로.
-pub const TS_PATH: &str = "crates/plugin-host/bindings/stellar-host-api.ts";
+/// 생성 JavaScript client 경로(SDK, ADR-0140 결정 1).
+pub const JS_PATH: &str = "sdk/plugin/stellar-host-api.js";
+
+/// 생성 TypeScript 선언 경로(SDK).
+pub const DTS_PATH: &str = "sdk/plugin/stellar-host-api.d.ts";
 
 fn pascal(snake: &str) -> String {
     snake
@@ -25,7 +28,8 @@ fn pascal(snake: &str) -> String {
         .collect()
 }
 
-fn camel(snake: &str) -> String {
+/// snake_case → camelCase(JS client method 이름).
+pub(crate) fn camel(snake: &str) -> String {
     let p = pascal(snake);
     let mut chars = p.chars();
     match chars.next() {
@@ -183,7 +187,80 @@ pub fn render_rust(idl: &Idl) -> String {
     out.push_str(
         "    /// wire 이름으로 찾습니다.\n    pub fn from_name(name: &str) -> Option<Method> {\n        Method::ALL.into_iter().find(|m| m.name() == name)\n    }\n}\n",
     );
+    render_rust_events(idl, &mut out);
     out
+}
+
+fn event_variant(name: &str) -> String {
+    name.split('.').map(pascal).collect()
+}
+
+/// Host → 플러그인 event 표(ADR-0140 결정 6).
+fn render_rust_events(idl: &Idl, out: &mut String) {
+    out.push_str("\n/// Host → 플러그인 event.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]\npub enum Event {\n");
+    for e in &idl.events {
+        let _ = writeln!(
+            out,
+            "    /// `{}`: {}\n    {},",
+            e.name,
+            e.description,
+            event_variant(&e.name)
+        );
+    }
+    out.push_str("}\n\nimpl Event {\n    /// 모든 event(IDL 순).\n");
+    let _ = writeln!(
+        out,
+        "    pub const ALL: [Event; {}] = [{}];\n",
+        idl.events.len(),
+        idl.events
+            .iter()
+            .map(|e| format!("Event::{}", event_variant(&e.name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let arm =
+        |out: &mut String, doc: &str, sig: &str, f: &dyn Fn(&crate::idl::EventDef) -> String| {
+            let _ = writeln!(
+                out,
+                "    /// {doc}\n    pub fn {sig} {{\n        match self {{"
+            );
+            for e in &idl.events {
+                let _ = writeln!(
+                    out,
+                    "            Event::{} => {},",
+                    event_variant(&e.name),
+                    f(e)
+                );
+            }
+            out.push_str("        }\n    }\n\n");
+        };
+    arm(out, "wire 이름.", "name(self) -> &'static str", &|e| {
+        format!("\"{}\"", e.name)
+    });
+    arm(
+        out,
+        "받는 데 필요한 권한(`None`이면 권한 없음).",
+        "permission(self) -> Option<Permission>",
+        &|e| match e.permission {
+            None => "None".to_owned(),
+            Some(p) => format!("Some(Permission::{p:?})"),
+        },
+    );
+    arm(
+        out,
+        "payload record 이름.",
+        "payload_type(self) -> &'static str",
+        &|e| format!("\"{}\"", e.payload),
+    );
+    arm(
+        out,
+        "같은 event를 보내는 최소 간격(ms).",
+        "min_interval_ms(self) -> u64",
+        &|e| e.min_interval_ms.to_string(),
+    );
+    out.push_str(
+        "    /// wire 이름으로 찾습니다.\n    pub fn from_name(name: &str) -> Option<Event> {\n        Event::ALL.into_iter().find(|e| e.name() == name)\n    }\n}\n",
+    );
 }
 
 fn ts_type(ty: &TypeRef) -> String {
@@ -194,6 +271,7 @@ fn ts_type(ty: &TypeRef) -> String {
         TypeRef::Id => "Id".to_owned(),
         TypeRef::Revision => "Revision".to_owned(),
         TypeRef::Json => "Json".to_owned(),
+        TypeRef::Number => "number".to_owned(),
         TypeRef::Record(name) => name.clone(),
         TypeRef::List(inner) => format!("{}[]", ts_type(inner)),
     }
@@ -210,7 +288,7 @@ fn ts_param(ty: ParamType) -> &'static str {
     }
 }
 
-const TS_RUNTIME: &str = r#"
+const DTS_RUNTIME: &str = r#"
 /** Host 오류. `code`는 고정 진단 code입니다. */
 export interface HostError {
   code: string;
@@ -219,14 +297,10 @@ export interface HostError {
 }
 
 /** Host가 오류로 답한 호출. */
-export class HostRpcError extends Error {
+export declare class HostRpcError extends Error {
   readonly code: string;
   readonly data?: Json;
-  constructor(error: HostError) {
-    super(error.message);
-    this.code = error.code;
-    this.data = error.data;
-  }
+  constructor(error: HostError);
 }
 
 /** WebView bridge 같은 문자열 transport. */
@@ -244,44 +318,31 @@ export interface BatchItem<M extends MethodName = MethodName> {
 /** batch 항목 결과(순서는 요청과 같음). */
 export type BatchResult = { result: Json } | { error: HostError };
 
-interface Pending {
-  resolve(value: unknown): void;
-  reject(error: unknown): void;
-  chunks?: string[];
-  received?: number;
+/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립, event 구독을 하는 client를 만듭니다. */
+export declare function createHostClient(transport: HostTransport): HostClient;
+"#;
+
+const JS_RUNTIME: &str = r#"
+/** Host가 오류로 답한 호출. */
+export class HostRpcError extends Error {
+  constructor(error) {
+    super(error.message);
+    this.name = "HostRpcError";
+    this.code = error.code;
+    this.data = error.data;
+  }
 }
 
-/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립을 하는 client를 만듭니다. */
-export function createHostClient(transport: HostTransport): HostClient {
+/** 요청 id 부여, 응답 대응, batch, 대용량 응답 조각 재조립, event 구독을 하는 client를 만듭니다. */
+export function createHostClient(transport) {
   let next = 1;
-  const pending = new Map<number, Pending>();
+  const pending = new Map();
+  const listeners = new Map();
 
-  const settle = (text: string): void => {
-    const message = JSON.parse(text) as Record<string, unknown>;
-    const id = message.id as number;
-    const waiter = pending.get(id);
-    if (waiter === undefined) {
-      return;
-    }
-    const chunk = message.chunk as { index: number; count: number; data: string } | undefined;
-    if (chunk !== undefined) {
-      waiter.chunks ??= new Array<string>(chunk.count);
-      waiter.chunks[chunk.index] = chunk.data;
-      waiter.received = (waiter.received ?? 0) + 1;
-      if (waiter.received === chunk.count) {
-        pending.delete(id);
-        settleWhole(waiter, waiter.chunks.join(""));
-      }
-      return;
-    }
-    pending.delete(id);
-    settleWhole(waiter, text);
-  };
-
-  const settleWhole = (waiter: Pending, text: string): void => {
-    const message = JSON.parse(text) as Record<string, unknown>;
+  const settleWhole = (waiter, text) => {
+    const message = JSON.parse(text);
     if (message.error !== undefined) {
-      waiter.reject(new HostRpcError(message.error as HostError));
+      waiter.reject(new HostRpcError(message.error));
     } else if (message.batch !== undefined) {
       waiter.resolve(message.batch);
     } else {
@@ -289,32 +350,68 @@ export function createHostClient(transport: HostTransport): HostClient {
     }
   };
 
+  const settle = (text) => {
+    const message = JSON.parse(text);
+    // Host event(id 없음, ADR-0140 결정 6).
+    if (message.event !== undefined && message.id === undefined) {
+      for (const handler of listeners.get(message.event) ?? []) {
+        handler(message.data);
+      }
+      return;
+    }
+    const waiter = pending.get(message.id);
+    if (waiter === undefined) {
+      return;
+    }
+    const chunk = message.chunk;
+    if (chunk !== undefined) {
+      waiter.chunks ??= new Array(chunk.count);
+      waiter.chunks[chunk.index] = chunk.data;
+      waiter.received = (waiter.received ?? 0) + 1;
+      if (waiter.received === chunk.count) {
+        pending.delete(message.id);
+        settleWhole(waiter, waiter.chunks.join(""));
+      }
+      return;
+    }
+    pending.delete(message.id);
+    settleWhole(waiter, text);
+  };
+
   transport.onMessage(settle);
 
-  const send = (body: Record<string, unknown>): Promise<unknown> =>
+  const send = (body) =>
     new Promise((resolve, reject) => {
       const id = next++;
       pending.set(id, { resolve, reject });
       transport.send(JSON.stringify({ stellar_rpc: STELLAR_RPC_VERSION, id, ...body }));
     });
 
-  const call = <M extends MethodName>(method: M, params: MethodMap[M]["params"]) =>
-    send({ method, params }) as Promise<MethodMap[M]["result"]>;
-  const batch = (items: BatchItem[]) => send({ batch: items }) as Promise<BatchResult[]>;
-  return bindNamespaces(call, batch);
+  const call = (method, params) => send({ method, params });
+  const batch = (items) => send({ batch: items });
+  const on = (event, handler) => {
+    if (!EVENTS.includes(event)) {
+      throw new TypeError("정의되지 않은 event입니다");
+    }
+    const set = listeners.get(event) ?? new Set();
+    set.add(handler);
+    listeners.set(event, set);
+    return () => set.delete(handler);
+  };
+  return bindNamespaces(call, batch, on);
 }
 "#;
 
-/// 생성 TypeScript binding.
-pub fn render_ts(idl: &Idl) -> String {
+const GENERATED_HEADER: &str = "// 생성 파일입니다. schemas/plugin-host-api.idl.json에서 stellar-plugin-bindgen이 만듭니다(ADR-0097·ADR-0140).\n\
+// 손으로 고치지 않습니다.\n";
+
+/// 생성 TypeScript 선언(`.d.ts`). 실행 코드는 [`render_js`]입니다.
+pub fn render_dts(idl: &Idl) -> String {
     let mut out = String::new();
-    out.push_str(
-        "// 생성 파일입니다. schemas/plugin-host-api.idl.json에서 stellar-plugin-bindgen이 만듭니다(ADR-0097).\n\
-         // 손으로 고치지 않습니다.\n\n",
-    );
+    out.push_str(GENERATED_HEADER);
     let _ = writeln!(
         out,
-        "/** Host API major version. */\nexport const HOST_API_VERSION = {} as const;\n\n/** RPC envelope version. */\nexport const STELLAR_RPC_VERSION = 1 as const;\n\n/** StableId 문자열. */\nexport type Id = string;\n/** 프로젝트 revision 문자열. */\nexport type Revision = string;\n/** 임의 JSON 값. */\nexport type Json = unknown;\n",
+        "\n/** Host API major version. */\nexport declare const HOST_API_VERSION: {};\n\n/** RPC envelope version. */\nexport declare const STELLAR_RPC_VERSION: 1;\n\n/** StableId 문자열. */\nexport type Id = string;\n/** 프로젝트 revision 문자열. */\nexport type Revision = string;\n/** 임의 JSON 값. */\nexport type Json = unknown;\n",
         idl.host_api_version
     );
     for ty in &idl.types {
@@ -351,13 +448,23 @@ pub fn render_ts(idl: &Idl) -> String {
         );
     }
     out.push_str("}\n\n/** method 이름. */\nexport type MethodName = keyof MethodMap;\n\n");
-    out.push_str("/** 모든 method(IDL 순). */\nexport const METHODS: readonly MethodName[] = [\n");
-    for (ns, m) in idl.methods() {
-        let _ = writeln!(out, "  \"{}.{}\",", ns.name, m.name);
+    out.push_str(
+        "/** 모든 method(IDL 순). */\nexport declare const METHODS: readonly MethodName[];\n\n",
+    );
+    out.push_str(
+        "/** event 이름 → payload 형식(ADR-0140 결정 6). */\nexport interface EventMap {\n",
+    );
+    for e in &idl.events {
+        let _ = writeln!(out, "  \"{}\": {};", e.name, e.payload);
     }
-    out.push_str("];\n\n/** namespace별 호출. */\nexport interface HostClient {\n");
+    out.push_str("}\n\n/** event 이름. */\nexport type EventName = keyof EventMap;\n\n");
+    out.push_str(
+        "/** 모든 event(IDL 순). */\nexport declare const EVENTS: readonly EventName[];\n\n",
+    );
+    out.push_str("/** namespace별 호출. */\nexport interface HostClient {\n");
     out.push_str("  call<M extends MethodName>(method: M, params: MethodMap[M][\"params\"]): Promise<MethodMap[M][\"result\"]>;\n");
     out.push_str("  batch(items: BatchItem[]): Promise<BatchResult[]>;\n");
+    out.push_str("  /** Host event를 구독합니다. 해제 함수를 돌려줍니다. */\n  on<E extends EventName>(event: E, handler: (payload: EventMap[E]) => void): () => void;\n");
     for ns in &idl.namespaces {
         let _ = writeln!(out, "  {}: {{", camel(&ns.name));
         for m in &ns.methods {
@@ -373,8 +480,32 @@ pub fn render_ts(idl: &Idl) -> String {
         out.push_str("  };\n");
     }
     out.push_str("}\n");
-    out.push_str(TS_RUNTIME);
-    out.push_str("\nfunction bindNamespaces(\n  call: <M extends MethodName>(method: M, params: MethodMap[M][\"params\"]) => Promise<MethodMap[M][\"result\"]>,\n  batch: (items: BatchItem[]) => Promise<BatchResult[]>,\n): HostClient {\n  return {\n    call,\n    batch,\n");
+    out.push_str(DTS_RUNTIME);
+    out
+}
+
+/// 생성 JavaScript client(ES module). WebView에서 빌드 없이 실행하고, 형식은 [`render_dts`]의 `.d.ts`가 냅니다.
+pub fn render_js(idl: &Idl) -> String {
+    let mut out = String::new();
+    // Deno·TypeScript가 이 module의 형식 선언을 찾는 지시문입니다. 브라우저에는 주석입니다.
+    out.push_str("/* @ts-self-types=\"./stellar-host-api.d.ts\" */\n");
+    out.push_str(GENERATED_HEADER);
+    let _ = writeln!(
+        out,
+        "\n/** Host API major version. */\nexport const HOST_API_VERSION = {};\n\n/** RPC envelope version. */\nexport const STELLAR_RPC_VERSION = 1;\n",
+        idl.host_api_version
+    );
+    out.push_str("/** 모든 method(IDL 순). */\nexport const METHODS = Object.freeze([\n");
+    for (ns, m) in idl.methods() {
+        let _ = writeln!(out, "  \"{}.{}\",", ns.name, m.name);
+    }
+    out.push_str("]);\n\n/** 모든 event(IDL 순). */\nexport const EVENTS = Object.freeze([\n");
+    for e in &idl.events {
+        let _ = writeln!(out, "  \"{}\",", e.name);
+    }
+    out.push_str("]);\n");
+    out.push_str(JS_RUNTIME);
+    out.push_str("\nfunction bindNamespaces(call, batch, on) {\n  return {\n    call,\n    batch,\n    on,\n");
     for ns in &idl.namespaces {
         let _ = writeln!(out, "    {}: {{", camel(&ns.name));
         for m in &ns.methods {

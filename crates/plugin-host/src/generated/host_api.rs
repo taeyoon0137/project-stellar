@@ -27,11 +27,13 @@ pub enum Namespace {
     File,
     /// network 요청. Host가 제공하는 network port로만 보냅니다.
     Network,
+    /// 앱 편집 session 상태(현재 문서·선택·커서·viewport) 읽기. 값은 앱이 씁니다.
+    Session,
 }
 
 impl Namespace {
     /// 모든 namespace(IDL 순).
-    pub const ALL: [Namespace; 7] = [Namespace::Host, Namespace::Document, Namespace::Query, Namespace::Command, Namespace::Git, Namespace::File, Namespace::Network];
+    pub const ALL: [Namespace; 8] = [Namespace::Host, Namespace::Document, Namespace::Query, Namespace::Command, Namespace::Git, Namespace::File, Namespace::Network, Namespace::Session];
 
     /// IDL 이름.
     pub fn name(self) -> &'static str {
@@ -43,6 +45,7 @@ impl Namespace {
             Namespace::Git => "git",
             Namespace::File => "file",
             Namespace::Network => "network",
+            Namespace::Session => "session",
         }
     }
 }
@@ -54,6 +57,10 @@ pub enum Method {
     HostInfo,
     /// `document.read_snapshot`: 프로젝트 revision과 문서·페이지·View 개요(ops::query::project_structure).
     DocumentReadSnapshot,
+    /// `document.watch`: 지금 프로젝트를 이 session의 semantic 기준점으로 잡습니다(ADR-0140 결정 6).
+    DocumentWatch,
+    /// `document.changes`: 기준점에서 지금까지의 semantic diff(stellar diff와 같은 투영)를 돌려주고 기준점을 지금으로 옮깁니다. 기준점이 없으면 not-watching.
+    DocumentChanges,
     /// `query.tree_page`: 문서 트리 page(ops::query::document_tree_page).
     QueryTreePage,
     /// `query.node`: node 공통 필드와 속성(ops::query::node_detail).
@@ -74,13 +81,17 @@ pub enum Method {
     FileList,
     /// `network.fetch`: https GET.
     NetworkFetch,
+    /// `session.state`: 현재 문서, 선택(최대 1,000개와 전체 수), 커서(View 좌표), viewport.
+    SessionState,
 }
 
 impl Method {
     /// 모든 method(IDL 순).
-    pub const ALL: [Method; 12] = [
+    pub const ALL: [Method; 15] = [
         Method::HostInfo,
         Method::DocumentReadSnapshot,
+        Method::DocumentWatch,
+        Method::DocumentChanges,
         Method::QueryTreePage,
         Method::QueryNode,
         Method::QueryTokens,
@@ -91,6 +102,7 @@ impl Method {
         Method::FileWrite,
         Method::FileList,
         Method::NetworkFetch,
+        Method::SessionState,
     ];
 
     /// wire 이름(`namespace.method`).
@@ -98,6 +110,8 @@ impl Method {
         match self {
             Method::HostInfo => "host.info",
             Method::DocumentReadSnapshot => "document.read_snapshot",
+            Method::DocumentWatch => "document.watch",
+            Method::DocumentChanges => "document.changes",
             Method::QueryTreePage => "query.tree_page",
             Method::QueryNode => "query.node",
             Method::QueryTokens => "query.tokens",
@@ -108,6 +122,7 @@ impl Method {
             Method::FileWrite => "file.write",
             Method::FileList => "file.list",
             Method::NetworkFetch => "network.fetch",
+            Method::SessionState => "session.state",
         }
     }
 
@@ -116,6 +131,8 @@ impl Method {
         match self {
             Method::HostInfo => Namespace::Host,
             Method::DocumentReadSnapshot => Namespace::Document,
+            Method::DocumentWatch => Namespace::Document,
+            Method::DocumentChanges => Namespace::Document,
             Method::QueryTreePage => Namespace::Query,
             Method::QueryNode => Namespace::Query,
             Method::QueryTokens => Namespace::Query,
@@ -126,6 +143,7 @@ impl Method {
             Method::FileWrite => Namespace::File,
             Method::FileList => Namespace::File,
             Method::NetworkFetch => Namespace::Network,
+            Method::SessionState => Namespace::Session,
         }
     }
 
@@ -134,6 +152,8 @@ impl Method {
         match self {
             Method::HostInfo => None,
             Method::DocumentReadSnapshot => Some(Permission::DocumentRead),
+            Method::DocumentWatch => Some(Permission::DocumentRead),
+            Method::DocumentChanges => Some(Permission::DocumentRead),
             Method::QueryTreePage => Some(Permission::DocumentRead),
             Method::QueryNode => Some(Permission::DocumentRead),
             Method::QueryTokens => Some(Permission::DocumentRead),
@@ -144,6 +164,7 @@ impl Method {
             Method::FileWrite => Some(Permission::File),
             Method::FileList => Some(Permission::File),
             Method::NetworkFetch => Some(Permission::Network),
+            Method::SessionState => Some(Permission::DocumentRead),
         }
     }
 
@@ -152,6 +173,8 @@ impl Method {
         match self {
             Method::HostInfo => "HostInfo",
             Method::DocumentReadSnapshot => "ProjectSnapshot",
+            Method::DocumentWatch => "DocumentWatch",
+            Method::DocumentChanges => "DocumentChanges",
             Method::QueryTreePage => "TreePage",
             Method::QueryNode => "NodeDetail",
             Method::QueryTokens => "DefinitionSet",
@@ -162,6 +185,7 @@ impl Method {
             Method::FileWrite => "FileWritten",
             Method::FileList => "FileList",
             Method::NetworkFetch => "NetworkResponse",
+            Method::SessionState => "SessionState",
         }
     }
 
@@ -170,6 +194,8 @@ impl Method {
         match self {
             Method::HostInfo => &[],
             Method::DocumentReadSnapshot => &[],
+            Method::DocumentWatch => &[],
+            Method::DocumentChanges => &[],
             Method::QueryTreePage => &[ParamSpec { name: "document", ty: ParamType::Id, required: true }, ParamSpec { name: "cursor", ty: ParamType::String, required: false }, ParamSpec { name: "limit", ty: ParamType::U32, required: false }],
             Method::QueryNode => &[ParamSpec { name: "document", ty: ParamType::Id, required: true }, ParamSpec { name: "node", ty: ParamType::Id, required: true }],
             Method::QueryTokens => &[],
@@ -180,11 +206,63 @@ impl Method {
             Method::FileWrite => &[ParamSpec { name: "path", ty: ParamType::String, required: true }, ParamSpec { name: "text", ty: ParamType::String, required: true }],
             Method::FileList => &[],
             Method::NetworkFetch => &[ParamSpec { name: "url", ty: ParamType::String, required: true }],
+            Method::SessionState => &[],
         }
     }
 
     /// wire 이름으로 찾습니다.
     pub fn from_name(name: &str) -> Option<Method> {
         Method::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
+/// Host → 플러그인 event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Event {
+    /// `document.changed`: 프로젝트 revision이 바뀌었습니다. 변경 내용은 document.changes로 가져옵니다.
+    DocumentChanged,
+    /// `session.changed`: 편집 session 상태가 바뀌었습니다. 100ms 안의 변경은 최신 값 하나로 합칩니다.
+    SessionChanged,
+}
+
+impl Event {
+    /// 모든 event(IDL 순).
+    pub const ALL: [Event; 2] = [Event::DocumentChanged, Event::SessionChanged];
+
+    /// wire 이름.
+    pub fn name(self) -> &'static str {
+        match self {
+            Event::DocumentChanged => "document.changed",
+            Event::SessionChanged => "session.changed",
+        }
+    }
+
+    /// 받는 데 필요한 권한(`None`이면 권한 없음).
+    pub fn permission(self) -> Option<Permission> {
+        match self {
+            Event::DocumentChanged => Some(Permission::DocumentRead),
+            Event::SessionChanged => Some(Permission::DocumentRead),
+        }
+    }
+
+    /// payload record 이름.
+    pub fn payload_type(self) -> &'static str {
+        match self {
+            Event::DocumentChanged => "DocumentChangedEvent",
+            Event::SessionChanged => "SessionState",
+        }
+    }
+
+    /// 같은 event를 보내는 최소 간격(ms).
+    pub fn min_interval_ms(self) -> u64 {
+        match self {
+            Event::DocumentChanged => 100,
+            Event::SessionChanged => 100,
+        }
+    }
+
+    /// wire 이름으로 찾습니다.
+    pub fn from_name(name: &str) -> Option<Event> {
+        Event::ALL.into_iter().find(|e| e.name() == name)
     }
 }
