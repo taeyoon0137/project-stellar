@@ -1,4 +1,4 @@
-//! 증분 frame compile 테스트 (ADR-0090).
+//! 증분 frame compile 테스트 (ADR-0090, ADR-0156).
 //!
 //! 기준은 한 가지입니다: [`FrameCompiler`]가 어떤 frame 순서로 compile하든 결과는 같은 입력의
 //! [`compile_frame`] 결과와 같아야 합니다. 그 위에서 재사용 집계가 바뀐 부분만 다시 처리했는지 확인합니다.
@@ -390,6 +390,7 @@ fn single_leaf_edit_revisits_only_its_card() {
         .compile(&input(&before, &viewport, EffectBoundaries::Minimal))
         .unwrap();
     assert_eq!(compiler.last_reuse().reused_subtrees, 0);
+    assert!(compiler.last_reuse().reused_plan);
 
     // card 7의 둘째 사각형 색만 바꿉니다.
     let mut edited_roots = roots.clone();
@@ -409,51 +410,92 @@ fn single_leaf_edit_revisits_only_its_card() {
     assert_eq!(reuse.visited_nodes, 49 + 1 + 4);
     assert!(!reuse.context_changed);
 
-    // 바뀌지 않은 frame은 최상위 card 50개를 모두 재사용합니다.
-    compiler
+    // 바뀌지 않은 frame은 직전 plan을 그대로 돌려줍니다.
+    let again = compiler
         .compile(&input(&after, &viewport, EffectBoundaries::Minimal))
         .unwrap();
+    assert!(Arc::ptr_eq(&plan, &again));
+    assert!(compiler.last_reuse().reused_plan);
+    assert_eq!(compiler.last_reuse().visited_nodes, 0);
+
+    // scene이 같고 clear 색만 다르면 graph만 다시 만들고 최상위 card 50개를 모두 재사용합니다.
+    let cleared = CompileInput {
+        clear: clear_gray(),
+        ..input(&after, &viewport, EffectBoundaries::Minimal)
+    };
+    let plan = compiler.compile(&cleared).unwrap();
+    assert_eq!(
+        format!("{plan:?}"),
+        format!("{:?}", compile_frame(&cleared).unwrap())
+    );
+    assert!(!compiler.last_reuse().reused_plan);
     assert_eq!(compiler.last_reuse().reused_subtrees, 50);
     assert_eq!(compiler.last_reuse().visited_nodes, 50);
 }
 
+/// 회색 clear 색(plan 재사용을 피하는 다른 입력).
+fn clear_gray() -> ClearColor {
+    let half = stellar_scene::FiniteF32::new(0.5).unwrap();
+    ClearColor {
+        r: half,
+        g: half,
+        b: half,
+        a: stellar_scene::FiniteF32::new(1.0).unwrap(),
+    }
+}
+
 #[test]
-fn viewport_change_compiles_fully_and_resumes_reuse_when_stable() {
+fn viewport_change_reuses_subtrees_and_redecides_only_device_values() {
+    // Pan·Zoom·크기 변경은 node를 다시 걷지 않고 재사용한 구간 안 draw 후보의 clip·분류만 다시 정합니다(ADR-0156).
     let roots = cards();
     let scene = snapshot(&roots);
     let mut compiler = FrameCompiler::new();
     let views: Vec<Viewport> = (0..4)
         .map(|step| viewport_with(100.0, 50.0, [1.0, 0.0, 0.0, 1.0, step as f32 * 0.5, 0.0]))
+        .chain([
+            viewport_with(100.0, 50.0, [1.5, 0.0, 0.0, 1.5, 0.25, -3.0]),
+            viewport_with(60.0, 70.0, [1.5, 0.0, 0.0, 1.5, 0.25, -3.0]),
+        ])
         .collect();
-    // Pan: frame마다 문맥이 바뀌어 재사용도, 다음 frame용 기록도 없습니다.
-    for viewport in &views {
+    for (step, viewport) in views.iter().enumerate() {
         let plan = compiler
             .compile(&input(&scene, viewport, EffectBoundaries::Minimal))
             .unwrap();
         assert_eq!(
-            fingerprint(&plan),
-            full(&scene, viewport, EffectBoundaries::Minimal)
+            format!("{plan:?}"),
+            format!(
+                "{:?}",
+                compile_frame(&input(&scene, viewport, EffectBoundaries::Minimal)).unwrap()
+            ),
+            "step {step}"
         );
         let reuse = compiler.last_reuse();
-        assert!(reuse.context_changed);
-        assert_eq!(reuse.reused_subtrees, 0);
+        assert!(reuse.view_changed, "step {step}");
+        if step == 0 {
+            // 첫 frame은 전체 compile이고 구간을 남깁니다.
+            assert!(reuse.context_changed);
+            assert_eq!(reuse.reused_subtrees, 0);
+            assert_eq!(reuse.visited_nodes, 250);
+        } else {
+            // 최상위 card 50개를 재사용하고, 그 안 draw 후보 200개의 clip·분류만 다시 정합니다.
+            assert!(!reuse.context_changed, "step {step}");
+            assert_eq!(reuse.reused_subtrees, 50, "step {step}");
+            assert_eq!(reuse.visited_nodes, 50, "step {step}");
+            assert_eq!(reuse.refreshed_draws, 200, "step {step}");
+        }
     }
-    // 멈춘 뒤 첫 frame은 기록만 하고, 그다음 frame부터 재사용합니다.
-    let last = &views[3];
+    // 멈추면 직전 plan을 그대로 씁니다.
+    let last = &views[views.len() - 1];
     compiler
         .compile(&input(&scene, last, EffectBoundaries::Minimal))
         .unwrap();
-    assert!(!compiler.last_reuse().context_changed);
-    assert_eq!(compiler.last_reuse().reused_subtrees, 0);
-    compiler
-        .compile(&input(&scene, last, EffectBoundaries::Minimal))
-        .unwrap();
-    assert_eq!(compiler.last_reuse().reused_subtrees, 50);
-    // 경계 방식이 바뀌어도 문맥 변경입니다.
+    assert!(compiler.last_reuse().reused_plan);
+    // 경계 방식이 바뀌면 재사용 없이 전체 compile합니다.
     compiler
         .compile(&input(&scene, last, EffectBoundaries::Conservative))
         .unwrap();
     assert!(compiler.last_reuse().context_changed);
+    assert_eq!(compiler.last_reuse().reused_subtrees, 0);
 }
 
 #[test]
@@ -468,17 +510,18 @@ fn effect_subtree_boundary_plans_are_reused_by_identity() {
     roots[2].paint.opacity = 0.25;
     let scene = snapshot(&roots);
     let mut compiler = FrameCompiler::new();
-    for _ in 0..2 {
-        compiler
-            .compile(&input(&scene, &viewport, EffectBoundaries::Minimal))
-            .unwrap();
-    }
-    let plan = compiler
+    compiler
         .compile(&input(&scene, &viewport, EffectBoundaries::Minimal))
         .unwrap();
+    // scene이 같으면 직전 plan을 그대로 쓰므로, clear 색만 바꿔 다시 compile합니다.
+    let cleared = CompileInput {
+        clear: clear_gray(),
+        ..input(&scene, &viewport, EffectBoundaries::Minimal)
+    };
+    let plan = compiler.compile(&cleared).unwrap();
     assert_eq!(
         fingerprint(&plan),
-        full(&scene, &viewport, EffectBoundaries::Minimal)
+        fingerprint(&compile_frame(&cleared).unwrap())
     );
     assert!(!plan.layers.is_empty());
     let reuse = compiler.last_reuse();
@@ -503,4 +546,217 @@ fn reset_drops_the_reuse_state() {
         .unwrap();
     assert!(compiler.last_reuse().context_changed);
     assert_eq!(compiler.last_reuse().reused_subtrees, 0);
+}
+
+/// 자식이 있는 node 수(구간이 생길 수 있는 node).
+fn parents(roots: &[NodeFx]) -> usize {
+    fn walk(node: &NodeFx) -> usize {
+        usize::from(!node.children.is_empty()) + node.children.iter().map(walk).sum::<usize>()
+    }
+    roots.iter().map(walk).sum()
+}
+
+/// 무작위 viewport(이동·배율·크기, 소수 pixel 포함).
+fn random_viewport(rng: &mut Rng) -> Viewport {
+    let scale = [1.0, 1.5, 2.0, 0.75][rng.below(4) as usize];
+    let tx = rng.below(9) as f32 * 0.375 - 1.0;
+    let ty = rng.below(9) as f32 * 0.25 - 1.0;
+    let side = [12.0, 16.0, 20.5][rng.below(3) as usize];
+    viewport_with(side, 16.0, [scale, 0.0, 0.0, scale, tx, ty])
+}
+
+#[test]
+fn incremental_plans_match_full_compile_across_viewport_and_visibility_changes() {
+    // Pan·Zoom·크기 변경, 가시 후보 목록 변경, node 편집이 섞여도 증분 결과는 전체 compile과 모든 값이 같습니다
+    // (ADR-0156). 비교는 plan 전체(draw·pass·layer·효과·진단)의 Debug 출력입니다.
+    let mut rng = Rng(0x1ce5_7a11_0156_0001);
+    let mut refreshed = 0u64;
+    let mut reused_on_view_change = 0u64;
+    for round in 0..160 {
+        let boundaries = if round % 2 == 0 {
+            EffectBoundaries::Minimal
+        } else {
+            EffectBoundaries::Conservative
+        };
+        let mut current = random_scene(&mut rng);
+        with_inherited_clips(&mut current, &mut rng);
+        let mut scene = snapshot(&current);
+        let mut viewport = random_viewport(&mut rng);
+        let mut listed = false;
+        let mut compiler = FrameCompiler::new();
+        for step in 0..10 {
+            match rng.below(4) {
+                0 if step > 0 => {
+                    let all = paths(&current);
+                    let path = all[rng.below(all.len() as u64) as usize].clone();
+                    let mut edited_roots = current.clone();
+                    let target = node_at(&mut edited_roots, &path);
+                    if rng.below(2) == 0 {
+                        edit_clip(target, &mut rng);
+                    } else {
+                        edit(target, &mut rng);
+                    }
+                    let edited = snapshot(&edited_roots);
+                    scene = replaced(&scene, &edited, &path);
+                    current = edited_roots;
+                }
+                1 => viewport = random_viewport(&mut rng),
+                2 => listed = !listed,
+                _ => {}
+            }
+            let visible = listed.then(|| {
+                let index = SceneSpatialIndex::build(&scene);
+                visible_candidates(&index, &viewport)
+            });
+            let mut compile = input(&scene, &viewport, boundaries);
+            compile.visible = visible.as_ref();
+            let plan = compiler.compile(&compile).unwrap();
+            assert_eq!(
+                format!("{plan:?}"),
+                format!("{:?}", compile_frame(&compile).unwrap()),
+                "round {round} step {step}"
+            );
+            let reuse = compiler.last_reuse();
+            refreshed += reuse.refreshed_draws;
+            if reuse.view_changed {
+                reused_on_view_change += reuse.reused_subtrees;
+            }
+            // 남는 구간은 지금 scene의 자식 있는 node 수를 넘지 않습니다(이전 frame 구간이 쌓이지 않음).
+            assert!(
+                compiler.live_pieces() <= parents(&current),
+                "round {round} step {step}: {} > {}",
+                compiler.live_pieces(),
+                parents(&current)
+            );
+        }
+    }
+    // viewport·가시 후보가 바뀐 frame도 구간을 재사용하고 그 안 draw 후보를 다시 정합니다.
+    assert!(reused_on_view_change > 100, "{reused_on_view_change}");
+    assert!(refreshed > 500, "{refreshed}");
+}
+
+#[test]
+fn plan_is_reused_only_when_scene_and_every_input_match() {
+    let viewport = viewport_with(100.0, 50.0, IDENTITY);
+    let roots = cards();
+    let scene = snapshot(&roots);
+    let mut compiler = FrameCompiler::new();
+    let first = compiler
+        .compile(&input(&scene, &viewport, EffectBoundaries::Minimal))
+        .unwrap();
+    assert!(!compiler.last_reuse().reused_plan);
+
+    // 같은 최상위 node(같은 `Arc`)를 가진 다른 snapshot 값도 같은 scene입니다.
+    let same = scene.clone();
+    let again = compiler
+        .compile(&input(&same, &viewport, EffectBoundaries::Minimal))
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    assert_eq!(
+        compiler.last_reuse(),
+        CompileReuse {
+            reused_plan: true,
+            ..CompileReuse::default()
+        }
+    );
+
+    // surface format이 다르면 graph가 달라 다시 compile합니다.
+    let srgb = CompileInput {
+        surface_format: TextureFormat::Rgba16Float,
+        ..input(&scene, &viewport, EffectBoundaries::Minimal)
+    };
+    let plan = compiler.compile(&srgb).unwrap();
+    assert!(!Arc::ptr_eq(&first, &plan));
+    assert!(!compiler.last_reuse().reused_plan);
+    assert_eq!(
+        format!("{plan:?}"),
+        format!("{:?}", compile_frame(&srgb).unwrap())
+    );
+
+    // 같은 모양이라도 다른 `Arc`(다시 만든 scene)면 다시 compile합니다.
+    let rebuilt = snapshot(&roots);
+    let plan = compiler
+        .compile(&input(&rebuilt, &viewport, EffectBoundaries::Minimal))
+        .unwrap();
+    assert!(!compiler.last_reuse().reused_plan);
+    assert_eq!(
+        format!("{plan:?}"),
+        format!(
+            "{:?}",
+            compile_frame(&input(&rebuilt, &viewport, EffectBoundaries::Minimal)).unwrap()
+        )
+    );
+
+    // 가시 후보 목록이 생기면 다시 compile합니다.
+    let index = SceneSpatialIndex::build(&rebuilt);
+    let visible = visible_candidates(&index, &viewport);
+    let mut listed = input(&rebuilt, &viewport, EffectBoundaries::Minimal);
+    listed.visible = Some(&visible);
+    compiler.compile(&listed).unwrap();
+    assert!(!compiler.last_reuse().reused_plan);
+    assert!(compiler.last_reuse().view_changed);
+}
+
+/// 깊이 `depth`의 group 사슬. 단계마다 사각형 하나와 다음 group을 담습니다.
+fn chain(depth: u8) -> Vec<NodeFx> {
+    let mut inner = rect(200, [0.0, 0.0, 2.0, 2.0], opaque(0.1, 0.2, 0.3));
+    for level in (0..depth).rev() {
+        let x = f32::from(level);
+        inner = group(
+            level * 2 + 1,
+            [0.0, 0.0, 40.0, 40.0],
+            vec![
+                rect(level * 2 + 2, [x, x, 2.0, 2.0], opaque(0.5, 0.5, 0.5)),
+                inner,
+            ],
+        );
+    }
+    vec![inner]
+}
+
+#[test]
+fn pieces_hold_each_draw_candidate_once_across_nested_subtrees() {
+    // 바깥 subtree 구간은 안쪽 구간을 가리킬 뿐 draw를 복사하지 않습니다. 그래서 남긴 draw 후보 수는 subtree 깊이와
+    // 무관하게 draw 후보 수와 같고, 바뀐 경로를 매 frame 새로 남겨도 늘지 않습니다(ADR-0156).
+    let viewport = viewport_with(40.0, 40.0, IDENTITY);
+    let depth = 24u8;
+    let mut roots = chain(depth);
+    let mut scene = snapshot(&roots);
+    let mut compiler = FrameCompiler::new();
+    compiler
+        .compile(&input(&scene, &viewport, EffectBoundaries::Minimal))
+        .unwrap();
+    // 사각형 depth + 1개가 draw 후보입니다.
+    let candidates = usize::from(depth) + 1;
+    assert_eq!(compiler.stored_slots(), candidates);
+    assert_eq!(compiler.live_pieces(), usize::from(depth));
+
+    // 가장 안쪽 사각형 색을 frame마다 바꿉니다(drag처럼 root까지 경로가 매 frame 새 `Arc`).
+    let mut path = vec![0usize];
+    path.extend(std::iter::repeat_n(1usize, usize::from(depth) - 1));
+    path.push(1);
+    for frame in 0..20u8 {
+        let mut edited = roots.clone();
+        let leaf = node_at(&mut edited, &path);
+        leaf.paint.fills = vec![[f32::from(frame) / 20.0, 0.0, 0.0, 1.0]];
+        scene = replaced(&scene, &snapshot(&edited), &path);
+        roots = edited;
+        let plan = compiler
+            .compile(&input(&scene, &viewport, EffectBoundaries::Minimal))
+            .unwrap();
+        assert_eq!(
+            fingerprint(&plan),
+            full(&scene, &viewport, EffectBoundaries::Minimal)
+        );
+        assert_eq!(compiler.stored_slots(), candidates, "frame {frame}");
+        assert_eq!(compiler.live_pieces(), usize::from(depth), "frame {frame}");
+    }
+}
+
+#[test]
+fn frame_compiler_moves_between_threads() {
+    // 앱 render thread가 compiler를 들고 갈 수 있어야 합니다.
+    fn send<T: Send>() {}
+    send::<FrameCompiler>();
+    send::<Arc<FramePlan>>();
 }

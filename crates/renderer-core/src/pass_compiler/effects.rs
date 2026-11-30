@@ -464,6 +464,8 @@ impl<'v> EffectBuilder<'v> {
         pass: PassId,
         draws: &[PlannedDraw],
     ) -> Result<(), GraphBuildError> {
+        // draw마다 항목 하나를 더하므로 미리 잡습니다(큰 frame에서 목록을 여러 번 키우지 않음).
+        self.draws.reserve(draws.len());
         for draw in draws {
             let (mode, node_opacity) = match &draw.source {
                 DrawSource::Layer { node, .. } => {

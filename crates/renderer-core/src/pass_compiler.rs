@@ -39,7 +39,7 @@
 //!
 //! snapshot은 명시적 stack으로 순회하므로 깊은 tree에서도 호출 stack을 쓰지 않습니다.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -49,8 +49,7 @@ use stellar_scene::visibility::{DrawList, Viewport};
 use stellar_scene::{SceneContent, SceneNode, SceneSnapshot, ZOrder};
 
 use crate::clip_plan::{
-    analyze_clip, axis_aligned_rect, decide_clip, surface_extent, ClipAnalysisMemo,
-    ClipCapabilities, ClipPlan,
+    analyze_clip, axis_aligned_rect, surface_extent, ClipAnalysisMemo, ClipCapabilities, ClipPlan,
 };
 use crate::offscreen::BoundaryPlan;
 use crate::render_graph::{
@@ -310,11 +309,43 @@ fn classify_with_clip(
     viewport: &Viewport,
     scissor_exact: bool,
 ) -> PrimitiveClass {
+    if opaque_shape(node) && scissor_exact && device_rect_aligned(node, viewport) {
+        PrimitiveClass::Opaque
+    } else {
+        PrimitiveClass::Transparent
+    }
+}
+
+/// opaque 조건 중 viewport와 무관한 것: 모서리 없는 사각형, 최상위 paint layer가 alpha 1 fill, stroke·shadow·합성
+/// 효과 없음. 나머지 조건(device pixel 정렬, scissor 정확)은 viewport마다 [`device_rect_aligned`]와 clip 분석으로
+/// 정합니다(ADR-0156).
+fn opaque_shape(node: &SceneNode) -> bool {
     let SceneContent::Rect(primitive) = node.content() else {
-        return PrimitiveClass::Transparent;
+        return false;
     };
-    let device_rect_aligned = node
-        .world_transform()
+    let paint = node.paint().get();
+    let top_is_opaque_fill = matches!(
+        paint.layers.last(),
+        Some(PaintLayer::Fill(Paint::Solid(color))) if color.alpha() >= 1.0
+    );
+    let no_strokes = paint
+        .layers
+        .iter()
+        .all(|layer| matches!(layer, PaintLayer::Fill(_)));
+    top_is_opaque_fill
+        && no_strokes
+        && paint.shadows.is_empty()
+        && !has_compositing_effect(node)
+        && primitive.radii.is_zero()
+}
+
+/// 사각형 node를 world → device로 옮긴 결과가 축 정렬이고 네 변이 device pixel 경계에 정확히 놓이면 참입니다.
+/// 사각형이 아니면 거짓입니다.
+fn device_rect_aligned(node: &SceneNode, viewport: &Viewport) -> bool {
+    let SceneContent::Rect(primitive) = node.content() else {
+        return false;
+    };
+    node.world_transform()
         .then(&viewport.view())
         .ok()
         .and_then(|to_device| {
@@ -328,28 +359,7 @@ fn classify_with_clip(
                 to_device.components(),
             )
         })
-        .is_some_and(|rect| rect.is_pixel_aligned());
-    let paint = node.paint().get();
-    let top_is_opaque_fill = matches!(
-        paint.layers.last(),
-        Some(PaintLayer::Fill(Paint::Solid(color))) if color.alpha() >= 1.0
-    );
-    let no_strokes = paint
-        .layers
-        .iter()
-        .all(|layer| matches!(layer, PaintLayer::Fill(_)));
-    let opaque = top_is_opaque_fill
-        && no_strokes
-        && paint.shadows.is_empty()
-        && !has_compositing_effect(node)
-        && primitive.radii.is_zero()
-        && device_rect_aligned
-        && scissor_exact;
-    if opaque {
-        PrimitiveClass::Opaque
-    } else {
-        PrimitiveClass::Transparent
-    }
+        .is_some_and(|rect| rect.is_pixel_aligned())
 }
 
 /// layer 경계로 둘지 결정합니다.
@@ -382,7 +392,7 @@ fn folded(folds: &[Fold]) -> (Opacity, SceneBlendMode) {
     (opacity, blend)
 }
 
-/// 순위가 정해지기 전 draw.
+/// 순위가 정해지기 전 layer 합성 draw. 효과 node 경로에서만 생기므로 재사용 구간에 들어가지 않습니다.
 #[derive(Debug, Clone)]
 struct Collected {
     z: ZOrder,
@@ -393,7 +403,36 @@ struct Collected {
     blend: SceneBlendMode,
 }
 
-/// 수집 중인 target(main 또는 layer)의 draw.
+/// node 자기 내용 draw 후보 하나(ADR-0156).
+///
+/// 효과 없는 subtree 구간에 들어가 다음 frame에도 쓰이므로, viewport와 무관한 값(node, 접은 효과, opaque 모양)과
+/// 마지막으로 정한 viewport에서의 결과(`drawn`)를 함께 둡니다. viewport·가시 후보가 바뀌면 [`resolve_slot`]으로
+/// `drawn`만 다시 정합니다.
+#[derive(Debug, Clone)]
+struct Slot {
+    node: Arc<SceneNode>,
+    /// target 안 접힌 효과의 합.
+    opacity: Opacity,
+    /// target 안 접힌 blend.
+    blend: SceneBlendMode,
+    /// viewport와 무관한 opaque 조건([`opaque_shape`])을 만족하고 접힌 효과도 없음.
+    opaque_shape: bool,
+    /// 마지막으로 정한 viewport에서 그리면 그 분류와 clip. 가시 후보 밖이거나 clip이 `Culled`면 `None`.
+    drawn: Option<(PrimitiveClass, ClipPlan)>,
+}
+
+/// target(main 또는 layer)에 paint 순서로 쌓이는 항목.
+#[derive(Debug)]
+enum Item {
+    /// node 자기 내용 draw 후보.
+    Slot(Slot),
+    /// layer 합성 draw.
+    Composite(Box<Collected>),
+    /// 효과 없는 subtree 구간([`cache::Piece`]).
+    Piece(cache::PieceId),
+}
+
+/// 수집 중인 target(main 또는 layer)의 항목.
 struct Scope {
     layer: Option<LayerId>,
     /// 경계 node(main이면 None)와 그 subtree 마지막 z.
@@ -402,33 +441,152 @@ struct Scope {
     clip_depth: usize,
     /// 이 target 안 현재 경로의 접힌 효과(바깥 → 안).
     folds: Vec<Fold>,
-    draws: Vec<Collected>,
+    items: Vec<Item>,
+    /// `items`가 이번 viewport에서 그리는 draw 수(구간 안 draw 포함).
+    drawn: usize,
 }
 
-/// 수집 결과 layer(아직 graph 없음).
+/// 수집 결과 layer(아직 graph 없음). 그릴 것이 없으면 `drawn`이 0이고 layer를 만들지 않습니다.
 struct LayerDraft {
     node: Arc<SceneNode>,
     parent: Option<LayerId>,
-    draws: Vec<Collected>,
+    items: Vec<Item>,
+    drawn: usize,
 }
 
-fn ranked(draws: Vec<Collected>) -> Result<Vec<PlannedDraw>, FrameCompileError> {
-    draws
-        .into_iter()
-        .enumerate()
-        .map(|(index, draw)| {
-            let depth = u32::try_from(index + 1).map_err(|_| FrameCompileError::TooManyDraws)?;
-            Ok(PlannedDraw {
-                z: draw.z,
-                depth,
-                class: draw.class,
-                source: draw.source,
-                opacity: draw.opacity,
-                blend: draw.blend,
-                clip: draw.clip,
-            })
-        })
-        .collect()
+/// `slot`을 이번 viewport에서 그릴지와 그 분류·clip을 정하고, 그리면 참을 돌려줍니다. 처음 만난 node와 재사용
+/// 구간을 다시 정할 때 같은 함수를 씁니다(ADR-0156). `clip_depth`는 target 안 clip 시작 depth입니다.
+fn resolve_slot(
+    slot: &mut Slot,
+    env: &FrameEnv<'_>,
+    memo: &mut ClipMemo,
+    clip_depth: usize,
+) -> bool {
+    slot.drawn = None;
+    if !env.listed(slot.node.z()) {
+        return false;
+    }
+    let (clip, scissor_exact) = env.clip(memo, &slot.node, clip_depth);
+    if clip == ClipPlan::Culled {
+        return false;
+    }
+    let class =
+        if slot.opaque_shape && scissor_exact && device_rect_aligned(&slot.node, env.viewport) {
+            PrimitiveClass::Opaque
+        } else {
+            PrimitiveClass::Transparent
+        };
+    slot.drawn = Some((class, clip));
+    true
+}
+
+/// 접힌 효과(`opacity`·`blend`) 아래 `node` 자기 내용이 viewport와 무관한 opaque 조건을 모두 만족하면 참입니다.
+/// 접힌 효과가 걸린 draw는 불투명 덮어쓰기가 아닙니다.
+fn opaque_candidate(node: &SceneNode, opacity: Opacity, blend: SceneBlendMode) -> bool {
+    !(opacity < Opacity::OPAQUE || blend != SceneBlendMode::Normal) && opaque_shape(node)
+}
+
+/// 순위를 매긴 draw를 받는 곳.
+trait DrawSink {
+    /// 지금까지 받은 draw 수.
+    fn count(&self) -> usize;
+    /// draw 하나를 받습니다.
+    fn push(&mut self, draw: PlannedDraw);
+
+    /// paint 순서 다음 draw의 순위(1부터).
+    fn next_depth(&self) -> Result<u32, FrameCompileError> {
+        u32::try_from(self.count() + 1).map_err(|_| FrameCompileError::TooManyDraws)
+    }
+}
+
+/// layer target: paint 순서 그대로.
+impl DrawSink for Vec<PlannedDraw> {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn push(&mut self, draw: PlannedDraw) {
+        Vec::push(self, draw);
+    }
+}
+
+/// main target: opaque와 transparent로 나눠 받습니다. 둘 다 순위 오름차순으로 쌓입니다.
+struct MainDraws {
+    opaque: Vec<PlannedDraw>,
+    transparent: Vec<PlannedDraw>,
+}
+
+impl DrawSink for MainDraws {
+    fn count(&self) -> usize {
+        self.opaque.len() + self.transparent.len()
+    }
+
+    fn push(&mut self, draw: PlannedDraw) {
+        match draw.class {
+            PrimitiveClass::Opaque => self.opaque.push(draw),
+            PrimitiveClass::Transparent => self.transparent.push(draw),
+        }
+    }
+}
+
+/// target 하나의 항목을 paint 순서 draw로 펼치고 순위를 매겨 `out`에 넣습니다. 구간은 그 안 draw를 그대로
+/// 펼칩니다. 최상위 구간 index는 `roots`에 더합니다(cache 정리 기준).
+fn emit(
+    items: Vec<Item>,
+    work: &cache::FrameWork<'_>,
+    roots: &mut Vec<cache::PieceId>,
+    out: &mut impl DrawSink,
+) -> Result<(), FrameCompileError> {
+    for item in items {
+        match item {
+            Item::Slot(slot) => {
+                if let Some((class, clip)) = slot.drawn {
+                    out.push(PlannedDraw {
+                        z: slot.node.z(),
+                        depth: out.next_depth()?,
+                        class,
+                        source: DrawSource::Content(slot.node),
+                        opacity: slot.opacity,
+                        blend: slot.blend,
+                        clip,
+                    });
+                }
+            }
+            Item::Composite(draw) => {
+                let draw = *draw;
+                out.push(PlannedDraw {
+                    z: draw.z,
+                    depth: out.next_depth()?,
+                    class: draw.class,
+                    source: draw.source,
+                    opacity: draw.opacity,
+                    blend: draw.blend,
+                    clip: draw.clip,
+                });
+            }
+            Item::Piece(id) => {
+                roots.push(id);
+                work.emit_piece(id, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 구간 안 draw 후보 하나를 draw로 펼칩니다(구간은 다음 frame에도 쓰므로 복제).
+fn emit_slot(slot: &Slot, out: &mut impl DrawSink) -> Result<(), FrameCompileError> {
+    if let Some((class, clip)) = &slot.drawn {
+        out.push(PlannedDraw {
+            z: slot.node.z(),
+            depth: out.next_depth()?,
+            class: *class,
+            source: DrawSource::Content(Arc::clone(&slot.node)),
+            opacity: slot.opacity,
+            blend: slot.blend,
+            clip: clip.clone(),
+        });
+    }
+    Ok(())
 }
 
 /// snapshot을 frame plan으로 compile합니다.
@@ -436,19 +594,26 @@ fn ranked(draws: Vec<Collected>) -> Result<Vec<PlannedDraw>, FrameCompileError> 
 /// 이전 frame을 기억하지 않는 한 번짜리 compile입니다. frame마다 compile하는 쪽은 바뀐 subtree만 다시 보는
 /// [`FrameCompiler`]를 씁니다. 두 경로는 같은 함수(`compile_with`)를 실행하고 결과가 같습니다(ADR-0090).
 pub fn compile_frame(input: &CompileInput<'_>) -> Result<FramePlan, FrameCompileError> {
-    FrameCompiler::one_shot().compile(input)
+    FrameCompiler::one_shot().compile_owned(input)
 }
+
+/// 최근 clip 결정을 기억하는 수.
+const RECENT_CLIPS: usize = 4;
+
+/// clip memo key: (clip stack 저장소 주소, 고려 시작 depth).
+type ClipMemoKey = (usize, usize);
+
+/// clip 결정과 scissor 정확 여부.
+type ClipDecision = (ClipPlan, bool);
 
 /// 한 compile 동안의 clip memo. key는 (clip stack 저장소 주소, 고려 시작 depth)이고, snapshot이 stack을 붙잡고
 /// 있는 동안만 씁니다.
 #[derive(Default)]
 struct ClipMemo {
-    /// clip 결정과 scissor 정확 여부.
-    plans: HashMap<(usize, usize), (ClipPlan, bool), AddrBuild>,
-    /// stack prefix 분석.
-    analyses: ClipAnalysisMemo,
-    /// 마지막 조회(연속한 형제는 같은 stack을 가짐).
-    last: Option<((usize, usize), (ClipPlan, bool))>,
+    /// stack prefix 분석과 clip 결정·scissor 정확 여부.
+    plans: ClipAnalysisMemo,
+    /// 최근 조회(최근 것이 앞). 연속한 형제는 같은 stack을, 부모와 자식은 번갈아 두 stack을 묻습니다.
+    recent: [Option<(ClipMemoKey, ClipDecision)>; RECENT_CLIPS],
 }
 
 /// compile 한 번의 고정 입력.
@@ -457,40 +622,50 @@ struct FrameEnv<'i> {
     surface_width: u32,
     surface_height: u32,
     clip_caps: ClipCapabilities,
+    /// 가시 후보 z(XI.3.2). `None`이면 숨김이 아닌 모든 node를 그립니다.
+    visible: Option<HashSet<ZOrder, AddrBuild>>,
 }
 
 impl FrameEnv<'_> {
+    /// 가시 후보 목록이 `z`를 포함하면(목록이 없으면 항상) 참입니다.
+    fn listed(&self, z: ZOrder) -> bool {
+        self.visible.as_ref().is_none_or(|set| set.contains(&z))
+    }
+
     /// `node`의 clip을 `from_depth`부터 계획하고, scissor로 정확한지도 돌려줍니다. 같은 clip stack(구조 공유)과
     /// 시작 depth는 결과가 같으므로 memo합니다.
-    fn clip(&self, memo: &mut ClipMemo, node: &SceneNode, from_depth: usize) -> (ClipPlan, bool) {
+    fn clip(&self, memo: &mut ClipMemo, node: &SceneNode, from_depth: usize) -> ClipDecision {
         if node.clip().depth() <= from_depth {
             // 고려할 clip이 없습니다(decision table 첫 행).
             return (ClipPlan::None, true);
         }
-        let key = (node.clip().storage_addr(), from_depth);
-        if let Some((last, value)) = &memo.last {
-            if *last == key {
+        let key: ClipMemoKey = (node.clip().storage_addr(), from_depth);
+        // 연속한 형제는 같은 stack입니다.
+        if let Some((recent, value)) = &memo.recent[0] {
+            if *recent == key {
                 return value.clone();
             }
         }
-        if let Some(hit) = memo.plans.get(&key) {
-            memo.last = Some((key, hit.clone()));
-            return hit.clone();
+        let hit = memo
+            .recent
+            .iter()
+            .position(|entry| entry.as_ref().is_some_and(|(recent, _)| *recent == key));
+        if let Some(at) = hit {
+            // 찾은 항목을 맨 앞으로 옮깁니다.
+            memo.recent[..=at].rotate_right(1);
+            if let Some((_, value)) = &memo.recent[0] {
+                return value.clone();
+            }
         }
-        let analysis = memo
-            .analyses
-            .analyze(node.clip(), from_depth, self.viewport);
-        let value = (
-            decide_clip(
-                &analysis,
-                self.surface_width,
-                self.surface_height,
-                self.clip_caps,
-            ),
-            analysis.is_scissor_exact(),
+        let value = memo.plans.plan(
+            node.clip(),
+            from_depth,
+            self.viewport,
+            (self.surface_width, self.surface_height),
+            self.clip_caps,
         );
-        memo.plans.insert(key, value.clone());
-        memo.last = Some((key, value.clone()));
+        memo.recent.rotate_right(1);
+        memo.recent[0] = Some((key, value.clone()));
         value
     }
 }
@@ -513,15 +688,18 @@ fn close_scope(
     };
     // 경계 node 바깥 clip은 합성 draw에 적용합니다. 보이는 곳이 없으면 layer도 만들지 않습니다.
     let (clip, _) = env.clip(memo, &node, parent.clip_depth);
-    if scope.draws.is_empty() || clip == ClipPlan::Culled {
+    let draft = &mut layers[layer.0 as usize];
+    // 그리지 않는 layer도 항목은 남깁니다(그 안 구간을 다음 frame에 다시 쓰도록 cache 정리 기준에 넣음).
+    draft.items = scope.items;
+    if scope.drawn == 0 || clip == ClipPlan::Culled {
         // 그릴 것이 없는 layer는 만들지 않습니다(id는 비워 둠).
-        layers[layer.0 as usize].draws = Vec::new();
+        draft.drawn = 0;
         return;
     }
-    layers[layer.0 as usize].draws = scope.draws;
+    draft.drawn = scope.drawn;
     // 경계 node를 감싸는 접힌 효과(부모 target 쪽)는 합성 draw에 접습니다.
     let (opacity, blend) = folded(&parent.folds);
-    parent.draws.push(Collected {
+    parent.items.push(Item::Composite(Box::new(Collected {
         z: node.z(),
         class: PrimitiveClass::Transparent,
         source: DrawSource::Layer {
@@ -531,19 +709,24 @@ fn close_scope(
         clip,
         opacity,
         blend,
-    });
+    })));
+    parent.drawn += 1;
 }
 
 /// pre-order 순회 단계.
 enum Visit<'a> {
     /// node에 들어감.
     Enter(&'a Arc<SceneNode>),
-    /// 자식이 있는 node의 subtree가 끝남. subtree가 효과 node 없이 한 target에만 draw를 남겼으면 그 구간을
-    /// 다음 frame용 segment로 남깁니다.
+    /// 자식이 있는 node의 subtree가 끝남. subtree가 효과 node 없이 한 target에만 항목을 남겼으면 그 항목을
+    /// 다음 frame용 구간([`cache::Piece`])으로 옮기고 그 자리에 구간 하나를 둡니다.
     Exit {
         node: &'a Arc<SceneNode>,
         key: cache::SegmentKey,
+        /// subtree 시작 때 target 항목 수.
         start: usize,
+        /// subtree 시작 때 target이 그리는 draw 수.
+        drawn: usize,
+        /// subtree 시작 때까지 들어간 효과 node 수.
         effects: usize,
     },
 }
@@ -554,27 +737,24 @@ fn compile_with(
     input: &CompileInput<'_>,
     work: &mut cache::FrameWork<'_>,
 ) -> Result<FramePlan, FrameCompileError> {
-    let visible: Option<HashSet<ZOrder>> = input
-        .visible
-        .map(|list| list.items.iter().map(|item| item.z).collect());
-    let is_visible = |node: &SceneNode| {
-        node.hit().visibility == Visibility::Visible
-            && visible.as_ref().is_none_or(|set| set.contains(&node.z()))
-    };
-
     // 0. 효과 경계 결정(XI.4.4): 접을 수 있는 효과는 layer 없이 draw에 접습니다. 결정은 효과 node subtree만
     //    보므로 바깥 효과 node를 처음 만날 때 그 subtree만 계획합니다(offscreen::plan_subtree_boundaries).
     let minimal = input.boundaries == EffectBoundaries::Minimal;
     let mut boundary_plan = BoundaryPlan::default();
 
-    // 1. pre-order 순회로 draw를 target별로 모읍니다.
+    // 1. pre-order 순회로 draw 후보를 target별로 모읍니다.
     let (surface_width, surface_height) = surface_extent(input.viewport);
     let env = FrameEnv {
         viewport: input.viewport,
         surface_width,
         surface_height,
         clip_caps: input.clip_caps,
+        visible: input
+            .visible
+            .map(|list| list.items.iter().map(|item| item.z).collect()),
     };
+    let is_visible =
+        |node: &SceneNode| node.hit().visibility == Visibility::Visible && env.listed(node.z());
     let mut memo = ClipMemo::default();
     let mut layers: Vec<LayerDraft> = Vec::new();
     let mut scopes: Vec<Scope> = vec![Scope {
@@ -582,7 +762,8 @@ fn compile_with(
         boundary: None,
         clip_depth: 0,
         folds: Vec::new(),
-        draws: Vec::new(),
+        items: Vec::new(),
+        drawn: 0,
     }];
     // 지금까지 들어간 효과 node 수. subtree 앞뒤 값이 같으면 그 subtree에는 효과 node가 없습니다.
     let mut effects_seen = 0usize;
@@ -596,11 +777,19 @@ fn compile_with(
                 node,
                 key,
                 start,
+                drawn,
                 effects,
             } => {
                 if effects == effects_seen {
-                    if let Some(scope) = scopes.last() {
-                        work.store_segment(key, node, &scope.draws[start..]);
+                    if let Some(scope) = scopes.last_mut() {
+                        // subtree 항목을 구간으로 옮깁니다(복사 없음). target 처음부터면 목록을 통째로 넘깁니다.
+                        let items = if start == 0 {
+                            std::mem::take(&mut scope.items)
+                        } else {
+                            scope.items.split_off(start)
+                        };
+                        let id = work.store_piece(key, node, items, scope.drawn - drawn);
+                        scope.items.push(Item::Piece(id));
                     }
                 }
                 continue;
@@ -626,7 +815,8 @@ fn compile_with(
             }
         }
         // 이전 frame과 같은 subtree(같은 `Arc`)를 같은 target 문맥(clip 시작 depth, 접힌 효과)에서 다시 만나면
-        // 이전 draw 구간을 그대로 씁니다. 효과 node가 없는 subtree만 segment가 있습니다.
+        // 이전 구간을 그대로 씁니다. viewport·가시 후보가 바뀌었으면 구간 안 draw 후보의 clip·분류만 다시
+        // 정합니다(ADR-0156). 효과 node가 없는 subtree만 구간이 있습니다.
         let segment_key = (work.records() && node.child_count() > 0)
             .then(|| scopes.last())
             .flatten()
@@ -635,14 +825,17 @@ fn compile_with(
                 cache::SegmentKey::new(node, scope.clip_depth, opacity, blend)
             });
         if let Some(key) = &segment_key {
-            if let Some(draws) = work.reuse_segment(key, node) {
+            if let Some(id) = work.reuse_piece(key, node) {
+                let drawn = work.resolve_piece(id, &env, &mut memo);
                 if let Some(scope) = scopes.last_mut() {
-                    scope.draws.extend(draws.iter().cloned());
+                    scope.items.push(Item::Piece(id));
+                    scope.drawn += drawn;
                 }
                 continue;
             }
         }
-        let start = scopes.last().map_or(0, |scope| scope.draws.len());
+        let start = scopes.last().map_or(0, |scope| scope.items.len());
+        let drawn_before = scopes.last().map_or(0, |scope| scope.drawn);
         let effects_before = effects_seen;
         let shown = node.hit().visibility == Visibility::Visible;
         let effect = shown && has_compositing_effect(node);
@@ -658,14 +851,16 @@ fn compile_with(
             layers.push(LayerDraft {
                 node: Arc::clone(node),
                 parent: scopes.last().and_then(|scope| scope.layer),
-                draws: Vec::new(),
+                items: Vec::new(),
+                drawn: 0,
             });
             scopes.push(Scope {
                 layer: Some(id),
                 boundary: Some((Arc::clone(node), node.last_z())),
                 clip_depth: node.clip().depth(),
                 folds: Vec::new(),
-                draws: Vec::new(),
+                items: Vec::new(),
+                drawn: 0,
             });
         } else if effect {
             // 접힌 효과: subtree draw에 opacity·blend를 곱해 넣습니다.
@@ -678,25 +873,22 @@ fn compile_with(
                 });
             }
         }
-        if is_visible(node) && draws_content(node) {
+        if shown && draws_content(node) {
             if let Some(scope) = scopes.last_mut() {
-                let (clip, scissor_exact) = env.clip(&mut memo, node, scope.clip_depth);
-                if clip != ClipPlan::Culled {
-                    let (opacity, blend) = folded(&scope.folds);
-                    // 접힌 효과가 걸린 draw는 불투명 덮어쓰기가 아닙니다.
-                    let class = if opacity < Opacity::OPAQUE || blend != SceneBlendMode::Normal {
-                        PrimitiveClass::Transparent
-                    } else {
-                        classify_with_clip(node, input.viewport, scissor_exact)
-                    };
-                    scope.draws.push(Collected {
-                        z: node.z(),
-                        class,
-                        source: DrawSource::Content(Arc::clone(node)),
-                        clip,
-                        opacity,
-                        blend,
-                    });
+                let (opacity, blend) = folded(&scope.folds);
+                let mut slot = Slot {
+                    node: Arc::clone(node),
+                    opacity,
+                    blend,
+                    opaque_shape: opaque_candidate(node, opacity, blend),
+                    drawn: None,
+                };
+                if resolve_slot(&mut slot, &env, &mut memo, scope.clip_depth) {
+                    scope.items.push(Item::Slot(slot));
+                    scope.drawn += 1;
+                } else if work.records() {
+                    // 지금은 그리지 않아도 viewport·가시 후보가 바뀌면 그릴 수 있으므로 구간에 남깁니다.
+                    scope.items.push(Item::Slot(slot));
                 }
             }
         }
@@ -705,6 +897,7 @@ fn compile_with(
                 node,
                 key,
                 start,
+                drawn: drawn_before,
                 effects: effects_before,
             });
         }
@@ -715,7 +908,9 @@ fn compile_with(
     while scopes.len() > 1 {
         close_scope(&mut scopes, &mut layers, &env, &mut memo);
     }
-    let main = scopes.pop().map(|scope| scope.draws).unwrap_or_default();
+    let main = scopes
+        .pop()
+        .map_or((Vec::new(), 0), |scope| (scope.items, scope.drawn));
 
     // 2. graph: layer pass(안쪽 먼저) → opaque → transparent.
     let mut builder = RenderGraphBuilder::new();
@@ -731,11 +926,21 @@ fn compile_with(
     let graph_error = FrameCompileError::Build;
     let mut effect_builder = effects::EffectBuilder::new(input.viewport);
 
+    // 최상위 구간 index(cache 정리 기준).
+    let mut roots: Vec<cache::PieceId> = Vec::new();
     // layer는 시작 순서(pre-order)로 id가 붙었으므로 역순이면 자식 layer가 부모보다 먼저입니다.
     for index in (0..layers.len()).rev() {
-        if layers[index].draws.is_empty() {
+        let items = std::mem::take(&mut layers[index].items);
+        if layers[index].drawn == 0 {
+            // 만들지 않는 layer 안 구간도 다음 frame에 다시 쓸 수 있게 남깁니다.
+            roots.extend(items.iter().filter_map(|item| match item {
+                Item::Piece(id) => Some(*id),
+                _ => None,
+            }));
             continue;
         }
+        let mut draws: Vec<PlannedDraw> = Vec::with_capacity(layers[index].drawn);
+        emit(items, work, &mut roots, &mut draws)?;
         let draft = &layers[index];
         let texture = builder.transient("effect layer", TextureDesc::surface(LAYER_FORMAT));
         let pass = builder.pass("effect layer", PassKind::Raster);
@@ -748,7 +953,6 @@ fn compile_with(
                 StoreOp::Store,
             )
             .map_err(graph_error)?;
-        let draws = ranked(draft.draws.clone())?;
         for draw in &draws {
             if let DrawSource::Layer { layer, .. } = draw.source {
                 if let Some(child) = outputs[layer.0 as usize] {
@@ -780,12 +984,19 @@ fn compile_with(
     }
     effect_layers.sort_by_key(|layer| layer.id);
 
-    let main = ranked(main)?;
-    let (mut opaque, mut transparent): (Vec<PlannedDraw>, Vec<PlannedDraw>) = main
-        .into_iter()
-        .partition(|draw| draw.class == PrimitiveClass::Opaque);
-    opaque.sort_by_key(|draw| std::cmp::Reverse(draw.depth));
-    transparent.sort_by_key(|draw| draw.depth);
+    // main target은 opaque(앞 → 뒤, 순위 내림차순)와 transparent(뒤 → 앞, 순위 오름차순)로 나눕니다. 둘 다 순위
+    // 오름차순으로 받았으므로 opaque만 뒤집으면 됩니다(순위는 모두 다름).
+    let mut main_draws = MainDraws {
+        opaque: Vec::new(),
+        transparent: Vec::with_capacity(main.1),
+    };
+    emit(main.0, work, &mut roots, &mut main_draws)?;
+    work.roots = roots;
+    let MainDraws {
+        mut opaque,
+        transparent,
+    } = main_draws;
+    opaque.reverse();
 
     let opaque_pass = builder.pass("opaque", PassKind::Raster);
     let surface_after_opaque = builder
@@ -879,7 +1090,7 @@ fn compile_with(
 /// 효과 pass(layer blur, drop shadow, clip mask)와 합성 program (ADR-0116 결정 3).
 pub mod effects;
 
-/// 증분 frame compile 상태(ADR-0090).
+/// 증분 frame compile 상태(ADR-0090, ADR-0156).
 mod cache;
 
 pub(crate) use cache::AddrBuild;
