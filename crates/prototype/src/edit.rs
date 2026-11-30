@@ -33,6 +33,7 @@ use stellar_document::motion::{
 use stellar_document::prototype::layout_hint::{HintPoint, LayoutHints};
 use stellar_document::prototype::socket::{property_port, PropertyPort, TargetKind};
 use stellar_expressions::ast::ReferenceTarget;
+use stellar_expressions::environment::EnvironmentTypes;
 use stellar_expressions::typecheck::ReferenceTypes;
 use stellar_expressions::types::TypeSpec;
 
@@ -107,14 +108,20 @@ impl ReferenceTypes for OwnerTypes<'_> {
                 .variable(variable)
                 .map(|v| v.value_type());
         }
-        if let ReferenceTarget::Property(path) = target {
-            let port = self.doc.port(self.component, path)?;
-            if port.types.len() == 1 {
-                return port.types.iter().next().map(|t| TypeSpec::required(*t));
+        match target {
+            ReferenceTarget::Property(path) => {
+                let port = self.doc.port(self.component, path)?;
+                if port.types.len() == 1 {
+                    return port.types.iter().next().map(|t| TypeSpec::required(*t));
+                }
+                None
             }
-            return None;
+            // 환경 입력은 registry 타입(VIII.7.1), Context 읽기는 key 선언 타입(XXX.7.1)입니다. 프리뷰 세션이 같은 값을
+            // binding source와 Context graph로 넣습니다(ADR-0141 결정 2).
+            ReferenceTarget::Environment(_) => EnvironmentTypes.reference_type(target),
+            ReferenceTarget::Context(key) => self.doc.context.key(*key).map(|k| k.value_type()),
+            _ => PropertyScope::new(entry).reference_type(target),
         }
-        PropertyScope::new(entry).reference_type(target)
     }
 }
 

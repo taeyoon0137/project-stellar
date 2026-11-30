@@ -17,6 +17,8 @@ const ENGINE: &[(&str, &str)] = &[
     ("gesture.rs", include_str!("../src/gesture.rs")),
     ("session.rs", include_str!("../src/session.rs")),
     ("context.rs", include_str!("../src/context.rs")),
+    ("presentation.rs", include_str!("../src/presentation.rs")),
+    ("recording.rs", include_str!("../src/recording.rs")),
     (
         "document motion/spec.rs",
         include_str!("../../document/src/motion/spec.rs"),
@@ -52,7 +54,14 @@ const ENGINE: &[(&str, &str)] = &[
 ];
 
 /// 평가 경로(값이 tick의 순수 함수여야 하는 곳).
-const EVALUATION: &[&str] = &["clock.rs", "timing.rs", "gesture.rs", "session.rs"];
+const EVALUATION: &[&str] = &[
+    "clock.rs",
+    "timing.rs",
+    "gesture.rs",
+    "session.rs",
+    "presentation.rs",
+    "recording.rs",
+];
 
 const SIDE_CHANNELS: &[&str] = &[
     "std::time",

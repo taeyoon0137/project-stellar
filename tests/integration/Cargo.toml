@@ -35,6 +35,7 @@ stellar-runtime = { path = "../../crates/runtime" }
 stellar-scene = { path = "../../crates/scene", features = ["document"] }
 stellar-ops = { path = "../../crates/ops", features = ["test-support"] }
 stellar-dependencies = { path = "../../crates/dependencies" }
+stellar-diagnostics = { path = "../../crates/diagnostics" }
 
 [lints]
 workspace = true
