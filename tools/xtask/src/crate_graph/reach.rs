@@ -110,6 +110,21 @@ pub const FORBIDDEN_REACH: &[ReachBan] = &[
             "stellar-ffi",
         ],
     },
+    // 파일 parser worker(ADR-0143): 신뢰하지 않는 bytes만 받는 process라 프로젝트·저장 진입점·runtime·셸 경계·에이전트
+    // 경로 crate를 갖지 않습니다. 문서 model은 PNG decoder(export → scene)를 통해 함께 빌드됩니다.
+    ReachBan {
+        from: "stellar-parser-worker",
+        never_reach: &[
+            "stellar-project",
+            "stellar-ops",
+            "stellar-runtime",
+            "stellar-ffi",
+            "stellar-local-ipc",
+            "stellar-mcp-core",
+            "stellar-agent-host",
+            "stellar-agent-edit",
+        ],
+    },
 ];
 
 /// 저장소 정책(허용 edge + ADR-0005 §8 전이 금지)으로 workspace graph를 검사합니다.

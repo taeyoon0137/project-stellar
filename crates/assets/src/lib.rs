@@ -44,3 +44,6 @@ pub mod policy;
 
 /// AssetRecord 참조 변경 command — validate·apply·inverse (XIII.5.5).
 pub mod record_command;
+
+/// 파일 parser worker process 격리 interface — frame·상한·정책·진단 (XVI.7.4, ADR-0143).
+pub mod isolate;
