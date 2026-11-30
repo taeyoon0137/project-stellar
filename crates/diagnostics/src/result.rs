@@ -11,16 +11,18 @@
 //! - JSON key는 [`RESULT_KEYS`]로 고정합니다.
 //! - v2(ADR-0096 결정 5): scenario마다 cache setup(`warm`·`cold`), 측정 구간의 실제 cache hit·miss, setup 일치 여부,
 //!   측정 전 setup event 수를 남깁니다.
+//! - v3(ADR-0158): 판정 밖 단계 예산 경고 `span_warnings`(scenario마다 T 구간 p99가 §6.2 단계 목표 합·상한 합을 넘은
+//!   구간)를 `gate` 다음에 남깁니다.
 
 use std::fmt;
 use std::fmt::Write as _;
 
-use crate::analyzer::{ExclusionCode, GateViolation, LatencyStats};
+use crate::analyzer::{ExclusionCode, GateViolation, LatencyStats, SpanBudgetWarning};
 use crate::interaction::{CacheState, InteractionKind, StageSpan};
 use crate::latency_scenario::CacheObservation;
 
 /// 결과 schema 이름과 version.
-pub const RESULT_SCHEMA: &str = "stellar.performance-result.v2";
+pub const RESULT_SCHEMA: &str = "stellar.performance-result.v3";
 
 /// 결과 문자열 오류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +191,8 @@ pub struct PerformanceResult {
     pub scenarios: Vec<ScenarioResult>,
     /// release gate 위반.
     pub violations: Vec<GateViolation>,
+    /// 판정 밖 단계 예산 경고([`crate::analyzer::span_budget_warnings`]). scenario index는 `scenarios` 순서입니다.
+    pub span_warnings: Vec<SpanBudgetWarning>,
 }
 
 /// build profile.
@@ -220,7 +224,7 @@ impl BuildProfile {
 }
 
 /// JSON에 쓸 수 있는 key 전체(privacy schema).
-pub const RESULT_KEYS: [&str; 50] = [
+pub const RESULT_KEYS: [&str; 54] = [
     "schema",
     "environment",
     "commit",
@@ -271,6 +275,10 @@ pub const RESULT_KEYS: [&str; 50] = [
     "first_full",
     "consistent",
     "setup_events",
+    "span_warnings",
+    "span",
+    "level",
+    "budget_ns",
 ];
 
 fn first<T: fmt::Display>(value: Option<T>) -> String {
@@ -375,10 +383,25 @@ impl PerformanceResult {
             .collect();
         let _ = writeln!(
             out,
-            "  \"gate\": {{\"pass\": {}, \"violations\": [{}]}}",
+            "  \"gate\": {{\"pass\": {}, \"violations\": [{}]}},",
             self.passed(),
             violations.join(", ")
         );
+        let warnings: Vec<String> = self
+            .span_warnings
+            .iter()
+            .map(|w| {
+                format!(
+                    "{{\"scenario\": {}, \"span\": \"{}\", \"level\": \"{}\", \"value_ns\": {}, \"budget_ns\": {}}}",
+                    w.scenario,
+                    w.span.name(),
+                    w.level.name(),
+                    w.value_nanos,
+                    w.budget_nanos
+                )
+            })
+            .collect();
+        let _ = writeln!(out, "  \"span_warnings\": [{}]", warnings.join(", "));
         let _ = writeln!(out, "}}");
         out
     }
@@ -440,6 +463,13 @@ mod tests {
                 value_nanos: 10,
                 limit_nanos: 9,
             }],
+            span_warnings: vec![SpanBudgetWarning {
+                scenario: 0,
+                span: StageSpan::Layout,
+                level: crate::analyzer::SpanBudgetLevel::Limit,
+                value_nanos: 3_000_000,
+                budget_nanos: 2_750_000,
+            }],
         }
     }
 
@@ -473,7 +503,13 @@ mod tests {
         }
         assert!(json.contains("\"commit\": \"0123456789abcdef0123456789abcdef01234567\""));
         assert!(json.contains("\"gate\": {\"pass\": false"));
-        assert!(json.contains("\"schema\": \"stellar.performance-result.v2\""));
+        assert!(json.contains("\"schema\": \"stellar.performance-result.v3\""));
+        // 단계 예산 경고는 gate 다음 판정 밖 목록입니다(ADR-0158).
+        assert!(json.contains(
+            "\"span_warnings\": [{\"scenario\": 0, \"span\": \"layout\", \"level\": \"limit\", \"value_ns\": 3000000, \
+             \"budget_ns\": 2750000}]\n}"
+        ));
+        assert!(json.find("\"gate\"") < json.find("\"span_warnings\""));
         assert!(json.contains(
             "\"setup_events\": 2, \"cache\": {\"state\": \"cold\", \"hits\": 0, \"misses\": 20, \"full_builds\": 1, \
              \"first_hits\": 0, \"first_misses\": 20, \"first_full\": true, \"consistent\": true}"

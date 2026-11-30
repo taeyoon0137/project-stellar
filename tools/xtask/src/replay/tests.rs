@@ -444,7 +444,8 @@ fn cli_records_and_runs_replay_files() {
     )
     .unwrap();
     let json = std::fs::read_to_string(&result).unwrap();
-    assert!(json.contains("\"schema\": \"stellar.performance-result.v2\""));
+    assert!(json.contains("\"schema\": \"stellar.performance-result.v3\""));
+    assert!(json.contains("\n  \"span_warnings\": ["));
     assert!(json.contains("\"kind\": \"drag\""));
     assert!(json.contains("\"cache\": {\"state\": \"cold\""));
     assert!(!json.contains(dir.to_str().unwrap()));

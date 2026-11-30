@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use stellar_bench_fixtures::agent_stream::{StreamConfig, StreamLoad};
-use stellar_diagnostics::analyzer::{percentile, release_gate, GateScenario};
+use stellar_diagnostics::analyzer::{percentile, release_gate, span_budget_warnings, GateScenario};
 use stellar_diagnostics::budget::InteractionBudget;
 use stellar_diagnostics::interaction::{CacheState, InteractionKind};
 use stellar_diagnostics::latency_scenario::CoreReplay;
@@ -399,7 +399,7 @@ pub fn run_gate(
     })
 }
 
-/// 보기 모드 하나에서 잰 인터랙션 결과를 표준 성능 결과(`stellar.performance-result.v2`)로 만듭니다.
+/// 보기 모드 하나에서 잰 인터랙션 결과를 표준 성능 결과(`stellar.performance-result.v3`)로 만듭니다.
 ///
 /// 환경·fixture·profile·시나리오 통계와 release gate 판정은 core replay 결과와 같은 형식·writer
 /// ([`PerformanceResult::to_json`])를 씁니다. 시나리오는 이 게이트가 잰 것뿐이고, §6.4 hover 상한·UI 점유·메모리·수신
@@ -417,11 +417,13 @@ pub fn interaction_result(
         .map(|m| m.result.clone())
         .collect();
     let gate: Vec<GateScenario> = scenarios.iter().map(gate_scenario).collect();
+    let spans: Vec<[u64; 5]> = scenarios.iter().map(|s| s.span_p99_nanos).collect();
     PerformanceResult {
         environment: environment.clone(),
         fixture: run.fixture,
         profile: BuildProfile::current(),
         violations: release_gate(&gate, budget),
+        span_warnings: span_budget_warnings(&spans, budget),
         scenarios,
     }
 }
