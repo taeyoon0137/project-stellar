@@ -347,10 +347,16 @@ impl Drop for TempPackage {
 #[test]
 fn feature_executables_follow_cargo_bin_targets() {
     let head = "[package]\nname = \"stellar-mcp-core\"\nedition = \"2021\"\n";
-    let cases: [(&str, String, &[&str], &[&str]); 5] = [
+    let cases: [(&str, String, &[&str], &[&str]); 6] = [
         (
             "literal",
-            format!("{head}[[ bin ]]\nname = 'stellar-mcp-extra'\npath = \"src/x.rs\"\n"),
+            format!("{head}[[bin]]\nname = 'stellar-mcp-extra'\npath = \"src/x.rs\"\n"),
+            &["src/x.rs"],
+            &["stellar-mcp-extra"],
+        ),
+        (
+            "spaced-header",
+            format!("{head}[[ bin ]]\nname = \"stellar-mcp-extra\"\npath = \"src/x.rs\"\n"),
             &["src/x.rs"],
             &["stellar-mcp-extra"],
         ),
