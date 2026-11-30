@@ -11,12 +11,15 @@
 //! - 대역 서명 확인은 [`TestDoubleVerifier`]가 정해 둔 결과로 대신합니다(대역은 공급자 서명을 가질 수 없음). 제품
 //!   경로의 서명 확인은 agent-host 시험(XXIX.2.3)이 다룹니다.
 //! - 시험용 [`StreamLoad::start_in_process`]는 프로세스 없이 같은 수신처에 같은 내용을 최대 속도로 넣습니다.
+//! - 수신 정지는 출력을 받는 쪽(reader 스레드가 부르는 sink)에서 잽니다([`ReceptionClock`]). UI poll은 수신처와 같은
+//!   lock을 기다리므로, UI 쪽에서 보면 수신이 막힌 동안 관찰자도 함께 막혀 정지를 보지 못합니다.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use stellar_agent_host::decoder::DecoderKind;
 use stellar_agent_host::output::{RawStats, SessionOutput};
@@ -130,6 +133,95 @@ pub fn body_unit(
     Ok(unit)
 }
 
+/// 수신 진행 시계 상태.
+#[derive(Debug, Default)]
+struct ReceptionState {
+    last: Option<Instant>,
+    limit: Duration,
+    stalls: u64,
+    max_gap: Duration,
+}
+
+/// 받은 조각 사이 시간을 잽니다. 조각 하나를 수신처가 처리한 뒤(`on_output` 반환)마다 [`ReceptionClock::mark`]합니다.
+///
+/// reader 스레드가 수신처 lock을 기다리면 그 조각의 처리 끝이 늦어지고, 그동안 reader는 pipe를 읽지 않아 출력
+/// 수신이 멈춥니다. 그래서 연속한 두 조각 처리 끝 사이가 수신 정지 구간입니다.
+#[derive(Debug, Default)]
+pub struct ReceptionClock {
+    state: Mutex<ReceptionState>,
+}
+
+/// 측정 구간의 수신 정지 통계.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Reception {
+    /// 상한을 넘은 무수신 구간 수.
+    pub stalls: u64,
+    /// 가장 긴 무수신 구간.
+    pub max_gap: Duration,
+}
+
+impl ReceptionClock {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ReceptionState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 조각 하나를 처리했습니다.
+    pub fn mark(&self, now: Instant) {
+        let mut state = self.lock();
+        if let Some(last) = state.last {
+            let gap = now.saturating_duration_since(last);
+            state.max_gap = state.max_gap.max(gap);
+            if gap > state.limit {
+                state.stalls += 1;
+            }
+        }
+        state.last = Some(now);
+    }
+
+    /// 측정 구간을 시작합니다. `limit`보다 긴 무수신 구간을 정지로 셉니다. 구간 시작 시각을 마지막 수신으로 둡니다.
+    pub fn start_window(&self, limit: Duration, now: Instant) {
+        let mut state = self.lock();
+        state.limit = limit;
+        state.stalls = 0;
+        state.max_gap = Duration::ZERO;
+        state.last = Some(state.last.map_or(now, |last| last.max(now)));
+    }
+
+    /// 측정 구간 통계. 출력이 끝나지 않았으면(`closed` 아님) 마지막 수신부터 `now`까지 진행 중인 구간도 셉니다.
+    pub fn window(&self, now: Instant, closed: bool) -> Reception {
+        let state = self.lock();
+        let mut out = Reception {
+            stalls: state.stalls,
+            max_gap: state.max_gap,
+        };
+        if let (Some(last), false) = (state.last, closed) {
+            let pending = now.saturating_duration_since(last);
+            out.max_gap = out.max_gap.max(pending);
+            if pending > state.limit {
+                out.stalls += 1;
+            }
+        }
+        out
+    }
+}
+
+/// 제품 수신처 앞에서 조각 처리 끝을 시계에 기록하는 sink.
+struct TimedSink {
+    output: Arc<SessionOutput>,
+    clock: Arc<ReceptionClock>,
+}
+
+impl OutputSink for TimedSink {
+    fn on_output(&self, stream: RawStream, bytes: &[u8]) {
+        self.output.on_output(stream, bytes);
+        self.clock.mark(Instant::now());
+    }
+
+    fn on_closed(&self, stream: RawStream) {
+        self.output.on_closed(stream);
+    }
+}
+
 fn new_output(profile: &LaunchProfile, raw_cap: usize) -> Result<Arc<SessionOutput>, String> {
     let kind = DecoderKind::resolve(&profile.decoder)
         .ok_or_else(|| format!("알 수 없는 디코더 {}", profile.decoder.id))?;
@@ -195,6 +287,7 @@ enum Source {
 /// 실행 중인 스트리밍 부하.
 pub struct StreamLoad {
     output: Arc<SessionOutput>,
+    clock: Arc<ReceptionClock>,
     source: Source,
     _dir: TempDir,
 }
@@ -252,12 +345,17 @@ impl StreamLoad {
         })
         .map_err(|e| format!("실행 전 확인: {e:?}"))?;
         let output = new_output(&profile, config.raw_cap)?;
-        let sink: Arc<dyn OutputSink> = output.clone();
+        let clock = Arc::new(ReceptionClock::default());
+        let sink: Arc<dyn OutputSink> = Arc::new(TimedSink {
+            output: output.clone(),
+            clock: clock.clone(),
+        });
         let process = pass
             .launch("streaming gate".into(), None, sink)
             .map_err(|e| format!("실행: {e:?}"))?;
         Ok(StreamLoad {
             output,
+            clock,
             source: Source::Process(process),
             _dir: dir,
         })
@@ -269,8 +367,12 @@ impl StreamLoad {
         let dir = TempDir::new().map_err(|e| format!("임시 디렉터리: {e}"))?;
         let unit = body_unit(repo_root, &profile, config.unit_bytes)?;
         let output = new_output(&profile, config.raw_cap)?;
+        let clock = Arc::new(ReceptionClock::default());
         let stop = Arc::new(AtomicBool::new(false));
-        let sink = output.clone();
+        let sink = TimedSink {
+            output: output.clone(),
+            clock: clock.clone(),
+        };
         let flag = stop.clone();
         let chunk = config.chunk_bytes.max(1);
         let units = config.units.max(1);
@@ -288,9 +390,21 @@ impl StreamLoad {
         });
         Ok(StreamLoad {
             output,
+            clock,
             source: Source::InProcess { stop, thread },
             _dir: dir,
         })
+    }
+
+    /// 수신 정지 측정 구간을 시작합니다(`limit`보다 긴 무수신 구간을 정지로 셈).
+    pub fn start_reception_window(&self, limit: Duration) {
+        self.clock.start_window(limit, Instant::now());
+    }
+
+    /// 지금까지 측정 구간의 수신 정지 통계([`ReceptionClock::window`]).
+    pub fn reception(&self) -> Reception {
+        self.clock
+            .window(Instant::now(), self.output.streams_closed())
     }
 
     /// UI 스레드 handle.
@@ -404,5 +518,68 @@ mod tests {
         let end = load.stop();
         assert!(end.alive_at_stop);
         assert!(end.raw.len <= end.raw.cap);
+    }
+
+    /// 수신 정지는 조각 처리 끝 사이로 잽니다. 한 구간은 한 번 세고, 진행 중인 구간도 셉니다(끝난 출력은 제외).
+    #[test]
+    fn reception_clock_counts_gaps_between_processed_chunks() {
+        let limit = Duration::from_millis(100);
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let clock = ReceptionClock::default();
+        clock.mark(at(0));
+        clock.start_window(limit, at(10));
+        clock.mark(at(50));
+        clock.mark(at(200));
+        clock.mark(at(210));
+        let r = clock.window(at(220), false);
+        assert_eq!(r.stalls, 1, "{r:?}");
+        assert_eq!(r.max_gap, Duration::from_millis(150));
+        // 마지막 조각 뒤 수신이 막혀 있는 동안도 정지입니다.
+        let pending = clock.window(at(400), false);
+        assert_eq!(pending.stalls, 2);
+        assert_eq!(pending.max_gap, Duration::from_millis(190));
+        // 출력이 끝났으면 진행 중 구간을 세지 않습니다.
+        assert_eq!(clock.window(at(400), true).stalls, 1);
+        // 구간을 다시 시작하면 앞 구간은 세지 않습니다.
+        clock.start_window(limit, at(500));
+        assert_eq!(
+            clock.window(at(550), false),
+            Reception {
+                stalls: 0,
+                max_gap: Duration::from_millis(50),
+            }
+        );
+    }
+
+    /// 원문 보기 준비가 수신처 lock을 잡는 동안 reader는 조각을 처리하지 못합니다. 그 시간이 reader 쪽 무수신 구간에
+    /// 나타납니다(UI poll도 같은 lock을 기다려 UI 쪽에서는 보이지 않는 구간).
+    #[test]
+    fn lock_held_by_raw_view_preparation_shows_as_a_reception_gap() {
+        let root = repo_root();
+        let config = StreamConfig {
+            units: 1_000_000,
+            ..StreamConfig::default()
+        };
+        let load = StreamLoad::start_in_process(&root, config).unwrap();
+        while load.raw_stats().len < load.raw_stats().cap {
+            std::thread::yield_now();
+        }
+        load.start_reception_window(Duration::from_secs(3600));
+        let view = load.raw_view_handle();
+        let t0 = Instant::now();
+        assert!(view.prepare() > 0);
+        let held = t0.elapsed();
+        let received = load.raw_stats().received;
+        while load.raw_stats().received == received {
+            std::thread::yield_now();
+        }
+        let reception = load.reception();
+        let _ = load.stop();
+        // 준비 호출 시간에는 reader가 처리 중이던 조각 하나를 기다린 시간이 들어 있을 수 있어 절반을 하한으로 씁니다.
+        assert!(
+            reception.max_gap * 2 >= held,
+            "{reception:?}, 준비 {held:?}"
+        );
     }
 }

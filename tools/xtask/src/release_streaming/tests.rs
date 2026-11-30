@@ -2,7 +2,6 @@
 //! 여기서는 측정 구조·판정 규칙을 확인합니다.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -117,10 +116,10 @@ fn measure(budget: &InteractionBudget) -> Measure {
             raw_max_len: 10,
             raw_cap: 100,
             raw_over_cap: 0,
-            stalls: 0,
-            max_gap_nanos: 0,
         },
         received_bytes: 1,
+        stalls: 0,
+        max_gap_nanos: 0,
         elapsed_nanos: 1,
         stream_alive: true,
         decode_failed: false,
@@ -147,7 +146,7 @@ fn judge_rules() {
     assert!(judge(&over_cap, &budget)[0].message.contains("원문 버퍼"));
 
     let mut stalled = ok.clone();
-    stalled.ui.stalls = 1;
+    stalled.stalls = 1;
     assert!(judge(&stalled, &budget)[0].message.contains("수신 정지"));
 
     let mut ended = ok.clone();
@@ -168,25 +167,6 @@ fn judge_rules() {
     let mut pan = ok;
     pan.result.latency.max_nanos = budget.hover_limit_us * 1_000 + 1;
     assert!(judge(&pan, &budget).is_empty());
-}
-
-#[test]
-fn stall_tracker_counts_episodes_but_not_after_close() {
-    let t0 = Instant::now();
-    let mut tracker = StallTracker::new(0, t0);
-    tracker.observe(10, false, t0 + Duration::from_millis(5));
-    tracker.observe(10, false, t0 + Duration::from_millis(50));
-    assert_eq!(tracker.stalls, 0);
-    tracker.observe(10, false, t0 + Duration::from_millis(200));
-    tracker.observe(10, false, t0 + Duration::from_millis(300));
-    assert_eq!(tracker.stalls, 1, "한 정지 구간은 한 번만 셉니다");
-    tracker.observe(20, false, t0 + Duration::from_millis(310));
-    tracker.observe(20, false, t0 + Duration::from_millis(500));
-    assert_eq!(tracker.stalls, 2);
-    // 출력이 끝난 뒤의 무진행은 정지가 아닙니다.
-    let mut closed = StallTracker::new(5, t0);
-    closed.observe(5, true, t0 + Duration::from_secs(5));
-    assert_eq!(closed.stalls, 0);
 }
 
 /// 출력이 측정보다 먼저 끝나면 측정은 부하 밖이라 위반입니다.

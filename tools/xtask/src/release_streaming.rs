@@ -14,8 +14,10 @@
 //!    시간이 `thread_occupancy_max_us`(2 ms) 이하입니다. `raw` 모드는 worker 스레드가 100 ms마다 원문 보기 표시
 //!    텍스트를 준비하는 동안 같은 판정을 합니다.
 //! 3. **메모리 상한**: 모든 poll에서 원문 버퍼 길이가 상한 이하입니다.
-//! 4. **출력 수신 정지 0**: 출력이 끝나지 않았는데 받은 byte가 [`STALL_LIMIT`] 넘게 늘지 않은 구간이 없고, 측정이
-//!    끝날 때까지 출력이 계속되었습니다(부하 밖에서 잰 측정은 무효).
+//! 4. **출력 수신 정지 0**: 재생하는 동안 reader가 출력 조각을 처리하지 못한 구간(연속한 두 조각 처리 끝 사이,
+//!    [`stellar_bench_fixtures::agent_stream::ReceptionClock`])이 [`STALL_LIMIT`]를 넘지 않고, 측정이 끝날 때까지
+//!    출력이 계속되었습니다(부하 밖에서 잰 측정은 무효). 수신은 출력을 받는 쪽에서 잽니다. UI poll은 수신처와 같은
+//!    lock을 기다리므로 UI 쪽 관찰은 lock 때문에 막힌 수신 정지를 놓칩니다.
 //!
 //! `--double`이 없으면 xtask와 같은 profile로 `cargo build -p stellar-agent-host --bin stellar-agent-host-test-cli`를
 //! 실행해 대역을 만듭니다. 결과 판정은 기준 장비(`REF-MAC`, release build)에서만 release 근거입니다. 종료 코드:
@@ -106,10 +108,6 @@ pub struct UiMeasure {
     pub raw_cap: usize,
     /// 상한을 넘은 poll 수.
     pub raw_over_cap: u64,
-    /// 수신 정지 구간 수.
-    pub stalls: u64,
-    /// 가장 긴 무진행 구간(ns).
-    pub max_gap_nanos: u64,
 }
 
 /// 시나리오·모드 하나의 측정.
@@ -121,6 +119,10 @@ pub struct Measure {
     pub ui: UiMeasure,
     /// 측정 동안 받은 byte.
     pub received_bytes: u64,
+    /// 재생하는 동안 [`STALL_LIMIT`]를 넘은 무수신 구간 수(reader 쪽 측정).
+    pub stalls: u64,
+    /// 재생하는 동안 가장 긴 무수신 구간(ns).
+    pub max_gap_nanos: u64,
     /// 측정 시간(ns).
     pub elapsed_nanos: u64,
     /// 측정이 끝날 때 출력이 계속되고 있었는지.
@@ -197,11 +199,11 @@ pub fn judge(measure: &Measure, budget: &InteractionBudget) -> Vec<Violation> {
             measure.ui.raw_cap, measure.ui.raw_over_cap
         ));
     }
-    if measure.ui.stalls > 0 {
+    if measure.stalls > 0 {
         push(format!(
             "출력 수신 정지 {}회(최장 {}ms)",
-            measure.ui.stalls,
-            measure.ui.max_gap_nanos / 1_000_000
+            measure.stalls,
+            measure.max_gap_nanos / 1_000_000
         ));
     }
     if !measure.stream_alive {
@@ -214,47 +216,6 @@ pub fn judge(measure: &Measure, budget: &InteractionBudget) -> Vec<Violation> {
         push("측정 동안 받은 출력이 없습니다".to_owned());
     }
     out
-}
-
-/// 수신 진행 추적(무진행 구간 = 정지).
-#[derive(Debug, Clone, Copy)]
-pub struct StallTracker {
-    last_received: u64,
-    last_progress: Instant,
-    in_stall: bool,
-    pub stalls: u64,
-    pub max_gap: Duration,
-}
-
-impl StallTracker {
-    pub fn new(received: u64, now: Instant) -> StallTracker {
-        StallTracker {
-            last_received: received,
-            last_progress: now,
-            in_stall: false,
-            stalls: 0,
-            max_gap: Duration::ZERO,
-        }
-    }
-
-    /// poll 하나를 기록합니다. 출력이 끝났으면(`closed`) 정지로 세지 않습니다.
-    pub fn observe(&mut self, received: u64, closed: bool, now: Instant) {
-        if received > self.last_received {
-            self.last_received = received;
-            self.last_progress = now;
-            self.in_stall = false;
-            return;
-        }
-        if closed {
-            return;
-        }
-        let gap = now.saturating_duration_since(self.last_progress);
-        self.max_gap = self.max_gap.max(gap);
-        if gap > STALL_LIMIT && !self.in_stall {
-            self.in_stall = true;
-            self.stalls += 1;
-        }
-    }
 }
 
 fn start_stream(repo_root: &Path, options: &GateOptions) -> Result<StreamLoad, String> {
@@ -296,7 +257,6 @@ fn measure_one(
     let ui_thread = std::thread::spawn(move || {
         let period = Duration::from_nanos(FRAME_NANOS);
         let first = ui.poll();
-        let mut tracker = StallTracker::new(first.raw.received, Instant::now());
         let mut durations = Vec::new();
         let mut measure = UiMeasure {
             raw_cap: first.raw.cap,
@@ -317,7 +277,6 @@ fn measure_one(
             if poll.raw.len > poll.raw.cap {
                 measure.raw_over_cap += 1;
             }
-            tracker.observe(poll.raw.received, poll.closed, Instant::now());
             ui_ready.store(true, Ordering::Release);
             if stopping {
                 break;
@@ -332,8 +291,6 @@ fn measure_one(
         measure.polls = durations.len() as u64;
         measure.p99_nanos = percentile(&durations, 99);
         measure.max_nanos = durations.last().copied().unwrap_or(0);
-        measure.stalls = tracker.stalls;
-        measure.max_gap_nanos = u64::try_from(tracker.max_gap.as_nanos()).unwrap_or(u64::MAX);
         measure
     });
     let raw_thread = (mode == ViewMode::Raw).then(|| {
@@ -356,9 +313,11 @@ fn measure_one(
         std::thread::sleep(Duration::from_millis(1));
     }
     let received_before = stream.raw_stats().received;
+    stream.start_reception_window(STALL_LIMIT);
     let replay_started = Instant::now();
     let run = run_replay(&file, fixture);
     let elapsed = replay_started.elapsed();
+    let reception = stream.reception();
     let received_after = stream.raw_stats().received;
     let decode_failed = stream.decode_failed();
     stop.store(true, Ordering::Relaxed);
@@ -377,6 +336,8 @@ fn measure_one(
         result: summarize(&run, budget),
         ui,
         received_bytes: received_after.saturating_sub(received_before),
+        stalls: reception.stalls,
+        max_gap_nanos: u64::try_from(reception.max_gap.as_nanos()).unwrap_or(u64::MAX),
         elapsed_nanos: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
         stream_alive: end.alive_at_stop,
         decode_failed,
@@ -516,8 +477,8 @@ pub fn result_json(
             m.ui.items,
             m.ui.raw_max_len,
             m.ui.raw_over_cap,
-            m.ui.stalls,
-            m.ui.max_gap_nanos,
+            m.stalls,
+            m.max_gap_nanos,
             m.received_bytes,
             m.elapsed_nanos,
             m.stream_alive,
@@ -673,7 +634,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
             m.ui.raw_max_len,
             m.ui.raw_cap,
             m.received_bytes >> 20,
-            m.ui.stalls,
+            m.stalls,
             m.raw_view_max_nanos / 1_000
         );
     }
