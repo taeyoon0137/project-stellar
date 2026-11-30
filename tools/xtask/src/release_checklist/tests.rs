@@ -151,8 +151,48 @@ fn manual_only_item_needs_existing_evidence() {
     assert_eq!(ok.lines[0].proof, Proof::Manual);
     assert!(ok.violations.is_empty(), "{:?}", ok.violations);
     item.manual.as_mut().unwrap().evidence = "docs/none.md".into();
-    let bad = build_checklist(&root, &criteria, vec![item], &ledger);
+    let bad = build_checklist(&root, &criteria, vec![item.clone()], &ledger);
     assert_eq!(bad.unproven(), 1);
+    // 저장소 밖 파일(절대 경로, `..`)은 있어도 증거가 아닙니다.
+    let outside = root.join("Cargo.toml").display().to_string();
+    for path in [outside.as_str(), "docs/../Cargo.toml"] {
+        item.manual.as_mut().unwrap().evidence = path.into();
+        let bad = build_checklist(&root, &criteria, vec![item.clone()], &ledger);
+        assert_eq!(bad.unproven(), 1, "{path}");
+    }
+}
+
+/// 보류 결정은 저장소의 ADR 파일이어야 합니다(다른 문서·저장소 밖 경로는 미증빙).
+#[test]
+fn deferred_item_needs_an_adr_in_the_repository() {
+    let root = repo_root();
+    let criteria = vec![Criterion {
+        group: "G".into(),
+        item: "w".into(),
+    }];
+    let mut ledger = BTreeMap::new();
+    ledger.insert("I.1.1".to_owned(), "verified".to_owned());
+    let mut item = evidence("w", &[]);
+    item.deferred = Some(Deferred {
+        decision: "docs/adr/ADR-0006-windows-support-deferred.md".into(),
+        reason: "사용자 결정".into(),
+    });
+    let ok = build_checklist(&root, &criteria, vec![item.clone()], &ledger);
+    assert_eq!(ok.lines[0].proof, Proof::Deferred);
+    assert!(ok.violations.is_empty(), "{:?}", ok.violations);
+    let outside = root
+        .join("docs/adr/ADR-0006-windows-support-deferred.md")
+        .display()
+        .to_string();
+    for decision in [
+        "docs/task-reports/XVI.9.4.md",
+        outside.as_str(),
+        "docs/adr/ADR-0006-windows-support-deferred.md/../../../Cargo.toml",
+    ] {
+        item.deferred.as_mut().unwrap().decision = decision.into();
+        let bad = build_checklist(&root, &criteria, vec![item.clone()], &ledger);
+        assert_eq!(bad.unproven(), 1, "{decision}");
+    }
 }
 
 #[test]

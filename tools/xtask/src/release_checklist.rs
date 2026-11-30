@@ -7,7 +7,8 @@
 //! - 항목: 아키텍처 §41(`docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`)의 소제목과 목록을 그대로 읽습니다.
 //! - 증빙: `docs/release/acceptance-evidence.yaml`이 항목마다 테스트 artifact, 수동 절차(owner·증거·절차), 보류 결정을
 //!   연결합니다. 링크는 실제로 있어야 합니다(`경로::함수`는 그 파일의 `#[ignore]`가 아닌 `#[test]`
-//!   함수, `경로`는 파일).
+//!   함수, `경로`는 파일). 테스트 링크·수동 증거·보류 결정 경로는 모두 저장소 root 기준 상대 경로이고, 보류
+//!   결정은 ADR(`docs/adr/ADR-*`) 파일입니다.
 //! - 연결 행: 계획서 행 ID를 적고 원장(`planning/task-status.yaml`)에 있는지 확인합니다. 없는 행 ID는 위반입니다.
 //!   원장 상태는 통합 때마다 바뀌므로 결과물에 넣지 않고, verified가 아닌 행을 표준 출력에 씁니다.
 //! - 출력: `docs/release/initial-release-checklist.md`(생성 결과물). `--check`면 쓰지 않고 최신인지 확인합니다.
@@ -243,6 +244,14 @@ pub fn parse_evidence(text: &str) -> Result<Vec<Evidence>, Violation> {
     Ok(out)
 }
 
+/// 보류 결정 경로 접두어(ADR).
+pub const ADR_PREFIX: &str = "docs/adr/ADR-";
+
+/// 저장소 root 기준 상대 경로(`..`·절대 경로 없음)이고 파일이 있는지.
+fn repo_file(repo_root: &Path, path: &str) -> bool {
+    crate::conformance::corpus::is_contained_relative(path) && repo_root.join(path).is_file()
+}
+
 /// 테스트 artifact 링크가 유효한지(`경로::함수`는 `#[test]` 함수, `경로`는 파일).
 pub fn check_test_link(repo_root: &Path, link: &str) -> Result<(), String> {
     let (path, function) = match link.split_once("::") {
@@ -428,22 +437,30 @@ pub fn build_checklist(
                 Err(e) => violations.push(violation("broken-link", format!("{label}: {e}"))),
             }
         }
+        // 수동 증거와 보류 결정도 테스트 링크처럼 저장소 안 상대 경로의 파일이어야 합니다(절대 경로·`..` 거부).
+        // 보류 결정은 ADR(`docs/adr/ADR-*`)입니다.
         let manual_ok = entry.manual.as_ref().is_some_and(|m| {
-            let exists = repo_root.join(&m.evidence).is_file();
+            let exists = repo_file(repo_root, &m.evidence);
             if !exists {
                 violations.push(violation(
                     "broken-link",
-                    format!("{label}: 수동 확인 증거 `{}`가 없습니다", m.evidence),
+                    format!(
+                        "{label}: 수동 확인 증거 `{}`가 저장소 안 파일이 아닙니다",
+                        m.evidence
+                    ),
                 ));
             }
             exists
         });
         let deferred_ok = entry.deferred.as_ref().is_some_and(|d| {
-            let exists = repo_root.join(&d.decision).is_file();
+            let exists = d.decision.starts_with(ADR_PREFIX) && repo_file(repo_root, &d.decision);
             if !exists {
                 violations.push(violation(
                     "broken-link",
-                    format!("{label}: 보류 결정 `{}`가 없습니다", d.decision),
+                    format!(
+                        "{label}: 보류 결정 `{}`가 저장소의 ADR 파일({ADR_PREFIX}*)이 아닙니다",
+                        d.decision
+                    ),
                 ));
             }
             exists
