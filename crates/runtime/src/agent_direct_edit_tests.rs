@@ -231,3 +231,126 @@ fn direct_file_edit_inside_a_lease_bypasses_protection_but_stellar_apply_is_reje
     f.agent.acknowledge_direct_edit(ui());
     assert_eq!(f.agent.direct_edit_warning(), DirectEditWarning::Inactive);
 }
+
+#[test]
+fn another_app_windows_save_is_not_counted_as_a_direct_edit() {
+    // 같은 프로세스의 다른 앱 창 저장은 lease 판정을 거친 사용자 편집입니다. 반영해도 직접 파일 편집으로 세지 않습니다
+    // (writer 판정, ADR-0142 결정 5·ADR-0139 개정).
+    let mut f = fixture("direct-edit-app-window");
+    start(&mut f);
+    let mut other = open_with_locks(&f.project, &f.locks, 2);
+    let tx = rename(other.document().unwrap(), 30, 12, "다른 창");
+    other.apply(&tx, 0).unwrap();
+    assert!(other.save_now().unwrap().written);
+    sync_and_publish(&mut f, 4);
+    assert_eq!(name(&f, 12), "다른 창", "다른 창 저장 반영");
+    assert_eq!(
+        f.agent.direct_edit_warning(),
+        DirectEditWarning::Unprotected { sessions: 1 }
+    );
+}
+
+#[test]
+fn the_windows_own_save_that_changes_the_library_is_not_a_direct_edit() {
+    // lease를 쥔 세션이 있으면 창은 문서 밖 의미(컴포넌트·token·asset)를 기억해 둡니다. 이 창이 이미지를 배치해 저장하면
+    // 원본의 asset 기록이 바뀌지만 외부 writer가 아니므로 세지 않습니다(문서 밖 의미 받기도 같은 writer 기준).
+    use stellar_assets::media_type::MediaType;
+    use stellar_assets::record::AssetRecord;
+    use stellar_commands::command::Command;
+    use stellar_commands::node_ops::InsertNode;
+    use stellar_commands::transaction::CommandTransaction;
+    use stellar_core_types::reference::AssetRef;
+    use stellar_core_types::value::Size2;
+    use stellar_document::image::ImagePayload;
+    use stellar_document::records::{NodePayload, NodeRecord};
+    use stellar_storage::hash::ContentHash;
+
+    let mut f = fixture("direct-edit-own-library");
+    start_with_lease(&mut f, 12);
+    let model = f.session.document().unwrap().model();
+    let insert = InsertNode::single(NodeRecord {
+        id: sid(701),
+        parent: Some(sid(10)),
+        order_key: model.next_child_order_key(sid(10)),
+        visible: true,
+        locked: false,
+        display_name: "logo".into(),
+        payload: NodePayload::Image(ImagePayload::new(
+            AssetRef::new(sid(703)),
+            Size2::new(24., 16.).unwrap(),
+        )),
+    });
+    let tx = CommandTransaction::new(
+        CommandId::from_stable_id(StableId::new_v7(31, 0x0e0e, 31)),
+        CommandOrigin::User,
+    )
+    .with_command(f.session.revision(), Command::InsertNode(insert));
+    f.session.apply(&tx, 0).unwrap();
+    std::sync::Arc::make_mut(&mut f.session.image_records).insert(
+        sid(703),
+        AssetRecord::new(
+            ContentHash::compute(b"png"),
+            MediaType::new("image/png").unwrap(),
+            3,
+            None,
+        ),
+    );
+    assert!(f.session.save_now().unwrap().written);
+    drain(&mut AgentWindow::new(&mut f.session, &mut f.agent));
+    assert!(f.agent.sessions().is_active(session_id()), "세션 유지");
+    assert_eq!(
+        f.agent.direct_edit_warning(),
+        DirectEditWarning::Unprotected { sessions: 1 }
+    );
+}
+
+#[test]
+fn a_direct_edit_of_a_library_file_is_counted_without_a_lease() {
+    // 문서 밖 의미 파일(token)만 바뀐 외부 변경도 활성 세션이 있으면 lease와 관계없이 셉니다(반영하는 자리에서 writer로 셈).
+    use stellar_core_types::typed_value::TypedValue;
+    use stellar_core_types::value::Length;
+    use stellar_project::document_io::source_v4::project::{decode, encode};
+    use stellar_project::document_io::source_v4::token::{TokenSetSource, TokenSource};
+
+    let mut f = fixture("direct-edit-library");
+    start(&mut f);
+    let files = read_source(f.project.path()).unwrap().unwrap().files;
+    let mut text = decode(&files).unwrap();
+    text.token_sets.push(TokenSetSource {
+        computed: Vec::new(),
+        id: sid(3_000),
+        name: "Brand Space".into(),
+        tokens: vec![TokenSource {
+            id: sid(3_001),
+            name: "space/4".into(),
+            expression: sid(3_002),
+            value: TypedValue::Length(Length::new(16.0).unwrap()),
+        }],
+    });
+    let (path, content) = encode(&text)
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|(path, _)| path.starts_with("tokens/"))
+        .unwrap();
+    let target = f.project.path().join("design").join(path);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(target, content).unwrap();
+    let revision = f.session.revision();
+    let synced = f
+        .session
+        .sync_external(CommandId::from_stable_id(StableId::new_v7(5, 0x0e0e, 5)));
+    assert!(
+        matches!(synced, ExternalSync::Applied { changes: None, .. }),
+        "문서 밖 의미만 받음: {synced:?}"
+    );
+    drain(&mut AgentWindow::new(&mut f.session, &mut f.agent));
+    assert_eq!(f.session.revision(), revision, "문서 그대로");
+    assert_eq!(
+        f.agent.direct_edit_warning(),
+        DirectEditWarning::ExternalWriteSeen {
+            writes: 1,
+            ended_sessions: 0
+        }
+    );
+}

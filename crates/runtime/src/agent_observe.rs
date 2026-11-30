@@ -35,6 +35,7 @@ use stellar_history::agent::WindowAgentHistory;
 use stellar_ops::diff::DocumentSource;
 use stellar_project::document_io::session::{is_library_path, SourceBase, SourceLibrary};
 use stellar_project::document_io::source_v4::token::{TokenSetSource, TokenSource};
+use stellar_project::window_session::WriterProvenance;
 
 use crate::agent_edit::{monotonic_ms, AgentWindow, WindowAgentEdit};
 use crate::agent_session::fresh_id;
@@ -199,20 +200,28 @@ impl AgentWatch {
         }
     }
 
-    /// 외부 변경 관찰값을 넣습니다(켜져 있을 때만). 값은 켜져 있을 때만 만듭니다. 활성 세션이 있으면 lease와 관계없이
-    /// 반영 수를 셉니다(직접 파일 편집 경고, XIX.8.2).
+    /// 외부 변경 관찰값을 넣습니다(켜져 있을 때만). 값은 켜져 있을 때만 만듭니다. 반영 수는 [`AgentWatch::note_write`]가
+    /// 같은 `writer`로 셉니다.
     pub(crate) fn note_external(
         &mut self,
+        writer: WriterProvenance,
         values: impl FnOnce() -> Option<(DocumentSource, DocumentSource)>,
     ) {
-        if self.sessions {
-            self.external_writes = self.external_writes.saturating_add(1);
-        }
+        self.note_write(writer);
         if self.external {
             if let Some((base, incoming)) = values() {
                 self.queue
                     .push(Observation::External(Box::new((base, incoming))));
             }
+        }
+    }
+
+    /// 디스크 변경 반영 하나를 직접 파일 편집 경고(XIX.8.2)에 셉니다. 활성 세션이 있고 writer가 외부(이 프로세스의 앱 창이
+    /// 아님, ADR-0142 결정 5의 판정)일 때만 셉니다. 다른 앱 창의 저장은 lease 판정을 거친 사용자 편집이라 세지 않습니다.
+    /// 문서 원본 반영(`sync_external`·reconciliation)과 문서 밖 의미 받기가 반영하는 그 자리에서 한 번 부릅니다.
+    pub(crate) fn note_write(&mut self, writer: WriterProvenance) {
+        if self.sessions && writer == WriterProvenance::External {
+            self.external_writes = self.external_writes.saturating_add(1);
         }
     }
 
@@ -224,7 +233,7 @@ impl AgentWatch {
 /// 창 하나의 관찰 대기열을 비웁니다. 외부 변경으로 끝낸 세션 보고서를 돌려줍니다.
 pub(crate) fn drain(window: &mut AgentWindow<'_>) -> Vec<SessionEndReport> {
     let mut ended = Vec::new();
-    let mut writes = std::mem::take(&mut window.session.agent_watch.external_writes);
+    let writes = std::mem::take(&mut window.session.agent_watch.external_writes);
     for observation in window.session.agent_watch.take() {
         match observation {
             Observation::Changes { changes, origin } => {
@@ -241,11 +250,7 @@ pub(crate) fn drain(window: &mut AgentWindow<'_>) -> Vec<SessionEndReport> {
             }
         }
     }
-    let (library_changed, library_ended) = respond_library(window);
-    if library_changed {
-        writes = writes.saturating_add(1);
-    }
-    ended.extend(library_ended);
+    ended.extend(respond_library(window));
     // 직접 파일 편집 경고(XIX.8.2): 외부 변경과 그 때문에 끝낸 세션을 창 상태에 남깁니다.
     window
         .agent
@@ -309,26 +314,26 @@ fn respond(
     }
 }
 
-/// 문서 밖 의미 변경에 대응합니다(모듈 문서): 바뀐 resource를 전역 resource로 잠근 이 창 세션을 끝냅니다. 의미가
-/// 바뀌었는지와 끝낸 세션 보고서를 돌려줍니다.
-fn respond_library(window: &mut AgentWindow<'_>) -> (bool, Vec<SessionEndReport>) {
+/// 문서 밖 의미 변경에 대응합니다(모듈 문서): 바뀐 resource를 전역 resource로 잠근 이 창 세션을 끝냅니다. 끝낸 세션
+/// 보고서를 돌려줍니다. 의미 변경은 여기서 직접 파일 편집 경고에 세지 않습니다. 창 원본을 바꾸는 경로에는 이 창·다른 앱 창의
+/// 저장도 있어서, 반영 자리([`AgentWatch::note_write`])가 writer를 보고 셉니다.
+fn respond_library(window: &mut AgentWindow<'_>) -> Vec<SessionEndReport> {
     let Some(seen) = window.session.agent_watch.library.take() else {
-        return (false, Vec::new());
+        return Vec::new();
     };
     // 의미 객체가 같으면(같은 `Arc`) 원본 hash 표를 복제하지 않고 바로 끝냅니다(ADR-0132 Performance). 대기열은 모든
     // document thread job 뒤에 비우므로 이 경로가 대부분입니다.
     if let (Some(old), Some(now)) = (&seen.library, window.session.source.library()) {
         if Arc::ptr_eq(old, now) {
             window.session.agent_watch.library = Some(seen);
-            return (false, Vec::new());
+            return Vec::new();
         }
     }
     let current = LibrarySeen::of(window.session);
     let change = library_change(&seen, &current);
     window.session.agent_watch.library = Some(current);
     let now = monotonic_ms();
-    let changed = change != LibraryChange::Unchanged;
-    let ended = match change {
+    match change {
         LibraryChange::Unchanged => Vec::new(),
         LibraryChange::Unknown => match window.agent.lease_table() {
             Ok(table) => end_sessions(window, Some(&table), |externals| !externals.is_empty(), now),
@@ -343,8 +348,7 @@ fn respond_library(window: &mut AgentWindow<'_>) -> (bool, Vec<SessionEndReport>
             ),
             Err(_) => end_sessions(window, None, |_| true, now),
         },
-    };
-    (changed, ended)
+    }
 }
 
 /// lease를 쥔 이 창의 활성 세션 가운데 `pick`(그 lease의 전역 resource)이 고른 세션을 `LeaseConflict` 종료 절차로

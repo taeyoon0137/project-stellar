@@ -2381,8 +2381,8 @@ impl ProjectWindowSession {
         if self.history.history().preview_active() {
             return ExternalSync::Deferred;
         }
+        let (mark, writer, resolution) = current;
         if self.has_unsaved_changes() {
-            let (mark, writer, resolution) = current;
             if resolution == StaleResolution::ReconciliationPending {
                 // 외부 writer 변경과 로컬 편집: semantic reconciliation(XIII.3.4, ADR-0110 결정 1).
                 return self.reconcile_external(command, mark, writer);
@@ -2425,10 +2425,11 @@ impl ProjectWindowSession {
                 return ExternalSync::Rejected(ExternalRejection::Records(error.to_string()))
             }
         };
-        // clean 창의 문서는 base와 같습니다(ADR-0124 결정 5: lease를 쥔 세션이 있을 때만 관찰값을 만듦).
+        // clean 창의 문서는 base와 같습니다(ADR-0124 결정 5: lease를 쥔 세션이 있을 때만 관찰값을 만듦). 직접 파일 편집
+        // 경고는 writer 판정(ADR-0142 결정 5)이 외부일 때만 셉니다(다른 앱 창의 저장은 세지 않음, ADR-0139 개정).
         let mut watch = std::mem::take(&mut self.agent_watch);
         let current = self.model_of();
-        watch.note_external(|| {
+        watch.note_external(writer, || {
             Some((
                 stellar_ops::diff::DocumentSource::of_model(current).ok()?,
                 incoming.clone(),
@@ -2588,7 +2589,7 @@ impl ProjectWindowSession {
         };
         // 외부 변경 관찰값(ADR-0124 결정 5): 병합 결과와 관계없이 lease 겹침을 판정합니다.
         if let (Ok(base), Some(model)) = (&base, disk.model.as_ref()) {
-            self.agent_watch.note_external(|| {
+            self.agent_watch.note_external(writer, || {
                 Some((
                     base.clone(),
                     stellar_ops::diff::DocumentSource::of_model(model).ok()?,
@@ -2660,6 +2661,11 @@ impl ProjectWindowSession {
             }
         };
         let (_, library) = SourceLibrary::split(project);
+        // 직접 파일 편집 경고(XIX.8.2): 이 원본을 쓴 writer가 외부일 때만 셉니다. 앱 창 저장은 원본 digest를 기록합니다.
+        self.agent_watch.note_write(writer_provenance(
+            self.identity.canonical_target(),
+            &files.base.digest(),
+        ));
         self.source = SourceMode::Text {
             base: files.base,
             library: Some(std::sync::Arc::new(library)),

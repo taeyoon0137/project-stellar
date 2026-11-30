@@ -6,9 +6,11 @@
 //!
 //! 이 module은 그 사실을 UI가 보여 줄 상태 값([`DirectEditWarning`])만 만듭니다. 표시는 UI 재설계 때 합니다.
 //!
-//! - 세는 곳: 관찰 대기열(`agent_observe::AgentWatch::note_external`)이 활성 에이전트 세션이 있을 때 외부 변경 반영 하나를
-//!   셉니다. lease가 없는 세션도 셉니다(lease 겹침 판정과 별개). 문서 밖 의미 파일만 바뀐 반영은 lease를 쥔 세션이 있을 때
-//!   의미 비교(`respond_library`)가 셉니다.
+//! - 세는 곳: 창 session이 디스크 변경을 반영하는 자리(`sync_external`·reconciliation의 `note_external`, 문서 밖 의미 받기)가
+//!   관찰 대기열의 `agent_observe::AgentWatch::note_write`로 반영 하나를 셉니다. 활성 에이전트 세션이 있고 그 변경의 writer가
+//!   외부(이 프로세스의 앱 창이 아님, ADR-0142 결정 5의 판정)일 때만 셉니다. 다른 앱 창의 저장과 이 창 자신의 저장은 lease
+//!   판정을 거친 사용자 편집이라 세지 않습니다. lease가 없는 세션도 셉니다(lease 겹침 판정과 별개, ADR-0139 개정
+//!   2026-11-30).
 //! - 상태 게시 앞(`agent_observe::drain`)에서 센 값을 창 상태로 옮기고, 그 반영이 lease와 겹쳐 끝낸 세션 수를 더합니다.
 //! - 사용자가 확인하면([`DirectEditState::acknowledge`], 앱 사용자 UI 전용) 지웁니다. 창을 닫으면 함께 버립니다.
 //!   직렬화 경로가 없습니다.
