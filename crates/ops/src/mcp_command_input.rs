@@ -18,7 +18,7 @@
 //!   |---|---|
 //!   | `<타입> <리터럴>` (예: `number 8`, `color #1e90ffff`, `length 12px`) | 리터럴 하나. root id는 key·provision StableId |
 //!   | `context <key StableId>` | 그 key 읽기 하나(provision 값 식 전용, key default는 닫힌 식이어야 함) |
-//!   | `ast <hex>` | canonical AST bytes |
+//!   | `ast <hex>` | canonical AST bytes. 텍스트 원본의 식 문장으로 쓸 수 있는 식만(AST 깊이 64단계까지, ADR-0161) |
 //!
 //! 이 모듈은 AI·모델·에이전트 코드가 아닙니다. 파일을 읽거나 쓰지 않습니다.
 
@@ -34,6 +34,7 @@ use stellar_document::expressions::ast::{ExprNode, ExprNodeId, ExpressionAst, Re
 use stellar_project::document_io::source_v4::context::{
     ast_expression, literal_expression, parse_owner, parse_scope, parse_type,
 };
+use stellar_project::document_io::source_v4::formula::formula;
 use stellar_storage::hash::ContentHash;
 
 use crate::apply::{CommandInput, ComponentInstanceInsert, ReplaceText, FIELD_KINDS};
@@ -409,7 +410,13 @@ impl Reader<'_> {
             bad("`<타입> <리터럴>`, `context <key>`, `ast <hex>` 중 하나여야 합니다".into())
         })?;
         match head {
-            "ast" => ast_expression(rest).map_err(|e| bad(e.to_string())),
+            "ast" => {
+                let ast = ast_expression(rest).map_err(|e| bad(e.to_string()))?;
+                // 원본은 식 문장으로 씁니다(ADR-0161). 문장으로 쓸 수 없는 식(깊이 상한 초과)을 받으면 다음 저장 전체가
+                // 실패하므로 입력에서 거부합니다.
+                formula(&ast).map_err(|e| bad(format!("식 문장으로 쓸 수 없는 식입니다: {e}")))?;
+                Ok(ast)
+            }
             "context" => {
                 let read = rest
                     .parse::<StableId>()
@@ -884,6 +891,64 @@ mod tests {
                 "{field}={value}: {error}"
             );
         }
+    }
+
+    /// 검증 기준(ADR-0161 개정): `ast <hex>` 식 입력은 텍스트 원본의 식 문장으로 쓸 수 있는 식만 받습니다. AST 깊이 64단계는
+    /// 받고 65단계는 입력에서 거부합니다(받으면 다음 저장 전체가 실패함).
+    #[test]
+    fn ast_hex_input_must_be_writable_as_a_formula() {
+        use crate::core_types::typed_value::TypedValue;
+        use crate::core_types::value::Length;
+        use stellar_document::expressions::ast::ChildSlot;
+        use stellar_document::expressions::ops::UnaryOp;
+        use stellar_document::expressions::text::{derived_child_id, MAX_DEPTH};
+
+        let negations = |depth: usize| {
+            let mut ids = vec![ExprNodeId::new(KEY.parse().unwrap())];
+            for k in 1..depth {
+                ids.push(derived_child_id(ids[k - 1], ChildSlot::Operand));
+            }
+            let mut nodes: Vec<ExprNode> = ids
+                .windows(2)
+                .map(|pair| ExprNode::unary(pair[0], UnaryOp::Negate, pair[1]))
+                .collect();
+            nodes.push(ExprNode::literal(
+                ids[depth - 1],
+                TypedValue::Length(Length::new(8.0).unwrap()),
+            ));
+            let ast = ExpressionAst::new(ids[0], nodes).unwrap();
+            let hex: String = ast
+                .to_canonical_bytes()
+                .unwrap()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            Box::leak(format!("ast {hex}").into_boxed_str()) as &'static str
+        };
+        let create = |default: &'static str| {
+            command_input(
+                &obj(&[
+                    ("kind", V::S("create-context-key")),
+                    ("key", V::S(KEY)),
+                    ("name", V::S("spacing")),
+                    ("scope", V::S("project")),
+                    ("value_type", V::S("length")),
+                    ("default", V::S(default)),
+                ]),
+                "commands[0]",
+            )
+        };
+        let ContextEdit::CreateKey(key) = context_edit(create(negations(MAX_DEPTH)).unwrap())
+        else {
+            panic!("key 생성");
+        };
+        assert_eq!(key.default_expression().ast().len(), MAX_DEPTH);
+        let error = create(negations(MAX_DEPTH + 1)).unwrap_err();
+        assert_eq!(error.code, "invalid-transaction");
+        assert!(
+            error.message.contains("식 문장으로 쓸 수 없는 식"),
+            "{error}"
+        );
     }
 
     fn format_view() -> &'static str {
