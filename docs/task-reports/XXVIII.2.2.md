@@ -91,12 +91,13 @@
   - `tools/xtask/src/conformance/tests.rs` — `external_program_past_time_limit_times_out`(`exec sleep 30`이 300 ms 제한에서 `TimedOut`), `descendant_holding_stdout_times_out`(출력하고 끝났지만 `sleep 5 &`가 표준 출력을 잡음), `external_output_over_limit_fails`(`exec yes`), `timed_out_entries_fail_and_are_counted`, `timeout_flag_needs_external_implementation_and_positive_seconds`, `timeout_flag_limits_each_external_run`(`--timeout 1`이 실행에 적용됨, 8초 안).
 - 고치기 전 실패 확인: `run_program`만 이전 `Command::output()` 구현으로 되돌리면 앞의 두 시험이 실패합니다. 각각 30초·5초를 기다린 뒤 `Failed("출력이 없습니다")`, `Rejected("Nope")`를 돌려줘 `TimedOut`이 아닙니다.
 - 한계: 강제 종료는 직접 자식만 합니다. 남은 자손은 스스로 끝날 때까지 남고, runner는 기다리지 않습니다(ADR-0144 개정).
+- 검토 뒤 수정: 마감 시각을 `Instant::now() + limit`로 계산해, `--timeout 18446744073709551615`처럼 시계로 나타낼 수 없는 제한이면 runner가 `overflow when adding duration to instant`로 panic했습니다(종료 101). 마감 시각을 `checked_add`로 계산하고, 나타낼 수 없으면 제한 없음으로 다룹니다. 시험 `time_limit_beyond_clock_range_means_no_limit`(`External::with_timeout(Duration::MAX)`와 CLI `--timeout <u64 최댓값>`이 판정을 끝냄)은 고치기 전 코드에서 같은 panic으로 실패합니다.
 
 ### 검증(`DEV-MAC`)
 
 | 명령 | 결과 |
 |---|---|
-| `cargo test -p xtask --lib conformance` | 19 passed, 0 failed |
+| `cargo test -p xtask --lib conformance` | 19 passed, 0 failed(검토 뒤 수정 후 20 passed) |
 | `cargo test -p xtask` | conformance 밖 2개 실패: `release_inventory::tests::repository_release_build_exposes_no_roadmap_feature`, `feature_crate_binaries_must_be_listed_as_executables`. 원인은 XXI.3.4가 `stellar-plugin-host`에 더한 실행 파일 `stellar-plugin-lint`가 inventory `executables`에 없는 것이며(`inventory-stale`), 이 작업의 변경과 관계없습니다 |
 | `cargo clippy -p xtask --all-targets --locked -- -D warnings` | 경고 0 |
 | `cargo fmt --all -- --check` | 통과 |

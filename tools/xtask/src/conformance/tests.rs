@@ -363,6 +363,40 @@ fn descendant_holding_stdout_times_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 시계로 나타낼 수 없을 만큼 긴 시간 제한(`--timeout`의 큰 초 값)은 제한이 없는 것과 같습니다. runner가 마감
+/// 시각을 계산하다 panic하지 않고 구현의 결과를 판정합니다.
+#[cfg(unix)]
+#[test]
+fn time_limit_beyond_clock_range_means_no_limit() {
+    let (dir, script) = script_implementation("huge-timeout", "printf 'ok\\ncanonical:true\\n'\n");
+    let ext = external::External::new(&script).with_timeout(Duration::MAX);
+    assert_eq!(
+        ext.run(Target::Envelope, b"\x00"),
+        Outcome::Accepted {
+            canonical: Some(true)
+        }
+    );
+    std::fs::create_dir_all(dir.join("binary")).unwrap();
+    std::fs::write(dir.join("binary/a.hex"), "00\n").unwrap();
+    let manifest = dir.join("manifest.yaml");
+    let text = minimal_entry("    validity: valid\n    expect: ok\n    canonical: \"true\"\n")
+        .replace(
+            &format!("sha256:{}", "0".repeat(64)),
+            &ContentHash::compute(b"00\n").to_string(),
+        );
+    std::fs::write(&manifest, text).unwrap();
+    let args = cli_args(&[
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "--implementation",
+        script.to_str().unwrap(),
+        "--timeout",
+        &u64::MAX.to_string(),
+    ]);
+    assert_eq!(run_cli(&args, &dir), Ok(()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 표준 출력이 상한을 넘으면 더 읽지 않고 강제 종료한 뒤 판정 실패입니다.
 #[cfg(unix)]
 #[test]

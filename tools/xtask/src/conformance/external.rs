@@ -108,7 +108,8 @@ fn stop(child: &mut Child) {
 }
 
 fn run_program(program: &Path, target: Target, input: &Path, limit: Duration) -> Outcome {
-    let deadline = Instant::now() + limit;
+    // 시계로 나타낼 수 없을 만큼 긴 제한(`--timeout`의 큰 초 값)은 마감 시각이 없고, 제한이 없는 것과 같습니다.
+    let deadline = Instant::now().checked_add(limit);
     let mut child = match Command::new(program)
         .arg(target.as_str())
         .arg(input)
@@ -143,7 +144,11 @@ fn run_program(program: &Path, target: Target, input: &Path, limit: Duration) ->
         stop(child);
         Outcome::TimedOut { limit }
     };
-    let stdout = match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    // 마감 시각이 없으면 `Duration::MAX`이고, `recv_timeout`은 그 값을 제한 없는 대기로 처리합니다.
+    let remaining = deadline.map_or(Duration::MAX, |d| {
+        d.saturating_duration_since(Instant::now())
+    });
+    let stdout = match receiver.recv_timeout(remaining) {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(e)) => {
             stop(&mut child);
@@ -162,7 +167,9 @@ fn run_program(program: &Path, target: Target, input: &Path, limit: Duration) ->
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if Instant::now() >= deadline => return timed_out(&mut child),
+            Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
+                return timed_out(&mut child)
+            }
             Ok(None) => std::thread::sleep(EXIT_POLL),
             Err(e) => {
                 stop(&mut child);

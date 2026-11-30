@@ -179,7 +179,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
    (`Command::output`). 판정하지 못하고 멈춘 구현 하나(끝나지 않는 프로세스, 끝났지만 자손이 표준 출력을 잡고 있는 경우)가
    runner 전체를 멈췄습니다. 이제 입력마다 실행 시작부터 표준 출력이 닫히고 프로세스가 끝날 때까지 시간 제한이 있습니다.
    기본 10초이고, `--timeout <초>`(1 이상, `--implementation`과만)로 바꿉니다. 넘으면 직접 자식을 강제 종료·회수하고 결과는
-   `Outcome::TimedOut { limit }`입니다.
+   `Outcome::TimedOut { limit }`입니다. 시계로 마감 시각을 나타낼 수 없을 만큼 긴 제한(예: `--timeout`에 `u64` 최댓값)은
+   제한이 없는 것과 같습니다. 마감 시각 계산이 overflow로 panic하지 않게 합니다.
 2. **결과 종류.** `TimedOut`은 판정에서 항상 실패이고(`시간 제한 <ms> ms 안에 끝나지 않음`), 보고서 요약이 따로 셉니다
    (`실패(시간 제한 초과 N)`). 판정하지 못한 결과(`TimedOut`·`Failed`)의 이유 문구는 `Outcome::undecided_reason` 한 곳에서
    만들고 판정과 `--bless`가 함께 씁니다. 공식 구현은 같은 프로세스 안의 함수 호출이라 시간 제한이 없고, `--bless`는 공식
