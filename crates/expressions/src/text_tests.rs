@@ -674,3 +674,21 @@ fn deep_formulas_are_bounded_on_small_stacks() {
         assert!(parse_on_stack(nesting_stack, accepted));
     }
 }
+
+/// 문장 앞의 속성 경로는 경로 문법으로 끝을 찾습니다(문자열 key 안의 ` = `에서 나누지 않음).
+#[test]
+fn path_prefix_ends_by_grammar() {
+    let path = PropertyPath::new(sid(1))
+        .push(PropertyKey(0x0104))
+        .with_key_segment("a = b");
+    let line = format!("{} = true", path_text(&path));
+    let (read, rest) = parse_path_prefix(&line).unwrap();
+    assert_eq!(read, path);
+    assert_eq!(rest, " = true");
+    assert_eq!(parse_path_text(&path_text(&path)).unwrap(), path);
+    assert!(parse_path_text(&line).is_err());
+    assert!(
+        parse_path_prefix(&format!("{} 0x104 = 1", sid(1))).is_err(),
+        "정규형만"
+    );
+}

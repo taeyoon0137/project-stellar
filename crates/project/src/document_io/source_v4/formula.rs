@@ -271,6 +271,12 @@ pub fn parse_path(text: &str) -> Result<PropertyPath, TextSourceError> {
     expression_text::parse_path_text(text).map_err(text_error)
 }
 
+/// 줄 앞의 속성 경로와 남은 문장(`<경로> = <값>` 줄용). 경로 끝은 경로 문법으로 찾으므로 경로 끝 문자열 key 안의
+/// ` = `에서 줄을 나누지 않습니다.
+pub fn parse_path_prefix(text: &str) -> Result<(PropertyPath, &str), TextSourceError> {
+    expression_text::parse_path_prefix(text).map_err(text_error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

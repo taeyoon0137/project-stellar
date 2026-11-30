@@ -1242,17 +1242,22 @@ pub fn parse_value_literal(
     Ok(value)
 }
 
-/// 속성 경로 문장 하나([`path_text`]의 역). 정규형이어야 합니다.
-pub fn parse_path_text(text: &str) -> Result<PropertyPath, TextError> {
-    struct NoLiterals;
-    impl LiteralSyntax for NoLiterals {
-        fn format_value(&self, _: &TypedValue) -> Result<String, String> {
-            Err("경로에는 리터럴이 없습니다".into())
-        }
-        fn parse_value(&self, _: &str) -> Result<TypedValue, String> {
-            Err("경로에는 리터럴이 없습니다".into())
-        }
+/// 리터럴이 없는 문장(속성 경로)용 표기.
+struct NoLiterals;
+
+impl LiteralSyntax for NoLiterals {
+    fn format_value(&self, _: &TypedValue) -> Result<String, String> {
+        Err("경로에는 리터럴이 없습니다".into())
     }
+    fn parse_value(&self, _: &str) -> Result<TypedValue, String> {
+        Err("경로에는 리터럴이 없습니다".into())
+    }
+}
+
+/// 문장 앞의 속성 경로 하나를 읽고 경로와 남은 문장을 돌려줍니다. 읽은 부분은 정규형이어야 합니다([`path_text`]와
+/// 같음). `<경로> = <값>`처럼 경로 뒤에 다른 문장이 이어지는 줄은 이 함수로 경로 끝을 찾습니다. 그래서 경로 끝 문자열
+/// key 안에 ` = ` 같은 구분 문장이 있어도 줄을 잘못 나누지 않습니다.
+pub fn parse_path_prefix(text: &str) -> Result<(PropertyPath, &str), TextError> {
     let mut parser = Parser {
         text,
         at: 0,
@@ -1261,9 +1266,22 @@ pub fn parse_path_text(text: &str) -> Result<PropertyPath, TextError> {
         ancestors: 0,
     };
     let path = parser.path()?;
-    if parser.at != text.len() || path_text(&path) != text {
+    let read = &text[..parser.at];
+    if path_text(&path) != read {
         return Err(TextError::new(
-            parser.at,
+            0,
+            format!("속성 경로 문장이 아닙니다: {read}"),
+        ));
+    }
+    Ok((path, &text[parser.at..]))
+}
+
+/// 속성 경로 문장 하나([`path_text`]의 역). 정규형이어야 합니다.
+pub fn parse_path_text(text: &str) -> Result<PropertyPath, TextError> {
+    let (path, rest) = parse_path_prefix(text)?;
+    if !rest.is_empty() {
+        return Err(TextError::new(
+            text.len() - rest.len(),
             format!("속성 경로 문장이 아닙니다: {text}"),
         ));
     }

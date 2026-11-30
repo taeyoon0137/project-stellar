@@ -50,7 +50,7 @@ use super::super::text_codec::{field, fields, text};
 use super::super::text_source::TextSourceError;
 use super::context::{parse_type, type_name};
 use super::css::{self, invalid, unsupported};
-use super::formula::{literal, parse_literal, parse_path, path as path_text};
+use super::formula::{literal, parse_literal, parse_path_prefix, path as path_text};
 use super::node::{
     kind_name, parse_order_key, parse_payload, parse_typed_value, payload, typed_value,
 };
@@ -430,10 +430,11 @@ fn parse_override_fields(item: &YamlValue) -> Result<VariantOverrideSet, TextSou
         let mut last = None;
         for entry in items {
             let source = text(entry)?;
-            let (path, value) = source
-                .split_once(" = ")
+            // 경로 끝 문자열 key에 ` = `가 있을 수 있으므로 경로를 문법으로 먼저 읽고 구분 문장을 기대합니다.
+            let (path, rest) = parse_path_prefix(source)?;
+            let value = rest
+                .strip_prefix(" = ")
                 .ok_or_else(|| invalid(format!("속성 patch는 `<경로> = <값>`입니다: {source}")))?;
-            let path = parse_path(path)?;
             if last.as_ref().is_some_and(|prev| *prev >= path) {
                 return Err(invalid("속성 patch는 경로 오름차순, 중복 없이 씁니다"));
             }
@@ -1047,6 +1048,41 @@ mod tests {
             Some(model)
         );
         assert!(parse_variant_fields(&old_view, sid(9), "5").is_err());
+    }
+
+    /// 속성 patch 경로 끝 문자열 key에 ` = `가 있어도 줄을 경로 문법으로 나누어 왕복합니다(다중 파일 View 목록과 단일
+    /// View 원본). 예전에는 첫 ` = `에서 줄을 나눠 단일 View 원본을 쓴 뒤 다시 열 수 없었습니다.
+    #[test]
+    fn property_patch_key_segment_may_contain_the_separator() {
+        use super::super::super::text_codec::{decode, encode};
+        use super::super::tests::{golden_model, sid as gsid};
+        let mut overrides = VariantOverrideSet::new();
+        overrides.set_property(
+            PropertyPath::with_keys(gsid(10), vec![PropertyKey(0x0104)]).with_key_segment("a = b"),
+            TypedValue::Boolean(true),
+        );
+        let mut model = ViewVariantModel::new(gsid(3));
+        ViewVariantCommand::CreateVariant(ViewVariant::new(
+            ViewVariantId::new(sid(320)),
+            VariantCondition::new(),
+            overrides,
+        ))
+        .apply(&mut model)
+        .unwrap();
+        let written = crate::yaml::write_canonical(&pairs(variant_fields(Some(&model)).unwrap()));
+        assert!(written.contains("[\\\"a = b\\\"] = true"), "{written}");
+        let reread = crate::yaml::load_restricted(&written).unwrap();
+        assert_eq!(
+            parse_variant_fields(&reread, gsid(3), "5").unwrap(),
+            Some(model.clone())
+        );
+        let mut document = golden_model();
+        document.set_view_variants(model).unwrap();
+        let text_ = encode(&document).unwrap();
+        assert_eq!(
+            decode(&text_).unwrap().to_records().unwrap(),
+            document.to_records().unwrap()
+        );
     }
 
     fn with_guides_and_variants(
