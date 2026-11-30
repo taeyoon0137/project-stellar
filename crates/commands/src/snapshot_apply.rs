@@ -8,7 +8,8 @@
 //!   Undo).
 //! - 레코드 단위는 문서 모델이 소유하는 것입니다: 문서 이름, 페이지, View, node, modifier stack, node의 명시
 //!   layout record(ADR-0086), 문서 Text style resource 표, 문서 Component Context(ADR-0099, 한 단위), Frame의 가이드·
-//!   레이아웃 그리드 기록과 View의 변수·Variant model(ADR-0126, 각각 기록 하나가 한 단위). 레코드는
+//!   레이아웃 그리드 기록과 View의 변수·Variant model(ADR-0126, 각각 기록 하나가 한 단위), node 속성 Binding(ADR-0162,
+//!   binding 하나가 한 단위). 레코드는
 //!   StableId로만 짝지으며 이름·geometry 유사도는 쓰지 않습니다(semantic diff XIV.3.3과 같은 식별 규칙). 컴포넌트
 //!   정의·token은 문서 모델 밖(project library)이라 이 command의 대상이 아닙니다(ADR-0079 결정 2).
 //! - Context는 레코드 밖 거울이라 [`ApplyExternalSnapshot::between_with_context`]가 외부 원본의 영속 Context
@@ -29,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::property::PropertyPath;
 use stellar_core_types::revision::DocumentRevision;
+use stellar_document::binding_record::BindingRecord;
 use stellar_document::context::set::ContextSet;
 use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
 use stellar_document::guides::NodeGuides;
@@ -163,6 +165,15 @@ pub enum RecordChange {
         /// 새 model.
         after: Option<Box<ViewVariantModel>>,
     },
+    /// node 속성 Binding 하나의 추가·교체·삭제(ADR-0162).
+    Binding {
+        /// binding.
+        id: StableId,
+        /// 이전 record.
+        before: Option<Box<BindingRecord>>,
+        /// 새 record.
+        after: Option<Box<BindingRecord>>,
+    },
 }
 
 impl RecordChange {
@@ -232,6 +243,11 @@ impl RecordChange {
                 before: after,
                 after: before,
             },
+            RecordChange::Binding { id, before, after } => RecordChange::Binding {
+                id,
+                before: after,
+                after: before,
+            },
         }
     }
 
@@ -248,6 +264,7 @@ impl RecordChange {
             RecordChange::Context { .. } => (TAG_CONTEXT, StableId::NIL),
             RecordChange::Guides { node, .. } => (TAG_GUIDES, *node),
             RecordChange::ViewVariants { view, .. } => (TAG_VIEW_VARIANTS, *view),
+            RecordChange::Binding { id, .. } => (TAG_BINDING, *id),
         }
     }
 }
@@ -267,6 +284,8 @@ const TAG_CONTEXT: u8 = 8;
 const TAG_GUIDES: u8 = 9;
 /// command codec version 7(ADR-0126).
 const TAG_VIEW_VARIANTS: u8 = 10;
+/// command codec version 10(ADR-0162).
+const TAG_BINDING: u8 = 11;
 
 /// 외부에서 바뀐 문서 원본을 반영하는 command.
 #[derive(Debug, Clone, PartialEq)]
@@ -538,6 +557,17 @@ impl ApplyExternalSnapshot {
                 })
             },
         );
+        let bindings = |records: &[BindingRecord]| -> BTreeMap<StableId, Box<BindingRecord>> {
+            records
+                .iter()
+                .map(|b| (b.id, Box::new(b.clone())))
+                .collect()
+        };
+        diff_maps(
+            &bindings(&records.bindings),
+            &bindings(&incoming.bindings),
+            |id, before, after| changes.push(RecordChange::Binding { id, before, after }),
+        );
         if current.text_styles != next.text_styles {
             changes.push(RecordChange::TextStyles {
                 before: Box::new(current.text_styles.clone()),
@@ -616,7 +646,8 @@ impl ApplyExternalSnapshot {
                 | RecordChange::Layout { .. }
                 | RecordChange::Context { .. }
                 | RecordChange::Guides { .. }
-                | RecordChange::ViewVariants { .. } => {}
+                | RecordChange::ViewVariants { .. }
+                | RecordChange::Binding { .. } => {}
             }
         }
         let mut ordered: Vec<(u32, StableId, String)> = pages
@@ -714,6 +745,11 @@ impl ApplyExternalSnapshot {
                     };
                     ok(before) && ok(after) && (before.is_some() || after.is_some())
                 }
+                RecordChange::Binding { id, before, after } => {
+                    let ok =
+                        |b: &Option<Box<BindingRecord>>| b.as_ref().is_none_or(|b| b.id == *id);
+                    ok(before) && ok(after) && (before.is_some() || after.is_some())
+                }
                 RecordChange::Page { before, after, .. } => before.is_some() || after.is_some(),
                 RecordChange::View { before, after, .. } => before.is_some() || after.is_some(),
                 RecordChange::DocumentName { .. }
@@ -752,6 +788,7 @@ impl ApplyExternalSnapshot {
                 RecordChange::ViewVariants { view, before, .. } => {
                     model.view_variants(*view) == before.as_deref()
                 }
+                RecordChange::Binding { id, before, .. } => model.binding(*id) == before.as_deref(),
                 _ => true,
             };
             if !current {
@@ -787,6 +824,8 @@ impl ApplyExternalSnapshot {
                 .drain(..)
                 .map(|m| (m.variables().view(), m))
                 .collect();
+            let mut bindings: BTreeMap<StableId, BindingRecord> =
+                records.bindings.drain(..).map(|b| (b.id, b)).collect();
             for change in &self.changes {
                 match change {
                     RecordChange::Node { id, after, .. } => match after {
@@ -829,6 +868,14 @@ impl ApplyExternalSnapshot {
                             variants.remove(view);
                         }
                     },
+                    RecordChange::Binding { id, after, .. } => match after {
+                        Some(binding) => {
+                            bindings.insert(*id, (**binding).clone());
+                        }
+                        None => {
+                            bindings.remove(id);
+                        }
+                    },
                     _ => {}
                 }
             }
@@ -840,6 +887,8 @@ impl ApplyExternalSnapshot {
             // 지운 Frame의 가이드·지운 View의 model이 남으면 validator가 거부합니다(ADR-0126).
             records.node_guides = guides.into_values().collect();
             records.view_variants = variants.into_values().collect();
+            // target node를 지운 binding이 남으면 validator가 거부합니다(ADR-0162).
+            records.bindings = bindings.into_values().collect();
             Ok(())
         })
     }
@@ -1083,6 +1132,50 @@ impl ApplyExternalSnapshot {
             }
         }
 
+        // 6d. Binding(ADR-0162). 가이드와 같은 규칙입니다: 새로 넣은 node에 이 session에서 지운 같은 id의 binding이 모델에
+        //     남아 있으면 외부 원본에 없는 값이므로 지우고, 변경 집합의 binding은 그 값으로 바꿉니다.
+        let changed: BTreeSet<StableId> = self
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                RecordChange::Binding { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for id in &inserted {
+            if detached.contains_key(id) {
+                continue;
+            }
+            let lingering: Vec<StableId> = ctx
+                .model()
+                .node_bindings(*id)
+                .map(|binding| binding.id)
+                .filter(|binding| !changed.contains(binding))
+                .collect();
+            for binding in lingering {
+                ctx.remove_binding(binding)?;
+            }
+        }
+        for change in &self.changes {
+            if let RecordChange::Binding { id, after, .. } = change {
+                let node = match after {
+                    Some(binding) => {
+                        let node = binding.node();
+                        ctx.set_binding((**binding).clone())?;
+                        node
+                    }
+                    None => match ctx.remove_binding(*id)? {
+                        Some(previous) => previous.node(),
+                        None => continue,
+                    },
+                };
+                if ctx.model().contains(node) {
+                    ctx.changes()
+                        .property(node, PropertyPath::new(node), InvalidationSet::EMPTY);
+                }
+            }
+        }
+
         // 7. 문서 Text style 표(글꼴 등록·문자·문단 style)가 바뀌면 모든 Text node의 layout·그리기가
         //    달라질 수 있으므로 Text node마다 구조 무효화를 보고합니다(외부 반영은 드문 동작이라 O(N) 허용).
         if self
@@ -1133,6 +1226,7 @@ impl ApplyExternalSnapshot {
         let layout = |out: &mut Writer, record: &LayoutRecord| out.bytes(&record.encode());
         let guides = |out: &mut Writer, record: &NodeGuides| out.bytes(&record.encode());
         let variants = |out: &mut Writer, model: &&ViewVariantModel| out.bytes(&model.encode());
+        let binding = |out: &mut Writer, record: &&BindingRecord| out.bytes(&record.encode());
         out.len(self.changes.len());
         for change in &self.changes {
             match change {
@@ -1209,6 +1303,12 @@ impl ApplyExternalSnapshot {
                     opt(out, &before.as_deref(), variants);
                     opt(out, &after.as_deref(), variants);
                 }
+                RecordChange::Binding { id, before, after } => {
+                    out.u8(TAG_BINDING);
+                    out.id(*id);
+                    opt(out, &before.as_deref(), binding);
+                    opt(out, &after.as_deref(), binding);
+                }
             }
         }
     }
@@ -1267,6 +1367,13 @@ impl ApplyExternalSnapshot {
                 .map(Box::new)
                 .map_err(|_| CommandCodecError::Malformed {
                     reason: "잘못된 Context",
+                })
+        }
+        fn binding(input: &mut Reader<'_>) -> Result<Box<BindingRecord>, CommandCodecError> {
+            BindingRecord::decode(input.bytes()?)
+                .map(Box::new)
+                .map_err(|_| CommandCodecError::Malformed {
+                    reason: "잘못된 Binding record",
                 })
         }
         fn guides(input: &mut Reader<'_>) -> Result<NodeGuides, CommandCodecError> {
@@ -1331,6 +1438,11 @@ impl ApplyExternalSnapshot {
                     view: input.id()?,
                     before: opt(input, variants)?,
                     after: opt(input, variants)?,
+                },
+                TAG_BINDING => RecordChange::Binding {
+                    id: input.id()?,
+                    before: opt(input, binding)?,
+                    after: opt(input, binding)?,
                 },
                 _ => {
                     return Err(CommandCodecError::Malformed {

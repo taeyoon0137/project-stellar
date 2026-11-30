@@ -90,6 +90,7 @@ pub(crate) fn encode(model: &DocumentModel) -> Result<String, TextSourceError> {
                             Some(model.modifier_stack(record.id)),
                             model.layout_record(record.id),
                             guides.get(&record.id).copied(),
+                            &model.node_bindings(record.id).collect::<Vec<_>>(),
                         )
                     })
                     .collect::<Result<_, _>>()?,
@@ -152,7 +153,7 @@ pub(crate) fn decode(value: &YamlValue) -> Result<DocumentModel, TextSourceError
         .as_sequence()
         .ok_or_else(|| invalid("nodes는 sequence여야 합니다"))?
     {
-        let ((record, stack, layout), guides) = node::parse_document_node(item)?;
+        let ((record, stack, layout), guides, bindings) = node::parse_document_node(item)?;
         if last.is_some_and(|prev| prev >= record.id) {
             return Err(invalid("node는 StableId 오름차순, 중복 없이 씁니다"));
         }
@@ -161,6 +162,7 @@ pub(crate) fn decode(value: &YamlValue) -> Result<DocumentModel, TextSourceError
         records.modifier_stacks.extend(stack);
         records.layout_records.extend(layout);
         records.node_guides.extend(guides);
+        records.bindings.extend(bindings);
     }
     let version = text(field(value, "schema_version")?)?;
     records

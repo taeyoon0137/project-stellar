@@ -6,6 +6,8 @@
 //!   거부합니다. 손실 저장은 없습니다.
 //! - View·컴포넌트 원본 v1~v3은 읽기 전용이고, 실제 편집 때만 v4로 다시 씁니다.
 
+/// node 속성 Binding 표기(ADR-0162).
+pub(crate) mod binding;
 /// 텍스트 asset catalog(V.10.9).
 pub mod catalog;
 /// Component Context 원본(XXX.7, ADR-0099).

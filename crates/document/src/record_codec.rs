@@ -359,10 +359,7 @@ impl SubtreeRecords {
         for stack in &self.modifier_stacks {
             put_bytes(&mut buf, &stack.encode());
         }
-        let sections = crate::guides::persist::encode_sections(
-            &extension.node_guides,
-            &extension.view_variants,
-        );
+        let sections = crate::guides::persist::encode_sections(extension);
         if !self.layout_records.is_empty() || !sections.is_empty() {
             put_u32(&mut buf, self.layout_records.len());
             for record in &self.layout_records {
@@ -554,20 +551,39 @@ impl DocumentRecords {
                 });
             }
         }
+        // Binding은 target root node가 있는 subtree에 둡니다(ADR-0162).
+        let mut bindings: BTreeMap<StableId, Vec<&crate::binding_record::BindingRecord>> =
+            BTreeMap::new();
+        for binding in &self.bindings {
+            bindings.entry(binding.node()).or_default().push(binding);
+        }
         let mut out = Vec::with_capacity(subtrees.len());
         for (view, subtree) in subtrees {
             let mut members: Vec<StableId> = subtree.nodes.iter().map(|n| n.id).collect();
             members.sort();
+            let mut node_bindings: Vec<crate::binding_record::BindingRecord> = members
+                .iter()
+                .filter_map(|id| bindings.remove(id))
+                .flatten()
+                .cloned()
+                .collect();
+            node_bindings.sort_by_key(|binding| binding.id);
             let sections = SubtreeSections {
                 node_guides: members
                     .iter()
                     .filter_map(|id| guides.remove(id).cloned())
                     .collect(),
                 view_variants: variants.remove(&view).cloned().into_iter().collect(),
+                bindings: node_bindings,
             };
             out.push((view, subtree, sections));
         }
-        let left: Vec<StableId> = guides.keys().chain(variants.keys()).copied().collect();
+        let left: Vec<StableId> = guides
+            .keys()
+            .chain(variants.keys())
+            .chain(bindings.keys())
+            .copied()
+            .collect();
         if !left.is_empty() {
             return Err(PartitionError::UnassignedGuides { owners: left });
         }
@@ -577,13 +593,17 @@ impl DocumentRecords {
     /// View마다 root부터의 subtree 하나로 레코드를 나눕니다(정의 순서). 가이드 기록이나 View model이 있으면 확장 절을
     /// 버리지 않도록 [`PartitionError::UnassignedGuides`]로 거부합니다([`DocumentRecords::view_subtrees_with_sections`]).
     pub fn view_subtrees(&self) -> Result<Vec<(StableId, SubtreeRecords)>, PartitionError> {
-        if !self.node_guides.is_empty() || !self.view_variants.is_empty() {
+        if !self.node_guides.is_empty()
+            || !self.view_variants.is_empty()
+            || !self.bindings.is_empty()
+        {
             return Err(PartitionError::UnassignedGuides {
                 owners: self
                     .node_guides
                     .iter()
                     .map(|r| r.owner())
                     .chain(self.view_variants.iter().map(|m| m.variables().view()))
+                    .chain(self.bindings.iter().map(|b| b.node()))
                     .collect(),
             });
         }
@@ -709,15 +729,18 @@ impl DocumentRecords {
     ) -> DocumentRecords {
         let mut node_guides = Vec::new();
         let mut view_variants = Vec::new();
+        let mut bindings = Vec::new();
         let mut plain = Vec::with_capacity(subtrees.len());
         for (subtree, sections) in subtrees {
             node_guides.extend(sections.node_guides);
             view_variants.extend(sections.view_variants);
+            bindings.extend(sections.bindings);
             plain.push(subtree);
         }
         let mut records = DocumentRecords::from_subtrees(definition, plain);
         records.node_guides = node_guides;
         records.view_variants = view_variants;
+        records.bindings = bindings;
         records.sort_canonical();
         records
     }

@@ -1055,15 +1055,17 @@ pub(crate) fn node(
     stack: Option<Option<&ModifierStack>>,
     layout_record: Option<&LayoutRecord>,
 ) -> Result<YamlValue, TextSourceError> {
-    document_node(record, stack, layout_record, None)
+    document_node(record, stack, layout_record, None, &[])
 }
 
-/// [`node`]에 Frame 가이드 기록(`guides` 목록, ADR-0126)을 더해 씁니다.
+/// [`node`]에 Frame 가이드 기록(`guides` 목록, ADR-0126)과 그 node가 target root인 Binding(`bindings` 목록,
+/// ADR-0162)을 더해 씁니다.
 pub(crate) fn document_node(
     record: &NodeRecord,
     stack: Option<Option<&ModifierStack>>,
     layout_record: Option<&LayoutRecord>,
     guides: Option<&stellar_document::guides::NodeGuides>,
+    bindings: &[&stellar_document::binding_record::BindingRecord],
 ) -> Result<YamlValue, TextSourceError> {
     let mut out = vec![
         (scalar("id"), line(css::id(record.id))),
@@ -1083,6 +1085,9 @@ pub(crate) fn document_node(
     }
     if let Some(value) = super::view_data::guides_value(guides) {
         out.push((scalar("guides"), value));
+    }
+    if let Some(value) = super::binding::bindings_value(record.id, bindings)? {
+        out.push((scalar("bindings"), value));
     }
     if let Some(stack) = stack {
         out.push((
@@ -1114,9 +1119,12 @@ pub(crate) fn parse_node(
         if value.get("layout").is_some() {
             keys.push("layout");
         }
-        // `guides`는 [`parse_document_node`]가 읽습니다.
+        // `guides`·`bindings`는 [`parse_document_node`]가 읽습니다.
         if value.get("guides").is_some() {
             keys.push("guides");
+        }
+        if value.get("bindings").is_some() {
+            keys.push("bindings");
         }
     }
     fields(value, &keys)?;
@@ -1158,14 +1166,25 @@ pub(crate) fn parse_node(
     Ok((record, stack, layout_record))
 }
 
-/// 문서 node 항목을 읽습니다([`document_node`]의 역): [`parse_node`] 결과와 Frame 가이드 기록.
+/// 문서 node 항목을 읽은 결과: [`parse_node`] 결과, Frame 가이드 기록, 그 node가 target root인 Binding.
+pub(crate) type ParsedDocumentNode = (
+    ParsedNode,
+    Option<stellar_document::guides::NodeGuides>,
+    Vec<stellar_document::binding_record::BindingRecord>,
+);
+
+/// 문서 node 항목을 읽습니다([`document_node`]의 역).
 pub(crate) fn parse_document_node(
     value: &YamlValue,
-) -> Result<(ParsedNode, Option<stellar_document::guides::NodeGuides>), TextSourceError> {
+) -> Result<ParsedDocumentNode, TextSourceError> {
     let parsed = parse_node(value, true)?;
     let guides = match value.get("guides") {
         Some(item) => Some(super::view_data::parse_guides(item, parsed.0.id)?),
         None => None,
     };
-    Ok((parsed, guides))
+    let bindings = match value.get("bindings") {
+        Some(item) => super::binding::parse_bindings(item, parsed.0.id)?,
+        None => Vec::new(),
+    };
+    Ok((parsed, guides, bindings))
 }

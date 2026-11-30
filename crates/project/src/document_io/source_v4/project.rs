@@ -192,6 +192,7 @@ struct ViewLayout<'a> {
     stacks: &'a BTreeMap<StableId, &'a ModifierStack>,
     layouts: &'a BTreeMap<StableId, &'a LayoutRecord>,
     guides: &'a BTreeMap<StableId, &'a stellar_document::guides::NodeGuides>,
+    bindings: &'a BTreeMap<StableId, Vec<&'a stellar_document::binding_record::BindingRecord>>,
     sizes: BTreeMap<StableId, usize>,
 }
 
@@ -202,6 +203,7 @@ impl ViewLayout<'_> {
             Some(self.stacks.get(&id).copied()),
             self.layouts.get(&id).copied(),
             self.guides.get(&id).copied(),
+            self.bindings.get(&id).map_or(&[][..], Vec::as_slice),
         )
     }
 
@@ -332,6 +334,11 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
             children.entry(parent).or_default().push(record.id);
         }
     }
+    let mut bindings: BTreeMap<StableId, Vec<&stellar_document::binding_record::BindingRecord>> =
+        BTreeMap::new();
+    for binding in &records.bindings {
+        bindings.entry(binding.node()).or_default().push(binding);
+    }
     let mut sizes = BTreeMap::new();
     for record in &records.nodes {
         let value = node::document_node(
@@ -339,6 +346,7 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
             Some(stacks.get(&record.id).copied()),
             layouts.get(&record.id).copied(),
             guides.get(&record.id).copied(),
+            bindings.get(&record.id).map_or(&[][..], Vec::as_slice),
         )?;
         let text = write_canonical(&YamlValue::Mapping(vec![(
             scalar("nodes"),
@@ -352,6 +360,7 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
         stacks: &stacks,
         layouts: &layouts,
         guides: &guides,
+        bindings: &bindings,
         sizes,
     };
 
@@ -560,7 +569,7 @@ impl Reader<'_> {
             if !refs.is_empty() {
                 return Err(invalid("$ref 항목은 node 뒤에 씁니다"));
             }
-            let ((record, stack, layout), guides) = node::parse_document_node(item)?;
+            let ((record, stack, layout), guides, bindings) = node::parse_document_node(item)?;
             if last.is_some_and(|prev| prev >= record.id) {
                 return Err(invalid("node는 StableId 오름차순, 중복 없이 씁니다"));
             }
@@ -571,6 +580,7 @@ impl Reader<'_> {
             self.records.modifier_stacks.extend(stack);
             self.records.layout_records.extend(layout);
             self.records.node_guides.extend(guides);
+            self.records.bindings.extend(bindings);
         }
         if !ids.contains(&root) {
             return Err(invalid(format!("{path}: 파일 root node가 없습니다")));

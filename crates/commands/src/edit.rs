@@ -62,6 +62,11 @@ enum UndoOp {
         StableId,
         Option<Box<stellar_document::view_variant::commands::ViewVariantModel>>,
     ),
+    /// Binding 교체·삭제를 되돌림(`None`이면 binding 제거, ADR-0162).
+    Binding(
+        StableId,
+        Option<Box<stellar_document::binding_record::BindingRecord>>,
+    ),
 }
 
 /// rollback 실패: journal 재생 중 모델이 역 primitive를 거부했습니다(내부 불일치 신호).
@@ -358,6 +363,31 @@ impl<'a> EditContext<'a> {
         Ok(previous)
     }
 
+    /// node 속성 Binding을 넣거나 바꾸고 이전 record를 반환합니다(ADR-0162).
+    pub fn set_binding(
+        &mut self,
+        record: stellar_document::binding_record::BindingRecord,
+    ) -> Result<Option<stellar_document::binding_record::BindingRecord>, CommandError> {
+        self.before_primitive()?;
+        let id = record.id;
+        let previous = self.model.set_binding(record)?;
+        self.journal
+            .push(UndoOp::Binding(id, previous.clone().map(Box::new)));
+        Ok(previous)
+    }
+
+    /// node 속성 Binding을 지우고 돌려줍니다(ADR-0162).
+    pub fn remove_binding(
+        &mut self,
+        id: StableId,
+    ) -> Result<Option<stellar_document::binding_record::BindingRecord>, CommandError> {
+        self.before_primitive()?;
+        let previous = self.model.remove_binding(id);
+        self.journal
+            .push(UndoOp::Binding(id, previous.clone().map(Box::new)));
+        Ok(previous)
+    }
+
     /// View의 변수·Variant model을 교체합니다(빈 model = 제거). 이전 model을 반환합니다(ADR-0126).
     pub fn set_view_variants(
         &mut self,
@@ -441,6 +471,14 @@ fn undo(model: &mut DocumentModel, op: UndoOp) -> Result<(), CommandError> {
                 stellar_document::view_variant::commands::ViewVariantModel::new(view)
             }))?;
         }
+        UndoOp::Binding(id, previous) => match previous {
+            Some(record) => {
+                model.set_binding(*record)?;
+            }
+            None => {
+                model.remove_binding(id);
+            }
+        },
     }
     Ok(())
 }

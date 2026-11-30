@@ -321,6 +321,11 @@ pub enum DocumentViolation {
         /// 위반.
         violation: crate::guides::persist::GuidesViolation,
     },
+    /// node 속성 Binding record 제약 위반(ADR-0162).
+    Binding {
+        /// 위반.
+        violation: crate::binding_record::BindingViolation,
+    },
 }
 
 impl DocumentViolation {
@@ -364,6 +369,10 @@ impl DocumentViolation {
                     node: other.subject(),
                     path: PropertyPath::new(other.subject()),
                 },
+            },
+            DocumentViolation::Binding { violation } => ViolationLocation::Property {
+                node: violation.binding(),
+                path: PropertyPath::new(violation.binding()),
             },
         }
     }
@@ -474,6 +483,7 @@ impl fmt::Display for DocumentViolation {
             ),
             DocumentViolation::LayoutRecord { violation, .. } => write!(f, "{violation}"),
             DocumentViolation::Guides { violation } => write!(f, "{violation}"),
+            DocumentViolation::Binding { violation } => write!(f, "{violation}"),
         }
     }
 }
@@ -579,6 +589,7 @@ pub fn validate_document(
     validator.check_modifier_stacks();
     validator.check_layout_records();
     validator.check_guides();
+    validator.check_bindings();
     if validator.violations.is_empty() {
         Ok(DocumentDiagnostics {
             unresolved: validator.unresolved,
@@ -1058,6 +1069,33 @@ impl Validator<'_> {
         }
     }
 
+    /// node 속성 Binding(ADR-0162): id는 문서의 다른 영속 id(View 변수·Variant 포함)와 겹치지 않습니다.
+    fn check_bindings(&mut self) {
+        let records = self.records;
+        let view_items: BTreeSet<StableId> = records
+            .view_variants
+            .iter()
+            .flat_map(|model| {
+                model
+                    .variables()
+                    .iter()
+                    .map(|variable| variable.id().stable_id())
+                    .chain(model.variants().map(|variant| variant.id.stable_id()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let violations = crate::binding_record::check_records(
+            &records.bindings,
+            |id| self.kind_of(id).is_some(),
+            |id| self.targets.contains_key(&id) || view_items.contains(&id),
+        );
+        self.violations.extend(
+            violations
+                .into_iter()
+                .map(|violation| DocumentViolation::Binding { violation }),
+        );
+    }
+
     fn check_guides(&mut self) {
         let records = self.records;
         let views: BTreeSet<StableId> = records.views().map(|v| v.id).collect();
@@ -1318,6 +1356,7 @@ mod tests {
             layout_records: Vec::new(),
             node_guides: Vec::new(),
             view_variants: Vec::new(),
+            bindings: Vec::new(),
         }
     }
 

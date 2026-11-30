@@ -199,6 +199,10 @@ pub const VARIANT_SLOT_CHANGE: PropertyKey = PropertyKey(0xEB03);
 
 pub use crate::guides::{NODE_GUIDE, NODE_LAYOUT_GRIDS, VARIANT_CONDITION, VIEW_VARIABLE};
 
+// --- node 속성 Binding (0xED20, ADR-0162) ---
+
+pub use crate::bindings::NODE_BINDING;
+
 /// 값이 asset 참조인 속성 key. 이 key의 변경은 `AssetRefChange`로 분류합니다.
 pub const ASSET_REFERENCE_KEYS: [PropertyKey; 1] = [IMAGE_ASSET];
 
@@ -316,6 +320,7 @@ mod tests {
             ("guides.layout_grids", NODE_LAYOUT_GRIDS),
             ("view.variable", VIEW_VARIABLE),
             ("variant.condition", VARIANT_CONDITION),
+            ("node.binding", NODE_BINDING),
         ]
     }
 

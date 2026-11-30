@@ -832,9 +832,10 @@ pub fn decode(source: &str) -> Result<DocumentModel, TextSourceError> {
         modifier_stacks,
         // View v1·v2 원본에는 layout record가 없습니다(IX.11.6 이전 형식).
         layout_records: Vec::new(),
-        // 가이드·View 변수도 없습니다(ADR-0126 이전 형식).
+        // 가이드·View 변수·Binding도 없습니다(ADR-0126·ADR-0162 이전 형식).
         node_guides: Vec::new(),
         view_variants: Vec::new(),
+        bindings: Vec::new(),
     };
     DocumentModel::from_records(records)
         .map(|(model, _)| model)

@@ -83,6 +83,9 @@ pub mod modifier_metadata;
 /// 영속 문서 레코드 (VI.10).
 pub mod records;
 
+/// node 속성 Binding의 영속 record (ADR-0162).
+pub mod binding_record;
+
 /// node별 명시 layout longhand record (IX.11.6, ADR-0086).
 pub mod layout_record;
 

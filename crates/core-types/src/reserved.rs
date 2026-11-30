@@ -44,6 +44,9 @@ pub mod guides {
     pub const SUBTREE_SECTION_NODE_GUIDES: u8 = 0x01;
     /// subtree 확장 절 tag: View 하나의 변수·Variant record(`ViewVariantModel::encode`). View root subtree에만 둡니다.
     pub const SUBTREE_SECTION_VIEW_VARIANTS: u8 = 0x02;
+    /// subtree 확장 절 tag: node 속성 Binding record(`stellar_document::binding_record::BindingRecord::encode`, ADR-0162).
+    /// target root node가 있는 subtree에 binding id 순으로 둡니다.
+    pub const SUBTREE_SECTION_NODE_BINDINGS: u8 = 0x03;
 
     /// semantic snapshot 대역: 가이드·그리드·View 변수·Variant 조건(`0xEDxx`, snapshot 전용 대역의 빈 대역).
     pub const SNAPSHOT_GUIDES_BAND: u32 = 0xED00;
@@ -55,6 +58,9 @@ pub mod guides {
     pub const SNAPSHOT_VIEW_VARIABLE: u32 = 0xED10;
     /// semantic snapshot 속성 key: Variant 객체의 조건(값 = `VariantCondition` canonical bytes).
     pub const SNAPSHOT_VARIANT_CONDITION: u32 = 0xED11;
+    /// semantic snapshot 속성 key: target root node 객체의 Binding 하나(경로 tail = binding StableId, 값 = binding canonical
+    /// bytes, ADR-0162).
+    pub const SNAPSHOT_NODE_BINDING: u32 = 0xED20;
 }
 
 #[cfg(test)]

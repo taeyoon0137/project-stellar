@@ -308,3 +308,60 @@ fn external_change_of_a_guided_frame_to_another_kind_drops_its_guides() {
     run(&mut model, &undo);
     assert_eq!(model.to_records().unwrap(), before);
 }
+
+fn binding(
+    id: u64,
+    node: u64,
+    key: u32,
+    value: bool,
+) -> stellar_document::binding_record::BindingRecord {
+    use stellar_document::expressions::ast::{ExprNode, ExprNodeId, ExpressionAst};
+    let root = ExprNodeId::new(sid(id + 1000));
+    stellar_document::binding_record::BindingRecord {
+        id: sid(id),
+        target: PropertyPath::with_keys(
+            sid(node),
+            vec![stellar_core_types::property::PropertyKey(key)],
+        ),
+        value_type: TypeSpec::required(ExpressionType::Boolean),
+        owner: stellar_document::binding_record::BindingOwner::Node(sid(node)),
+        source: ExpressionAst::new(
+            root,
+            vec![ExprNode::literal(root, TypedValue::Boolean(value))],
+        )
+        .unwrap(),
+    }
+}
+
+#[test]
+fn external_snapshot_applies_and_undoes_binding_changes() {
+    // 검증 기준(ADR-0162): 외부 원본(텍스트 편집·Git checkout)의 Binding 추가·교체·삭제도 외부 반영 command 하나로 들어오고
+    // undo 한 번이 되돌립니다. 그렇지 않으면 열린 창이 외부 binding 변경을 놓치고 다음 저장이 덮어씁니다.
+    let mut model = document();
+    model.set_binding(binding(500, 10, 0x0104, true)).unwrap();
+    model.set_binding(binding(501, 11, 0x0104, true)).unwrap();
+    let before = model.to_records().unwrap();
+    let mut incoming = before.clone();
+    incoming.bindings = vec![
+        binding(500, 10, 0x0104, false),
+        binding(502, 10, 0x0105, true),
+    ];
+    let external =
+        crate::snapshot_apply::ApplyExternalSnapshot::between(&model, &incoming).unwrap();
+    assert_eq!(external.changes.len(), 3, "교체·삭제·추가 하나씩");
+    let command = Command::ApplyExternalSnapshot(external);
+    assert_eq!(decode_command(&encode_command(&command)).unwrap(), command);
+    let undo = run(&mut model, &command);
+    assert_eq!(model.to_records().unwrap(), incoming);
+    run(&mut model, &undo);
+    assert_eq!(model.to_records().unwrap(), before);
+
+    // target node가 없는 binding을 들이면 결과 검사(validator)가 거부합니다.
+    let mut dangling = before.clone();
+    dangling.bindings.push(binding(503, 99, 0x0104, true));
+    let external =
+        crate::snapshot_apply::ApplyExternalSnapshot::between(&model, &dangling).unwrap();
+    assert!(Command::ApplyExternalSnapshot(external)
+        .validate(&model)
+        .is_err());
+}

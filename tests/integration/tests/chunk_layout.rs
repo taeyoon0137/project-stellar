@@ -194,6 +194,14 @@ fn chunk_model(
                 } else {
                     Vec::new()
                 },
+                // Binding은 target node가 있는 chunk의 확장 절입니다(ADR-0162).
+                bindings: part
+                    .sections
+                    .bindings
+                    .iter()
+                    .filter(|b| members.contains(&b.node()))
+                    .cloned()
+                    .collect(),
             };
             let payload = subtree.encode();
             let section = if subtree.layout_records.is_empty() {
