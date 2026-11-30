@@ -8,9 +8,17 @@
 //! 기준 커밋은 `STELLAR_CHECK_BASE`(커밋 표현)가 있으면 그 값, 없으면 현재 branch의 upstream, 그것도 없으면
 //! `origin/main`과 HEAD의 merge-base입니다. 그 뒤 작업 트리(미커밋·추적 안 된 파일 포함)에서 바뀐 경로에
 //! `validate-adr`와 같은 규칙을, merge가 아닌 각 커밋 제목에 `validate-commit-message`와 같은 규칙을 적용합니다.
+//!
+//! 시험 단계(`test`·`doc-test`)는 전·후로 사용자 실제 데이터의 Stellar 폴더(잠금·lease·복구본·신뢰 목록)의 항목 수와
+//! 최신 수정 시각을 비교해, 바뀌었으면 실패합니다(ADR-0028 개정 2026-11-30). 시험은 cargo 설정이 준 시험 전용 위치
+//! (`STELLAR_USER_DATA_DIR`)만 써야 합니다. 비교는 metadata만 보고 파일 내용은 읽지 않습니다.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
+
+use stellar_ops::lock::APP_DATA_DIR;
+use stellar_project::trust_store::{user_data_base_from, USER_DATA_DIR_ENV};
 
 use crate::adr_policy::check_adr_policy;
 use crate::commit_message::validate_commit_subject;
@@ -49,6 +57,81 @@ pub const STEPS: [CheckStep; 4] = [
         args: &["test", "--workspace", "--doc", "--locked"],
     },
 ];
+
+/// 전·후로 사용자 실제 데이터 폴더를 비교하는 단계.
+pub const USER_DATA_WATCHED_STEPS: [&str; 2] = ["test", "doc-test"];
+
+/// 사용자 실제 데이터의 Stellar 폴더 아래 비교할 폴더(빈 문자열은 그 폴더 자신). 저장 잠금(XXIV.4.5), 에이전트 lease
+/// 조정(ADR-0093), 복구본(ADR-0028), 신뢰 목록(XVI.7.2)입니다.
+pub const USER_DATA_WATCHED_DIRS: [&str; 5] =
+    ["", "locks", "locks/agent-leases", "recovery", "trust"];
+
+/// 폴더 하나의 항목 수와 최신 수정 시각(폴더 자신과 직계 항목 가운데 가장 늦은 값). 직계 항목의 수정 시각은 그 아래
+/// 항목이 생기거나 지워져도 바뀌므로(복구본 identity 폴더, lease key 폴더) 한 단계 아래 변화도 잡습니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirStamp {
+    pub entries: usize,
+    pub latest: Option<SystemTime>,
+}
+
+/// 제품이 [`USER_DATA_DIR_ENV`] 없이 쓰는 사용자 실제 데이터의 Stellar 폴더. xtask는 cargo가 띄워 시험 전용 값을 받으므로,
+/// 제품과 같은 판정 함수에 그 변수만 뺀 환경을 넘깁니다(경로를 따로 조합하지 않음).
+pub fn real_app_data_dir() -> Option<PathBuf> {
+    user_data_base_from(|key| {
+        (key != USER_DATA_DIR_ENV)
+            .then(|| std::env::var_os(key))
+            .flatten()
+    })
+    .map(|base| base.join(APP_DATA_DIR))
+}
+
+/// 폴더 하나의 [`DirStamp`]. 이름 목록과 metadata만 읽고 파일 내용은 읽지 않으며 symlink를 따라가지 않습니다. 없는
+/// 폴더는 항목 0개, 시각 없음입니다.
+pub fn dir_stamp(dir: &Path) -> DirStamp {
+    let mut latest = std::fs::symlink_metadata(dir)
+        .and_then(|m| m.modified())
+        .ok();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return DirStamp { entries: 0, latest };
+    };
+    let mut count = 0;
+    for entry in entries.flatten() {
+        count += 1;
+        // `DirEntry::metadata`는 symlink를 따라가지 않습니다.
+        latest = latest.max(entry.metadata().and_then(|m| m.modified()).ok());
+    }
+    DirStamp {
+        entries: count,
+        latest,
+    }
+}
+
+/// [`USER_DATA_WATCHED_DIRS`] 순서의 [`DirStamp`] 목록.
+pub fn user_data_stamps(app_data: &Path) -> Vec<DirStamp> {
+    USER_DATA_WATCHED_DIRS
+        .iter()
+        .map(|sub| dir_stamp(&app_data.join(sub)))
+        .collect()
+}
+
+/// 전·후 [`user_data_stamps`]를 비교합니다(순수 로직, 테스트용). 항목 수가 다르거나 최신 수정 시각이 늘어난 폴더마다
+/// 한 줄이고, 빈 Vec이면 바뀌지 않았습니다.
+pub fn user_data_changes(before: &[DirStamp], after: &[DirStamp]) -> Vec<String> {
+    USER_DATA_WATCHED_DIRS
+        .iter()
+        .zip(before.iter().zip(after))
+        .filter(|(_, (b, a))| a.entries != b.entries || a.latest > b.latest)
+        .map(|(sub, (b, a))| {
+            let name = if sub.is_empty() { "." } else { sub };
+            let touched = if a.latest > b.latest {
+                ", 수정 시각 늘어남"
+            } else {
+                ""
+            };
+            format!("{name}: 항목 {} → {}{touched}", b.entries, a.entries)
+        })
+        .collect()
+}
 
 /// check-core 실패.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,8 +252,14 @@ pub fn run_check_core(repo_root: &Path) -> Result<(), CheckCoreError> {
         message: format!("로그 디렉터리 생성 실패: {e}"),
     })?;
 
+    let real_user_data = real_app_data_dir();
     let mut spawn_error: Option<String> = None;
+    let mut user_data_problem: Option<String> = None;
     let result = run_steps(&STEPS, |step| {
+        let watched = real_user_data
+            .as_deref()
+            .filter(|_| USER_DATA_WATCHED_STEPS.contains(&step.name));
+        let before = watched.map(user_data_stamps);
         match Command::new("cargo")
             .current_dir(repo_root)
             .args(step.args)
@@ -180,7 +269,25 @@ pub fn run_check_core(repo_root: &Path) -> Result<(), CheckCoreError> {
                 let mut log = output.stdout.clone();
                 log.extend_from_slice(&output.stderr);
                 let _ = std::fs::write(log_dir.join(format!("{}.log", step.name)), &log);
-                output.status.success()
+                if !output.status.success() {
+                    return false;
+                }
+                let (Some(dir), Some(before)) = (watched, before) else {
+                    return true;
+                };
+                let changes = user_data_changes(&before, &user_data_stamps(dir));
+                if changes.is_empty() {
+                    return true;
+                }
+                user_data_problem = Some(format!(
+                    "check-core 단계 {}가 사용자 실제 데이터 폴더 {}를 바꿨습니다(항목 수·수정 시각만 비교):\n  {}\n  \
+                     시험은 {USER_DATA_DIR_ENV}(cargo 설정의 target/test-user-data)만 써야 합니다. 같은 시간에 Stellar 앱이나 \
+                     시험 전용 위치 설정이 없는 다른 checkout의 시험이 그 폴더를 썼어도 바뀌므로, 그것이 끝난 뒤 다시 실행하세요",
+                    step.name,
+                    dir.display(),
+                    changes.join("\n  ")
+                ));
+                false
             }
             Err(e) => {
                 spawn_error = Some(format!("{}: {e}", step.name));
@@ -194,6 +301,8 @@ pub fn run_check_core(repo_root: &Path) -> Result<(), CheckCoreError> {
         Err(step_name) => {
             if let Some(message) = spawn_error {
                 Err(CheckCoreError { code: 70, message })
+            } else if let Some(message) = user_data_problem {
+                Err(CheckCoreError { code: 65, message })
             } else {
                 Err(CheckCoreError {
                     code: 65,
@@ -238,6 +347,64 @@ mod tests {
         assert_eq!(result, Err("clippy"));
         // clippy 이후(test, doc-test)는 실행되지 않아야 함.
         assert_eq!(executed, ["fmt", "clippy"]);
+    }
+
+    #[test]
+    fn real_user_data_dir_ignores_the_test_only_override() {
+        // cargo로 띄운 시험이라 시험 전용 값이 있습니다. 실제 위치는 그 값을 빼고 같은 판정 함수로 구합니다(폴더는 읽지 않음).
+        let configured = std::env::var_os(USER_DATA_DIR_ENV).map(PathBuf::from);
+        let real = real_app_data_dir();
+        if let (Some(configured), Some(real)) = (configured, real) {
+            assert!(real.ends_with(APP_DATA_DIR));
+            assert!(!real.starts_with(&configured), "{real:?}");
+        }
+    }
+
+    #[test]
+    fn user_data_comparison_reports_new_entries_and_newer_times() {
+        let dir =
+            std::env::temp_dir().join(format!("xtask-check-core-user-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let before = user_data_stamps(&dir);
+        assert!(before.iter().all(|s| s.entries == 0 && s.latest.is_none()));
+        assert!(user_data_changes(&before, &before).is_empty());
+
+        std::fs::create_dir_all(dir.join("locks/agent-leases/key")).unwrap();
+        std::fs::write(dir.join("locks/a.lock"), b"").unwrap();
+        let after = user_data_stamps(&dir);
+        let changes = user_data_changes(&before, &after);
+        assert!(
+            changes.iter().any(|c| c.starts_with(".: 항목 0 → 1")),
+            "{changes:?}"
+        );
+        assert!(
+            changes.iter().any(|c| c.starts_with("locks: 항목 0 → 2")),
+            "{changes:?}"
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.starts_with("locks/agent-leases: 항목 0 → 1")),
+            "{changes:?}"
+        );
+        assert!(
+            !changes.iter().any(|c| c.starts_with("recovery")),
+            "{changes:?}"
+        );
+        assert!(user_data_changes(&after, &user_data_stamps(&dir)).is_empty());
+
+        // 항목 수가 같아도 수정 시각이 늘면 바뀐 것입니다.
+        let later = DirStamp {
+            entries: after[4].entries,
+            latest: Some(SystemTime::now() + std::time::Duration::from_secs(60)),
+        };
+        let mut touched = after.clone();
+        touched[4] = later;
+        assert_eq!(
+            user_data_changes(&after, &touched),
+            ["trust: 항목 0 → 0, 수정 시각 늘어남"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
