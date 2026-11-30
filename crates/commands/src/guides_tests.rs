@@ -365,3 +365,26 @@ fn external_snapshot_applies_and_undoes_binding_changes() {
         .validate(&model)
         .is_err());
 }
+
+#[test]
+fn external_snapshot_swaps_a_property_binding_for_another_id_both_ways() {
+    // 검증 기준(ADR-0162 결정 6 개정): 같은 속성의 binding을 다른 id의 binding으로 바꾼 외부 원본(두 브랜치가 같은 속성에
+    // 서로 다른 binding을 만든 뒤의 checkout)도 반영되고 undo가 되돌립니다. 새 id가 옛 id보다 작든 크든 같습니다. 예전에는
+    // 변경을 id 순으로 하나씩 넣어 한쪽 순서는 반영이, 다른 쪽은 undo가 "같은 target 속성에 binding이 이미 있습니다"로
+    // 실패했습니다.
+    for (old, new) in [(501, 500), (500, 501)] {
+        let mut model = document();
+        model.set_binding(binding(old, 10, 0x0104, true)).unwrap();
+        let before = model.to_records().unwrap();
+        let mut incoming = before.clone();
+        incoming.bindings = vec![binding(new, 10, 0x0104, false)];
+        stellar_document::validate::validate_document(&incoming).unwrap();
+        let external =
+            crate::snapshot_apply::ApplyExternalSnapshot::between(&model, &incoming).unwrap();
+        assert_eq!(external.changes.len(), 2, "삭제·추가 하나씩");
+        let undo = run(&mut model, &Command::ApplyExternalSnapshot(external));
+        assert_eq!(model.to_records().unwrap(), incoming, "{old} → {new}");
+        run(&mut model, &undo);
+        assert_eq!(model.to_records().unwrap(), before, "{old} → {new} undo");
+    }
+}

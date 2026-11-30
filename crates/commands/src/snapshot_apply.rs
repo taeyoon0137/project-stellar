@@ -1156,23 +1156,31 @@ impl ApplyExternalSnapshot {
                 ctx.remove_binding(binding)?;
             }
         }
+        // 모델은 같은 target 속성에 살아 있는 binding을 둘 두지 않으므로(`set_binding`), 바뀌는 binding의 현재 record를
+        // 모두 먼저 지운 뒤 새 값을 넣습니다. 그래야 같은 속성의 binding을 다른 id의 binding으로 바꾼 변경(과 그 undo)이
+        // id 순서와 관계없이 반영됩니다. 결과의 target 유일성은 validate가 이미 확인했습니다.
+        let mut touched: BTreeSet<StableId> = BTreeSet::new();
         for change in &self.changes {
-            if let RecordChange::Binding { id, after, .. } = change {
-                let node = match after {
-                    Some(binding) => {
-                        let node = binding.node();
-                        ctx.set_binding((**binding).clone())?;
-                        node
-                    }
-                    None => match ctx.remove_binding(*id)? {
-                        Some(previous) => previous.node(),
-                        None => continue,
-                    },
-                };
-                if ctx.model().contains(node) {
-                    ctx.changes()
-                        .property(node, PropertyPath::new(node), InvalidationSet::EMPTY);
+            if let RecordChange::Binding { id, .. } = change {
+                if let Some(previous) = ctx.remove_binding(*id)? {
+                    touched.insert(previous.node());
                 }
+            }
+        }
+        for change in &self.changes {
+            if let RecordChange::Binding {
+                after: Some(binding),
+                ..
+            } = change
+            {
+                touched.insert(binding.node());
+                ctx.set_binding((**binding).clone())?;
+            }
+        }
+        for node in touched {
+            if ctx.model().contains(node) {
+                ctx.changes()
+                    .property(node, PropertyPath::new(node), InvalidationSet::EMPTY);
             }
         }
 
