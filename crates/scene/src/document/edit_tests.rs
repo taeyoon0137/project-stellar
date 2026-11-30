@@ -966,3 +966,120 @@ fn a_skipped_node_moved_out_of_the_view_by_a_pathless_record_loses_its_skip_reco
     assert_eq!(built.skipped, fresh.skipped);
     assert!(built.skipped.is_empty(), "{:?}", built.skipped);
 }
+
+#[test]
+fn container_modifier_and_child_edits_do_not_reconvert_the_other_children() {
+    // P08: 자식이 많은 컨테이너의 modifier 편집과 자식 하나 삽입·삭제·이동은 자식의 배치 규칙을 바꾸지 않으므로 바뀐
+    // node만 다시 변환합니다(자식 수와 무관).
+    let (library, _) = library();
+    let variant = VariantOverrideSet::new();
+    let mut state = DocumentState::new(wide_document(300));
+    let mut built =
+        document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+    let opacity = |node: u64| ModifierEntry {
+        id: ModifierId::new(sid(node + 30_000)),
+        order: OrderKey::from_bytes(vec![0x30]).unwrap(),
+        kind: ModifierKind::Opacity,
+        enabled: true,
+        payload: ModifierPayload::Opacity {
+            value: FiniteF32::new(0.5).unwrap(),
+        },
+    };
+    let mut step = 0;
+    let mut apply = |state: &mut DocumentState, built: &mut DocumentSceneSource, command| {
+        step += 1;
+        apply_and_compare(state, built, &library, &variant, command, step)
+    };
+    for node in [11u64, 12] {
+        let stats = apply(
+            &mut state,
+            &mut built,
+            Command::InsertModifier(InsertModifier {
+                node: sid(node),
+                entry: opacity(node),
+            }),
+        );
+        assert_eq!(stats.converted, 1, "insert opacity on {node}: {stats:?}");
+        let stats = apply(
+            &mut state,
+            &mut built,
+            Command::SetModifierProperty(SetModifierProperty {
+                node: sid(node),
+                modifier: opacity(node).id,
+                key: modifier_keys::OPACITY_VALUE,
+                value: PropertyValue::UnitInterval(FiniteF32::new(0.25).unwrap()),
+            }),
+        );
+        assert_eq!(stats.converted, 1, "set opacity on {node}: {stats:?}");
+        let stats = apply(
+            &mut state,
+            &mut built,
+            Command::RemoveModifier(RemoveModifier {
+                node: sid(node),
+                modifier: opacity(node).id,
+            }),
+        );
+        assert_eq!(stats.converted, 1, "remove opacity on {node}: {stats:?}");
+    }
+    // 자유 배치 Frame 11에 자식 하나 삽입·이동·삭제: 바뀐 node와 부모만 다시 변환합니다.
+    let stats = apply(
+        &mut state,
+        &mut built,
+        Command::InsertNode(InsertNode::single(record(
+            900_001,
+            11,
+            0x05,
+            rectangle(3., 3.),
+        ))),
+    );
+    assert_eq!(stats.converted, 2, "insert: {stats:?}");
+    let stats = apply(
+        &mut state,
+        &mut built,
+        Command::MoveNode(MoveNode {
+            node: sid(900_001),
+            new_parent: sid(11),
+            order_key: OrderKey::from_bytes(vec![0xf0, 1]).unwrap(),
+        }),
+    );
+    assert_eq!(stats.converted, 2, "move: {stats:?}");
+    let stats = apply(
+        &mut state,
+        &mut built,
+        Command::DeleteSubtree(DeleteSubtree { root: sid(900_001) }),
+    );
+    assert_eq!(stats.converted, 1, "delete: {stats:?}");
+}
+
+#[test]
+fn a_pathless_record_that_changes_a_container_display_reconverts_its_children() {
+    // 외부 변경 반영은 layout record 변경도 경로 없이 기록합니다. 자식의 배치 규칙(흐름 여부)이 바뀌었으면 자식을 다시
+    // 변환해야 전체 변환과 같습니다. 자유 배치 Frame 11을 flex로, flex Frame 12를 block으로 바꿉니다.
+    let (library, component) = library();
+    let variant = VariantOverrideSet::new();
+    let mut model = world(component);
+    let mut built = document_scene_source(&model, sid(10), options(&library, &variant)).unwrap();
+    let display = LayoutLonghand::from_name("display").unwrap();
+    let mut recorder = ChangeRecorder::new();
+    for (node, value) in [(11u64, "flex"), (12, "block")] {
+        let mut record = stellar_document::layout_record::LayoutRecord::new(sid(node));
+        record.set(display, display.parse(value).unwrap()).unwrap();
+        model.set_layout_record(record).unwrap();
+        recorder.structure(sid(node));
+    }
+    let changes = recorder.finish(stellar_core_types::revision::DocumentRevision(2));
+    scene_edits(&model, &mut built, &changes, options(&library, &variant)).unwrap();
+    let expected = convert_with_layout(
+        &model,
+        sid(10),
+        options(&library, &variant),
+        built.layout.clone(),
+        tree_index(&model, sid(10)),
+        variant_visibility(Some(&variant)),
+        HashMap::new(),
+    )
+    .unwrap();
+    assert_eq!(built.source, expected.source);
+    assert_eq!(built.skipped, expected.skipped);
+    assert!(built.last_edit_stats().converted > 2);
+}

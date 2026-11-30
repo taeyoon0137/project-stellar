@@ -50,7 +50,7 @@ use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
 use stellar_document::component::instance::{frame_instance_transform, placed_free_frame};
 use stellar_document::component::variant_override::VariantOverrideSet;
-use stellar_document::frame::{keys as frame_keys, Clipping};
+use stellar_document::frame::Clipping;
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{BooleanOp, ModifierKind, ModifierPayload, ModifierStack};
 use stellar_document::modifier_metadata::{InvalidationClass, InvalidationSet};
@@ -157,6 +157,9 @@ pub struct DocumentSceneSource {
     /// 마지막 변환에서 layout 상자를 읽지 않은 source node(배치 규칙이 Layout이 아님). layout 결과 상자만 바뀐 node 중
     /// 이 집합에 있는 node는 다시 변환하지 않습니다(ADR-0155 결정 3).
     layout_free: HashSet<StableId>,
+    /// source에 있는 컨테이너(Frame·Fragment)를 마지막으로 변환할 때의 자식 배치 문맥([`ChildContext`]). 바뀐 컨테이너의
+    /// 문맥이 이 값과 같으면 자식의 배치 규칙도 그대로이므로 자식을 다시 변환하지 않습니다(ADR-0155 결정 2).
+    child_contexts: HashMap<StableId, ChildContext>,
     /// 마지막으로 반영한 View Variant 표시 patch.
     variant_visible: HashMap<StableId, bool>,
     /// View root subtree의 layout 결과(ADR-0125).
@@ -383,6 +386,20 @@ impl DocumentSceneSource {
         }
     }
 
+    /// 변환한 컨테이너의 자식 배치 문맥을 반영합니다(나중 값이 이김). 컨테이너가 아니게 된 node는 뺍니다.
+    fn absorb_contexts(&mut self, contexts: Vec<(StableId, Option<ChildContext>)>) {
+        for (id, context) in contexts {
+            match context {
+                Some(context) => {
+                    self.child_contexts.insert(id, context);
+                }
+                None => {
+                    self.child_contexts.remove(&id);
+                }
+            }
+        }
+    }
+
     /// 변환한 node의 layout 상자 의존 여부를 반영합니다(나중 값이 이김).
     fn absorb_free(&mut self, flags: Vec<(StableId, bool)>) {
         for (id, free) in flags {
@@ -436,6 +453,8 @@ struct Converter<'a, 'o> {
     skipped: Vec<(SceneKey, SkipReason, StableId)>,
     /// 변환한 문서 node가 layout 상자를 읽지 않는지(나중 값이 이김).
     free: Vec<(StableId, bool)>,
+    /// 변환한 문서 node의 자식 배치 문맥(source에 넣은 컨테이너만 `Some`, 나중 값이 이김).
+    contexts: Vec<(StableId, Option<ChildContext>)>,
     /// 자기 입력을 평가한 문서 node 수.
     converted: u64,
 }
@@ -496,6 +515,7 @@ fn convert_with_layout<'a>(
     let source = SceneSource::from_nodes(roots, nodes)?;
     let records = std::mem::take(&mut converter.skipped);
     let free = std::mem::take(&mut converter.free);
+    let contexts = std::mem::take(&mut converter.contexts);
     let mut built = DocumentSceneSource {
         source,
         skipped: BTreeMap::new(),
@@ -507,6 +527,7 @@ fn convert_with_layout<'a>(
         skip_writers: HashMap::new(),
         owned_skips: HashMap::new(),
         layout_free: HashSet::new(),
+        child_contexts: HashMap::new(),
         variant_visible: visibility,
         layout,
         last: SceneEditStats::default(),
@@ -515,6 +536,7 @@ fn convert_with_layout<'a>(
     built.absorb_records(records, &mut dirty);
     built.settle_records(model, dirty);
     built.absorb_free(free);
+    built.absorb_contexts(contexts);
     refresh_operands(model, &mut built, &BTreeSet::new(), true);
     Ok(built)
 }
@@ -659,6 +681,7 @@ impl<'a, 'o> Converter<'a, 'o> {
             index: SceneIndex::from_model(model),
             skipped: Vec::new(),
             free: Vec::new(),
+            contexts: Vec::new(),
             converted: 0,
         }
     }
@@ -716,6 +739,11 @@ impl<'a, 'o> Converter<'a, 'o> {
         if result.is_none() {
             self.free.push((id, false));
         }
+        let context = match &result {
+            Some(Converted::Container(_)) => child_context(self.model, id),
+            _ => None,
+        };
+        self.contexts.push((id, context));
         result
     }
 
@@ -1408,8 +1436,9 @@ pub fn scene_invalidations(model: &DocumentModel, changes: &ChangeSet) -> Vec<Sc
 /// node는 다음입니다.
 ///
 /// - 바뀐 node(삽입 포함), View Variant 표시 patch가 바뀐 node, Boolean 참조가 바뀐 operand와 결과를 다시 계산할 host.
-/// - 배치 규칙이 바뀔 수 있는 자식: 컨테이너 longhand·옛 `layout_mode`·구조가 바뀐 node의 자식(Fragment는 투명하므로
-///   그 아래까지), 부모가 바뀐 Fragment의 자식.
+/// - 배치 규칙이 바뀐 자식: 바뀐 컨테이너의 자식 배치 문맥([`ChildContext`])이 마지막 변환 때와 다르면 그 자식
+///   (Fragment는 투명하므로 그 아래까지). 기록 종류와 무관하게 값을 비교하므로 modifier 편집이나 자식 하나 삽입·삭제는
+///   다른 자식을 다시 변환하지 않습니다.
 /// - layout 결과 상자가 바뀐 node 중 마지막 변환에서 상자를 읽은 node([`DocumentSceneSource::layout_free`]에 없는 node).
 /// - 인스턴스 소유 node(slot 투영)가 바뀌면 가장 바깥 인스턴스의 가상 subtree 전체.
 ///
@@ -1570,8 +1599,9 @@ pub fn scene_edits<'a>(
     }
     for id in &changed {
         let keys = keys_of.get(id);
-        // 부모·순서 경로가 있으면 옮긴 node입니다. 경로 없는 구조 기록(modifier 변경, 외부 변경 반영의 떼었다 다시
-        // 넣기)은 이전 source의 부모·이웃과 비교해 실제로 자리가 바뀐 때만 목록을 다시 만듭니다(형제 수와 무관).
+        // 부모·순서 경로가 있으면 옮긴 node입니다. 경로 없는 구조 기록(modifier 변경, 자식 삽입·삭제, 외부 변경 반영의
+        // 떼었다 다시 넣기)은 이전 source의 부모·이웃과 비교해 실제로 자리가 바뀐 때만 목록을 다시 만듭니다(형제 수와
+        // 무관).
         let moved_here = match keys {
             Some(keys) => keys
                 .iter()
@@ -1586,8 +1616,15 @@ pub fn scene_edits<'a>(
                 relist.insert(parent.id());
             }
         }
-        if rule_affecting(model, *id, keys) {
-            push_rule_children(model, *id, &mut own);
+        // 자식의 배치 규칙은 컨테이너 문맥으로 정해집니다. source에 있던 node의 문맥이 마지막 변환 때와 다를 때만 자식을
+        // 다시 변환합니다. 기록 종류(경로 유무)와 무관하게 값을 비교하므로 modifier 편집이나 자식 하나 삽입·삭제는 자식
+        // 수와 무관합니다. leaf가 컨테이너가 된 경우(저장한 문맥 없음)도 여기서 자식을 넣습니다.
+        if current.source.get(SceneKey::node(*id)).is_some() {
+            if let Some(context) = child_context(model, *id) {
+                if current.child_contexts.get(id) != Some(&context) {
+                    push_rule_children(model, *id, &mut own);
+                }
+            }
         }
     }
     // Boolean operand 여부가 바뀐 node는 source에서 빠지거나 다시 들어갑니다.
@@ -1757,6 +1794,7 @@ pub fn scene_edits<'a>(
     }
     let converted_records = std::mem::take(&mut converter.skipped);
     let free = std::mem::take(&mut converter.free);
+    let contexts = std::mem::take(&mut converter.contexts);
     stats.converted = converter.converted;
     // 처리 중 자식 포함 여부가 바뀐 부모도 자식 목록을 다시 만듭니다.
     for id in &relist {
@@ -1854,9 +1892,9 @@ pub fn scene_edits<'a>(
             edits.push(SourceEdit::Remove(key));
         }
     }
-    // 9. skip 기록: 다시 변환한 node(이번에 기록을 쓴 node 포함)와 빠진 node(와 그 자식)의 이전 기록을 빼고 이번
-    //    기록을 넣은 뒤, 바뀐 key를 남은 기록으로 정합니다. View 밖으로 나간 node는 source에 없던 node(skip된 node, 그
-    //    node가 Boolean host면 operand 기록 포함)도 기록을 뺍니다. 전체 변환은 View 밖 node를 보지 않습니다.
+    // 9. skip 기록·배치 문맥: 다시 변환한 node(이번에 기록을 쓴 node 포함)와 빠진 node(와 그 자식)의 이전 기록을
+    //    빼고 이번 기록을 넣은 뒤, 바뀐 key를 남은 기록으로 정합니다. View 밖으로 나간 node는 source에 없던 node(skip된
+    //    node, 그 node가 Boolean host면 operand 기록 포함)도 기록을 뺍니다. 전체 변환은 View 밖 node를 보지 않습니다.
     for key in &gone_set {
         if source.get(*key).is_some() && !upserts.contains_key(key) {
             dropped.push(key.id());
@@ -1872,6 +1910,7 @@ pub fn scene_edits<'a>(
     for id in dropped {
         current.drop_owned(id, &mut dirty);
         current.layout_free.remove(&id);
+        current.child_contexts.remove(&id);
         if model.contains(id) {
             for child in model.children_in_order(id) {
                 if !present.get(&child).copied().unwrap_or(false) {
@@ -1883,6 +1922,7 @@ pub fn scene_edits<'a>(
     current.absorb_records(converted_records, &mut dirty);
     current.settle_records(model, dirty);
     current.absorb_free(free);
+    current.absorb_contexts(contexts);
     current.source.apply(&edits)?;
     refresh_operands(
         model,
@@ -1920,6 +1960,7 @@ fn rebuild_all<'a>(
     let top = converter.subtree(root, &mut nodes);
     let records = std::mem::take(&mut converter.skipped);
     let free = std::mem::take(&mut converter.free);
+    let contexts = std::mem::take(&mut converter.contexts);
     let converted = converter.converted;
     let fresh: BTreeMap<SceneKey, SourceNode> = nodes.into_iter().collect();
     let mut edits = Vec::new();
@@ -1943,10 +1984,12 @@ fn rebuild_all<'a>(
     current.skip_writers.clear();
     current.owned_skips.clear();
     current.layout_free.clear();
+    current.child_contexts.clear();
     let mut dirty = Vec::new();
     current.absorb_records(records, &mut dirty);
     current.settle_records(model, dirty);
     current.absorb_free(free);
+    current.absorb_contexts(contexts);
     current.source.apply(&edits)?;
     refresh_operands(model, current, old_operands, true);
     current.last = SceneEditStats {
@@ -1988,17 +2031,57 @@ fn locate(model: &DocumentModel, root: StableId, id: StableId) -> Option<Located
     Some(Located { depth, instance })
 }
 
-/// 이 변경이 자식의 배치 규칙(흐름 컨테이너 여부)을 바꿀 수 있는지: 경로 없는 구조 기록, 컨테이너 longhand, 옛
-/// `layout_mode`, Fragment의 부모 변경(Fragment 아래 자식의 컨테이너가 바뀜).
-fn rule_affecting(model: &DocumentModel, id: StableId, keys: Option<&Vec<u32>>) -> bool {
-    let Some(keys) = keys else {
-        return true;
+/// 자식의 배치 규칙을 정하는 컨테이너 값(ADR-0155 결정 2). 자식의 배치 규칙(`layout::placement_rule`)은 자식 자신의
+/// `position`과 컨테이너 판정(`flow_parent`)으로 정해지고, 컨테이너 판정은 Fragment를 건너뛴 첫 상자 조상에서 이
+/// 값만 읽습니다. 기본값 세트가 바뀌면 source 전체를 다시 변환하므로 세트는 넣지 않고 명시 값만 둡니다.
+#[derive(Debug, Clone, PartialEq)]
+struct ChildContext {
+    /// 상자 조상이 Frame인지.
+    frame: bool,
+    /// 옛 `layout_mode` 참조 Frame인지.
+    legacy: bool,
+    /// 상자 조상 layout record의 명시 `display`·`flex-direction`·`flex-wrap`.
+    flow: [Option<stellar_document::layout_record::LayoutValue>; 3],
+}
+
+/// `id`가 컨테이너(Frame·Fragment)면 그 자식이 보는 [`ChildContext`]. 컨테이너가 아니면 `None`.
+fn child_context(model: &DocumentModel, id: StableId) -> Option<ChildContext> {
+    use stellar_document::layout_record::LayoutLonghand;
+    if !matches!(
+        model.payload(id)?,
+        NodePayload::Frame(_) | NodePayload::Fragment(_)
+    ) {
+        return None;
+    }
+    // Fragment는 상자가 없으므로 그 위 첫 상자 조상이 컨테이너입니다.
+    let mut container = Some(id);
+    while let Some(node) = container {
+        if !matches!(model.payload(node), Some(NodePayload::Fragment(_))) {
+            break;
+        }
+        container = parent_of(model, node);
+    }
+    let not_frame = ChildContext {
+        frame: false,
+        legacy: false,
+        flow: [None, None, None],
     };
-    let fragment = matches!(model.payload(id), Some(NodePayload::Fragment(_)));
-    keys.iter().any(|key| {
-        (0x0110..=0x0121).contains(key)
-            || *key == frame_keys::LAYOUT_MODE.0
-            || (fragment && *key == node_keys::PARENT.0)
+    let Some(container) = container else {
+        return Some(not_frame);
+    };
+    let Some(NodePayload::Frame(frame)) = model.payload(container) else {
+        return Some(not_frame);
+    };
+    let record = model.layout_record(container);
+    let value = |longhand: LayoutLonghand| record.and_then(|r| r.get(longhand).cloned());
+    Some(ChildContext {
+        frame: true,
+        legacy: frame.layout_mode.is_some(),
+        flow: [
+            value(LayoutLonghand::Display),
+            value(LayoutLonghand::FlexDirection),
+            value(LayoutLonghand::FlexWrap),
+        ],
     })
 }
 
