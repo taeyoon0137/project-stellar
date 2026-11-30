@@ -140,6 +140,11 @@ const fn level(op: BinaryOp) -> u8 {
     }
 }
 
+/// 식의 최대 중첩 깊이(괄호·단항·호출 인자·AST 깊이). 재귀 하강 parser와 writer의 stack을 묶습니다. debug 빌드 시험
+/// thread의 기본 stack(2 MiB)에서 128단계 왕복이 넘치지 않음을 확인했고(192단계는 넘침), 그 절반을 상한으로 둡니다
+/// (ADR-0161 결정 1).
+pub const MAX_DEPTH: usize = 64;
+
 const COMPARISON: u8 = 3;
 const UNARY: u8 = 6;
 const PRIMARY: u8 = 7;
@@ -211,6 +216,7 @@ struct Writer<'a> {
     ast: &'a ExpressionAst,
     syntax: &'a dyn LiteralSyntax,
     written: BTreeSet<ExprNodeId>,
+    depth: usize,
 }
 
 impl<'a> Writer<'a> {
@@ -247,6 +253,25 @@ impl<'a> Writer<'a> {
             out.push_str(&id.to_string());
             return Ok(());
         }
+        if self.depth >= MAX_DEPTH {
+            return Err(TextError::new(
+                0,
+                format!("식이 {MAX_DEPTH}단계보다 깊습니다"),
+            ));
+        }
+        self.depth += 1;
+        let result = self.write_node(id, expected, context, out);
+        self.depth -= 1;
+        result
+    }
+
+    fn write_node(
+        &mut self,
+        id: ExprNodeId,
+        expected: Option<ExprNodeId>,
+        context: (u8, bool),
+        out: &mut String,
+    ) -> Result<(), TextError> {
         self.written.insert(id);
         let node = self.node(id)?;
         let annotate = expected.is_some_and(|expected| expected != id);
@@ -388,6 +413,7 @@ pub fn format(ast: &ExpressionAst, syntax: &dyn LiteralSyntax) -> Result<String,
         ast,
         syntax,
         written: BTreeSet::new(),
+        depth: 0,
     };
     let mut out = String::new();
     writer.write(ast.root(), None, (0, false), &mut out)?;
@@ -434,6 +460,7 @@ struct Parser<'a> {
     text: &'a str,
     at: usize,
     syntax: &'a dyn LiteralSyntax,
+    depth: usize,
 }
 
 fn is_word_char(c: char) -> bool {
@@ -900,7 +927,7 @@ impl Parser<'_> {
                 .is_some_and(|c| c.is_ascii_digit() || c == '.')
         {
             self.bump();
-            let operand = self.unary()?;
+            let operand = self.nested(Self::unary)?;
             return Ok(Parsed {
                 at,
                 explicit: None,
@@ -908,7 +935,7 @@ impl Parser<'_> {
             });
         }
         if self.keyword("not") {
-            let operand = self.unary()?;
+            let operand = self.nested(Self::unary)?;
             return Ok(Parsed {
                 at,
                 explicit: None,
@@ -958,37 +985,54 @@ impl Parser<'_> {
         Some(found)
     }
 
+    /// 결합 수준 `min` 이상의 이항 연산을 읽습니다(precedence climbing). 왼쪽 결합 연산 줄은 반복으로 읽어 재귀가
+    /// 깊어지지 않습니다. 비교는 이어 쓰지 않습니다.
     fn binary(&mut self, min: u8) -> Result<Parsed, TextError> {
-        if min >= UNARY {
-            return self.unary();
-        }
-        let mut lhs = self.binary(min + 1)?;
+        let mut lhs = self.unary()?;
+        let mut compared = false;
         while let Some((op, len)) = self.peek_operator() {
-            if level(op) != min {
+            let own = level(op);
+            if own < min {
                 break;
+            }
+            if own == COMPARISON && compared {
+                return self.error("비교 연산은 이어 쓰지 않습니다(괄호로 묶습니다)");
             }
             let at = self.at;
             self.at += len;
-            let rhs = self.binary(min + 1)?;
+            let rhs = self.binary(own + 1)?;
+            compared = own == COMPARISON;
             lhs = Parsed {
                 at,
                 explicit: None,
                 kind: ParsedKind::Binary(op, Box::new(lhs), Box::new(rhs)),
             };
-            if min == COMPARISON {
-                if let Some((next, _)) = self.peek_operator() {
-                    if level(next) == COMPARISON {
-                        return self.error("비교 연산은 이어 쓰지 않습니다(괄호로 묶습니다)");
-                    }
-                }
-                break;
-            }
         }
         Ok(lhs)
     }
 
     fn expression(&mut self) -> Result<Parsed, TextError> {
-        self.binary(1)
+        if self.depth >= MAX_DEPTH {
+            return self.error(format!("식이 {MAX_DEPTH}단계보다 깊습니다"));
+        }
+        self.depth += 1;
+        let result = self.binary(1);
+        self.depth -= 1;
+        result
+    }
+
+    /// 중첩 한 단계를 셉니다([`MAX_DEPTH`]).
+    fn nested(
+        &mut self,
+        inner: impl FnOnce(&mut Self) -> Result<Parsed, TextError>,
+    ) -> Result<Parsed, TextError> {
+        if self.depth >= MAX_DEPTH {
+            return self.error(format!("식이 {MAX_DEPTH}단계보다 깊습니다"));
+        }
+        self.depth += 1;
+        let result = inner(self);
+        self.depth -= 1;
+        result
     }
 }
 
@@ -1076,6 +1120,7 @@ pub fn parse(
         text,
         at: 0,
         syntax,
+        depth: 0,
     };
     let parsed = parser.expression()?;
     parser.skip_space();
@@ -1102,6 +1147,7 @@ pub fn parse_value_literal(
         text,
         at: 0,
         syntax,
+        depth: 0,
     };
     let value = match parser.literal()? {
         Some(Literal::Value(value)) if parser.at == text.len() => value,
@@ -1132,6 +1178,7 @@ pub fn parse_path_text(text: &str) -> Result<PropertyPath, TextError> {
         text,
         at: 0,
         syntax: &NoLiterals,
+        depth: 0,
     };
     let path = parser.path()?;
     if parser.at != text.len() || path_text(&path) != text {

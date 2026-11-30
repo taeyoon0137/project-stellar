@@ -240,9 +240,9 @@ fn text_error(e: expression_text::TextError) -> TextSourceError {
     invalid(e)
 }
 
-/// 식 하나의 정규 식 문장(root id는 따로 씀).
+/// 식 하나의 정규 식 문장(root id는 따로 씀). 문장으로 쓸 수 없는 식(깊이 상한 초과 등)은 `Unsupported`입니다.
 pub fn formula(ast: &ExpressionAst) -> Result<String, TextSourceError> {
-    expression_text::format(ast, &SourceLiterals).map_err(text_error)
+    expression_text::format(ast, &SourceLiterals).map_err(super::css::unsupported)
 }
 
 /// 정규 식 문장 하나를 root id `root`로 읽습니다.

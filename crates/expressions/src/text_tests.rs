@@ -523,3 +523,38 @@ fn type_source_names_round_trip() {
     assert_eq!(ExpressionType::from_source_name("enum(07)"), None);
     assert_eq!(ExpressionType::from_source_name("Length"), None);
 }
+
+/// 깊이 상한(`MAX_DEPTH`) 안의 식은 왕복하고, 넘는 문장은 stack을 넘치기 전에 오류입니다(시험 thread 기본 stack 안).
+#[test]
+fn deep_formulas_are_bounded() {
+    let deep = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
+    // 괄호는 AST node가 아니므로 정규형은 `1`이고, 깊이만 셉니다.
+    assert!(parse(&deep(MAX_DEPTH - 2), node_id(1), &TestSyntax).is_ok());
+    assert!(parse(&deep(MAX_DEPTH + 10), node_id(1), &TestSyntax).is_err());
+    assert!(parse(&deep(100_000), node_id(1), &TestSyntax).is_err());
+    let negations = |n: usize| format!("{}x", "not ".repeat(n));
+    assert!(parse(
+        &negations(100_000).replace('x', "true"),
+        node_id(1),
+        &TestSyntax
+    )
+    .is_err());
+    let chain = format!("{}true", "not ".repeat(MAX_DEPTH - 2));
+    let ast = parse(&chain, node_id(1), &TestSyntax).unwrap();
+    assert_eq!(format(&ast, &TestSyntax).unwrap(), chain);
+    // AST가 상한보다 깊으면 쓰기도 오류입니다(stack 보호).
+    let mut nodes = vec![ExprNode::literal(
+        node_id(10_000),
+        TypedValue::Boolean(true),
+    )];
+    for n in 0..(MAX_DEPTH as u64 + 5) {
+        nodes.push(ExprNode::unary(
+            node_id(10_001 + n),
+            UnaryOp::Not,
+            node_id(10_000 + n),
+        ));
+    }
+    let root = node_id(10_000 + MAX_DEPTH as u64 + 5);
+    let ast = ExpressionAst::new(root, nodes).unwrap();
+    assert!(format(&ast, &TestSyntax).is_err());
+}
