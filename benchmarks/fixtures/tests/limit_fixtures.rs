@@ -36,6 +36,14 @@ fn visible_20k_fixture_has_exactly_20k_visible_nodes() {
         visible_nodes(1, VISIBLE_NODES_TARGET).unwrap().content_hash,
         fixture.content_hash
     );
+    // card 목록은 View root 직계 card(card당 5 node)만 담고 숨김·viewport 밖 section은 뺍니다.
+    assert_eq!(fixture.cards.len(), (VISIBLE_NODES_TARGET - 1).div_ceil(5));
+    let root_children = model.children_in_order(fixture.root);
+    assert_eq!(root_children.len(), fixture.cards.len() + 2);
+    assert_eq!(
+        &root_children[..fixture.cards.len()],
+        fixture.cards.as_slice()
+    );
     let other = visible_nodes(2, VISIBLE_NODES_TARGET).unwrap();
     assert_ne!(other.content_hash, fixture.content_hash);
     assert_eq!(

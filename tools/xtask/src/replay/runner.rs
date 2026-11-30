@@ -31,6 +31,9 @@
 //! | undo | setup: 첫 card를 `samples`번 끌어 history를 쌓음. 측정: `cmd+z` |
 //! | redo | setup: undo와 같고 모두 undo. 측정: `cmd+shift+z` |
 //!
+//! card는 fixture가 알려 준 편집 대상 Frame([`VisibleFixture::cards`])입니다. 숨김 section과 viewport 밖 section은
+//! card가 아닙니다.
+//!
 //! Text Edit·Token Propagation·Component Update는 엔진 경로가 아직 문서 → scene에 이어지지 않아
 //! ([`CoreReplay::NotConnected`]) 재생 파일을 만들지 않습니다.
 //!
@@ -174,13 +177,13 @@ fn copy_model(model: &DocumentModel) -> Result<DocumentModel, String> {
         .map_err(|e| format!("fixture 사본: {e:?}"))
 }
 
-/// root 직계 Frame card의 (world 원점, 크기). 문서 순서.
+/// fixture card(View root 직계 Frame)의 (world 원점, 크기). 문서 순서.
 fn cards(fixture: &VisibleFixture) -> Vec<((f32, f32), (f32, f32))> {
     let model = &fixture.built.model;
-    model
-        .children_in_order(fixture.root)
-        .into_iter()
-        .filter_map(|card| match model.payload(card) {
+    fixture
+        .cards
+        .iter()
+        .filter_map(|card| match model.payload(*card) {
             Some(stellar_document::records::NodePayload::Frame(frame)) => {
                 let (_, _, _, _, tx, ty) = frame.transform.components();
                 Some(((tx, ty), (frame.size.width(), frame.size.height())))
@@ -399,11 +402,13 @@ pub fn standard_replay(
 }
 
 /// Variant Change 시나리오의 Variant 두 개: card 10개 중 1개를 숨김, Variant 없음.
-fn variant_sets(model: &DocumentModel, root: StableId) -> [VariantOverrideSet; 2] {
+///
+/// card만 고릅니다. View root 직계에는 숨김 section·viewport 밖 section도 있지만 card가 아니므로 넣지 않습니다.
+fn variant_sets(cards: &[StableId]) -> [VariantOverrideSet; 2] {
     let mut hidden = VariantOverrideSet::new();
-    for card in model.children_in_order(root).into_iter().step_by(10) {
+    for card in cards.iter().step_by(10) {
         hidden.set_property(
-            PropertyPath::with_keys(card, vec![node_keys::VISIBLE]),
+            PropertyPath::with_keys(*card, vec![node_keys::VISIBLE]),
             TypedValue::Boolean(false),
         );
     }
@@ -487,10 +492,11 @@ impl Pipeline {
     fn new(
         model: DocumentModel,
         root: StableId,
+        cards: &[StableId],
         viewport: (f32, f32),
         scenario: ReplayScenario,
     ) -> Result<Pipeline, String> {
-        let variants = variant_sets(&model, root);
+        let variants = variant_sets(cards);
         let state = DocumentState::new(model);
         let source = document_scene_source(state.model(), root, SceneSourceOptions::default())
             .map_err(|e| format!("scene source: {e}"))?;
@@ -543,12 +549,7 @@ impl Pipeline {
                 | ReplayScenario::Redo
         ) {
             // 재생은 첫 card를 선택한 상태에서 시작합니다.
-            let card = *pipeline
-                .state
-                .model()
-                .children_in_order(root)
-                .first()
-                .ok_or("root에 자식이 없습니다")?;
+            let card = *cards.first().ok_or("fixture에 card가 없습니다")?;
             pipeline.select(card)?;
         }
         Ok(pipeline)
@@ -1031,7 +1032,13 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
     }
     let model = copy_model(&fixture.built.model)?;
     let nodes = model.node_count() as u64;
-    let mut pipeline = Pipeline::new(model, fixture.root, file.viewport, file.scenario)?;
+    let mut pipeline = Pipeline::new(
+        model,
+        fixture.root,
+        &fixture.cards,
+        file.viewport,
+        file.scenario,
+    )?;
     let dims = TraceDimensions {
         kind: file.scenario.kind(),
         document: DocumentSizeBucket::of(nodes),

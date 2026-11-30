@@ -198,6 +198,24 @@ fn scenarios_exercise_their_engine_paths() {
 }
 
 #[test]
+fn variant_change_hides_only_cards() {
+    // P22 회귀: Variant는 card 10개 중 1개만 숨깁니다. View root 직계의 숨김 section(1,001 node)·viewport 밖 section은
+    // card가 아니므로 Variant 대상이 아닙니다. 예전에는 root 직계를 10개 간격으로 골라 401번째에 숨김 section이
+    // 들어갔고, 단계마다 그 subtree 전체를 다시 변환했습니다.
+    let fixture = load_fixture(&SMALL).unwrap();
+    let picked = fixture.cards.len().div_ceil(10) as u64;
+    let card_nodes = 5;
+    let run = run_replay(&replay(ReplayScenario::VariantChange, &fixture), &fixture).unwrap();
+    // 단계마다 다시 만드는 scene node는 고른 card subtree와 그 조상(View root)뿐입니다.
+    let per_step = run.cache_observation.misses / SAMPLES;
+    assert!(
+        per_step <= picked * card_nodes + 1,
+        "단계마다 다시 만든 node {per_step}개 > card {picked}개 subtree"
+    );
+    assert!(per_step >= picked, "{per_step}");
+}
+
+#[test]
 fn cache_setup_matches_observed_hits_and_misses() {
     // 검증 기준(XVI.2.6): cache setup이 실제 hit/miss count와 일치하고 결과 metadata에 남습니다.
     let fixture = load_fixture(&SMALL).unwrap();

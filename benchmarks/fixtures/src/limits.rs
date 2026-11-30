@@ -101,6 +101,8 @@ pub struct VisibleFixture {
     pub hidden_nodes: usize,
     /// viewport 밖 subtree node 수(section 포함).
     pub offscreen_nodes: usize,
+    /// 편집 대상 card Frame(View root 직계, 문서 순서). 숨김 section과 viewport 밖 section은 넣지 않습니다.
+    pub cards: Vec<StableId>,
     /// content hash.
     pub content_hash: ContentHash,
 }
@@ -160,12 +162,13 @@ pub fn visible_nodes(seed: u64, target: usize) -> Result<VisibleFixture, Fixture
     // root 자식: 가시 card들 → 숨김 section → viewport 밖 section.
     let keys = OrderKey::evenly_spaced(cards + 2);
     let mut remaining = target - 1;
+    let mut card_ids = Vec::with_capacity(cards);
     for (i, key) in keys.iter().take(cards).enumerate() {
         let col = i as Quarter % cols;
         let row = i as Quarter / cols;
         let nodes = remaining.min(CARD_NODES);
         remaining -= nodes;
-        push_card(
+        card_ids.push(push_card(
             &mut rng,
             &mut ids,
             &assets,
@@ -175,7 +178,7 @@ pub fn visible_nodes(seed: u64, target: usize) -> Result<VisibleFixture, Fixture
             col * CELL,
             row * CELL,
             nodes,
-        );
+        ));
     }
 
     // 숨김 section: viewport 안이지만 visible=false.
@@ -253,11 +256,12 @@ pub fn visible_nodes(seed: u64, target: usize) -> Result<VisibleFixture, Fixture
         visible_nodes: target,
         hidden_nodes: 1 + HIDDEN_CARDS * CARD_NODES,
         offscreen_nodes: 1 + OFFSCREEN_CARDS * CARD_NODES,
+        cards: card_ids,
         content_hash: digest.finish(),
     })
 }
 
-/// card Frame 하나와 leaf `nodes - 1`개(최대 4)를 넣습니다.
+/// card Frame 하나와 leaf `nodes - 1`개(최대 4)를 넣고 card id를 돌려줍니다.
 #[allow(clippy::too_many_arguments)]
 fn push_card(
     rng: &mut SplitMix64,
@@ -269,7 +273,7 @@ fn push_card(
     x: Quarter,
     y: Quarter,
     nodes: usize,
-) {
+) -> StableId {
     let card = ids.next_id();
     let mut payload = build::frame(rng, CARD, CARD, x, y);
     payload.corner_radius = build::uniform_radius(8);
@@ -313,6 +317,7 @@ fn push_card(
                 .push(build::modifier_stack(ids, id, vec![modifier]));
         }
     }
+    card
 }
 
 /// local 좌표의 node geometry bounds(축 정렬). Text·Fragment·빈 path는 `None`입니다.
