@@ -175,6 +175,25 @@ pub fn write_canonical(value: &YamlValue) -> String {
     out
 }
 
+/// 최상위 매핑의 키·값 쌍들을 [`write_canonical`]과 같은 bytes로 렌더링합니다(빈 쌍 목록은 빈 문자열).
+///
+/// 큰 파일을 한 번에 렌더링하지 않고 조각으로 이어 붙이는 writer가 씁니다: 최상위 매핑 `[a, b, (k, [x, y])]`의
+/// [`write_canonical`] 결과는 `write_canonical_pairs([a, b])` + `"k:\n"` + `write_canonical_item(x)` +
+/// `write_canonical_item(y)`와 같습니다(마지막 키의 값이 비어 있지 않은 시퀀스일 때). 렌더링만 하며 loader 제한은
+/// 검사하지 않습니다. 이어 붙인 결과는 호출자가 제한 loader로 다시 읽어 확인합니다.
+pub fn write_canonical_pairs(pairs: &[(YamlValue, YamlValue)]) -> String {
+    let mut out = String::new();
+    write_mapping(&mut out, pairs, 0);
+    out
+}
+
+/// 최상위 키 아래 시퀀스의 항목 하나를 [`write_canonical`]과 같은 bytes로 렌더링합니다([`write_canonical_pairs`]).
+pub fn write_canonical_item(item: &YamlValue) -> String {
+    let mut out = String::new();
+    write_sequence(&mut out, std::slice::from_ref(item), 2);
+    out
+}
+
 fn push_indent(out: &mut String, indent: usize) {
     for _ in 0..indent {
         out.push(' ');
@@ -717,6 +736,59 @@ mod tests {
             write_canonical_checked(&big),
             Err(WriteError::OutputTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn pairs_and_items_concatenate_to_the_whole_rendering() {
+        // 최상위 매핑의 앞 쌍들과 마지막 키 아래 시퀀스 항목을 따로 렌더링해 이어 붙이면 전체 렌더링과 같습니다
+        // (텍스트 원본 writer가 node 항목을 한 번만 렌더링하는 근거).
+        let item = |name: &str| {
+            YamlValue::Mapping(vec![
+                (YamlValue::scalar("id"), YamlValue::scalar(name)),
+                (
+                    YamlValue::scalar("payload"),
+                    YamlValue::Mapping(vec![(
+                        YamlValue::scalar("list"),
+                        YamlValue::Sequence(vec![YamlValue::scalar("1 2"), YamlValue::scalar("")]),
+                    )]),
+                ),
+                (YamlValue::scalar("empty"), YamlValue::Sequence(Vec::new())),
+            ])
+        };
+        let head = vec![
+            (YamlValue::scalar("format"), YamlValue::scalar("x")),
+            (
+                YamlValue::scalar("view"),
+                YamlValue::Mapping(vec![(YamlValue::scalar("id"), YamlValue::scalar("v 1"))]),
+            ),
+        ];
+        let items = vec![
+            item("a"),
+            item("b"),
+            YamlValue::scalar("plain"),
+            YamlValue::Mapping(vec![(YamlValue::scalar("$ref"), YamlValue::scalar("x.y"))]),
+        ];
+        let mut whole = head.clone();
+        whole.push((
+            YamlValue::scalar("nodes"),
+            YamlValue::Sequence(items.clone()),
+        ));
+        let mut joined = write_canonical_pairs(&head);
+        joined.push_str("nodes:\n");
+        for item in &items {
+            joined.push_str(&write_canonical_item(item));
+        }
+        assert_eq!(joined, write_canonical(&YamlValue::Mapping(whole)));
+        // 항목 하나짜리 문서의 길이 = "nodes:\n" + 항목 렌더링.
+        let single = YamlValue::Mapping(vec![(
+            YamlValue::scalar("nodes"),
+            YamlValue::Sequence(vec![item("c")]),
+        )]);
+        assert_eq!(
+            write_canonical(&single).len(),
+            "nodes:\n".len() + write_canonical_item(&item("c")).len()
+        );
+        assert_eq!(write_canonical_pairs(&[]), "");
     }
 
     #[test]
