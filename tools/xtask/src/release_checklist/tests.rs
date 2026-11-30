@@ -173,6 +173,24 @@ fn test_links_require_a_test_function() {
     assert!(check_test_link(&root, "scripts/macos/release_build.sh").is_ok());
 }
 
+/// `#[ignore]` 시험은 기본 시험 실행에서 돌지 않으므로 증빙 링크가 아닙니다. 속성은 함수 바로 위에 이어진 줄만 봅니다.
+#[test]
+fn ignored_tests_and_detached_attributes_are_not_evidence() {
+    let dir = std::env::temp_dir().join(format!("stellar-checklist-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("t.rs"),
+        "#[test]\n#[ignore = \"측정\"]\nfn slow() {}\n\n#[test]\n// 설명\nfn fast() {}\n\n#[test]\n\nfn detached() {}\n\n// #[test]\nfn commented() {}\n",
+    )
+    .unwrap();
+    let slow = check_test_link(&dir, "t.rs::slow").unwrap_err();
+    assert!(slow.contains("#[ignore]"), "{slow}");
+    assert!(check_test_link(&dir, "t.rs::fast").is_ok());
+    assert!(check_test_link(&dir, "t.rs::detached").is_err());
+    assert!(check_test_link(&dir, "t.rs::commented").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn evidence_format_is_closed() {
     assert!(parse_evidence("schema_version: \"1\"\nitems:\n  -\n    group: G\n    item: a\n    environment: DEV-MAC\n    note: x\n").is_err());

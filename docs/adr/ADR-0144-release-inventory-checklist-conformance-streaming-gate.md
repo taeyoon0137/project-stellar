@@ -69,7 +69,7 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 7. **항목은 §41에서 읽습니다.** `cargo xtask release-checklist`가 아키텍처 §41 소제목·목록을 문서에서 직접 읽고,
    `docs/release/acceptance-evidence.yaml`(원본)의 연결로 `docs/release/initial-release-checklist.md`(생성 결과물)를 만듭니다.
    §41에 없는 항목·중복·연결 없는 항목은 위반입니다. `--check`는 결과물이 최신이고 위반 0일 때만 통과합니다.
-8. **증빙 종류와 미증빙.** 자동(테스트 artifact: `경로::함수`는 그 파일의 `#[test]` 함수, `경로`는 검사 script 등 파일), 수동
+8. **증빙 종류와 미증빙.** 자동(테스트 artifact: `경로::함수`는 그 파일의 `#[test]` 함수이고 `#[ignore]`가 아님, `경로`는 검사 script 등 파일), 수동
    (owner 역할·증거 파일·절차가 모두 필요), 보류(ADR 결정 파일과 이유). 링크가 하나라도 무효면 그 항목은 미증빙입니다. 항목마다
    구현 행 ID를 적고 원장에 있는지 확인하지만, 행 상태는 결과물에 넣지 않습니다(원장은 통합 때마다 바뀌므로 다른 작업의 통합만으로
    결과물이 낡지 않게). 체크리스트는 연결의 완전성을 판정하고, 테스트 통과와 기준 장비 실행은 G8 release report(XVI.11.7)가

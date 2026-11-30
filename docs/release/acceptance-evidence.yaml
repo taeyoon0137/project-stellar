@@ -7,12 +7,13 @@
 # 없는 항목이나 §41에서 빠진 항목은 검사 실패입니다.
 #
 # 증빙 종류(하나 이상):
-#   tests:    테스트 artifact. `경로::함수`는 그 파일에 #[test] 함수가 있어야 하고, `경로`만 쓰면 그 파일(검사 script 등)이
-#             있어야 합니다.
+#   tests:    테스트 artifact. `경로::함수`는 그 파일에 #[test] 함수가 있어야 하고(#[ignore] 시험은 증빙이 아님),
+#             `경로`만 쓰면 그 파일(검사 script 등)이 있어야 합니다.
 #   manual:   자동 테스트로 확인할 수 없는 절차. owner(책임 역할), evidence(기록 위치, 저장소 경로), procedure(절차)가
 #             모두 있어야 합니다.
 #   deferred: 사용자·ADR 결정으로 초기 릴리스에서 보류한 항목. decision(ADR 경로)과 reason이 있어야 합니다.
-# rows는 그 항목을 구현한 계획서 행이고, 체크리스트에 원장 상태를 함께 적습니다(판정 보조 정보).
+# rows는 그 항목을 구현한 계획서 행이고 원장에 있어야 합니다. 원장 상태는 체크리스트 결과물에 넣지 않고
+# cargo xtask release-checklist가 verified가 아닌 행을 출력합니다(판정 보조 정보).
 # environment는 테스트를 실행해야 하는 환경입니다(DEV-MAC, CI-MAC, REF-MAC).
 schema_version: "1"
 items:

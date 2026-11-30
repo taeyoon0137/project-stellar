@@ -6,8 +6,10 @@
 //!
 //! - 항목: 아키텍처 §41(`docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`)의 소제목과 목록을 그대로 읽습니다.
 //! - 증빙: `docs/release/acceptance-evidence.yaml`이 항목마다 테스트 artifact, 수동 절차(owner·증거·절차), 보류 결정을
-//!   연결합니다. 링크는 실제로 있어야 합니다(`경로::함수`는 그 파일의 `#[test]` 함수, `경로`는 파일).
-//! - 연결 행: 계획서 행 ID와 원장(`planning/task-status.yaml`) 상태를 함께 적습니다. 없는 행 ID는 위반입니다.
+//!   연결합니다. 링크는 실제로 있어야 합니다(`경로::함수`는 그 파일의 `#[ignore]`가 아닌 `#[test]`
+//!   함수, `경로`는 파일).
+//! - 연결 행: 계획서 행 ID를 적고 원장(`planning/task-status.yaml`)에 있는지 확인합니다. 없는 행 ID는 위반입니다.
+//!   원장 상태는 통합 때마다 바뀌므로 결과물에 넣지 않고, verified가 아닌 행을 표준 출력에 씁니다.
 //! - 출력: `docs/release/initial-release-checklist.md`(생성 결과물). `--check`면 쓰지 않고 최신인지 확인합니다.
 //! - 판정: §41 항목이 모두 연결되고(빠진 항목·없는 항목 0), 링크가 모두 유효하고, 미증빙 항목이 0이어야 통과입니다.
 //!
@@ -260,14 +262,34 @@ pub fn check_test_link(repo_root: &Path, link: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(&full).map_err(|e| format!("`{link}`: {e}"))?;
     let lines: Vec<&str> = text.lines().collect();
     let needle = format!("fn {function}(");
-    let found = lines.iter().enumerate().any(|(i, line)| {
-        line.trim_start().starts_with(&needle)
-            && lines[i.saturating_sub(4)..i]
-                .iter()
-                .any(|l| l.trim() == "#[test]")
-    });
-    if found {
-        Ok(())
+    // 함수 바로 위에 이어진 속성·주석 줄. `#[ignore]` 시험은 기본 시험 실행에서 돌지 않으므로 증빙이 아닙니다.
+    let attributes = |i: usize| {
+        lines[..i]
+            .iter()
+            .rev()
+            .map(|l| l.trim())
+            .take_while(|l| l.starts_with("#[") || l.starts_with("//"))
+            .collect::<Vec<_>>()
+    };
+    let mut ignored = false;
+    for (i, line) in lines.iter().enumerate() {
+        if !line.trim_start().starts_with(&needle) {
+            continue;
+        }
+        let attributes = attributes(i);
+        if !attributes.contains(&"#[test]") {
+            continue;
+        }
+        if attributes.iter().any(|l| l.starts_with("#[ignore")) {
+            ignored = true;
+            continue;
+        }
+        return Ok(());
+    }
+    if ignored {
+        Err(format!(
+            "`{link}`: #[ignore] 시험은 기본 시험 실행에서 돌지 않아 증빙이 아닙니다"
+        ))
     } else {
         Err(format!(
             "`{link}`: 그 파일에 #[test] 함수 `{function}`이 없습니다"
