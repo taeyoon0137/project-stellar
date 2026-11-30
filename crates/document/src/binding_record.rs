@@ -16,9 +16,10 @@
 //! blob      := len:u32 LE ++ bytes
 //! ```
 //!
-//! - **validator**([`check_records`]): id는 NIL이 아니고 문서의 다른 영속 id와 겹치지 않으며, target root·node owner는
-//!   문서 node이고, 같은 target 속성에는 binding이 하나입니다. source의 type 검사와 참조 대상 존재(orphan)는 보지
-//!   않습니다(bindings 계층 몫, ADR-0026 결정 1).
+//! - **validator**([`check_records`]): id는 NIL이 아니고 문서의 다른 영속 id와 겹치지 않으며, target root는 문서 node,
+//!   node owner는 target root 자신이고(일반 node는 Property Drilling 경계가 아니므로 다른 node가 소유하지 않음, ADR-0162
+//!   결정 1 개정), 같은 target 속성에는 binding이 하나입니다. 그래서 owner를 지우면 target도 지운 것이라 binding이 함께
+//!   가려집니다. source의 type 검사와 참조 대상 존재(orphan)는 보지 않습니다(bindings 계층 몫, ADR-0026 결정 1).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -301,8 +302,8 @@ pub enum BindingViolation {
         /// binding.
         id: StableId,
     },
-    /// node 소유자가 문서에 없습니다.
-    OwnerMissing {
+    /// node 소유자가 target root node가 아닙니다.
+    ForeignOwner {
         /// binding.
         id: StableId,
         /// 소유 node.
@@ -324,7 +325,7 @@ impl BindingViolation {
             BindingViolation::DuplicateId { id }
             | BindingViolation::TargetMissing { id, .. }
             | BindingViolation::EmptyTarget { id }
-            | BindingViolation::OwnerMissing { id, .. }
+            | BindingViolation::ForeignOwner { id, .. }
             | BindingViolation::DuplicateTarget { id, .. } => *id,
         }
     }
@@ -342,8 +343,11 @@ impl fmt::Display for BindingViolation {
             BindingViolation::EmptyTarget { id } => {
                 write!(f, "binding {id}의 target 속성 경로에 key가 없습니다")
             }
-            BindingViolation::OwnerMissing { id, owner } => {
-                write!(f, "binding {id}의 소유 node {owner}가 없습니다")
+            BindingViolation::ForeignOwner { id, owner } => {
+                write!(
+                    f,
+                    "binding {id}의 소유 node {owner}가 target node가 아닙니다"
+                )
             }
             BindingViolation::DuplicateTarget { id, existing } => write!(
                 f,
@@ -377,8 +381,8 @@ pub fn check_records(
             violations.push(BindingViolation::EmptyTarget { id });
         }
         if let BindingOwner::Node(owner) = binding.owner {
-            if !is_node(owner) {
-                violations.push(BindingViolation::OwnerMissing { id, owner });
+            if owner != binding.node() {
+                violations.push(BindingViolation::ForeignOwner { id, owner });
             }
         }
         if let Some(existing) = targets.insert(&binding.target, id) {
@@ -464,5 +468,37 @@ mod tests {
             existing: sid(1)
         }));
         assert!(violations.contains(&BindingViolation::DuplicateId { id: sid(1) }));
+        // node owner는 target root 자신입니다(다른 node가 소유하면 그 node를 지웠을 때 binding만 남음).
+        let mut foreign = sample(7, 2);
+        foreign.owner = BindingOwner::Node(sid(3));
+        assert_eq!(
+            check_records(&[foreign], is_node, |_| false),
+            vec![BindingViolation::ForeignOwner {
+                id: sid(7),
+                owner: sid(3)
+            }]
+        );
+    }
+
+    /// 검증 기준(ADR-0162 결정 1 개정): node owner가 target이 아닌 binding은 모델에 넣지 않습니다. 그래서 target이 아닌
+    /// node를 지워도 binding만 남아 문서 검증이 실패하는 상태가 생기지 않습니다.
+    #[test]
+    fn model_keeps_the_node_owner_on_the_target() {
+        use crate::context::fixtures::SceneBuilder;
+        let mut model = SceneBuilder::new(sid(1), sid(2), sid(3), sid(10))
+            .frame(sid(11), sid(10))
+            .frame(sid(12), sid(10))
+            .build();
+        let mut foreign = sample(20, 11);
+        foreign.owner = BindingOwner::Node(sid(12));
+        assert!(model.set_binding(foreign).is_err());
+        model.set_binding(sample(20, 11)).unwrap();
+        model.remove_leaf(sid(12)).unwrap();
+        crate::validate::validate_document(&model.to_records().unwrap()).unwrap();
+        // owner(= target)를 지우면 binding도 함께 가려집니다.
+        model.remove_leaf(sid(11)).unwrap();
+        let records = model.to_records().unwrap();
+        assert!(records.bindings.is_empty());
+        crate::validate::validate_document(&records).unwrap();
     }
 }

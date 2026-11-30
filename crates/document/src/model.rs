@@ -239,8 +239,9 @@ impl DocumentModel {
             .filter(move |binding| binding.node() == node)
     }
 
-    /// Binding을 넣거나 바꾸고 이전 record를 돌려줍니다. target root가 살아 있는 node가 아니거나, 다른 살아 있는 binding이
-    /// 같은 target 속성을 가지면 거부합니다. 문서 전체 id 유일성은 validator(`validate_document`)가 봅니다.
+    /// Binding을 넣거나 바꾸고 이전 record를 돌려줍니다. target root가 살아 있는 node가 아니거나, node owner가 target root가
+    /// 아니거나, 다른 살아 있는 binding이 같은 target 속성을 가지면 거부합니다. 문서 전체 id 유일성은
+    /// validator(`validate_document`)가 봅니다.
     pub fn set_binding(
         &mut self,
         record: crate::binding_record::BindingRecord,
@@ -253,6 +254,13 @@ impl DocumentModel {
             return Err(ModelError::Inconsistent {
                 id: record.id,
                 reason: "binding target 경로에 key가 없습니다",
+            });
+        }
+        if matches!(record.owner, crate::binding_record::BindingOwner::Node(owner) if owner != node)
+        {
+            return Err(ModelError::Inconsistent {
+                id: record.id,
+                reason: "binding의 소유 node가 target node가 아닙니다",
             });
         }
         if self
