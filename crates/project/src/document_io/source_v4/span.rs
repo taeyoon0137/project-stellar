@@ -13,8 +13,8 @@
 //! 시작하고 첫 키 `    id: "<StableId>"`를 쓰며 문자열을 한 줄로 escape하므로, 같은 텍스트에서 [`node_spans`]와 같은
 //! 결과를 냅니다. 저장마다 파일을 다시 parse하지 않으려고 둡니다.
 //!
-//! [`locate`]·[`locate_exact`]·[`locate_unique_key`]는 읽기 오류의 줄·열을, [`conflict_marker`]는 남은 Git 병합 충돌
-//! 표시를 찾습니다(ADR-0149 결정 5·6). 오류 경로에서만 부릅니다.
+//! [`locate`]·[`locate_unknown_key`]는 읽기 오류의 줄·열을, [`conflict_marker`]는 남은 Git 병합 충돌 표시를
+//! 찾습니다(ADR-0149 결정 5·6). 오류 경로에서만 부릅니다.
 
 use std::collections::BTreeMap;
 
@@ -255,14 +255,15 @@ pub(crate) enum Step<'a> {
     Index(usize),
 }
 
-/// `steps`를 따라가 닿은 값과 그 위치. 길이 끊기면 마지막으로 닿은 곳입니다.
+/// `steps`를 따라가 닿은 값과 그 위치, 끝까지 닿았는지. 길이 끊기면 마지막으로 닿은 곳입니다. 한 단계도 따라가지
+/// 못했으면(파일 최상위) 위치는 `None`입니다. 파일 전체는 줄 하나로 가리킬 수 없기 때문입니다.
 fn walk<'v, 'l>(
     lines: &Lines<'_>,
     value: &'v YamlValue,
     located: &'l Located,
     steps: &[Step<'_>],
-) -> (Position, &'v YamlValue, &'l Located, bool) {
-    let (mut at, mut value, mut located) = (located.first(), value, located);
+) -> (Option<Position>, &'v YamlValue, &'l Located, bool) {
+    let (mut at, mut value, mut located) = (None, value, located);
     for step in steps {
         let next = match step {
             Step::Key(key) => mapping_entry(value, located, key),
@@ -272,25 +273,17 @@ fn walk<'v, 'l>(
         let Some((next_at, next_value, next_located)) = next else {
             return (at, value, located, false);
         };
-        (at, value, located) = (next_at, next_value, next_located);
+        (at, value, located) = (Some(next_at), next_value, next_located);
     }
     (at, value, located, true)
 }
 
 /// `text`에서 `steps`가 가리키는 곳의 위치. 키는 키 위치, 항목은 `-` 위치입니다. 길이 중간에 끊기면 마지막으로 닿은
-/// 곳이고, 제한 YAML로 읽을 수 없으면 `None`입니다.
+/// 곳입니다. 첫 단계도 닿지 못했거나(`steps`가 비었을 때 포함) 제한 YAML로 읽을 수 없으면 `None`(파일만)입니다.
 pub(crate) fn locate(text: &str, steps: &[Step<'_>]) -> Option<Position> {
     let (value, located) = load_restricted_located(text).ok()?;
     let lines = Lines::new(text);
-    Some(walk(&lines, &value, &located, steps).0)
-}
-
-/// [`locate`]와 같지만 길 끝까지 닿았을 때만 위치를 돌려줍니다.
-pub(crate) fn locate_exact(text: &str, steps: &[Step<'_>]) -> Option<Position> {
-    let (value, located) = load_restricted_located(text).ok()?;
-    let lines = Lines::new(text);
-    let (at, _, _, reached) = walk(&lines, &value, &located, steps);
-    reached.then_some(at)
+    walk(&lines, &value, &located, steps).0
 }
 
 /// Git 병합 충돌 표시가 있는 첫 줄의 위치(열 1). 표시는 줄 맨 앞의 `<<<<<<<`, `|||||||`, `>>>>>>>`(뒤가 줄 끝이나
@@ -313,8 +306,20 @@ pub(crate) fn conflict_marker(text: &str) -> Option<Position> {
         })
 }
 
-/// `steps`가 가리키는 값 안에서 mapping 키 `key`가 정확히 한 번 나오면 그 키 위치. 없거나 여러 번이면 `None`입니다.
-pub(crate) fn locate_unique_key(text: &str, steps: &[Step<'_>], key: &str) -> Option<Position> {
+/// 모르는 키 `key` 오류의 위치. 오류는 `steps`가 가리키는 값이나 그 안쪽 mapping에서 났습니다. `allowed`는 그 값
+/// (mapping)의 직접 키로 허용된 이름이고, 모르면 `None`입니다. 오류에는 키가 속한 mapping이 없으므로 다음처럼
+/// 고릅니다(ADR-0149 결정 5).
+///
+/// - 직접 키 `key`가 있고 `allowed`에 없으면 그 키입니다. 그 줄이 실제로 모르는 키입니다.
+/// - 직접 키가 허용된 이름이거나 없으면, 더 안쪽에서 `key`가 정확히 한 번 나올 때 그 키입니다.
+/// - `allowed`를 모르는데 직접 키와 안쪽 키가 함께 있거나, 안쪽에서 여러 번 나오면 고르지 않습니다(`None`). 같은 이름의
+///   정상 키 줄을 오류 위치로 내지 않으려는 것입니다.
+pub(crate) fn locate_unknown_key(
+    text: &str,
+    steps: &[Step<'_>],
+    key: &str,
+    allowed: Option<&[&str]>,
+) -> Option<Position> {
     fn collect(value: &YamlValue, located: &Located, key: &str, out: &mut Vec<Position>) {
         match (value, located) {
             (YamlValue::Mapping(pairs), Located::Mapping { entries, .. }) => {
@@ -339,11 +344,25 @@ pub(crate) fn locate_unique_key(text: &str, steps: &[Step<'_>], key: &str) -> Op
     if !reached {
         return None;
     }
-    let mut found = Vec::new();
-    collect(value, located, key, &mut found);
-    match found.as_slice() {
+    let direct = mapping_entry(value, located, key).map(|(at, _, _)| at);
+    let mut nested = Vec::new();
+    match (value, located) {
+        (YamlValue::Mapping(pairs), Located::Mapping { entries, .. }) => {
+            for ((_, child), (_, child_at)) in pairs.iter().zip(entries) {
+                collect(child, child_at, key, &mut nested);
+            }
+        }
+        _ => collect(value, located, key, &mut nested),
+    }
+    let only_nested = match nested.as_slice() {
         [only] => Some(*only),
         _ => None,
+    };
+    match (direct, allowed) {
+        (Some(at), Some(allowed)) if !allowed.contains(&key) => Some(at),
+        (Some(at), None) if nested.is_empty() => Some(at),
+        (Some(_), None) => None,
+        _ => only_nested,
     }
 }
 
@@ -466,29 +485,45 @@ mod tests {
             locate(&text, &[Step::Key("nodes"), Step::Index(5)]),
             at(2, 1)
         );
-        assert_eq!(
-            locate_unique_key(&text, &[Step::Key("nodes"), Step::Index(0)], "colour"),
-            at(7, 7)
-        );
-        assert_eq!(
-            locate_unique_key(&text, &[Step::Key("nodes"), Step::Index(1)], "colour"),
-            at(9, 5)
-        );
+        // 첫 단계도 닿지 못하면 파일만입니다. 고치기 전에는 파일 첫 줄(1:1)을 냈습니다.
+        assert_eq!(locate(&text, &[]), None);
+        assert_eq!(locate(&text, &[Step::Key("missing")]), None);
+        assert_eq!(locate("x", &[]), None);
+        assert_eq!(locate("a: [", &[Step::Key("a")]), None);
+
+        let unknown =
+            |steps: &[Step<'_>], key, allowed| locate_unknown_key(&text, steps, key, allowed);
+        let item = |index| [Step::Key("nodes"), Step::Index(index)];
+        assert_eq!(unknown(&item(0), "colour", None), at(7, 7));
+        assert_eq!(unknown(&item(1), "colour", None), at(9, 5));
         // 파일 전체에서는 두 번 나오므로 고르지 않습니다.
-        assert_eq!(locate_unique_key(&text, &[], "colour"), None);
-        assert_eq!(
-            locate_exact(
-                &text,
-                &[Step::Key("nodes"), Step::Index(1), Step::Key("colour")]
-            ),
-            at(9, 5)
+        assert_eq!(unknown(&[], "colour", None), None);
+        assert_eq!(unknown(&item(5), "colour", None), None);
+    }
+
+    #[test]
+    fn unknown_keys_never_point_at_a_valid_key_of_the_same_name() {
+        // 검토 지적: payload 안의 잘못된 `display_name`·`id`·`kind`가 node의 정상 키 줄을 가리켰습니다.
+        let text = format!(
+            "nodes:\n  -\n    id: \"{}\"\n    display_name: n\n    kind: frame\n    payload:\n      display_name: x\n      width: 1px\n    width: 2px\n",
+            id(1)
         );
-        assert_eq!(
-            locate_exact(&text, &[Step::Key("nodes"), Step::Index(5)]),
-            None
-        );
-        assert_eq!(locate("x", &[]), at(1, 1));
-        assert_eq!(locate("a: [", &[]), None);
+        let at = |line, col| Some(Position { line, col });
+        let item = [Step::Key("nodes"), Step::Index(0)];
+        let node_keys: &[&str] = &["id", "display_name", "kind", "payload"];
+        let unknown = |key, allowed| locate_unknown_key(&text, &item, key, allowed);
+        // 직접 키가 허용된 이름이면 안쪽 키입니다.
+        assert_eq!(unknown("display_name", Some(node_keys)), at(7, 7));
+        // 직접 키가 허용되지 않은 이름이면 그 직접 키입니다(안쪽 payload의 정상 `width`가 아님).
+        assert_eq!(unknown("width", Some(node_keys)), at(9, 5));
+        // 허용 목록을 모르면 직접 키와 안쪽 키가 함께 있을 때 고르지 않습니다.
+        assert_eq!(unknown("display_name", None), None);
+        assert_eq!(unknown("width", None), None);
+        // 직접 키만 있거나 안쪽에 한 번만 있으면 그곳입니다.
+        assert_eq!(unknown("kind", None), at(5, 5));
+        assert_eq!(unknown("kind", Some(&["id"])), at(5, 5));
+        // 직접 키가 허용됐는데 안쪽에 없으면(오류와 맞지 않음) 고르지 않습니다.
+        assert_eq!(unknown("id", Some(node_keys)), None);
     }
 
     #[test]

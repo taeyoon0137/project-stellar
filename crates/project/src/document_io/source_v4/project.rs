@@ -42,8 +42,8 @@ use super::context::{self, CONTEXT_PATH};
 use super::css::{self, invalid, unsupported};
 use super::slug::unique_slugs;
 use super::span::{
-    canonical_node_spans, conflict_marker, locate, locate_exact, locate_unique_key, node_spans,
-    SourceSpan, SpanTable, Step,
+    canonical_node_spans, conflict_marker, locate, locate_unknown_key, node_spans, SourceSpan,
+    SpanTable, Step,
 };
 use super::token::{self, TokenSetSource};
 use super::{documents, interface, node, VERSION};
@@ -67,6 +67,15 @@ pub const MAX_PROJECT_FILES: usize = 4_096;
 
 const EXT: &str = ".stellar.yaml";
 const REF: &str = "$ref";
+
+// 파일·mapping마다 허용하는 키. 읽기 검사와 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
+const DOCUMENT_FILE_KEYS: [&str; 4] = ["format", "schema_version", "document", "pages"];
+const DOCUMENT_KEYS: [&str; 2] = ["id", "display_name"];
+const PAGE_KEYS: [&str; 3] = ["id", "display_name", "views"];
+const VIEW_FILE_KEYS: [&str; 4] = ["format", "schema_version", "view", "nodes"];
+/// View mapping의 필수 키. 선택 키는 [`super::view_data::VIEW_KEYS`]입니다.
+const VIEW_REQUIRED_KEYS: [&str; 3] = ["id", "display_name", "root_frame"];
+const FRAME_FILE_KEYS: [&str; 4] = ["format", "schema_version", "frame", "nodes"];
 
 /// 텍스트 원본이 담는 프로젝트 전체 의미.
 #[derive(Debug)]
@@ -150,7 +159,7 @@ fn check_header(
     value: &YamlValue,
     format: &str,
 ) -> Result<(), TextSourceError> {
-    let at = |key, error| locate_error(files, path, &[Step::Key(key)], error);
+    let at = |key, error| locate_error(files, path, &[Step::Key(key)], None, error);
     if get(value, "format").map_err(|e| at("format", e))? != format {
         return Err(at(
             "format",
@@ -538,12 +547,15 @@ fn span_table(
 
 // --- 읽기 ---
 
-/// 오류에 `path` 파일 안 `steps` 위치를 붙입니다(ADR-0149 결정 5). 모르는 키 오류는 `steps`의 그 직접 키를, 없으면
-/// `steps` 아래에서 한 번만 나오는 같은 이름 키를 가리킵니다. 파일을 다시 읽는 일은 오류 경로에서만 합니다.
+/// 오류에 `path` 파일 안 `steps` 위치를 붙입니다(ADR-0149 결정 5). 오류는 `steps`가 가리키는 값을 읽다 났고, `keys`는
+/// 그 값(mapping)의 직접 키로 허용된 이름입니다(모르면 `None`). 모르는 키 오류는 [`locate_unknown_key`]로 그 키를
+/// 찾고, 정할 수 없거나 다른 오류면 `steps` 위치입니다. `steps`가 비었거나 첫 단계도 닿지 못하면 줄 없이 파일만
+/// 붙입니다. 파일을 다시 읽는 일은 오류 경로에서만 합니다.
 fn locate_error(
     files: &BTreeMap<String, String>,
     path: &str,
     steps: &[Step<'_>],
+    keys: Option<&[&str]>,
     error: TextSourceError,
 ) -> TextSourceError {
     if error.location().is_some() {
@@ -551,11 +563,7 @@ fn locate_error(
     }
     let position = files.get(path).and_then(|text| {
         unknown_key_name(&error)
-            .and_then(|key| {
-                let mut direct = steps.to_vec();
-                direct.push(Step::Key(key));
-                locate_exact(text, &direct).or_else(|| locate_unique_key(text, steps, key))
-            })
+            .and_then(|key| locate_unknown_key(text, steps, key, keys))
             .or_else(|| locate(text, steps))
     });
     error.at(path, position, None)
@@ -576,10 +584,16 @@ fn item_error(
         Some(id) => format!("node {id}"),
         None => format!("nodes의 {}번째 항목", index + 1),
     };
+    let keys: &[&str] = if item.get(REF).is_some() {
+        &[REF]
+    } else {
+        &node::DOCUMENT_NODE_KEYS
+    };
     locate_error(
         files,
         path,
         &[Step::Key("nodes"), Step::Index(index)],
+        Some(keys),
         error,
     )
     .context(context)
@@ -650,7 +664,7 @@ impl Reader<'_> {
         let mut parents = Vec::new();
         let mut last = None;
         let items = sequence(value, "nodes")
-            .map_err(|e| locate_error(files, path, &[Step::Key("nodes")], e))?;
+            .map_err(|e| locate_error(files, path, &[Step::Key("nodes")], None, e))?;
         let file = self.origin_files.len();
         self.origin_files.push(path.to_owned());
         for (index, item) in items.iter().enumerate() {
@@ -682,6 +696,7 @@ impl Reader<'_> {
                 files,
                 path,
                 &[Step::Key("nodes")],
+                None,
                 invalid(format!("파일 root node {root}가 없습니다")),
             ));
         }
@@ -715,13 +730,13 @@ impl Reader<'_> {
             let value = self
                 .load(&target)
                 .map_err(|e| item_error(files, path, index, &items[index], e))?;
-            let at = |steps: &[Step<'_>], error| locate_error(files, &target, steps, error);
-            fields(&value, &["format", "schema_version", "frame", "nodes"])
-                .map_err(|e| at(&[], e))?;
+            let at =
+                |steps: &[Step<'_>], keys, error| locate_error(files, &target, steps, keys, error);
+            fields(&value, &FRAME_FILE_KEYS).map_err(|e| at(&[], Some(&FRAME_FILE_KEYS), e))?;
             check_header(files, &target, &value, "stellar-frame")?;
             let frame = get(&value, "frame")
                 .and_then(css::parse_id)
-                .map_err(|e| at(&[Step::Key("frame")], e))?;
+                .map_err(|e| at(&[Step::Key("frame")], None, e))?;
             self.nodes(&target, &value, frame, &ids)?;
         }
         Ok(())
@@ -794,7 +809,7 @@ impl Reader<'_> {
             }
         }
         match self.violation_place(&first.location()) {
-            Some((path, steps)) => locate_error(files, &path, &steps, invalid(message)),
+            Some((path, steps)) => locate_error(files, &path, &steps, None, invalid(message)),
             None => invalid(message),
         }
     }
@@ -835,30 +850,29 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
         view_paths: BTreeMap::new(),
         page_indexes: BTreeMap::new(),
     };
-    let at_document = |steps: &[Step<'_>], error| locate_error(files, DOCUMENT_PATH, steps, error);
+    let at_document =
+        |steps: &[Step<'_>], keys, error| locate_error(files, DOCUMENT_PATH, steps, keys, error);
     let document = reader
         .load(DOCUMENT_PATH)
         .map_err(|e| e.at(DOCUMENT_PATH, None, None))?;
-    fields(
-        &document,
-        &["format", "schema_version", "document", "pages"],
-    )
-    .map_err(|e| at_document(&[], e))?;
+    fields(&document, &DOCUMENT_FILE_KEYS)
+        .map_err(|e| at_document(&[], Some(&DOCUMENT_FILE_KEYS), e))?;
     check_header(files, DOCUMENT_PATH, &document, "stellar-document")?;
     let mut definition = (|| {
         let doc = field(&document, "document")?;
-        fields(doc, &["id", "display_name"])?;
+        fields(doc, &DOCUMENT_KEYS)?;
         Ok(DocumentDefinition::new(
             css::parse_id(get(doc, "id")?)?,
             get(doc, "display_name")?.to_owned(),
         ))
     })()
-    .map_err(|e| at_document(&[Step::Key("document")], e))?;
-    let pages = sequence(&document, "pages").map_err(|e| at_document(&[], e))?;
+    .map_err(|e| at_document(&[Step::Key("document")], Some(&DOCUMENT_KEYS), e))?;
+    let pages =
+        sequence(&document, "pages").map_err(|e| at_document(&[Step::Key("pages")], None, e))?;
     for (page_index, page) in pages.iter().enumerate() {
         let page_at = [Step::Key("pages"), Step::Index(page_index)];
         let (mut page_definition, view_refs) = (|| {
-            fields(page, &["id", "display_name", "views"])?;
+            fields(page, &PAGE_KEYS)?;
             Ok((
                 PageDefinition::new(
                     css::parse_id(get(page, "id")?)?,
@@ -867,7 +881,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
                 sequence(page, "views")?,
             ))
         })()
-        .map_err(|e| at_document(&page_at, e))?;
+        .map_err(|e| at_document(&page_at, Some(&PAGE_KEYS), e))?;
         reader.page_indexes.insert(page_definition.id, page_index);
         for (view_index, view_ref) in view_refs.iter().enumerate() {
             let ref_at = [
@@ -886,15 +900,22 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
                 resolve_ref(DOCUMENT_PATH, &path)?;
                 Ok(path)
             })()
-            .map_err(|e| at_document(&ref_at, e))?;
-            let value = reader.load(&path).map_err(|e| at_document(&ref_at, e))?;
-            let at_view = |steps: &[Step<'_>], error| locate_error(files, &path, steps, error);
-            fields(&value, &["format", "schema_version", "view", "nodes"])
-                .map_err(|e| at_view(&[], e))?;
+            .map_err(|e| at_document(&ref_at, None, e))?;
+            let value = reader
+                .load(&path)
+                .map_err(|e| at_document(&ref_at, None, e))?;
+            let at_view =
+                |steps: &[Step<'_>], keys, error| locate_error(files, &path, steps, keys, error);
+            fields(&value, &VIEW_FILE_KEYS).map_err(|e| at_view(&[], Some(&VIEW_FILE_KEYS), e))?;
             check_header(files, &path, &value, "stellar-view")?;
+            // View mapping의 키: 필수 셋과 있을 때만 쓰는 [`super::view_data::VIEW_KEYS`].
+            let view_allowed: Vec<&str> = VIEW_REQUIRED_KEYS
+                .into_iter()
+                .chain(super::view_data::VIEW_KEYS)
+                .collect();
             let (view_definition, variants) = (|| {
                 let view = field(&value, "view")?;
-                let mut view_keys = vec!["id", "display_name", "root_frame"];
+                let mut view_keys = VIEW_REQUIRED_KEYS.to_vec();
                 view_keys.extend(
                     super::view_data::VIEW_KEYS
                         .iter()
@@ -908,20 +929,23 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
                     super::view_data::parse_variant_fields(view, view_id)?,
                 ))
             })()
-            .map_err(|e| at_view(&[Step::Key("view")], e))?;
+            .map_err(|e| at_view(&[Step::Key("view")], Some(&view_allowed), e))?;
             let root = view_definition.root_frame;
             reader.view_paths.insert(view_definition.id, path.clone());
             page_definition
                 .add_view(view_definition)
-                .map_err(|e| at_view(&[Step::Key("view")], invalid(e)))?;
+                .map_err(|e| at_view(&[Step::Key("view")], None, invalid(e)))?;
             reader.records.view_variants.extend(variants);
             reader.nodes(&path, &value, root, &BTreeSet::new())?;
         }
         definition
             .add_page(page_definition)
-            .map_err(|e| at_document(&page_at, invalid(e)))?;
+            .map_err(|e| at_document(&page_at, None, invalid(e)))?;
     }
-    let at_catalog = |steps: &[Step<'_>], error| locate_error(files, CATALOG_PATH, steps, error);
+    // catalog·컴포넌트·token·interface·Context 파일은 해석 함수가 안에서 키를 검사하므로 허용 키 목록을 넘기지
+    // 않습니다(`None`). 모르는 키 위치는 그 이름이 한 곳에만 있을 때 정하고, 아니면 파일만 붙입니다.
+    let at_catalog =
+        |steps: &[Step<'_>], error| locate_error(files, CATALOG_PATH, steps, None, error);
     let catalog = catalog::decode(
         files
             .get(CATALOG_PATH)
@@ -950,7 +974,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
     let mut token_sets = Vec::new();
     let mut token_paths = Vec::new();
     for (path, source) in files {
-        let at_file = |error| locate_error(files, path, &[], error);
+        let at_file = |error| locate_error(files, path, &[], None, error);
         if path.starts_with("components/") {
             ComponentSource::from_text(source)
                 .and_then(|component| component.add_to(&mut components))
@@ -969,7 +993,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
     for (path, source) in files {
         if interface::is_interface_path(path) {
             interface::apply(&mut components, path, source)
-                .map_err(|e| locate_error(files, path, &[], e))?;
+                .map_err(|e| locate_error(files, path, &[], None, e))?;
             reader.used.insert(path.clone());
             interfaces = true;
         }
@@ -983,6 +1007,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
             files,
             token_paths[index],
             &[Step::Key("set")],
+            None,
             invalid("중복 token set id"),
         ));
     }
@@ -990,8 +1015,8 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
     let context_set = match files.get(CONTEXT_PATH) {
         Some(source) => {
             reader.used.insert(CONTEXT_PATH.to_owned());
-            let set =
-                context::decode(source).map_err(|e| locate_error(files, CONTEXT_PATH, &[], e))?;
+            let set = context::decode(source)
+                .map_err(|e| locate_error(files, CONTEXT_PATH, &[], None, e))?;
             if set.is_empty() {
                 return Err(invalid("빈 Context 원본은 쓰지 않습니다").at(
                     CONTEXT_PATH,

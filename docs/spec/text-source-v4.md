@@ -336,10 +336,12 @@ text-styles:                 # 문서 StableId 오름차순, 각 항목은 위 T
 | 남은 Git 병합 충돌 표시(줄 맨 앞 `<<<<<<<`·`\|\|\|\|\|\|\|`·`>>>>>>>`, 줄 전체 `=======`) | 경로 순서로 첫 파일의 첫 표시 줄, 열 1. 다른 원인보다 먼저 알림 | `merge-conflict` |
 | 파일 하나 1 MiB 초과, 원본 전체 상한 초과 | 그 파일 | `file-too-large` |
 | UTF-8이 아님 | 첫 잘못된 byte의 줄·열 | `invalid-source` |
-| `nodes` 항목의 모르는 키 | 그 키 | `unsupported-source` |
+| `nodes` 항목의 모르는 키 | 그 키. 같은 이름의 정상 키가 함께 있어 어느 쪽인지 정할 수 없으면 그 항목의 `-` | `unsupported-source` |
 | `nodes` 항목의 빠진 키, 값 정규형 위반, 모르는 node 종류, 순서 위반, 부모 위치 위반 | 그 항목의 `-`(메시지에 `node <id>`) | `invalid-source` 또는 `unsupported-source` |
-| View·문서·catalog·Context·컴포넌트·token 파일의 키·값 오류 | 그 파일의 해당 키(모르면 파일) | 원인 종류 |
+| View·문서·catalog·Context·컴포넌트·token 파일의 키·값 오류 | 그 파일의 해당 키. 키를 모르면 줄 없이 파일만 | 원인 종류 |
 | 문서 validator 위반(파일 사이 id 중복, 부모 순환, OrderKey 중복 등) | 첫 위반의 node 항목·View·페이지 정의. id 중복이면 먼저 나온 곳도 메시지에 적음 | `invalid-source` |
 | 모르는 경로, 참조하지 않은 파일 | 그 파일(줄 없음) | `invalid-source` |
+
+모르는 키 오류는 같은 이름의 정상 키 줄을 가리키지 않습니다. 오류를 낸 mapping의 직접 키가 허용되지 않은 이름이면 그 키이고, 허용된 이름이면 더 안쪽에서 한 번만 나오는 같은 이름 키입니다(예: payload 안에 잘못 넣은 `display_name`은 node의 `display_name` 줄이 아니라 그 줄). 위치를 정할 수 없으면 오류를 낸 항목이나 파일만 가리킵니다.
 
 충돌 표시는 merge driver(`stellar merge-driver install`)를 쓰지 않은 텍스트 merge가 남깁니다. `stellar merge-driver resolve`로 해결하거나 표시를 지운 뒤 다시 엽니다.

@@ -56,7 +56,9 @@ use super::css::{self, invalid, unsupported};
 use super::keys::{frame_lines, image_lines, modifier_lines, shape_lines, FrameLine};
 use crate::yaml::YamlValue;
 
-const COMMON: [&str; 7] = [
+/// 문서 node mapping이 가질 수 있는 키 전체: 공통 일곱 키, `payload`, 문서 node만의 `modifiers`와 선택 `layout`·
+/// `guides`. [`parse_node`]의 키 검사와 읽기 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
+pub(crate) const DOCUMENT_NODE_KEYS: [&str; 11] = [
     "id",
     "parent",
     "order_key",
@@ -64,6 +66,10 @@ const COMMON: [&str; 7] = [
     "locked",
     "display_name",
     "kind",
+    "payload",
+    "modifiers",
+    "layout",
+    "guides",
 ];
 
 fn line(value: impl Into<String>) -> YamlValue {
@@ -1105,18 +1111,15 @@ pub(crate) fn parse_node(
     value: &YamlValue,
     with_modifiers: bool,
 ) -> Result<ParsedNode, TextSourceError> {
-    let mut keys: Vec<&str> = COMMON.to_vec();
-    keys.push("payload");
-    if with_modifiers {
-        keys.push("modifiers");
-        if value.get("layout").is_some() {
-            keys.push("layout");
-        }
-        // `guides`는 [`parse_document_node`]가 읽습니다.
-        if value.get("guides").is_some() {
-            keys.push("guides");
-        }
-    }
+    // `layout`·`guides`는 있을 때만 받습니다. `guides`는 [`parse_document_node`]가 읽습니다.
+    let keys: Vec<&str> = DOCUMENT_NODE_KEYS
+        .into_iter()
+        .filter(|key| match *key {
+            "modifiers" => with_modifiers,
+            "layout" | "guides" => with_modifiers && value.get(key).is_some(),
+            _ => true,
+        })
+        .collect();
     fields(value, &keys)?;
     let record = NodeRecord {
         id: css::parse_id(get(value, "id")?)?,

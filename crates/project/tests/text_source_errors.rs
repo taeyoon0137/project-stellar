@@ -210,6 +210,79 @@ fn semantic_errors_name_the_file_line_and_node() {
     assert!(message.contains("오름차순"), "{message}");
 }
 
+/// 모르는 키가 같은 이름의 정상 키를 가리키지 않습니다(ADR-0149 결정 5). 고치기 전에는 payload 안의 잘못된
+/// `display_name`·`id`·`kind`가 node의 정상 `display_name`·`id`·`kind` 줄을 오류 위치로 냈습니다.
+#[test]
+fn unknown_keys_point_at_the_wrong_line_not_a_valid_key_of_the_same_name() {
+    for key in ["display_name", "id", "kind"] {
+        let broken = edit(A, |t| {
+            t.replacen(
+                "    display_name: n17\n    kind: frame\n    payload:\n",
+                &format!("    display_name: n17\n    kind: frame\n    payload:\n      {key}: x\n"),
+                1,
+            )
+        });
+        let error = decode(&broken).unwrap_err();
+        assert!(
+            matches!(error.cause(), TextSourceError::Unsupported(_)),
+            "{error}"
+        );
+        let (path, line, col, message) = located(&error);
+        let at = position(&broken[A], &format!("      {key}: x"));
+        assert_eq!(
+            (path.as_str(), line, col),
+            (A, Some(at.0), Some(7)),
+            "{key}: {message}"
+        );
+        assert!(
+            message.ends_with(&format!("알 수 없는 키: {key}")),
+            "{message}"
+        );
+    }
+
+    // 반대로 node 자리의 모르는 키는 payload 안 같은 이름의 정상 키가 아니라 그 node 줄입니다.
+    let broken = edit(A, |t| {
+        t.replacen(
+            "    display_name: n17\n",
+            "    display_name: n17\n    width: \"1px\"\n",
+            1,
+        )
+    });
+    let (path, line, col, message) = located(&decode(&broken).unwrap_err());
+    let at = position(&broken[A], "    width: \"1px\"");
+    assert_eq!(
+        (path.as_str(), line, col),
+        (A, Some(at.0), Some(5)),
+        "{message}"
+    );
+
+    // View 파일 최상위의 모르는 `id`는 view·node의 정상 `id`가 아니라 그 줄입니다.
+    let broken = edit(B, |t| format!("{t}id: x\n"));
+    let (path, line, col, _) = located(&decode(&broken).unwrap_err());
+    assert_eq!(
+        (path.as_str(), line, col),
+        (B, Some(position(&broken[B], "\nid: x").0 + 1), Some(1))
+    );
+}
+
+/// 키 위치를 모르는 파일 단위 오류는 줄 없이 파일만 붙입니다. 고치기 전에는 늘 `경로:1:1`이었습니다.
+#[test]
+fn file_level_errors_without_a_key_name_only_the_file() {
+    const CATALOG: &str = "assets/catalog.stellar.yaml";
+    let broken = edit(CATALOG, |t| t.replace("images: []", "images: x"));
+    let error = decode(&broken).unwrap_err();
+    let (path, line, col, message) = located(&error);
+    assert_eq!(
+        (path.as_str(), line, col),
+        (CATALOG, None, None),
+        "{message}"
+    );
+    assert!(
+        error.to_string().contains(&format!("{CATALOG}: ")),
+        "{error}"
+    );
+}
+
 #[test]
 fn validator_violations_point_at_the_node_item_and_the_earlier_copy() {
     // 첫 View의 node 12 id를 둘째 View root id로 바꿉니다(파일 안 순서는 그대로).

@@ -60,10 +60,17 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 5. **읽기 오류는 위치를 싣습니다.** `TextSourceError`에 `Located` 변형(경로, 1-기반 줄·열, 선택 진단 code, 위치 없는
    원인)을 더합니다. 종류는 원인(`cause()`)이 정하므로 분류(Invalid·Unsupported·Io와 CLI 종료 코드)는 그대로입니다.
    - 다중 파일 reader(`source_v4::project::decode`)가 파일마다 오류를 감쌉니다. `nodes` 항목의 오류는 그 항목 `-` 위치와
-     `node <id>`(id를 못 읽으면 항목 번호) 문맥, 모르는 키 오류는 그 키 위치(그 mapping의 직접 키, 없으면 항목 안에서
-     한 번만 나오는 같은 이름 키), View·문서·catalog·Context·컴포넌트·token 파일의 오류는 그 파일과 해당 키 위치입니다.
-     문법 오류는 loader 위치와 `yaml-syntax` code입니다. 위치 계산은 그 파일을 위치 tree로 다시 읽는 일이라 오류
-     경로에서만 합니다.
+     `node <id>`(id를 못 읽으면 항목 번호) 문맥, View·문서 파일의 오류는 해당 키 위치입니다. 키 위치를 모르는 파일 단위
+     오류(catalog·Context·컴포넌트·token·interface 파일의 해석 오류, 최상위 키가 빠짐 등)는 줄 없이 파일만 붙입니다.
+     줄 하나로 가리킬 수 없는 파일 전체에 `1:1`을 만들어 내지 않으려는 것입니다. 문법 오류는 loader 위치와
+     `yaml-syntax` code입니다. 위치 계산은 그 파일을 위치 tree로 다시 읽는 일이라 오류 경로에서만 합니다.
+   - 모르는 키 오류에는 키 이름만 있고 그 키가 속한 mapping은 없습니다. 그래서 오류를 낸 값(node 항목, View·문서 mapping,
+     파일 최상위)과 그 값의 직접 키로 허용된 이름(예: 문서 node는 `node::DOCUMENT_NODE_KEYS`, `$ref` 항목은 `$ref`)을
+     함께 넘겨 이렇게 고릅니다. 직접 키가 그 이름이고 허용되지 않은 이름이면 그 키입니다. 직접 키가 허용된 이름이거나 없으면,
+     더 안쪽에서 그 이름이 정확히 한 번 나올 때 그 키입니다. 허용 이름을 모르는 파일(catalog·컴포넌트·token·interface·
+     Context)은 직접 키와 안쪽 키가 함께 있으면 고르지 않습니다. 고르지 못하면 오류를 낸 값의 위치(node 항목의 `-`)나
+     파일만입니다. 어떤 경우에도 같은 이름의 정상 키 줄을 오류 위치로 내지 않습니다(payload 안의 잘못된 `display_name`이
+     node의 정상 `display_name` 줄을 가리키던 문제).
    - validator 위반은 첫 위반의 보고 위치(`ViolationLocation`)를 원본으로 옮깁니다. reader가 `records.nodes` 순서대로
      원본 위치(파일, 항목 번호)를 기록하므로 node index로 정확히 짚습니다. View·페이지·문서 위반은 그 정의 위치입니다.
      id 중복이면 먼저 나온 곳도 메시지에 적습니다.
@@ -97,6 +104,8 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 | BOM을 받지 않고 `bom` 전용 오류로 줄 1·열 1을 알림 | 원인은 알기 쉬워지지만 편집기 설정 하나로 원본 전체가 열리지 않습니다. BOM은 내용이 아니라 인코딩 표시이고 같은 parser의 bytes 경로도 떼므로 받아들이는 쪽을 골랐습니다 |
 | node 줄 스캐너만 넓힘(빈 줄·주석 건너뛰기, `-` 들여쓰기로 항목 찾기, 항목 안 어디서든 id 키 찾기, 따옴표 없는 id) | 작지만 flow 표기, 따옴표 키, 여러 줄 스칼라를 다시 흉내 내야 하고 reader와 다르게 읽을 여지가 남습니다. 오류 위치 찾기(결정 5)도 같은 위치 정보가 필요해 loader에서 한 번 만들었습니다 |
 | `layout` 순서 거부를 유지하고 명세·오류 메시지에 기대 순서를 적음 | 같은 파일 안에서 mapping마다 손 편집 규칙이 달라 예측하기 어렵습니다. 순서는 값이 아니라 쓰기 bytes의 문제이고 다음 저장이 정규 순서로 다시 씁니다 |
+| 모르는 키 오류에 그 키가 속한 mapping 경로를 싣기(`fields`·`known_fields` 호출부가 경로를 넘김) | 가장 정확하지만 키 검사 호출부(`source_v4`와 컴포넌트 원본에서 grep으로 51곳)와 그 사이의 하위 해석 함수를 모두 바꿔야 하고, `TextSourceError::Unsupported(String)`에 실을 자리가 없어 오류 타입도 바뀝니다. 허용 이름 목록으로 직접 키가 실제로 잘못됐는지 판정하면 정상 키를 가리키지 않는다는 보장은 같고, 못 고르는 경우는 항목 위치로 남습니다 |
+| 같은 이름 키가 직접 키와 안쪽 키로 둘 이상이면 늘 안쪽 키를 고름 | node 자리의 잘못된 `width`가 payload 안 정상 `width`를 가리키는 반대 경우가 생깁니다. 허용 이름 목록으로 직접 키를 판정했습니다 |
 | `YamlValue`에 위치를 넣음 | 모든 YAML 입력의 값 tree가 커지고 비교(`PartialEq`)·생성 코드가 모두 바뀝니다. 위치는 오류 경로에서만 필요해 그때 다시 읽는 쪽을 골랐습니다 |
 | 오류 메시지 문자열에 `경로:줄:열`만 붙임 | 진단·CLI가 위치를 다시 문자열에서 떼어 내야 합니다. 구조로 실었습니다 |
 | `ops` 열기 경로가 `diagnose`에 넘기는 "바뀐 파일"을 base와 다른 파일로 좁힘 | 열기에는 파일별 base hash가 없고(stamp는 전체 digest), 위치를 오류에 싣자 추정이 필요 없어졌습니다. 열기 경로 구조는 바꾸지 않았습니다 |
@@ -113,6 +122,8 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 - 다른 구현이 corpus로 판정받을 때 BOM을 받아들여야 합니다. 오류 이름의 `@줄:열`은 형식 계약이 아니라 영향이 없습니다.
 - `TextSourceError`를 변형 단위로 `match`하는 코드는 `Located`를 다뤄야 합니다. `library_exports`는 `cause()`로 종류만
   보고, `ops::text_source`(CLI 오류)와 `external_change::source::diagnose`(진단)는 위치를 옮깁니다.
+- 허용 이름을 모르는 파일(catalog·컴포넌트·token·interface·Context)에서 같은 이름이 직접 키와 안쪽 키로 함께 있거나 안쪽에
+  여러 번 있으면, 모르는 키 오류는 줄 없이 파일만 가리킵니다.
 - 1 MiB 초과 원본은 Io(exit 74)에서 Invalid(exit 65, `file-too-large`)로 바뀌었습니다. library export 읽기에서는 `Io`
   대신 `Corrupt`입니다.
 - exFAT 볼륨에 옮긴 프로젝트를 열고 새 원본 파일을 만드는 저장을 할 수 있습니다. 그 볼륨에서 새 파일 게시의 경쟁
