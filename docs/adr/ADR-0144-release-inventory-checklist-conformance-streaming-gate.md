@@ -93,8 +93,10 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
     수신이 막힌 동안 관찰자도 막혀 정지를 놓칩니다. 보기 모드는 채팅(`chat`)과 원문 보기 열림(`raw`: worker가 100 ms마다
     표시 텍스트 준비, ADR-0005 §6)입니다. 기준값은 모두 `config/performance-budgets.yaml`에서 읽습니다. 결과 JSON
     (`stellar.streaming-gate-result.v1`)은 보기 모드마다 부하 중 인터랙션 결과를 core replay와 같은 표준 성능 결과
-    (`stellar.performance-result.v2`, 환경·fixture hash·profile 포함, 같은 writer)로 담고, UI poll·원문 버퍼·수신 값과 게이트
-    위반을 따로 담습니다. release 근거는 기준 장비(`REF-MAC`) release build 결과뿐이고, 다른 환경의 결과는 관찰입니다.
+    (`stellar.performance-result.v2`, 환경·fixture hash·profile 포함, 같은 writer)로 담고, UI poll·원문 버퍼·수신 값, 재생하는
+    동안 수신처 lock 한 번 점유 최대(`lock_hold_max_ns`, 기다린 시간 제외, ADR-0092 개정)와 게이트 위반을 따로 담습니다. lock 점유는
+    UI poll 시간에서 lock 보유와 lock 대기·스케줄링 지연을 나눠 보는 관찰값이고 판정하지 않습니다(UI 영향은 (b)가 판정). release
+    근거는 기준 장비(`REF-MAC`) release build 결과뿐이고, 다른 환경의 결과는 관찰입니다.
 
 ## Alternatives
 
@@ -117,16 +119,21 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
   경계 검사로 고정됩니다. §41 항목마다 증빙 연결이 생깁니다. 스트리밍 중 인터랙션 계약을 headless로 잴 수 있습니다.
 - 부정: `cargo xtask conformance`는 corpus가 갱신될 때까지 1개 실패(종료 65)입니다. 연결된 테스트 이름을 바꾸면 체크리스트
   검사가 실패합니다(의도). 셸 경계 판정은 이름 조각 기반이라 다른 이름의 진입점은 `api_words`에 더해야 잡힙니다.
-- 측정 관찰(DEV-MAC release build, 작업 보고서 XXIX.6.7, 수신 정지를 reader 쪽에서 재도록 고친 뒤): 다른 작업이 함께 도는 부하
-  (load average 약 33\~49) 아래에서 측정 20개 모두 UI poll 단일 점유가 2 ms를 넘었습니다(6.9 ms\~1.17 s). 인터랙션은
-  variant-change만 gate를 넘었고, 부하 없는 core replay 기준선도 넘으므로(p50 25.9 ms) 스트리밍과 무관합니다. 원문 버퍼 상한은
-  모든 poll에서 지켰고 무수신 구간은 최대 80 ms로 100 ms를 넘지 않았습니다. 판정 (c)는 원문 버퍼가 스스로 보고하는 길이만 봅니다.
-  `RawBuffer::push`가 같은 lock 안에서 매번 상한으로 자르므로 이 값은 구조상 상한을 넘을 수 없고, 프로세스 메모리(채팅 목록, 디코더
-  버퍼, 원문 보기 표시 텍스트 복사)는 재지 않습니다. 검증 기준의 메모리 상한 유지를 재려면 측정 방법과 예산 key가 따로 필요합니다. 시스템 부하와 코드 원인을 분리하지 않았으므로 판정
-  근거가 아닙니다. 코드에서 확인한 사실: 원문 보기 표시 텍스트 준비(`SessionOutput::raw_display_text`)는 수신 처리(원문 push +
-  디코드)와 같은 `SessionOutput` lock 안에서 하므로 그동안 수신과 UI poll이 기다립니다(`raw` 모드 무수신 최대 21\~80 ms). UI poll이
-  오래 걸린 시간 대부분은 lock 보유가 아니라 lock 획득 대기 또는 스케줄링 지연입니다(원문 보기를 열지 않은 `chat` 모드에서도 최대
-  563 ms, 그동안 무수신 11 ms 이하). lock 밖 준비, UI가 lock을 기다리지 않는 증분 전달 같은 수정은 agent-host 작업 몫입니다.
+- 측정 관찰(DEV-MAC release build, 작업 보고서 XXIX.6.7, 원문 보기 준비를 수신처 lock 밖으로 옮긴 뒤 2026-11-30에 다시 잼): 측정
+  20개 모두 UI poll 단일 점유가 2 ms를 넘었습니다(292 ms\~1.35 s). 인터랙션은 variant-change만 gate를 넘었고(p50 24.1 ms), 부하
+  없는 core replay 기준선도 넘으므로(p50 25.9 ms) 스트리밍과 무관합니다. 원문 버퍼 상한은 모든 poll에서 지켰고, 무수신 구간 최대는
+  `raw` 모드 0.82\~4.1 ms, `chat` 모드 0.72\~2.8 ms로 두 모드가 같은 범위입니다(고치기 전 `raw` 21\~80 ms). 수신처 lock 한 번 점유
+  최대는 0.65\~4.1 ms입니다. 판정 (c)는 원문 버퍼가 스스로 보고하는 길이만 봅니다. `RawBuffer::push`가 같은 lock 안에서 매번
+  상한으로 자르므로 이 값은 구조상 상한을 넘을 수 없고, 프로세스 메모리(채팅 목록, 디코더 버퍼, 원문 보기 표시 텍스트와 그
+  snapshot이 잡은 block)는 재지 않습니다. 검증 기준의 메모리 상한 유지를 재려면 측정 방법과 예산 key가 따로 필요합니다. 측정 때
+  load average는 약 4\~5였습니다. 부하 상태는 관찰일 뿐 판정 근거가 아닙니다.
+- 코드·측정에서 확인한 사실과 추정: 원문 보기 표시 텍스트 준비는 이제 lock 안에서 snapshot(block `Arc` 복사)만 하고 변환은 lock
+  밖에서 합니다(ADR-0092 개정). 그래도 UI poll이 오래 걸린 것은 lock 보유(최대 4.1 ms)가 아니라 lock을 얻기까지 기다린 시간입니다
+  (측정 하나의 poll 수 4\~673회, 원문 보기 준비 호출도 변환 약 20\~25 ms보다 긴 235 ms\~1.42 s). 원인은 경합으로 추정합니다. reader는
+  pipe가 늘 차 있어 조각 처리(디코드 포함 약 0.5\~0.7 ms) 사이에 lock을 곧바로 다시 잡고, std `Mutex`는 기다린 순서를 보장하지
+  않습니다. 저장소에 남기지 않은 임시 측정(release, in-process)에서 reader가 조각 사이에 쉬지 않으면 UI 대기 최대 2.7 s·lock 점유
+  최대 1.9 ms였고, 조각 사이에 20 µs를 두면 UI 대기 최대 29 ms였습니다. UI가 수신처 lock을 기다리지 않는 증분 전달이나 디코드를
+  수신처 lock 밖으로 옮기는 수정은 agent-host 후속 작업 몫입니다.
 
 ## Compatibility
 
