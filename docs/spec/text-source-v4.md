@@ -259,7 +259,7 @@ nodes: [...]
 
 ```yaml
 format: stellar-tokens
-schema_version: "4"
+schema_version: "4"         # 계산 token이 있으면 "5"(식 문장)
 set:
   id: "<StableId>"
   name: "Brand"
@@ -270,6 +270,86 @@ tokens:                     # id 오름차순, 이름은 set 안에서 유일
     expression: "<기본 표현식 리터럴 node id>"
     type: length
     value: "16px"
+  -
+    id: "<TokenRef>"
+    name: "space/gutter"
+    value_type: length      # 리터럴 하나로 쓸 수 없는 기본 식(계산 token)
+    expression: "<식 root node id>"
+    formula: "{token <TokenRef>} * 2"
+```
+
+## 식 문장(schema 5)
+
+[ADR-0161](../adr/ADR-0161-expression-formula-text-and-readable-semantics.md)의 문법입니다. 리터럴 하나인 식은 위
+리터럴 형식(`expression`·`type`·`value`)이고, 그 밖의 식은 root node id(`expression`)와 식 문장(`formula`)입니다. 문법은
+[`stellar_expressions::text`](../../crates/expressions/src/text.rs), 값 리터럴은
+[`source_v4/formula.rs`](../../crates/project/src/document_io/source_v4/formula.rs)입니다.
+
+| 요소 | 표기 | 예 |
+|---|---|---|
+| 연산 | `+ - * / %`, `== != < <= > >=`, `and or`, 단항 `-`·`not`(결합 수준 순, 비교는 이어 쓰지 않음) | `{token …} * 2 + 4px` |
+| 참조 | `{token <id>}`, `{property <id> 0x0108 …}`, `{component-property <id>}`, `{env <이름>}`, `{context <id>}` | `{env viewport_width}` |
+| 함수·조건 | 함수 registry 이름 `name(a, b)`, `if(c, a, b)`, `match(x, <리터럴> => a, else => b)` | `clamp(x, 4px, 16px)` |
+| 리터럴 | `true`, `"문자열"`, `enum(<타입>) <variant>`, `null(<타입>)`, CSS 값(`16px`, `#ff0000`), `gradient(…)`, `shadow(…)`, `resource(<id>)`, `typography(…)` | `null(color)` |
+| node id | child는 부모 id·slot에서 유도한 id가 기본이고 다를 때만 `@<uuid>`, 공유 node는 `^<uuid>` | `(a + b)@<uuid>` |
+
+- 정규형(연산자 양옆 공백 하나, 인자 구분 `, `, 필요한 괄호만)만 받습니다. 중첩 깊이는 64단계까지입니다.
+- 식 문장이 하나라도 있는 token set·Context·컴포넌트 interface 파일은 `schema_version: "5"`, 없으면 `"4"`입니다. `"4"`
+  파일의 옛 표기(token `ast`, Context `default_ast`·`ast`, interface `<접두>_ast`: canonical AST bytes hex)도 계속 읽고,
+  다시 쓰면 식 문장입니다. `"4"` 파일의 식 문장과 `"5"` 파일의 hex 표기는 거부합니다.
+- Context 원본은 key default를 `default_expression`·`default_formula`, provision 값을 `expression`·`formula`로 씁니다.
+  컴포넌트 interface는 `<접두>_expression`·`<접두>_formula`(`default`·`initial`·`condition`·`to`)입니다.
+
+## View 변수·Variant(schema 5)
+
+View 파일 `view`의 `variables`·`variants`([ADR-0126](../adr/ADR-0126-guides-grids-view-variables-persistence.md))는
+값 문장으로 쓸 수 없던 값을 식 문장 값 리터럴(`gradient(…)` 등)로 쓰고, Variant override를 사람이 읽는 목록으로 씁니다
+(ADR-0161 결정 6).
+
+```yaml
+variants:
+  -
+    id: "<Variant id>"
+    when:
+      - "<변수 id> = enum(3329) 1"
+    properties:                              # 속성 patch, 경로 순
+      - "<node id> 0x0104 = #ff0000"
+    structure:                               # 구조 patch, node id 순
+      - "<node id> delete"
+      - "<node id> move <부모 id> <순서 키>"
+      -
+        add: "<새 node id>"                  # 또는 replace: "<base node id>" + id: "<새 node id>"
+        parent: "<부모 id>"
+        order_key: "80"
+        kind: frame
+        visible: "true"
+        locked: "false"
+        display_name: "…"
+        payload: …                           # node 항목과 같은 payload 문법
+    slots:                                   # (인스턴스, slot) 순
+      - "<인스턴스 id> <slot id> = <content id 목록|none>"
+      - "<인스턴스 id> <slot id> reset"
+```
+
+- 이 목록이나 새 값 리터럴을 쓰는 View 파일(다중 파일·단일 View)은 `schema_version: "5"`, 아니면 `"4"`입니다. `"4"` 파일의 옛
+  표기(`overrides`·`bytes` hex)도 계속 읽습니다.
+- 해석할 수 없는 node payload bytes만 `payload_bytes`(hex), 해석할 수 없는 typography 값만 `typography_bytes(<hex>)`로
+  보존합니다.
+
+## node 속성 Binding
+
+[ADR-0162](../adr/ADR-0162-node-binding-persistence.md). binding은 target 경로의 root인 node 항목의 선택 키 `bindings`에
+binding StableId 순으로 씁니다. 새 선택 키라 파일 버전은 바뀌지 않습니다.
+
+```yaml
+bindings:
+  -
+    id: "<binding StableId>"
+    property: "0x0108"                       # 이 node 기준 속성 경로(key 16진, 끝 [index] 또는 ["key"])
+    value_type: length
+    owner: "node <StableId>"                 # 또는 "component <StableId>"
+    expression: "<식 root node id>"
+    formula: "{token <TokenRef>} * 2"        # 리터럴 하나면 type·value
 ```
 
 ## asset catalog

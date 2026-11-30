@@ -181,3 +181,11 @@ ADR-0122 결정 3("옛 pointer는 새 pointer를 바꿈")의 작업 트리 부�
   stage·commit 또는 `stellar cache migrate`가 원본을 index에 넣고 옛 배치를 뺍니다. commit하면 전환이 끝납니다.
 - 되돌리기: 그 commit을 되돌리면 옛 배치가 돌아옵니다. 변환만 하고 commit하지 않았다면 `design/` 아래 새 원본 파일과
   `.stellar/cache/`를 지우면 변환 전 상태입니다(옛 배치는 그대로 있음).
+
+## 개정(2026-12-01, ADR-0161)
+
+결정 1의 "새 표현식 텍스트 문법을 따로 만들지 않습니다"와 결정 2의 계산 token `ast` 표기를
+[ADR-0161](ADR-0161-expression-formula-text-and-readable-semantics.md)이 바꿨습니다. expressions crate가 식 문장 문법을 정했고
+(`stellar_expressions::text`), interface의 `<접두>_ast`와 계산 token의 `ast`는 `<접두>_expression`·`<접두>_formula`,
+`expression`·`formula`로 씁니다. 식 문장이 있는 파일은 schema `"5"`이고 옛 hex 표기(`"4"`)는 계속 읽습니다. golden은
+`interface-v5`·`tokens-v5`가 새 기준이고 `*-v4`는 옛 표기 읽기 fixture입니다.

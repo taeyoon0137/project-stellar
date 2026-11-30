@@ -215,3 +215,11 @@ binding을 읽을 곳이 없음).
 ## Migration
 
 새 형식은 추가 전용입니다. Context가 없는 기존 문서는 그대로 열리고 저장 bytes도 같습니다.
+
+## 개정(2026-12-01, ADR-0161)
+
+- Context 원본(`design/context.stellar.yaml`)에서 리터럴이 아닌 식의 표기 `default_ast`·`ast`(canonical AST bytes hex)를 식
+  문장(`default_expression`·`default_formula`, `expression`·`formula`)으로 바꿨습니다. 식 문장이 있는 파일은 schema `"5"`이고
+  옛 hex 표기(`"4"`)는 계속 읽습니다([ADR-0161](ADR-0161-expression-formula-text-and-readable-semantics.md) 결정 4).
+- 컴포넌트가 owner인 Context 항목의 저장 위치는 그대로 root 문서 Context이고, library reader가 그 부분을 함께 돌려줍니다
+  (ADR-0161 결정 7).
