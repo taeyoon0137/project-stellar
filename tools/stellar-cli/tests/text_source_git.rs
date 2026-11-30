@@ -11,7 +11,10 @@ use std::{
 };
 
 use stellar_cli::json::{parse, JsonLimits, JsonValue};
-use stellar_ops::test_support::{large_document, save_documents, scaffold_project, TempDir};
+use stellar_ops::test_support::{
+    large_document, renamed_document, save_documents, save_text_document, scaffold_project,
+    with_view, TempDir,
+};
 
 const STELLAR: &str = env!("CARGO_BIN_EXE_stellar");
 
@@ -191,6 +194,34 @@ impl Repo {
         self.git(&["commit", "-qm", name]);
     }
 
+    /// `name` branch를 main에서 만들고 원본을 `model`로 저장해 commit합니다.
+    fn branch_with(&self, name: &str, model: &stellar_ops::test_support::FixtureDocument) {
+        self.git(&["switch", "-q", "main"]);
+        self.git(&["switch", "-qc", name]);
+        save_text_document(&self.root, model);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", name]);
+    }
+
+    /// 첫 문서의 (이름, View 수).
+    fn document_summary(&self) -> (String, usize) {
+        let project = result(&self.stellar(&["query", ".", "project"]), 0);
+        let document = &project
+            .get("result")
+            .unwrap()
+            .get("documents")
+            .unwrap()
+            .as_array()
+            .unwrap()[0];
+        let views = document.get("pages").unwrap().as_array().unwrap()[0]
+            .get("views")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len();
+        (string(document, "name").to_owned(), views)
+    }
+
     fn unmerged(&self) -> Vec<String> {
         let text = self.git(&["diff", "--name-only", "--diff-filter=U"]);
         text.lines().map(str::to_owned).collect()
@@ -364,4 +395,25 @@ fn a_real_text_source_conflict_is_listed_and_resolved_to_theirs() {
     assert!(repo.unmerged().is_empty());
     assert_eq!(string(&repo.node(&kid), "name"), "theirs-name");
     assert_eq!(repo.git(&["diff", "--name-only"]), "");
+}
+
+/// 한 branch가 View(새 원본 파일)를 더하고 다른 branch가 문서 이름을 바꾸면 driver 없는 Git은 깨끗이 합칩니다. driver를
+/// 설치해도 같아야 합니다(ADR-0153 결정 1): driver 문맥(작업 트리 = ours)에는 새 View 파일이 없어 의미 병합은 그쪽을
+/// 읽지 못하지만, 충돌 없는 줄 병합 결과를 받습니다.
+#[test]
+fn a_view_added_on_one_branch_merges_with_a_rename_on_the_other_through_the_driver() {
+    let repo = Repo::new("text-driver-view");
+    repo.trust_and_install();
+    repo.branch_with("view", &with_view(&large_document(4), 1));
+    repo.branch_with("renamed", &renamed_document(&large_document(4), "New Name"));
+    let merged = repo.git_output(&["merge", "--no-edit", "view"]);
+    assert_eq!(
+        merged.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    assert!(repo.unmerged().is_empty());
+    assert_eq!(repo.document_summary(), ("New Name".to_owned(), 2));
+    result(&repo.stellar(&["validate", "."]), 0);
 }

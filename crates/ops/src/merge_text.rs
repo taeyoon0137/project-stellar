@@ -17,10 +17,17 @@
 //!    ours 정의를 씁니다.
 //! 4. 결과 snapshot을 문서 레코드로 되돌려 원본 파일 집합으로 인코딩하고, 다시 읽은 의미가 결과와 같을 때만 받습니다.
 //!
-//! Git merge driver는 한 경로의 세 bytes만 받습니다([`merge_text_file`]). driver는 저장소 최상위에서 실행되고 그때
-//! 작업 트리는 merge 전 ours이므로, 나머지 원본 파일은 작업 트리 것을 세 쪽 공통 문맥으로 씁니다. 결과가 그 경로 밖의
-//! 원본 파일까지 바꿔야 하면 driver로 표현할 수 없어 병합하지 않습니다(Git이 conflict로 남기고 conflict 세션이 세 stage
-//! 전체로 다시 병합함).
+//! Git merge driver는 한 경로의 세 bytes만 받습니다([`merge_text_file`], ADR-0153 결정 1·2).
+//!
+//! - 먼저 줄 단위 3-way 병합([`merge_lines`])을 합니다. 충돌이 없으면 그 결과를 넣은 작업 트리 원본 집합을 한 번
+//!   읽어(decode) 맞으면 받습니다. 의미 병합(세 쪽 해석·병합·인코딩)은 하지 않습니다.
+//! - 줄 병합이 충돌이거나 결과를 읽을 수 없으면 의미 병합합니다. driver는 저장소 최상위에서 실행되고 그때 작업 트리는
+//!   merge 전 ours이므로, 나머지 원본 파일은 작업 트리 것을 세 쪽 공통 문맥으로 씁니다. 결과가 그 경로 밖의 원본
+//!   파일까지 바꿔야 하면 driver로 표현할 수 없어 병합하지 않습니다.
+//! - 그 문맥은 다른 쪽 원본 파일을 모릅니다. 다른 쪽이 새 원본 파일(View 등)을 더했거나 지웠으면 그쪽을 문맥과 함께 읽을
+//!   수 없습니다. 이때 줄 병합이 충돌 없이 끝났으면 그 결과를 받습니다. driver가 없을 때 Git이 쓰는 bytes와 같아 일반
+//!   Git보다 나빠지지 않습니다. 줄 병합도 충돌이면 병합하지 않고(Git이 conflict로 남김) conflict 세션이 세 쪽 commit의
+//!   원본 전체로 다시 병합합니다.
 //!
 //! 이 모듈은 파일을 쓰지 않습니다.
 
@@ -34,6 +41,7 @@ use stellar_project::document_io::source_v4::interface;
 use stellar_project::document_io::source_v4::project::{decode, encode, TextProject};
 use stellar_semantic_diff::snapshot::SemanticSnapshot;
 use stellar_semantic_merge::apply::{reconcile, Reconciliation};
+use stellar_semantic_merge::line_merge::{merge_lines, LineMerge};
 use stellar_semantic_merge::model::MergeInput;
 
 use crate::candidate::file_merge::FileMergeOutcome;
@@ -381,9 +389,51 @@ fn with_side(context: &Files, relative: &str, bytes: &[u8]) -> Result<Files, Tex
     Ok(files)
 }
 
+/// 바이트 결과: 빈 bytes는 파일 없음입니다.
+fn file_outcome(bytes: &[u8]) -> FileMergeOutcome {
+    if bytes.is_empty() {
+        FileMergeOutcome::Deleted
+    } else {
+        FileMergeOutcome::Merged(bytes.to_vec())
+    }
+}
+
+/// 줄 병합 결과를 넣은 원본 집합을 읽을 수 있는지(driver 빠른 길의 검증, 모듈 문서).
+fn reads_with(context: &Files, relative: &str, bytes: &[u8]) -> bool {
+    with_side(context, relative, bytes).is_ok_and(|files| decode(&files).is_ok())
+}
+
 /// Git merge driver 한 경로(`relative`, `design/` 기준)의 세 bytes를 병합합니다(모듈 문서). `context`는 작업 트리의
 /// 나머지 원본 파일입니다(그 경로가 들어 있으면 무시함). 빈 bytes는 그쪽에 파일이 없음입니다.
+///
+/// 줄 병합이 충돌 없이 끝나고 그 결과를 문맥과 함께 읽을 수 있으면 그 결과입니다. 아니면 의미 병합 결과이고, 의미
+/// 병합이 한쪽을 문맥과 함께 읽지 못했거나(`Decode`) 결과가 이 경로 밖 원본도 바꿔야 하면(`OtherFiles`) 충돌 없는 줄
+/// 병합 결과로 물러섭니다(일반 Git과 같은 bytes).
 pub fn merge_text_file(
+    context: &Files,
+    relative: &str,
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+) -> Result<FileMergeOutcome, TextMergeError> {
+    let lines = merge_lines(base, ours, theirs);
+    if let LineMerge::Clean(merged) = &lines {
+        if reads_with(context, relative, merged) {
+            return Ok(file_outcome(merged));
+        }
+    }
+    match merge_text_file_semantic(context, relative, base, ours, theirs) {
+        Err(TextMergeError::Decode { .. } | TextMergeError::OtherFiles(_))
+            if lines.clean().is_some() =>
+        {
+            Ok(file_outcome(lines.clean().unwrap_or_default()))
+        }
+        other => other,
+    }
+}
+
+/// driver 한 경로의 의미 병합: 문맥에 세 쪽 bytes를 넣은 원본 집합 셋을 병합합니다.
+fn merge_text_file_semantic(
     context: &Files,
     relative: &str,
     base: &[u8],

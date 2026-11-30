@@ -272,15 +272,30 @@ fn interfaces_merge_member_by_member() {
         FileMergeOutcome::Merged(expected[&relative].clone().into_bytes())
     );
 
-    // 같은 Property를 두 쪽이 다르게 바꿈.
+    // 같은 Property의 서로 다른 줄(ours 기본값, theirs 이름)을 두 쪽이 바꿈. member 단위로는 겹치지만 줄 단위로는 겹치지
+    // 않아 driver가 없을 때 Git이 깨끗이 합칩니다. driver도 그 줄 병합 결과를 받습니다(ADR-0153 결정 1).
     let renamed = files(&toggle(&[(510, "enabled", true)]), &[]);
-    assert!(matches!(
+    let both = files(&toggle(&[(510, "enabled", false)]), &[]);
+    assert_eq!(
         merge_source_file(
             &ours,
             &relative,
             bytes(&base, &relative),
             bytes(&ours, &relative),
             bytes(&renamed, &relative),
+        )
+        .unwrap(),
+        FileMergeOutcome::Merged(both[&relative].clone().into_bytes())
+    );
+    // 같은 줄(이름)을 두 쪽이 다르게 바꾸면 병합하지 않습니다.
+    let other_name = files(&toggle(&[(510, "active", true)]), &[]);
+    assert!(matches!(
+        merge_source_file(
+            &renamed,
+            &relative,
+            bytes(&base, &relative),
+            bytes(&renamed, &relative),
+            bytes(&other_name, &relative),
         ),
         Err(TextMergeError::Library { unit: "interface" })
     ));

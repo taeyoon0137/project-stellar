@@ -311,6 +311,37 @@ pub fn large_document(node_count: usize) -> DocumentModel {
     model
 }
 
+/// `model`의 첫 페이지에 빈 root Frame 하나를 가진 View를 더한 문서(병합 시험용). View와 root id는 `seed`로 정합니다.
+/// 원본으로 쓰면 새 View 파일이 생깁니다.
+pub fn with_view(model: &DocumentModel, seed: u64) -> DocumentModel {
+    let id = |n: u64| StableId::new_v7(2_000_000_000_000 + seed * 16 + n, 0x0456, seed);
+    let mut records = model.to_records().expect("records");
+    records.definition.pages[0]
+        .add_view(ViewDefinition::new(id(0), format!("View {seed}"), id(1)))
+        .expect("view");
+    records.nodes.push(NodeRecord {
+        id: id(1),
+        parent: None,
+        order_key: OrderKey::between(None, None),
+        visible: true,
+        locked: false,
+        display_name: format!("root {seed}"),
+        payload: NodePayload::Frame(FramePayload::default()),
+    });
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
+/// 이름만 `name`으로 바꾼 문서(병합 시험용, 문서 원본 파일 한 줄 변경).
+pub fn renamed_document(model: &DocumentModel, name: &str) -> DocumentModel {
+    let mut records = model.to_records().expect("records");
+    records.definition.rename(name.into());
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
 /// 서로 다른 누락 Path를 clip하는 Frame을 만들어 실제 validator 경고를 생성합니다.
 pub fn document_with_unresolved_clips(count: usize) -> DocumentModel {
     use crate::core_types::reference::NodeRef;

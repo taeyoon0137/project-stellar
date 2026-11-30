@@ -125,3 +125,115 @@ fn the_same_context_item_changed_differently_is_an_engine_conflict() {
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].object, sid(900));
 }
+
+// ── driver 한 경로: 줄 병합 우선과 문맥 불일치(ADR-0153 결정 1) ──
+
+use stellar_document::definitions::ViewDefinition;
+use stellar_document::frame::FramePayload;
+use stellar_document::records::{NodePayload, NodeRecord};
+
+/// View 하나(`sid(3)`)짜리 문서에 View `view`(root `root`)를 더한 원본. `name`은 문서 이름입니다.
+fn view_files(name: &str, extra_views: &[(u64, u64)]) -> Files {
+    let mut document = SceneBuilder::new(sid(1), sid(2), sid(3), sid(10))
+        .frame(sid(11), sid(10))
+        .build();
+    let mut records = document.to_records().unwrap();
+    records.definition.rename(name.into());
+    for (view, root) in extra_views {
+        records.definition.pages[0]
+            .add_view(ViewDefinition::new(
+                sid(*view),
+                format!("View {view}"),
+                sid(*root),
+            ))
+            .unwrap();
+        records.nodes.push(NodeRecord {
+            id: sid(*root),
+            parent: None,
+            order_key: crate::core_types::order_key::OrderKey::between(None, None),
+            visible: true,
+            locked: false,
+            display_name: format!("root {root}"),
+            payload: NodePayload::Frame(FramePayload::default()),
+        });
+    }
+    document = stellar_document::model::DocumentModel::from_records(records)
+        .unwrap()
+        .0;
+    encode(&TextProject {
+        document,
+        components: ComponentLibrary::new(),
+        token_sets: Vec::new(),
+        images: Default::default(),
+    })
+    .unwrap()
+    .files
+}
+
+const DOCUMENT: &str = "document.stellar.yaml";
+
+#[test]
+fn a_view_added_on_the_other_side_merges_as_the_clean_line_merge() {
+    // theirs가 View 파일을 더하고 ours가 문서 이름을 바꿨습니다. driver 문맥(작업 트리 = ours)에는 theirs의 새 View 파일이
+    // 없어 theirs 문서를 읽을 수 없습니다. 줄 병합은 충돌이 없으므로 그 결과(Git과 같은 bytes)를 받습니다.
+    let base = view_files("Doc", &[]);
+    let ours = view_files("New Name", &[]);
+    let theirs = view_files("Doc", &[(30, 40)]);
+    let new_file = theirs
+        .keys()
+        .find(|path| !base.contains_key(*path))
+        .cloned()
+        .unwrap();
+    let lines = merge_lines(
+        base[DOCUMENT].as_bytes(),
+        ours[DOCUMENT].as_bytes(),
+        theirs[DOCUMENT].as_bytes(),
+    );
+    let LineMerge::Clean(expected) = lines else {
+        panic!("줄 병합이 충돌");
+    };
+    let outcome = merge_text_file(
+        &ours,
+        DOCUMENT,
+        base[DOCUMENT].as_bytes(),
+        ours[DOCUMENT].as_bytes(),
+        theirs[DOCUMENT].as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(outcome, FileMergeOutcome::Merged(expected.clone()));
+    // Git이 theirs의 새 View 파일을 함께 놓으면 결과 프로젝트는 두 변경을 모두 담고 읽힙니다.
+    let mut merged = ours.clone();
+    merged.insert(DOCUMENT.into(), String::from_utf8(expected).unwrap());
+    merged.insert(new_file.clone(), theirs[&new_file].clone());
+    let project = decode(&merged).unwrap();
+    assert_eq!(project.document.definition().display_name(), "New Name");
+    assert_eq!(project.document.definition().pages[0].views.len(), 2);
+}
+
+#[test]
+fn views_added_on_both_sides_stay_a_conflict_for_the_session() {
+    // 두 쪽이 View를 하나씩 더하면 문서 파일의 View 목록 끝에 같은 자리 삽입이라 줄 병합도 충돌입니다. 문맥으로는 의미
+    // 병합도 못 하므로(일반 Git과 같이) 병합하지 않고 conflict 세션에 맡깁니다.
+    let base = view_files("Doc", &[]);
+    let ours = view_files("Doc", &[(30, 40)]);
+    let theirs = view_files("Doc", &[(50, 60)]);
+    let error = merge_text_file(
+        &ours,
+        DOCUMENT,
+        base[DOCUMENT].as_bytes(),
+        ours[DOCUMENT].as_bytes(),
+        theirs[DOCUMENT].as_bytes(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, TextMergeError::Decode { .. }), "{error}");
+    // 세 쪽 원본 집합 전체(conflict 세션의 입력)로는 병합됩니다.
+    let TextMerge::Merged(result) = merge_text(&TextSides { base, ours, theirs }).unwrap() else {
+        panic!("병합되지 않음");
+    };
+    assert_eq!(
+        decode(&result).unwrap().document.definition().pages[0]
+            .views
+            .len(),
+        3
+    );
+}
