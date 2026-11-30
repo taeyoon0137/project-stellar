@@ -102,7 +102,7 @@
     쓰는 제품 경로. §9.3 표에 pointer schema 열과 context-set chunk, reader의 context-set 읽기. §1 범위 밖에
     `ContextSet` 내부 형식. §5.3 family 4, §7 `context-set` kind, §16.4 3단계, 부록 A, 머리 기준 commit 줄.
   - `docs/spec/stellar-format-compatibility.md` — §2 chunk payload 스키마 버전 행(비교 규칙), kind 수, family 값,
-    §4.2 chunk pointer 행, 머리 기준 commit 줄.
+    §4.2 chunk pointer 행, §5 "기존 kind payload의 스키마 변경" 행(§4.2와 같은 규칙), 머리 기준 commit 줄.
   - `docs/spec/stellar-semantic-model.md` — §2.5.1 끝의 schema 문장에 형식 명세 §9.2 참조.
   - `docs/spec/conformance/binary/document_manifest_{text_styles,context,context_truncated,context_trailing}.hex`(신규)와
     `manifest.yaml` — 받아들임 2(schema 2에 해당하는 payload, schema 3에 해당하는 payload), 거부 2(View 항목 뒤 15·17
@@ -141,3 +141,7 @@
   `schema_version`을 비교하지 않는다고 적지만, 제품 열기 경로(`project::saved_project`)는 migration 정책
   (`project::migration::decide`)으로 판정합니다. storage 열기 함수(형식 명세 §12) 자체는 여전히 비교하지 않으므로, 어느
   계층을 기준으로 적을지 정해 따로 고칩니다.
+- 같은 갈래의 낡은 내용(이번에 고치지 않음): 형식 명세 §16.1과 호환성 문서 §2·§6은 `LATEST_SCHEMA` = 2와 제품
+  registry의 noop v1→v2 step을 적지만, 구현은 `LATEST_SCHEMA` = `PRODUCT_SCHEMA_VERSION` = 1이고 제품 step 표
+  (`PRODUCT_STEPS`)가 비어 있습니다. 형식 명세 §13.1의 "제품 코드에 현재 storage 스키마 버전 상수가 없다"도 같습니다.
+  보안 문서 §5.7 표에는 context-set chunk decode 실패(`LoadDocumentError::Context`) 행이 없습니다.

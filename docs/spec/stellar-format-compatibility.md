@@ -2,7 +2,7 @@
 
 - 문서 종류: 규범(normative) 명세와 현재 구현 기록.
 - WBS: XXVIII.2.4
-- 기준 commit: `78a574a` 위의 구현(§2·§4.6·§8의 YAML 항목은 `24728e3`, §2·§4.2의 chunk pointer 스키마·kind·문서
+- 기준 commit: `78a574a` 위의 구현(§2·§4.6·§8의 YAML 항목은 `24728e3`, §2·§4.2·§5의 chunk pointer 스키마·kind·문서
   ChunkId family 항목은 `ef0a622`에 맞춰 갱신). 형식은 [`stellar-format.md`](stellar-format.md)(이하 "형식 명세"),
   보안 한도는 [`stellar-format-security.md`](stellar-format-security.md)(이하 "보안 문서")에 있습니다.
 - 표기: 형식 명세 §0과 같습니다.
@@ -166,7 +166,7 @@ ADR-0009).
 | 새 hash 알고리즘 | `UnknownAlgorithm` | 새 prefix + 새 ADR + migration(ADR-0004) |
 | 새 optional chunk kind | 영향 없음(존재만 확인) | kind 등록 + golden test 갱신 |
 | 새 required chunk kind | 규칙상 거부해야 하나 현재는 열림(§4.3) | kind 등록 + golden test 갱신. 구버전 거부가 필요하면 §9 G2 해결이 선행 |
-| 기존 kind payload의 스키마 변경 | 감지하지 않음(§4.2) | migration step 등록 + golden fixture 기대값 갱신 + ADR(ADR-0011) |
+| 기존 kind payload의 스키마 변경 | DocumentManifest는 pointer `schema_version`이 1·2·3이 아니거나 payload로 정한 값과 다르면 `UnsupportedSchema`로 읽기 실패. 그 밖의 kind는 감지하지 않음(§4.2) | migration step 등록 + golden fixture 기대값 갱신 + ADR(ADR-0011) |
 | 새 optional tagged field | 건너뛰거나(storage) 보존(AssetRecord) | 없음 |
 | 새 mandatory tagged field | `UnknownMandatoryTag` | 스키마 변경으로 취급 |
 | YAML 키 추가 | `UnknownKey`로 열기 실패 | 스키마 변경으로 취급. `schema_version` 비교가 없으므로(§4.6) 버전 번호만으로는 구분 불가 |
