@@ -167,3 +167,11 @@ Accepted (2026-11-23). 엔진 lane `text-source-codec`(V.10.3·V.10.4·IX.11.21�
    `stellar_project::migration::product_registry`로 `PRODUCT_SCHEMA_VERSION`까지 변환하고, 결과가 제품 열기 판정에서
    편집 가능인지 확인합니다(결정 4의 "제품 step 표만 제품 registry"). schema 1 고정 bytes golden은 모든 node 종류(Frame·
    Rectangle·Text에 더해 Ellipse·Line·Polygon·Path·Image·Fragment·ComponentInstance)를 덮습니다.
+
+## 개정(2026-12-01, read-robust)
+
+1. **디스크 원본의 node 줄 범위는 loader event 위치로 찾습니다(결정 6 보완, ADR-0149 결정 3).** 결정 6은 "디스크 bytes를
+   같은 규칙으로 스캔"한다고 했지만, 그 규칙은 canonical writer 모양(`nodes:`, `  -` 한 줄, 다음 줄 `    id: "<id>"`)만
+   알아서 reader가 받아들이는 손 편집(따옴표 없는 id, `- id:` 압축 표기, 항목 안 빈 줄 등)에서 node를 놓치거나 범위를
+   잘랐습니다. 디스크 원본은 제한 loader의 위치 tree로 최상위 `nodes` 항목의 `-` 줄부터 마지막 내용 줄까지를 찾습니다.
+   writer가 방금 쓴 텍스트(`encode`의 표)는 같은 결과를 내는 빠른 줄 스캔을 그대로 씁니다.

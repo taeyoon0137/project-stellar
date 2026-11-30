@@ -313,7 +313,11 @@ text-styles:                 # 문서 StableId 오름차순, 각 항목은 위 T
 
 ## node 위치(source span)
 
-`stellar query <design 폴더> --source-span <node StableId>`는 node 항목의 파일(`design/` 기준)과 시작·끝 줄(1부터, 끝 포함)을 돌려줍니다. 줄 범위는 `nodes` 목록에서 `  -`로 시작하는 항목입니다.
+`stellar query <design 폴더> --source-span <node StableId>`는 node 항목의 파일(`design/` 기준)과 시작·끝 줄(1부터, 끝 포함)을 돌려줍니다. 줄은 디스크 파일 기준입니다. 손으로 고친 파일(따옴표 없는 id, `- id:` 압축 표기, id가 첫 키가 아님, 항목 안 빈 줄·주석, flow 표기)도 reader와 같은 제한 loader로 읽어 찾습니다(ADR-0149 결정 3).
+
+- 시작 줄은 최상위 `nodes` 목록에서 그 항목의 표시 `-`가 있는 줄입니다. `-`가 없는 flow 항목은 첫 내용 줄입니다.
+- 끝 줄은 다음 항목(또는 목록 다음 token) 앞의 마지막 내용 줄입니다. 빈 줄과 주석만 있는 줄은 넣지 않습니다.
+- `$ref` 항목과 id를 StableId로 읽을 수 없는 항목은 표에 없습니다.
 
 ## Git 병합
 

@@ -15,6 +15,9 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 - 제한 loader 오류의 열 기준이 섞여 있었습니다. `LoaderError`와 `SourceDiagnostic` 문서는 1부터라고 하지만, parser 단계
   오류(중복 키, anchor, tag, parse 등)는 `yaml-rust2` marker 열(0부터)을 그대로 썼습니다. `non-printable`만 1부터였습니다.
   편집기에서 줄:열로 이동하면 한 칸 앞을 가리켰습니다.
+- node 줄 범위(`stellar query <design> --source-span`)는 canonical writer 모양만 아는 줄 스캐너였습니다. reader가 받아들이는
+  손 편집(따옴표 없는 id, `- id:` 압축 표기, node 안 빈 줄)에서 node를 찾지 못하거나(exit 66) 범위를 잘랐습니다. ADR-0077
+  결정 6은 손 편집 파일도 그 파일 기준 줄이라고 했지만 맞지 않았습니다.
 
 ## Decision
 
@@ -27,12 +30,20 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 2. **loader 오류의 줄과 열은 모두 1부터 셉니다.** parser 단계 오류와 scanner 오류는 marker 열에 1을 더합니다. 열은 BOM 다음
    문자부터 센 문자 수입니다. 위치가 없는 오류(`input-too-large`, `empty-document`)는 지금처럼 `(0, 0)`입니다. golden corpus의
    `restricted-yaml` 오류 기대값 여섯 개와 corpus README §8 관찰 기록을 1-기반으로 고쳤습니다.
+3. **loader가 위치 tree를 내고, 디스크 원본의 node 줄 범위는 그것으로 찾습니다.** `load_restricted_located`는
+   `load_restricted`와 같은 규칙으로 읽으면서 값 tree와 같은 모양의 위치 tree(스칼라 시작, 컨테이너 시작·끝 event,
+   mapping 키 위치)를 함께 냅니다. `load_restricted`는 위치를 기록하지 않아 비용이 그대로입니다. node 줄 범위는 최상위
+   `nodes` 항목마다 항목 표시 `-`의 줄(없는 flow 항목은 첫 내용 줄)부터, 다음 항목이나 목록 다음 token 앞의 마지막
+   내용 줄(빈 줄·주석만 있는 줄 제외)까지입니다. id는 reader와 같은 값 tree에서 읽으므로 따옴표·키 순서와 무관합니다.
+   writer가 방금 쓴 canonical 텍스트의 표(`encode`)는 같은 결과를 내는 빠른 줄 스캔을 씁니다(writer 출력에서 두 방법이
+   같다는 시험을 둠). ADR-0077 결정 6에 개정 절을 더했습니다.
 
 ## Alternatives
 
 | 대안 | 판단 |
 |---|---|
 | BOM을 받지 않고 `bom` 전용 오류로 줄 1·열 1을 알림 | 원인은 알기 쉬워지지만 편집기 설정 하나로 원본 전체가 열리지 않습니다. BOM은 내용이 아니라 인코딩 표시이고 같은 parser의 bytes 경로도 떼므로 받아들이는 쪽을 골랐습니다 |
+| node 줄 스캐너만 넓힘(빈 줄·주석 건너뛰기, `-` 들여쓰기로 항목 찾기, 항목 안 어디서든 id 키 찾기, 따옴표 없는 id) | 작지만 flow 표기, 따옴표 키, 여러 줄 스칼라를 다시 흉내 내야 하고 reader와 다르게 읽을 여지가 남습니다. 오류 위치 찾기(결정 5)도 같은 위치 정보가 필요해 loader에서 한 번 만들었습니다 |
 | 열 기준을 0부터로 문서를 고침 | `LoaderError`·`SourceDiagnostic` 문서와 `non-printable`·`lookahead-too-large`가 이미 1부터이고, 줄도 1부터입니다. 문서를 따르는 쪽으로 맞췄습니다 |
 
 ## Consequences
@@ -50,6 +61,9 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 ## Performance
 
 - BOM 확인은 첫 문자 비교 한 번입니다. 열 보정은 오류 경로에서만 합니다.
+- 위치 tree는 `load_restricted_located`를 부를 때만 만듭니다. 열기·저장의 `decode`는 그대로 `load_restricted`입니다.
+  디스크 node 줄 범위(`open_dir`, `--source-span`)는 View·Frame·컴포넌트 파일을 한 번 더 읽습니다. 저장(`encode`)의
+  표는 예전 줄 스캔이라 저장 비용이 늘지 않습니다.
 
 ## Security
 

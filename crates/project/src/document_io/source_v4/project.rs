@@ -41,7 +41,7 @@ use super::catalog::{self, AssetCatalog, CATALOG_PATH};
 use super::context::{self, CONTEXT_PATH};
 use super::css::{self, invalid, unsupported};
 use super::slug::unique_slugs;
-use super::span::{node_spans, SpanTable};
+use super::span::{canonical_node_spans, node_spans, SourceSpan, SpanTable};
 use super::token::{self, TokenSetSource};
 use super::{documents, interface, node, VERSION};
 use crate::yaml::loader::MAX_INPUT_BYTES;
@@ -488,7 +488,7 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
     }
 
     let encoded = EncodedProject {
-        spans: spans(&files),
+        spans: span_table(&files, canonical_node_spans),
         files,
     };
     // 다시 읽은 의미가 같아야 씁니다(손실 저장 없음).
@@ -500,8 +500,16 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
     Ok(encoded)
 }
 
-/// 파일 집합의 node 위치 표.
+/// 파일 집합의 node 위치 표. 손으로 고친 디스크 파일도 그 파일 기준 줄입니다([`node_spans`]).
 pub fn spans(files: &BTreeMap<String, String>) -> SpanTable {
+    span_table(files, node_spans)
+}
+
+/// `scan`으로 node가 있는 파일의 위치 표를 만듭니다. [`encode`]는 방금 쓴 canonical 텍스트라 빠른 줄 스캔을 씁니다.
+fn span_table(
+    files: &BTreeMap<String, String>,
+    scan: fn(&str, &str) -> Vec<(StableId, SourceSpan)>,
+) -> SpanTable {
     files
         .iter()
         .filter(|(path, _)| {
@@ -509,7 +517,7 @@ pub fn spans(files: &BTreeMap<String, String>) -> SpanTable {
                 || path.starts_with("components/")
                 || (documents::is_documents_path(path) && path.contains("/pages/"))
         })
-        .flat_map(|(path, text)| node_spans(path, text))
+        .flat_map(|(path, text)| scan(path, text))
         .collect()
 }
 
