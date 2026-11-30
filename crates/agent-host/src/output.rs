@@ -11,15 +11,22 @@
 //!
 //! lock은 입력 한 조각을 처리하는 동안만 잡습니다. UI는 [`SessionOutput::chat_since`]·
 //! [`SessionOutput::take_signals`]로 증분만 가져가므로, UI가 느려도 수신은 멈추지 않습니다.
+//! 원문 보기 표시 텍스트와 원문 byte는 lock 안에서 snapshot([`RawSnapshot`], block `Arc` 복사)만 만들고 변환·복사는
+//! lock 밖에서 합니다. 그래서 원문 보기를 준비하는 동안에도 수신과 UI poll이 그 준비를 기다리지 않습니다(아키텍처 §6.3
+//! 단일 점유 2 ms, ADR-0092 개정). lock을 한 번에 가장 오래 잡은 시간은 [`SessionOutput::take_max_lock_hold`]로
+//! 잽니다(시간만, 내용 없음).
 //! 내용은 세션 메모리에만 있고 `Debug`는 개수만 씁니다.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::chat::{AgentChatItem, ChatLog, DisplayText};
 use crate::decoder::{CliSignal, DecodeFailure, Decoder, DecoderKind};
 use crate::process::OutputSink;
-use crate::raw::{RawBuffer, RawStream};
+use crate::raw::{RawBuffer, RawSnapshot, RawStream};
 
 /// 세션 처리에 넘길 출력 신호.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +50,36 @@ struct State {
 #[derive(Debug)]
 pub struct SessionOutput {
     state: Mutex<State>,
+    /// lock을 한 번에 가장 오래 잡은 시간(ns, [`SessionOutput::take_max_lock_hold`]).
+    max_hold_nanos: AtomicU64,
+}
+
+/// 잡은 lock. 놓을 때 잡고 있던 시간을 `max_hold_nanos`에 반영합니다.
+struct Held<'a> {
+    guard: MutexGuard<'a, State>,
+    since: Instant,
+    max_hold_nanos: &'a AtomicU64,
+}
+
+impl Deref for Held<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.guard
+    }
+}
+
+impl DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.guard
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let nanos = u64::try_from(self.since.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.max_hold_nanos.fetch_max(nanos, Ordering::Relaxed);
+    }
 }
 
 /// 원문 버퍼 통계(내용 없음).
@@ -69,11 +106,23 @@ impl SessionOutput {
                 signals: VecDeque::new(),
                 closed: [false; 2],
             }),
+            max_hold_nanos: AtomicU64::new(0),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> Held<'_> {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Held {
+            guard,
+            since: Instant::now(),
+            max_hold_nanos: &self.max_hold_nanos,
+        }
+    }
+
+    /// 지난 호출(처음이면 만든 때) 뒤 수신처 lock을 한 번에 가장 오래 잡은 시간을 돌려주고 0으로 되돌립니다. 수신 처리,
+    /// UI 증분 조회, 원문 snapshot이 모두 이 lock을 씁니다. lock을 얻기까지 기다린 시간은 들어 있지 않습니다.
+    pub fn take_max_lock_hold(&self) -> Duration {
+        Duration::from_nanos(self.max_hold_nanos.swap(0, Ordering::Relaxed))
     }
 
     /// 사용자가 보낸 문장을 채팅 목록에 더합니다(CLI 전달과 같은 동작에서 호출).
@@ -104,18 +153,19 @@ impl SessionOutput {
         self.lock().decoder.failure()
     }
 
-    /// 원문 보기 표시 텍스트.
-    pub fn raw_display_text(&self) -> String {
-        self.lock().raw.display_text()
+    /// 원문 버퍼 snapshot. lock 안에서는 block `Arc` 복사만 합니다([`RawBuffer::snapshot`]).
+    pub fn raw_snapshot(&self) -> RawSnapshot {
+        self.lock().raw.snapshot()
     }
 
-    /// 원문 byte(받은 순서 그대로, 상한 안).
+    /// 원문 보기 표시 텍스트. snapshot만 lock 안에서 만들고 변환은 lock 밖에서 합니다.
+    pub fn raw_display_text(&self) -> String {
+        self.raw_snapshot().display_text()
+    }
+
+    /// 원문 byte(받은 순서 그대로, 상한 안). 복사는 lock 밖에서 합니다.
     pub fn raw_bytes(&self) -> Vec<u8> {
-        self.lock()
-            .raw
-            .segments()
-            .flat_map(|s| s.bytes.iter().copied())
-            .collect()
+        self.raw_snapshot().bytes()
     }
 
     /// 원문 버퍼 통계.

@@ -1,9 +1,15 @@
-//! 원문 보기 버퍼 (XXIX.2.12): 제어 문자 주입 무력화, 상한 유지·잘림 표시, 진단·snapshot에 내용 0, 실측.
+//! 원문 보기 버퍼 (XXIX.2.12): 제어 문자 주입 무력화, 상한 유지·잘림 표시, 진단·snapshot에 내용 0, 원문 보기 준비의
+//! 수신처 lock 점유, 실측.
 
 mod support;
 
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use stellar_agent_host::decoder::DecoderKind;
+use stellar_agent_host::output::SessionOutput;
+use stellar_agent_host::process::OutputSink;
 use stellar_agent_host::raw::{RawBuffer, RawStream, DEFAULT_RAW_CAP_BYTES};
 use stellar_agent_host::session::{
     AgentSession, AgentSessionId, SessionEffect, SessionEvent, SessionMode, UserStartRequest,
@@ -72,12 +78,79 @@ fn overflow_keeps_memory_cap_and_marks_truncation() {
     assert!(buffer.truncated());
     assert_eq!(buffer.received(), 64 * (64 * 1024 + 2));
     assert_eq!(buffer.dropped() + buffer.len() as u64, buffer.received());
-    assert!(buffer.display_text().starts_with("[앞부분 "));
+    assert!(buffer.snapshot().display_text().starts_with("[앞부분 "));
+}
+
+/// 원문 보기 표시 텍스트 준비가 수신처 lock 안에서 변환하지 않습니다(ADR-0092 개정, 아키텍처 §6.3 단일 점유 2 ms). 상한을
+/// 넘는 출력이 흐르는 동안 표시 텍스트를 여러 번 준비해도 lock 한 번 점유 최대가 기준 이하입니다. lock 안에서 하는 일은 받은
+/// 조각 추가와 snapshot(block `Arc` 복사)뿐입니다.
+///
+/// 출력은 디코드하지 않는 stderr로 흘립니다. stdout 디코드는 원문 보기와 무관한 수신 처리이고 debug build에서 64 KiB
+/// 조각당 수 ms라, 디코드를 포함한 부하의 lock 점유는 스트리밍 게이트(XXIX.6.7)가 release build로 잽니다.
+#[test]
+fn raw_view_preparation_keeps_receiver_lock_short_while_output_overflows() {
+    const LOCK_HOLD_LIMIT: Duration = Duration::from_millis(2);
+    const PREPARES: usize = 4;
+    let output = Arc::new(SessionOutput::new(
+        DecoderKind::CodexExecJsonlV1,
+        DEFAULT_RAW_CAP_BYTES,
+    ));
+    let chunk: Vec<u8> = b"line \x1b[31mred\x1b[0m\ttab\n"
+        .iter()
+        .copied()
+        .cycle()
+        .take(64 * 1024)
+        .collect();
+    for _ in 0..=DEFAULT_RAW_CAP_BYTES / chunk.len() {
+        output.on_output(RawStream::Stderr, &chunk);
+    }
+    assert!(output.raw_stats().dropped > 0);
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let (output, stop, chunk) = (output.clone(), stop.clone(), chunk.clone());
+        std::thread::spawn(move || {
+            let mut pushed = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                output.on_output(RawStream::Stderr, &chunk);
+                pushed += chunk.len() as u64;
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            pushed
+        })
+    };
+    let _ = output.take_max_lock_hold();
+    let start = output.raw_stats().received;
+    let mut prepared = 0;
+    let mut slowest = Duration::ZERO;
+    // 준비 횟수를 채우고, 그동안 상한보다 많이 흘렀을 때까지 준비합니다.
+    while prepared < PREPARES || output.raw_stats().received - start <= DEFAULT_RAW_CAP_BYTES as u64
+    {
+        let t0 = Instant::now();
+        let text = output.raw_display_text();
+        slowest = slowest.max(t0.elapsed());
+        prepared += 1;
+        assert!(text.starts_with("[앞부분 "));
+        assert!(!text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t'));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let pushed = reader.join().unwrap();
+    let held = output.take_max_lock_hold();
+    let stats = output.raw_stats();
+    assert!(stats.len <= stats.cap);
+    assert!(pushed > DEFAULT_RAW_CAP_BYTES as u64);
+    eprintln!("lock 한 번 점유 최대 {held:?}, 표시 텍스트 준비 {prepared}회 최대 {slowest:?}, 흘린 {pushed} byte");
+    assert!(
+        held <= LOCK_HOLD_LIMIT,
+        "lock 한 번 점유 최대 {held:?} > {LOCK_HOLD_LIMIT:?} (표시 텍스트 준비 {prepared}회, 최대 {slowest:?}, 흘린 {pushed} byte)"
+    );
 }
 
 #[test]
 fn measure_default_cap_cost() {
-    // 상한 값 실측 근거: 기본 상한(8 MiB)을 64 KiB 조각으로 4배 넘게 채우는 비용과 표시 텍스트 준비 비용.
+    // 상한 값 실측 근거: 기본 상한(8 MiB)을 64 KiB 조각으로 4배 넘게 채우는 비용, snapshot(수신처 lock 안 비용)과
+    // 표시 텍스트 준비(lock 밖 비용).
     let mut buffer = RawBuffer::with_cap(DEFAULT_RAW_CAP_BYTES);
     let chunk = vec![b'z'; 64 * 1024];
     let started = Instant::now();
@@ -86,12 +159,15 @@ fn measure_default_cap_cost() {
     }
     let append = started.elapsed();
     let started = Instant::now();
-    let text = buffer.display_text();
+    let snapshot = buffer.snapshot();
+    let snap = started.elapsed();
+    let started = Instant::now();
+    let text = snapshot.display_text();
     let display = started.elapsed();
     assert_eq!(buffer.len(), DEFAULT_RAW_CAP_BYTES);
     assert!(text.len() >= DEFAULT_RAW_CAP_BYTES);
     eprintln!(
-        "raw cap {} MiB: 32 MiB append {append:?}, display_text {display:?}",
+        "raw cap {} MiB: 32 MiB append {append:?}, snapshot {snap:?}, display_text {display:?}",
         DEFAULT_RAW_CAP_BYTES / (1024 * 1024)
     );
 }
