@@ -411,7 +411,7 @@ corpus는 이 문서 §9 연결 대상에 넣지 않았습니다. 복구 스냅�
 | R1 | GC sweep이 symlink 디렉터리를 따라가 프로젝트 밖의 content-addressed 이름 파일을 지울 수 있고, 자기 참조 symlink 둘이면 끝나지 않음 | `storage::gc::sweep::collect_files` | 미해결, 재현됨 |
 | R2 | chunk·manifest·`design/current`·`stellar.yaml` 읽기에 파일 크기 상한이 없음(전체를 읽은 뒤 검증) | `storage::chunk::store`, `storage::generation::{loader, current}`, `project::probe` | 미해결 |
 | R3 | 열기 경로가 모르는 required chunk kind와 manifest `schema_version`으로 거부하지 않음 | `storage::generation::{loader, lazy}` | 미해결(호환성 문서 §4) |
-| R4 | 선행 BOM이 첫 키에 붙어 `stellar.yaml`이 `UnknownKey`로 거부됨(조용한 오독은 아님) | `project::yaml::loader` | 동작 기록 |
+| R4 | 선행 BOM이 첫 키에 붙어 `stellar.yaml`이 `UnknownKey`로 거부됨(조용한 오독은 아님) | `project::yaml::loader` | 해결: 맨 앞 BOM 하나를 인코딩 표시로 건너뜀(ADR-0149 결정 1, 형식 명세 §14.1) |
 | R5 | `stellar.lock.yaml`의 `exact_commit`·`content_hash` 값 형식과 최상위 버전을 검사하지 않음 | `project::lock` | 해결: lock 검증이 `dependencies::lock` 모델로 통합되어 commit 길이·hex, `sha256:` hash 형식, `schema_version` = 1을 검사함(ADR-0021, 형식 명세 §14.6) |
 | R6 | `StableId`의 version·variant bit를 검사하지 않음 | `core-types::ids` | 동작 기록(형식 §5.1) |
 | R7 | fallback scanner 후보 수 상한 없음 | `storage::generation::scanner` | 미해결(§3.4) |

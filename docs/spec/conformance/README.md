@@ -168,10 +168,11 @@ corpus를 만들며 확인한 동작입니다. 명세와 다른 점은 해당 �
 
 - `stellar.yaml` 의존성 entry는 `library_id`가 필수입니다(ADR-0021). `library_id` 없는 이전 형식 seed는
   `stellar-yaml-full`, 6필드 lock seed는 `stellar-lock-multi-version`으로 거부 항목입니다.
-- 제한 loader의 parser 단계 오류(`parse`, `anchor`, `custom-tag`, `duplicate-key`, `multiple-documents` 등)의
-  `col`은 하위 parser marker 값 그대로라 0부터 셉니다(`duplicate-key@2:0`은 2번째 줄 첫 열). `line`은 1부터
-  셉니다.
-- 선행 BOM이 있는 `stellar.yaml`은 첫 키가 `\u{feff}schema_version`이 되어 `UnknownKey`로 거부됩니다
-  (`stellar-yaml-bom`, 형식 §14.1 "현재 구현").
+- 제한 loader 오류의 `line`과 `col`은 모두 1부터 셉니다(`duplicate-key@2:1`은 2번째 줄 첫 열). 예전에는
+  parser 단계 오류(`parse`, `anchor`, `custom-tag`, `duplicate-key`, `multiple-documents` 등)의 `col`만 하위 parser
+  marker 값 그대로 0부터 셌고, ADR-0149 결정 2에서 맞췄습니다. anchor·tag 오류는 그 값의 첫 문자를 가리킵니다.
+- 맨 앞 BOM 하나는 인코딩 표시로 건너뜁니다(형식 §14.1, ADR-0149 결정 1). 그래서 선행 BOM이 있는 기본
+  `stellar.yaml`은 받아들이고, 쓴 결과에 BOM이 없어 canonical은 아닙니다(`stellar-yaml-bom`). 예전에는 첫 키가
+  `\u{feff}schema_version`이 되어 `UnknownKey`로 거부했습니다.
 - `chunk-file-payload-hash-mismatch`의 오류 이름에 붙은 `ChunkObjectPath`는 오류 값에 들어 있는 경로 타입
   이름입니다.

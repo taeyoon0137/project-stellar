@@ -7,6 +7,12 @@
 //!
 //! 중복 키는 같은 매핑 안에서만 판정하며, 마지막 값으로 덮어쓰지 않고 거부합니다(IV.1.3).
 //!
+//! 입력 맨 앞의 UTF-8 BOM(U+FEFF) 하나는 인코딩 표시로 보고 건너뜁니다(ADR-0149 결정 1). 그래서 BOM이 첫 키의 일부가
+//! 되지 않고, 오류 위치의 줄·열도 BOM 다음 문자부터 셉니다. writer는 BOM을 쓰지 않습니다.
+//!
+//! 오류 위치의 줄과 열은 모두 1부터 셉니다(열은 문자 단위). 하위 parser marker의 열은 0부터라 1을 더합니다(ADR-0149
+//! 결정 2).
+//!
 //! 적대적 입력 방어(XVI.6.1 fuzz 결과, 기술 아키텍처 37.2 깊이·개수 제한):
 //! - 입력 크기 상한 [`MAX_INPUT_BYTES`]를 넘으면 파싱 전에 거부합니다.
 //! - YAML 1.2 `c-printable`이 아닌 문자(NUL 등 제어 문자)를 거부합니다. 하위 scanner는 NUL을
@@ -101,9 +107,9 @@ impl LoaderErrorKind {
 pub struct LoaderError {
     /// 오류 종류.
     pub kind: LoaderErrorKind,
-    /// 1-기반 줄.
+    /// 1-기반 줄. 위치가 없는 오류(입력 크기 초과, 빈 document)는 0입니다.
     pub line: usize,
-    /// 1-기반 열.
+    /// 1-기반 열(문자 단위). 위치가 없는 오류는 0입니다.
     pub col: usize,
     /// 사람이 읽는 메시지.
     pub message: String,
@@ -169,10 +175,11 @@ impl RestrictedReceiver {
 
     fn set_error(&mut self, kind: LoaderErrorKind, mark: Marker, message: &str) {
         if self.error.is_none() {
+            // 하위 parser marker의 열은 0부터 셉니다. 1-기반으로 맞춥니다(ADR-0149 결정 2).
             self.error = Some(LoaderError {
                 kind,
                 line: mark.line(),
-                col: mark.col(),
+                col: mark.col() + 1,
                 message: message.to_string(),
             });
         }
@@ -397,6 +404,11 @@ fn char_position(input: &str, char_index: usize) -> (usize, usize) {
     (line, col)
 }
 
+/// 맨 앞 UTF-8 BOM 하나를 뗍니다(모듈 문서).
+fn strip_bom(input: &str) -> &str {
+    input.strip_prefix('\u{feff}').unwrap_or(input)
+}
+
 /// 제한 YAML 문자열을 [`YamlValue`] 트리로 로드합니다.
 ///
 /// 크기 상한·문자 집합을 먼저 검사한 뒤, 하위 parser에서 이벤트를 하나씩 당겨 처리합니다.
@@ -412,6 +424,7 @@ pub fn load_restricted(input: &str) -> Result<YamlValue, LoaderError> {
             ),
         });
     }
+    let input = strip_bom(input);
     if let Some((line, col, c)) = find_non_printable(input) {
         return Err(LoaderError {
             kind: LoaderErrorKind::NonPrintable,
@@ -461,7 +474,7 @@ pub fn load_restricted(input: &str) -> Result<YamlValue, LoaderError> {
                 return Err(LoaderError {
                     kind: LoaderErrorKind::Parse,
                     line: mark.line(),
-                    col: mark.col(),
+                    col: mark.col() + 1,
                     message: scan_error.info().to_string(),
                 });
             }
@@ -604,8 +617,55 @@ mod tests {
         // 마지막 값 덮어쓰기 금지: 중복 키는 거부.
         let e = err("a: 1\na: 2\n");
         assert_eq!(e.kind.code(), "duplicate-key");
-        // 두 번째 키 위치를 가리킴.
-        assert_eq!(e.line, 2);
+        // 두 번째 키 위치를 가리킴(줄·열 모두 1부터).
+        assert_eq!((e.line, e.col), (2, 1));
+    }
+
+    #[test]
+    fn parser_error_columns_start_at_one() {
+        // ADR-0149 결정 2: parser 단계 오류도 non-printable처럼 열을 1부터 셉니다. 고치기 전에는 키 시작 열 5를
+        // 4로, 줄 첫 열을 0으로 냈습니다.
+        let e = err("a:\n  b:\n    kind: frame\n    kind: frame\n");
+        assert_eq!(e.kind.code(), "duplicate-key");
+        assert_eq!((e.line, e.col), (4, 5));
+        // anchor·tag는 그 값 event 위치(값의 첫 문자)를 가리킵니다.
+        let e = err("a: &x 1\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("anchor", 1, 7));
+        let e = err("a: !custom 1\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("custom-tag", 1, 12));
+        let e = err("a: 1\n---\nb: 2\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("multiple-documents", 2, 1));
+        // scanner 오류도 같은 기준입니다.
+        let e = err("a: [1\n");
+        assert_eq!(e.kind.code(), "parse");
+        assert!(e.col >= 1, "{e}");
+        // non-printable은 원래 1부터였고 그대로입니다.
+        let e = err("a: \u{1}\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("non-printable", 1, 4));
+    }
+
+    #[test]
+    fn leading_bom_is_an_encoding_mark_not_part_of_the_first_key() {
+        // ADR-0149 결정 1: 고치기 전에는 첫 키가 "\u{feff}format"이 되었습니다.
+        let v = load_restricted("\u{feff}format: x\n").unwrap();
+        assert_eq!(v.get("format").and_then(YamlValue::as_scalar), Some("x"));
+        assert!(v.get("\u{feff}format").is_none());
+        // 위치는 BOM 다음 문자부터 셉니다.
+        let e = err("\u{feff}a: 1\na: 2\n");
+        assert_eq!((e.line, e.col), (2, 1));
+        let e = err("\u{feff}a: \u{1}\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("non-printable", 1, 4));
+        // 건너뛰는 것은 맨 앞 하나뿐입니다. 두 번째 BOM과 중간 BOM은 내용입니다.
+        let v = load_restricted("\u{feff}\u{feff}a: b\n").unwrap();
+        assert!(v.get("\u{feff}a").is_some());
+        let v = load_restricted("a: x\u{feff}y\n").unwrap();
+        assert_eq!(
+            v.get("a").and_then(YamlValue::as_scalar),
+            Some("x\u{feff}y")
+        );
+        // 크기 상한은 BOM을 포함한 입력 bytes로 셉니다.
+        let over = format!("\u{feff}{}", "#".repeat(MAX_INPUT_BYTES - 2));
+        assert_eq!(err(&over).kind.code(), "input-too-large");
     }
 
     #[test]

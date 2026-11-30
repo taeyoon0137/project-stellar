@@ -591,9 +591,12 @@ rename → 부모 디렉터리 sync(POSIX만) 순서입니다. rename이 대상 
 
 - 입력은 UTF-8 문자열입니다. 크기 상한과 문자 집합(YAML 1.2 `c-printable`) 검사를 파싱보다 먼저
   합니다. 수치 한도는 보안 문서 §4에 있습니다.
-- **현재 구현**: 맨 앞의 BOM(U+FEFF)은 `c-printable`이라 허용되지만 제거되지 않고 첫 스칼라의
-  일부가 됩니다(예: 키 `"\u{feff}schema_version"`). 그래서 BOM으로 시작하는 `stellar.yaml`은
-  스키마 단계에서 `UnknownKey`로 거부됩니다. writer는 BOM을 쓰지 않습니다.
+- 맨 앞의 BOM(U+FEFF) 하나는 인코딩 표시로 보고 건너뜁니다. 첫 스칼라의 일부가 되지 않습니다. 크기 상한은
+  BOM을 포함한 bytes로 셉니다. 두 번째 BOM과 중간의 BOM은 `c-printable` 내용 문자입니다. writer는 BOM을 쓰지
+  않으므로 다시 쓰면 BOM이 사라집니다(ADR-0149 결정 1). 예전 구현은 BOM을 첫 키에 붙여 `stellar.yaml`을
+  `UnknownKey`로 거부했습니다.
+- 오류 위치의 줄과 열은 1부터 셉니다. 열은 BOM 다음 문자부터 센 문자 수입니다. 위치가 없는 오류(입력 크기
+  초과, 빈 document)는 줄·열이 0입니다.
 - CRLF 줄바꿈은 읽을 수 있습니다. writer는 LF만 씁니다.
 
 ### 14.2 허용 구조와 거부 구조
@@ -619,11 +622,11 @@ document 하나의 매핑·시퀀스·스칼라만 허용합니다. root가 스�
 - 오류는 줄·열과 위 고유 코드를 가집니다(`LoaderError`). 크기·문자·깊이·선읽기 한도 오류
   코드(`input-too-large`, `non-printable`, `nesting-too-deep`, `lookahead-too-large`)는 보안 문서 §4에
   있습니다.
-- **현재 구현**: 위치의 기준은 오류 종류마다 다릅니다. `non-printable`·`lookahead-too-large`는 줄·열 모두
-  1부터 셉니다. 하위 parser 위치를 쓰는 오류(`parse`, `anchor`, `alias`, `custom-tag`, `merge-key`,
-  `non-scalar-key`, `duplicate-key`, `multiple-documents`, `nesting-too-deep`)는 줄은 1부터, 열은 0부터
-  셉니다(예: 2번째 줄 첫 열의 중복 키 → `(2, 0)`). `input-too-large`와 `empty-document`는 `(0, 0)`입니다.
-  golden corpus(`conformance/manifest.yaml`)의 `restricted-yaml` 항목이 이 값을 고정합니다.
+- 위치는 모든 오류 종류에서 줄·열 모두 1부터 셉니다(예: 2번째 줄 첫 열의 중복 키 → `(2, 1)`). 하위 parser
+  위치를 쓰는 오류(`parse`, `anchor`, `alias`, `custom-tag`, `merge-key`, `non-scalar-key`, `duplicate-key`,
+  `multiple-documents`, `nesting-too-deep`)는 parser marker 열에 1을 더합니다(ADR-0149 결정 2). anchor·tag 오류는
+  그 값의 첫 문자를 가리킵니다. `input-too-large`와 `empty-document`는 위치가 없어 `(0, 0)`입니다. golden
+  corpus(`conformance/manifest.yaml`)의 `restricted-yaml` 항목이 이 값을 고정합니다.
 
 ### 14.3 스칼라 해석
 
