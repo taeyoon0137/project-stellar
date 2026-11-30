@@ -114,6 +114,62 @@ impl ExpressionType {
     }
 }
 
+impl ExpressionType {
+    /// 텍스트 원본·식 문장의 타입 이름(ADR-0161): `boolean`, `number`, `string`, `enum(<번호>)`, `length`,
+    /// `percentage`, `angle`, `duration`, `color`, `gradient`, `shadow`, `typography`, `resource-ref`.
+    pub fn source_name(&self) -> String {
+        let name = match self {
+            ExpressionType::Enum(id) => return format!("enum({})", id.raw()),
+            ExpressionType::Boolean => "boolean",
+            ExpressionType::Number => "number",
+            ExpressionType::String => "string",
+            ExpressionType::Length => "length",
+            ExpressionType::Percentage => "percentage",
+            ExpressionType::Angle => "angle",
+            ExpressionType::Duration => "duration",
+            ExpressionType::Color => "color",
+            ExpressionType::Gradient => "gradient",
+            ExpressionType::Shadow => "shadow",
+            ExpressionType::Typography => "typography",
+            ExpressionType::ResourceRef => "resource-ref",
+        };
+        name.to_owned()
+    }
+
+    /// [`ExpressionType::source_name`]의 역. enum 번호는 앞자리 0 없는 10진 `u32`만 받습니다.
+    pub fn from_source_name(name: &str) -> Option<ExpressionType> {
+        Some(match name {
+            "boolean" => ExpressionType::Boolean,
+            "number" => ExpressionType::Number,
+            "string" => ExpressionType::String,
+            "length" => ExpressionType::Length,
+            "percentage" => ExpressionType::Percentage,
+            "angle" => ExpressionType::Angle,
+            "duration" => ExpressionType::Duration,
+            "color" => ExpressionType::Color,
+            "gradient" => ExpressionType::Gradient,
+            "shadow" => ExpressionType::Shadow,
+            "typography" => ExpressionType::Typography,
+            "resource-ref" => ExpressionType::ResourceRef,
+            other => {
+                let raw = other.strip_prefix("enum(")?.strip_suffix(')')?;
+                ExpressionType::Enum(EnumTypeId::new(parse_canonical_u32(raw)?))
+            }
+        })
+    }
+}
+
+/// 앞자리 0 없는 10진 `u32`(`0`은 그대로).
+pub(crate) fn parse_canonical_u32(text: &str) -> Option<u32> {
+    if text.is_empty()
+        || !text.bytes().all(|b| b.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
+        return None;
+    }
+    text.parse().ok()
+}
+
 impl fmt::Display for ExpressionType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -211,6 +267,24 @@ impl TypeSpec {
     /// nullable로 바꿉니다. 이미 nullable이면 그대로입니다(중첩하지 않음).
     pub const fn to_optional(self) -> TypeSpec {
         TypeSpec::optional(self.value_type())
+    }
+
+    /// 텍스트 원본의 타입 이름: 비-nullable 이름([`ExpressionType::source_name`]), nullable이면 끝에 `?`.
+    pub fn source_name(&self) -> String {
+        let base = self.value_type().source_name();
+        if self.is_optional() {
+            format!("{base}?")
+        } else {
+            base
+        }
+    }
+
+    /// [`TypeSpec::source_name`]의 역.
+    pub fn from_source_name(name: &str) -> Option<TypeSpec> {
+        match name.strip_suffix('?') {
+            Some(base) => ExpressionType::from_source_name(base).map(TypeSpec::optional),
+            None => ExpressionType::from_source_name(name).map(TypeSpec::required),
+        }
     }
 
     /// 값(없음은 `None`)을 이 타입 위치에 둘 수 있는지 여부.

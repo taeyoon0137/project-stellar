@@ -13,7 +13,7 @@ use stellar_document::validate::validate_document;
 use super::super::text_codec::{field, fields, mapping, scalar, text};
 use super::super::text_source::TextSourceError;
 use super::css::{self, invalid, unsupported};
-use super::{node, styles, view_data, VERSION};
+use super::{node, styles, view_data};
 use crate::yaml::{write_canonical_checked, YamlValue};
 
 fn styles_value(
@@ -50,12 +50,15 @@ pub(crate) fn encode(model: &DocumentModel) -> Result<String, TextSourceError> {
         (scalar("root_frame"), scalar(css::id(view.root_frame))),
     ];
     view_fields.extend(
-        view_data::variant_fields(model.view_variants(view.id))
+        view_data::variant_fields(model.view_variants(view.id))?
             .into_iter()
             .map(|(k, v)| (scalar(k), v)),
     );
     let value = mapping([
-        ("schema_version", scalar(VERSION)),
+        (
+            "schema_version",
+            scalar(view_data::view_version(model.view_variants(view.id))),
+        ),
         (
             "document",
             mapping([
@@ -159,9 +162,10 @@ pub(crate) fn decode(value: &YamlValue) -> Result<DocumentModel, TextSourceError
         records.layout_records.extend(layout);
         records.node_guides.extend(guides);
     }
+    let version = text(field(value, "schema_version")?)?;
     records
         .view_variants
-        .extend(view_data::parse_variant_fields(view, view_id)?);
+        .extend(view_data::parse_variant_fields(view, view_id, version)?);
     DocumentModel::from_records(records)
         .map(|(model, _)| model)
         .map_err(invalid)

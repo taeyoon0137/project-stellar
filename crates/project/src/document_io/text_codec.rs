@@ -760,8 +760,11 @@ fn parse_view_node(
 /// `schema_version: "3"`)은 거부합니다.
 pub fn decode(source: &str) -> Result<DocumentModel, TextSourceError> {
     let value = load_restricted(source).map_err(invalid)?;
-    if value.get("schema_version").and_then(YamlValue::as_scalar) == Some(super::source_v4::VERSION)
-    {
+    // View v4와 Variant override 목록을 쓴 View v5(ADR-0161 결정 4)는 같은 codec입니다.
+    if matches!(
+        value.get("schema_version").and_then(YamlValue::as_scalar),
+        Some(super::source_v4::VERSION | super::source_v4::FORMULA_VERSION)
+    ) {
         return super::source_v4::view::decode(&value);
     }
     fields(

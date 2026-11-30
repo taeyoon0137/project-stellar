@@ -982,7 +982,7 @@ pub(crate) fn payload(value: &NodePayload) -> Result<YamlValue, TextSourceError>
     }
 }
 
-fn parse_payload(kind: &str, value: &YamlValue) -> Result<NodePayload, TextSourceError> {
+pub(crate) fn parse_payload(kind: &str, value: &YamlValue) -> Result<NodePayload, TextSourceError> {
     if let Some(shape_kind) = ShapeKind::ALL.into_iter().find(|s| s.name() == kind) {
         return Ok(NodePayload::Shape(parse_shape(value, shape_kind)?));
     }

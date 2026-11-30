@@ -132,9 +132,13 @@ fn sequence<'a>(value: &'a YamlValue, key: &str) -> Result<&'a [YamlValue], Text
 }
 
 fn header(format: &str) -> Vec<(YamlValue, YamlValue)> {
+    header_version(format, VERSION)
+}
+
+fn header_version(format: &str, version: &str) -> Vec<(YamlValue, YamlValue)> {
     vec![
         (scalar("format"), line(format)),
-        (scalar("schema_version"), line(VERSION)),
+        (scalar("schema_version"), line(version)),
     ]
 }
 
@@ -142,7 +146,9 @@ fn check_header(value: &YamlValue, format: &str) -> Result<(), TextSourceError> 
     if get(value, "format")? != format {
         return Err(unsupported(format!("{format} 파일이 아닙니다")));
     }
-    if get(value, "schema_version")? != VERSION {
+    // View 파일은 Variant override 목록을 쓰면 schema 5입니다(ADR-0161 결정 4). 표기와 버전의 일치는 view_data가 봅니다.
+    let version = get(value, "schema_version")?;
+    if version != VERSION && !(format == "stellar-view" && version == super::FORMULA_VERSION) {
         return Err(unsupported("텍스트 원본 버전"));
     }
     Ok(())
@@ -398,21 +404,21 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
                         .map(|target| YamlValue::Mapping(vec![(scalar(REF), line(target))])),
                 );
                 let mut content = if root == view.root_frame {
-                    let mut fields_ = header("stellar-view");
+                    let model = records
+                        .view_variants
+                        .iter()
+                        .find(|m| m.variables().view() == view.id);
+                    let mut fields_ =
+                        header_version("stellar-view", super::view_data::view_version(model));
                     let mut view_fields = vec![
                         (scalar("id"), line(css::id(view.id))),
                         (scalar("display_name"), line(view.display_name())),
                         (scalar("root_frame"), line(css::id(view.root_frame))),
                     ];
                     view_fields.extend(
-                        super::view_data::variant_fields(
-                            records
-                                .view_variants
-                                .iter()
-                                .find(|m| m.variables().view() == view.id),
-                        )
-                        .into_iter()
-                        .map(|(k, v)| (scalar(k), v)),
+                        super::view_data::variant_fields(model)?
+                            .into_iter()
+                            .map(|(k, v)| (scalar(k), v)),
                     );
                     fields_.push((scalar("view"), YamlValue::Mapping(view_fields)));
                     fields_
@@ -670,7 +676,11 @@ pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourc
             reader
                 .records
                 .view_variants
-                .extend(super::view_data::parse_variant_fields(view, view_id)?);
+                .extend(super::view_data::parse_variant_fields(
+                    view,
+                    view_id,
+                    get(&value, "schema_version")?,
+                )?);
             reader.nodes(&path, &value, root, &BTreeSet::new())?;
         }
         definition.add_page(page_definition).map_err(invalid)?;

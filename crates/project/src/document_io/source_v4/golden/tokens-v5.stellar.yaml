@@ -1,0 +1,18 @@
+format: stellar-tokens
+schema_version: "5"
+set:
+  id: "00000000-0258-7000-8000-000000000258"
+  name: Brand
+tokens:
+  -
+    id: "00000000-025a-7000-8000-00000000025a"
+    name: "space/4"
+    expression: "00000000-0264-7000-8000-000000000264"
+    type: length
+    value: "16px"
+  -
+    id: "00000000-025b-7000-8000-00000000025b"
+    name: "space/gutter"
+    value_type: length
+    expression: "00000000-0265-7000-8000-000000000265"
+    formula: "{token 00000000-025a-7000-8000-00000000025a}"

@@ -5,9 +5,11 @@
 //!
 //! - 리터럴 token([`TokenSource`]): id·이름·기본 표현식 node id·리터럴 값. 값 타입은 리터럴에서 정해집니다.
 //! - 계산 token([`ComputedTokenSource`]): id·이름·선언 타입·기본 표현식 AST. 리터럴 하나로 쓸 수 없는 기본
-//!   표현식(다른 token 참조·연산·함수)을 담습니다. 파일에는 `value_type`과 canonical AST bytes hex(`ast`)로 씁니다
-//!   (Component Context 원본과 같은 표현식 문법, ADR-0099). 리터럴 하나로 쓸 수 있는 식은 리터럴 token으로만 씁니다
-//!   (같은 의미의 표기는 하나).
+//!   표현식(다른 token 참조·연산·함수)을 담습니다. 파일에는 `value_type`, root node id(`expression`), 식 문장(`formula`,
+//!   ADR-0161)으로 씁니다. 리터럴 하나로 쓸 수 있는 식은 리터럴 token으로만 씁니다(같은 의미의 표기는 하나).
+//!
+//! 계산 token이 있는 파일은 schema `"5"`, 없으면 `"4"`입니다(ADR-0161 결정 4). `"4"` 파일의 옛 계산 token 표기
+//! (`value_type`·`ast` canonical AST bytes hex)도 계속 읽습니다.
 //!
 //! 두 종류는 파일의 `tokens` 목록 하나에 id 오름차순으로 섞여 있고 이름은 set 안에서 유일합니다. 표현식 type 검사와
 //! `TokenSet`과의 변환은 참조 타입을 아는 bindings 계층이 합니다.
@@ -21,10 +23,11 @@ use stellar_document::expressions::types::TypeSpec;
 
 use super::super::text_codec::{field, fields, mapping, scalar, text};
 use super::super::text_source::TextSourceError;
-use super::context::{ast_expression, parse_type, type_name};
+use super::context::{ast_expression, parse_type, type_name, Notation};
 use super::css::{self, invalid, unsupported};
+use super::formula::{formula, parse_formula};
 use super::node::{parse_typed_value, typed_value};
-use super::VERSION;
+use super::{FORMULA_VERSION, VERSION};
 use crate::yaml::{load_restricted, write_canonical_checked, YamlValue};
 
 /// token set 파일 형식 이름.
@@ -151,22 +154,30 @@ pub fn encode(set: &TokenSetSource) -> Result<String, TextSourceError> {
         })
         .collect::<Result<Vec<_>, TextSourceError>>()?;
     for token in &set.computed {
-        let bytes = token.default.to_canonical_bytes().map_err(invalid)?;
         items.push((
             token.id,
             mapping([
                 ("id", scalar(css::id(token.id))),
                 ("name", scalar(&token.name)),
                 ("value_type", scalar(type_name(token.value_type))),
-                ("ast", scalar(css::hex(&bytes))),
+                (
+                    "expression",
+                    scalar(css::id(token.default.root().stable_id())),
+                ),
+                ("formula", scalar(formula(&token.default)?)),
             ]),
         ));
     }
     items.sort_by_key(|(id, _)| *id);
     let tokens: Vec<YamlValue> = items.into_iter().map(|(_, item)| item).collect();
+    let version = if set.computed.is_empty() {
+        VERSION
+    } else {
+        FORMULA_VERSION
+    };
     let value = mapping([
         ("format", scalar(TOKENS_FORMAT)),
-        ("schema_version", scalar(VERSION)),
+        ("schema_version", scalar(version)),
         (
             "set",
             mapping([("id", scalar(css::id(set.id))), ("name", scalar(&set.name))]),
@@ -189,13 +200,15 @@ pub fn decode(source: &str) -> Result<TokenSetSource, TextSourceError> {
     if text(field(&value, "format")?)? != TOKENS_FORMAT {
         return Err(unsupported("token set 형식"));
     }
-    if text(field(&value, "schema_version")?)? != VERSION {
+    let version = text(field(&value, "schema_version")?)?;
+    if version != VERSION && version != FORMULA_VERSION {
         return Err(unsupported("token set 버전"));
     }
     let set = field(&value, "set")?;
     fields(set, &["id", "name"])?;
     let mut tokens = Vec::new();
     let mut computed = Vec::new();
+    let mut notation = Notation::default();
     let mut last = None;
     for item in field(&value, "tokens")?
         .as_sequence()
@@ -207,7 +220,17 @@ pub fn decode(source: &str) -> Result<TokenSetSource, TextSourceError> {
             return Err(invalid("token은 id 오름차순, 중복 없이 씁니다"));
         }
         last = Some(id);
-        if item.get("ast").is_some() {
+        if item.get("formula").is_some() {
+            notation.formula = true;
+            fields(item, &["id", "name", "value_type", "expression", "formula"])?;
+            computed.push(ComputedTokenSource {
+                id,
+                name: get("name")?.to_owned(),
+                value_type: parse_type(get("value_type")?)?,
+                default: parse_formula(css::parse_id(get("expression")?)?, get("formula")?)?,
+            });
+        } else if item.get("ast").is_some() {
+            notation.hex = true;
             fields(item, &["id", "name", "value_type", "ast"])?;
             let default = ast_expression(get("ast")?)?;
             if css::hex(&default.to_canonical_bytes().map_err(invalid)?) != get("ast")? {
@@ -236,6 +259,7 @@ pub fn decode(source: &str) -> Result<TokenSetSource, TextSourceError> {
         computed,
     };
     set.validate()?;
+    notation.check(version, "token set")?;
     Ok(set)
 }
 
@@ -321,8 +345,36 @@ mod tests {
         };
         let text = encode(&set).unwrap();
         assert!(text.contains("value_type: length"), "{text}");
-        assert!(text.contains("ast: "), "{text}");
+        // 계산 token의 식은 사람이 읽는 식 문장입니다(ADR-0161). hex 줄은 없습니다.
+        assert!(text.contains("schema_version: \"5\""), "{text}");
+        assert!(
+            text.contains(&format!("formula: \"{{token {}}}\"", sid(2))),
+            "{text}"
+        );
+        assert!(!text.contains("ast: "), "{text}");
         assert_eq!(decode(&text).unwrap(), set);
+        // 옛 schema 4 표기(`value_type`·`ast` hex)도 읽고, 다시 쓰면 식 문장입니다.
+        let hex = css::hex(&set.computed[0].default.to_canonical_bytes().unwrap());
+        let old = text
+            .replacen("schema_version: \"5\"", "schema_version: \"4\"", 1)
+            .replacen(
+                &format!(
+                    "    expression: \"{}\"\n    formula: \"{{token {}}}\"\n",
+                    sid(13),
+                    sid(2)
+                ),
+                &format!("    ast: {hex}\n"),
+                1,
+            );
+        assert!(old.contains("ast: "), "{old}");
+        assert_eq!(decode(&old).unwrap(), set);
+        assert_eq!(encode(&decode(&old).unwrap()).unwrap(), text);
+        assert!(
+            decode(&old.replacen("schema_version: \"4\"", "schema_version: \"5\"", 1)).is_err()
+        );
+        assert!(
+            decode(&text.replacen("schema_version: \"5\"", "schema_version: \"4\"", 1)).is_err()
+        );
         assert_eq!(encode(&decode(&text).unwrap()).unwrap(), text, "같은 bytes");
         assert_eq!(set.token_ids(), vec![sid(2), sid(3)]);
 
@@ -350,6 +402,6 @@ mod tests {
         assert!(encode(&same_id).is_err());
         // 모르는 field·잘못된 hex는 거부합니다.
         assert!(decode(&text.replacen("value_type:", "kind:", 1)).is_err());
-        assert!(decode(&text.replacen("ast: ", "ast: zz", 1)).is_err());
+        assert!(decode(&text.replacen("formula: \"", "formula: \"zz ", 1)).is_err());
     }
 }

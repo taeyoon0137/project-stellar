@@ -14,7 +14,7 @@
 //!     visibility: public            # public | private
 //!     value_type: string            # 값 타입 이름(Context 원본과 같은 문법)
 //!     default_expression: "<id>"    # 리터럴 하나면 default_expression·default_type·default,
-//!     default_type: string          #   그 밖이면 default_ast(canonical AST bytes hex)
+//!     default_type: string          #   그 밖이면 default_expression·default_formula(식 문장)
 //!     default: "OK"
 //! slots:                 # 정의의 선언 순서
 //!   - id: "<id>"
@@ -30,18 +30,23 @@
 //!   - id: "<id>"
 //!     name: "on"
 //!     value_type: boolean
-//!     initial_ast: "…"              # 또는 initial_expression·initial_type·initial
+//!     initial_expression: "<id>"    # root node id
+//!     initial_formula: "not {component-property <id>}"   # 또는 initial_type·initial(리터럴)
 //! transitions:           # 우선순위 순
 //!   - id: "<id>"
 //!     trigger: "event activate <node id>"   # 또는 "action <nested instance id> <action id>"
-//!     condition_ast: "…"            # 없으면 항상 참(condition_expression·condition_type·condition도 받음)
+//!     condition_expression: "<id>"  # 없으면 항상 참
+//!     condition_formula: "…"        # 또는 condition_type·condition(리터럴)
 //!     actions:
 //!       - set: "<변수 id>"
-//!         to_ast: "…"                   # 또는 to_expression·to_type·to
+//!         to_expression: "<id>"
+//!         to_formula: "…"               # 또는 to_type·to(리터럴)
 //!       - emit: "<action id>"
 //! ```
 //!
-//! 식은 Component Context 원본(ADR-0099)과 같은 문법입니다. 읽은 결과는 library 검증(`ComponentLibrary::decode`의
+//! 식은 Component Context 원본(ADR-0099)과 같은 문법입니다: 리터럴 하나면 리터럴 형식, 그 밖이면 식 문장(ADR-0161).
+//! 식 문장이 하나라도 있으면 schema `"5"`, 없으면 `"4"`이고, `"4"` 파일의 옛 표기 `<접두>_ast`(canonical AST bytes hex)도
+//! 계속 읽습니다(ADR-0161 결정 4). 읽은 결과는 library 검증(`ComponentLibrary::decode`의
 //! slot·Property·override·상태 머신 규칙)을 그대로 통과해야 합니다. 쓰기는 다시 읽은 library bytes가 같을 때만 합니다
 //! (손실 저장 없음, 다중 파일 원본 [`super::project::encode`]의 의미 비교).
 
@@ -63,9 +68,11 @@ use stellar_document::node_kind::NodeKind;
 use super::super::component_source::source_filename;
 use super::super::text_codec::{field, fields, scalar, text};
 use super::super::text_source::TextSourceError;
-use super::context::{expression_fields, parse_expression, parse_type, type_name};
+use super::context::{
+    expression_fields, is_literal_form, parse_expression, parse_type, type_name, Notation,
+};
 use super::css::{self, invalid, unsupported};
-use super::VERSION;
+use super::{FORMULA_VERSION, VERSION};
 use crate::yaml::{load_restricted, write_canonical_checked, YamlValue};
 
 /// interface 파일 폴더(`design/` 기준, 끝 `/` 포함).
@@ -103,7 +110,8 @@ fn id_entry(key: &str, id: StableId) -> (String, YamlValue) {
     (key.to_owned(), scalar(css::id(id)))
 }
 
-/// 식 필드에 `prefix`를 붙입니다: 리터럴은 `<prefix>_expression`·`<prefix>_type`·`<prefix>`, 그 밖은 `<prefix>_ast`.
+/// 식 필드에 `prefix`를 붙입니다: 리터럴은 `<prefix>_expression`·`<prefix>_type`·`<prefix>`, 그 밖은
+/// `<prefix>_expression`·`<prefix>_formula`.
 fn prefixed(
     prefix: &str,
     ast: &ExpressionAst,
@@ -124,6 +132,8 @@ fn prefixed(
 fn prefixed_keys(item: &YamlValue, prefix: &str) -> Vec<String> {
     if item.get(&format!("{prefix}_ast")).is_some() {
         vec![format!("{prefix}_ast")]
+    } else if item.get(&format!("{prefix}_formula")).is_some() {
+        vec![format!("{prefix}_expression"), format!("{prefix}_formula")]
     } else {
         vec![
             format!("{prefix}_expression"),
@@ -133,9 +143,15 @@ fn prefixed_keys(item: &YamlValue, prefix: &str) -> Vec<String> {
     }
 }
 
+/// `item`의 `prefix` 식 표기를 `notation`에 기록합니다.
+fn see_prefixed(notation: &mut Notation, item: &YamlValue, prefix: &str) {
+    notation.hex |= item.get(&format!("{prefix}_ast")).is_some();
+    notation.formula |= item.get(&format!("{prefix}_formula")).is_some();
+}
+
 /// `item`의 `prefix` 식을 읽습니다.
 fn parse_prefixed(item: &YamlValue, prefix: &str) -> Result<ExpressionAst, TextSourceError> {
-    let entries = ["expression", "type", "value", "ast"]
+    let entries = ["expression", "type", "value", "ast", "formula"]
         .into_iter()
         .filter_map(|key| {
             let name = if key == "value" {
@@ -316,7 +332,7 @@ pub fn encode(entry: &ComponentEntry) -> Result<Option<String>, TextSourceError>
     }
     let value = map(vec![
         ("format".into(), scalar(INTERFACE_FORMAT)),
-        ("schema_version".into(), scalar(VERSION)),
+        ("schema_version".into(), scalar(interface_version(entry))),
         id_entry("component", definition.id),
         ("properties".into(), YamlValue::Sequence(properties)),
         ("slots".into(), YamlValue::Sequence(slots)),
@@ -325,6 +341,33 @@ pub fn encode(entry: &ComponentEntry) -> Result<Option<String>, TextSourceError>
         ("transitions".into(), YamlValue::Sequence(transitions)),
     ]);
     write_canonical_checked(&value).map(Some).map_err(invalid)
+}
+
+/// interface 파일의 schema version: 식 문장이 하나라도 있으면 [`FORMULA_VERSION`].
+fn interface_version(entry: &ComponentEntry) -> &'static str {
+    let mut asts = Vec::new();
+    for id in entry.definition().properties() {
+        if let Some(property) = entry.property(*id) {
+            asts.push(property.default_expression().ast());
+        }
+    }
+    let machine = entry.state_machine();
+    asts.extend(machine.variables().map(|variable| variable.initial().ast()));
+    for transition in machine.transitions() {
+        if let Some(condition) = transition.condition() {
+            asts.push(condition.ast());
+        }
+        for action in transition.actions() {
+            if let TransitionAction::SetState { value, .. } = action {
+                asts.push(value.ast());
+            }
+        }
+    }
+    if asts.into_iter().all(is_literal_form) {
+        VERSION
+    } else {
+        FORMULA_VERSION
+    }
 }
 
 /// 정렬 검사: id 오름차순·중복 없음.
@@ -360,9 +403,11 @@ pub fn apply(
     if text(field(&value, "format")?)? != INTERFACE_FORMAT {
         return Err(unsupported("컴포넌트 interface 원본 형식"));
     }
-    if text(field(&value, "schema_version")?)? != VERSION {
+    let version = text(field(&value, "schema_version")?)?;
+    if version != VERSION && version != FORMULA_VERSION {
         return Err(unsupported("컴포넌트 interface 원본 버전"));
     }
+    let mut notation = Notation::default();
     let component = ComponentRef::new(css::parse_id(text(field(&value, "component")?)?)?);
     let entry = library
         .get(component)
@@ -386,6 +431,7 @@ pub fn apply(
             .map(str::to_owned)
             .to_vec();
         keys.extend(prefixed_keys(item, "default"));
+        see_prefixed(&mut notation, item, "default");
         check_fields(item, &keys)?;
         let get = |key| text(field(item, key)?);
         let id = ComponentPropertyId::new(css::parse_id(get("id")?)?);
@@ -463,6 +509,7 @@ pub fn apply(
     for item in list(&value, "variables")? {
         let mut keys: Vec<String> = ["id", "name", "value_type"].map(str::to_owned).to_vec();
         keys.extend(prefixed_keys(item, "initial"));
+        see_prefixed(&mut notation, item, "initial");
         check_fields(item, &keys)?;
         let get = |key| text(field(item, key)?);
         let id = css::parse_id(get("id")?)?;
@@ -485,6 +532,7 @@ pub fn apply(
         let has_condition = ["condition", "condition_ast", "condition_expression"]
             .iter()
             .any(|key| item.get(key).is_some());
+        see_prefixed(&mut notation, item, "condition");
         let mut keys: Vec<String> = ["id", "trigger", "actions"].map(str::to_owned).to_vec();
         if has_condition {
             keys.extend(prefixed_keys(item, "condition"));
@@ -500,6 +548,7 @@ pub fn apply(
             } else {
                 let mut keys = vec!["set".to_owned()];
                 keys.extend(prefixed_keys(action, "to"));
+                see_prefixed(&mut notation, action, "to");
                 check_fields(action, &keys)?;
                 actions.push(ActionSpec::SetState {
                     variable: StateVariableId::new(css::parse_id(text(field(action, "set")?)?)?),
@@ -529,6 +578,7 @@ pub fn apply(
     library
         .set_state_machine(component, machine)
         .map_err(invalid)?;
+    notation.check(version, path)?;
     Ok(())
 }
 
