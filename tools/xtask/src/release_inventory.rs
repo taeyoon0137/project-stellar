@@ -39,6 +39,7 @@ use crate::crate_graph::manifest::{
 };
 use crate::crate_graph::reach::reach_paths;
 use crate::crate_graph::targets::package_targets;
+use crate::rust_source::{tokenize, Dialect, TokenKind};
 
 /// inventory 경로(저장소 root 기준).
 pub const INVENTORY_PATH: &str = "docs/release/initial-release-features.yaml";
@@ -755,91 +756,22 @@ pub fn contains_word(identifier: &str, word: &str) -> bool {
             .any(|window| window.iter().zip(&needle).all(|(a, b)| a == b))
 }
 
-/// 주석·문자열을 뺀 소스의 식별자(C 헤더와 Rust 소스 공용, 중복 제거·정렬).
-pub fn code_identifiers(source: &str) -> BTreeSet<String> {
-    let chars: Vec<char> = source.chars().collect();
-    let mut out = BTreeSet::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if c == '/' && next == Some('/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && next == Some('*') {
-            i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
-            }
-            i += 2;
-            continue;
-        }
-        if c == 'r' && (next == Some('#') || next == Some('"')) {
-            // raw string literal r#"..."#
-            let mut j = i + 1;
-            let mut hashes = 0;
-            while chars.get(j) == Some(&'#') {
-                hashes += 1;
-                j += 1;
-            }
-            if chars.get(j) == Some(&'"') {
-                j += 1;
-                loop {
-                    if j >= chars.len() {
-                        break;
-                    }
-                    if chars[j] == '"' && (0..hashes).all(|k| chars.get(j + 1 + k) == Some(&'#')) {
-                        j += 1 + hashes;
-                        break;
-                    }
-                    j += 1;
-                }
-                i = j;
-                continue;
-            }
-        }
-        if c == '"' {
-            i += 1;
-            while i < chars.len() && chars[i] != '"' {
-                if chars[i] == '\\' {
-                    i += 1;
-                }
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        if c == '\'' {
-            // 문자 literal('x', '\n')은 건너뛰고 lifetime('a)은 식별자로 둡니다.
-            if chars.get(i + 2) == Some(&'\'') {
-                i += 3;
-                continue;
-            }
-            if next == Some('\\') {
-                let mut j = i + 2;
-                while j < chars.len() && chars[j] != '\'' {
-                    j += 1;
-                }
-                i = j + 1;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if c.is_ascii_alphabetic() || c == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            out.insert(chars[start..i].iter().collect());
-            continue;
-        }
-        i += 1;
-    }
-    out
+/// 주석·문자열을 뺀 소스의 식별자(raw 식별자·lifetime 이름 포함, 중복 제거·정렬).
+///
+/// xtask의 하나뿐인 소스 lexer([`crate::rust_source::tokenize`])로 나눕니다. C 헤더는 [`Dialect::C`], Rust 소스는
+/// [`Dialect::Rust`]입니다. 닫히지 않은 주석·문자열은 오류입니다.
+pub fn code_identifiers(source: &str, dialect: Dialect) -> Result<BTreeSet<String>, String> {
+    let tokens = tokenize(source, dialect).map_err(|e| e.to_string())?;
+    Ok(tokens
+        .into_iter()
+        .filter(|t| {
+            matches!(
+                t.kind,
+                TokenKind::Ident | TokenKind::RawIdent | TokenKind::Lifetime
+            )
+        })
+        .map(|t| t.text)
+        .collect())
 }
 
 /// 셸 경계 이름 하나(출처와 이름).
@@ -854,7 +786,7 @@ pub fn shell_surface(repo_root: &Path) -> Result<Vec<SurfaceName>, String> {
     let mut names = Vec::new();
     let header = std::fs::read_to_string(repo_root.join(FFI_HEADER))
         .map_err(|e| format!("{FFI_HEADER}: {e}"))?;
-    for name in code_identifiers(&header) {
+    for name in code_identifiers(&header, Dialect::C).map_err(|e| format!("{FFI_HEADER}: {e}"))? {
         names.push(SurfaceName {
             source: FFI_HEADER.to_owned(),
             name,
@@ -872,7 +804,9 @@ pub fn shell_surface(repo_root: &Path) -> Result<Vec<SurfaceName>, String> {
             .unwrap_or(&file)
             .display()
             .to_string();
-        for name in code_identifiers(&text) {
+        for name in
+            code_identifiers(&text, Dialect::Rust).map_err(|e| format!("{relative}: {e}"))?
+        {
             names.push(SurfaceName {
                 source: relative.clone(),
                 name,

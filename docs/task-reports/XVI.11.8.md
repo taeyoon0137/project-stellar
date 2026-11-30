@@ -17,6 +17,7 @@
 - `tools/xtask/src/lib.rs`(module 등록 한 줄), `tools/xtask/src/commands.rs`(명령 등록).
 - `tools/xtask/Cargo.toml`·`Cargo.lock`(`stellar-git-porcelain` 의존 등록 한 줄: 고급 Git 쓰기 flag 기본값 확인).
 - `tools/xtask/src/crate_graph/manifest.rs`(제한 TOML 해석기 확장: `[features].default`, target 표, `edition`·`autolib`·`autobins`·`autotests`), `tools/xtask/src/crate_graph/targets.rs`(신규, Cargo target 발견)·`targets/tests.rs`(신규), `tools/xtask/src/crate_graph.rs`(module 등록) — 세 번째 검토.
+- `tools/xtask/src/rust_source.rs`(신규, xtask 공용 소스 lexer), `tools/xtask/src/lib.rs`(module 등록) — 세 번째 검토.
 - `docs/task-reports/XVI.11.8.md`(신규).
 
 ## 구현 요약
@@ -25,7 +26,7 @@
 - **기능 inventory**: 계획서가 나열한 일곱 기능(terminal, mcp, agent, export, plugin, codegen, advanced-git-ui)이 모두 있어야 하고 `exposure`는 `off`만 허용합니다. 기능마다 링크 정책을 둡니다.
   - `absent`(terminal, mcp, plugin): release package가 기능 crate(`stellar-terminal`, `stellar-mcp-core`, `stellar-mcp`, `stellar-plugin-host`)에 normal·build 의존으로 전이적으로도 도달하지 않습니다. 기존 crate graph 해석기(`crate_graph::manifest`·`reach_paths`)를 씁니다.
   - `inert`(agent, export, codegen, advanced-git-ui): crate가 링크되는 이유를 적고(runtime의 에이전트 상태 기계, ops의 headless 내보내기·코드 생성 경로, git-porcelain에 초기 기능과 고급 core API가 함께 있음), 셸 경계에 진입점이 없음을 확인합니다. 실제로 링크되지 않으면 inventory가 낡았다고 보고합니다.
-- **셸 경계 API·명령·메뉴**: 앱이 코어에 닿는 길은 C ABI뿐입니다(ADR-0013). 헤더(`stellar_ffi.h`) 식별자, FFI 소스(`crates/ffi/src/**`) 식별자, 셸 공유 명령 이름(`AppCommand::ALL`의 `edit.undo` 등, 셸 메뉴 명령 ID)을 모아 기능 이름 조각(`agent`, `export`, `stash`, `sparse_checkout` 등)이 있으면 위반입니다. 주석·문자열은 빼고, 식별자를 `_`·`.`·대소문자 경계로 나눈 조각 단위로 비교합니다(`release`는 `lease`가 아님). 기능과 무관한 예외(`fetch_add`)는 inventory `surface_allow`에 이유와 함께 적고, 쓰이지 않는 예외는 낡았다고 보고합니다.
+- **셸 경계 API·명령·메뉴**: 앱이 코어에 닿는 길은 C ABI뿐입니다(ADR-0013). 헤더(`stellar_ffi.h`) 식별자, FFI 소스(`crates/ffi/src/**`) 식별자, 셸 공유 명령 이름(`AppCommand::ALL`의 `edit.undo` 등, 셸 메뉴 명령 ID)을 모아 기능 이름 조각(`agent`, `export`, `stash`, `sparse_checkout` 등)이 있으면 위반입니다. 주석·문자열·수 literal은 빼고(xtask 공용 소스 lexer `rust_source::tokenize`: Rust 중첩 block 주석, raw·byte·C string, 문자 literal과 lifetime 구분, 닫히지 않은 주석·문자열은 오류), 식별자를 `_`·`.`·대소문자 경계로 나눈 조각 단위로 비교합니다(`release`는 `lease`가 아님). 기능과 무관한 예외(`fetch_add`)는 inventory `surface_allow`에 이유와 함께 적고, 쓰이지 않는 예외는 낡았다고 보고합니다.
 - **고급 Git 쓰기 flag**: `AdvancedFeatureFlags::default()`에서 모든 쓰기 기능이 꺼져 있고 승인된 구현 작업이 없습니다(XXVI.4.2). 시스템 Git 사용 자체는 막지 않습니다.
 - **앱 번들**: `--app <Stellar.app>`이면 번들 안 파일 이름에 기능 실행 파일이 없음을 확인합니다(번들 allowlist는 XVI.9.2 `bundle_check.sh`).
 - **기능 실행 파일 목록의 완전성**: 기능 crate가 만드는 실행 파일이 모두 그 기능의 `executables`에 있어야 합니다. 실행 파일은 같은 manifest 해석기가 읽은 target 표에 Cargo target 규칙(`crate_graph::targets::package_targets`: 명시 `[[bin]]`·inline `bin = [{ .. }]`, 자동 발견 `src/main.rs`·`src/bin/*.rs`·`src/bin/*/main.rs`, `autobins`, edition 2015 기본값)을 적용해 찾습니다. 빠지면 `inventory-stale`이고, 기능 crate manifest를 찾거나 읽거나 해석하지 못하면(이름 없는 `[[bin]]`, `[bin]`, 문자열이 아닌 이름) 위반(`feature-executables`)입니다. package 이름 → manifest는 crate graph 검사와 같은 manifest 해석기(`crate_graph::manifest::parse_manifest`)와 member 규칙(`member_manifests`)으로 찾습니다. release package manifest를 읽지 못하면 `default` feature 검사를 건너뛰지 않고 위반으로 둡니다. 비판적 검토에서 plugin의 `stellar-plugin-bindgen`이 목록에 빠져 있던 것을 이 검사로 찾아 더했습니다. 작업 통합 뒤(XXI.3.4가 plugin-host에 `stellar-plugin-lint` 실행 파일을 더함) 같은 검사가 inventory를 낡았다고 보고해 `stellar-plugin-lint`도 더했습니다.
@@ -36,7 +37,7 @@
 |---|---|
 | `cargo test -p xtask --lib release_inventory` | 14 passed, 0 failed (세 번째 검토 뒤 `release_inventory crate_graph`: 66 passed) |
 | `cargo clippy -p xtask --all-targets -- -D warnings` | 경고 0 |
-| `cargo xtask release-inventory` | 기능 7개 off, absent 3개 링크 없음, inert 4개 링크(진입점 0), 셸 경계 이름 4,303개 검사, 위반 0, 종료 0 |
+| `cargo xtask release-inventory` | 기능 7개 off, absent 3개 링크 없음, inert 4개 링크(진입점 0), 셸 경계 이름 4,303개 검사, 위반 0, 종료 0. 세 번째 검토 뒤 4,082개: 공용 lexer는 수 literal 접미사(`0x7Fu8`의 `x7Fu8`)와 byte string 접두어(`b`)를 식별자로 세지 않음(빠진 이름 224개를 이전 규칙과 대조해 모두 이 두 종류로 확인) |
 | 최종 검증(`check-core` 등) | lane 결과 보고에 기록 |
 
 | 검사 | 결과 |

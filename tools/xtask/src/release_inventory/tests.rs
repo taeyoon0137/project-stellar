@@ -192,13 +192,19 @@ fn identifier_parts_and_words() {
 
 #[test]
 fn code_identifiers_skip_comments_and_strings() {
-    let source = "/* pull 방식 agent */\n// export here\nfn real_name() { let s = \"terminal\"; let r = r#\"mcp\"#; let c = 'x'; }\n";
-    let ids = code_identifiers(source);
-    for hidden in ["pull", "agent", "export", "terminal", "mcp", "x"] {
+    let source = "/* pull 방식 /* 중첩 */ agent */\n// export here\nfn real_name<'lt>() { let s = \"terminal\"; let r = r#\"mcp\"#; let c = 'x'; let n = 0x7Fu8; let b = br\"wasm\"; r#plugin(); }\n";
+    let ids = code_identifiers(source, Dialect::Rust).unwrap();
+    for hidden in [
+        "pull", "agent", "export", "terminal", "mcp", "x", "wasm", "x7Fu8",
+    ] {
         assert!(!ids.contains(hidden), "{hidden}");
     }
-    assert!(ids.contains("real_name"));
-    assert!(ids.contains("fn"));
+    for visible in ["real_name", "fn", "lt", "plugin"] {
+        assert!(ids.contains(visible), "{visible}");
+    }
+    // 닫히지 않은 주석·문자열은 건너뛰지 않고 오류입니다.
+    assert!(code_identifiers("fn a() { \"open }", Dialect::Rust).is_err());
+    assert!(code_identifiers("/* open", Dialect::C).is_err());
 }
 
 /// 셸 경계에 기능 진입점이 생기면(헤더 함수, FFI 소스 경로, 메뉴 명령) 위반입니다.
