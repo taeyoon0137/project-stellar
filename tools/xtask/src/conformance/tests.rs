@@ -63,9 +63,13 @@ fn blessed_corpus() -> (String, Vec<String>, PathBuf) {
     (written, changed, dir)
 }
 
-/// 검증 기준: 공식 구현으로 갱신한 기대 결과에서 공식 구현이 corpus 전 항목을 통과합니다.
+/// 갱신 절차가 닫혀 있습니다: 공식 구현으로 갱신한 manifest는 schema를 통과하고, 그 manifest로 다시 판정하면 공식
+/// 구현이 전 항목을 통과합니다(갱신 뒤 판정하지 못하는 항목 없음).
+///
+/// 갱신 결과를 같은 구현으로 다시 판정하므로 이 시험은 공식 구현의 형식 준수 근거가 아닙니다. 저장소 corpus에 대한
+/// 판정은 [`on_disk_corpus_drift_is_exactly_known`]과 `cargo xtask conformance`입니다.
 #[test]
-fn official_implementation_passes_blessed_corpus() {
+fn bless_result_passes_schema_and_is_judged_consistently() {
     let (written, changed, dir) = blessed_corpus();
     assert_eq!(changed, KNOWN_DRIFT);
     let corpus = parse_manifest(&written, &dir).expect("갱신 결과도 schema 통과");

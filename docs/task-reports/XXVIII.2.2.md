@@ -2,7 +2,7 @@
 
 - WBS: XXVIII.2.2
 - 작업명: parser/writer conformance runner와 expected result schema 제공
-- 상태: 부분 완료 (`[~]`) — runner·schema·갱신 절차는 끝났습니다. 저장소 corpus의 기대 결과 한 항목이 기준 구현 변경 뒤 낡아 `cargo xtask conformance`가 지금은 1개 실패로 끝납니다(아래 "차이"). corpus(`docs/spec/conformance/`)는 이 작업의 소유 경로가 아니라 고치지 않았습니다. 선행 XXVIII.2.1도 `[~]`입니다.
+- 상태: 부분 완료 (`[~]`) — runner·schema·갱신 절차는 끝났습니다. 저장소 corpus의 기대 결과 한 항목이 기준 구현 변경 뒤 낡아 `cargo xtask conformance`가 지금은 1개 실패로 끝납니다(아래 "차이"). 따라서 검증 기준 "official implementation 통과"는 저장소 corpus에서 아직 충족하지 않았습니다. corpus(`docs/spec/conformance/`)는 이 작업의 소유 경로가 아니라 고치지 않았습니다. 선행 XXVIII.2.1도 `[~]`입니다.
 - 결정: [ADR-0144](../adr/ADR-0144-release-inventory-checklist-conformance-streaming-gate.md) 결정 1\~4
 - 선행: XXVIII.2.1
 
@@ -44,8 +44,8 @@
 
 ## 테스트
 
-- `on_disk_corpus_drift_is_exactly_known`: 저장소 corpus에서 공식 구현과 어긋난 항목이 정확히 `document-definition-trailing` 하나이고 corpus 무결성 오류 0. 어긋남이 늘거나 corpus가 갱신되면 실패하는 ratchet입니다.
-- `official_implementation_passes_blessed_corpus`(검증 기준 "official implementation 통과"): 공식 구현으로 기대 결과를 갱신한 manifest가 schema를 통과하고, 공식 구현이 62개 항목 모두 통과.
+- `on_disk_corpus_drift_is_exactly_known`: 저장소 corpus에서 공식 구현과 어긋난 항목이 정확히 `document-definition-trailing` 하나이고 나머지 61개는 통과, corpus 무결성 오류 0. 어긋남이 늘거나 corpus가 갱신되면 실패하는 ratchet입니다. 저장소 corpus에 대한 공식 구현 판정은 이 시험과 `cargo xtask conformance`입니다.
+- `bless_result_passes_schema_and_is_judged_consistently`: 공식 구현으로 기대 결과를 갱신한 manifest가 schema를 통과하고, 그 manifest로 다시 판정하면 62개 항목 모두 통과(갱신 절차가 닫혀 있음). 갱신 결과를 같은 구현으로 판정하므로 검증 기준 "official implementation 통과"의 근거가 아닙니다. 비판적 검토에서 이 시험이 `official_implementation_passes_blessed_corpus`라는 이름으로 검증 기준 근거로 적혀 있던 것을 바로잡았습니다.
 - `bless_changes_only_drifted_lines`: manifest를 기준 writer로 다시 쓰면 bytes 동일, 갱신은 그 항목의 `expect` 한 줄만 바꿈.
 - `broken_implementations_fail`: 모두 받아들이는 구현(거부 항목 + canonical false 항목 실패), 오류 이름을 바꾼 strict 구현(거부 항목 전부 실패), canonical을 깨는 writer(canonical true 항목 전부 실패).
 - `lenient_names_pass_when_acceptance_matches`, `external_output_protocol`, `external_program_is_judged_by_protocol`(셸 스크립트 구현을 규약으로 판정), `schema_rejects_inconsistent_entries`, `json_schema_lists_every_target`, `corpus_covers_every_target`, `error_name` 시험 2개.

@@ -174,7 +174,7 @@ items:
     tests:
       - "crates/project/src/manifest.rs::full_round_trips"
       - "crates/project/src/lock.rs::lock_text_round_trips_through_writer_and_loader"
-      - "tools/xtask/src/conformance/tests.rs::official_implementation_passes_blessed_corpus"
+      - "tools/xtask/src/conformance/tests.rs::on_disk_corpus_drift_is_exactly_known"
   -
     group: 저장
     item: "세대 기반 원자적 저장"
