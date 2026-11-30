@@ -209,3 +209,40 @@ fn a_lease_request_waits_for_the_users_gesture_and_is_granted_after_it_ends() {
     }
     assert!(!window.session().gesture_active());
 }
+
+#[test]
+fn user_edits_read_leases_without_creating_the_coordination_directory() {
+    // ADR-0146 개정(2026-11-30): 판정용 읽기는 조정 디렉터리가 없으면 만들지 않고 빈 목록으로 판정합니다(`stellar apply`와
+    // 같은 규칙). 조작 표시는 다른 창·프로세스의 lease 요청이 봐야 하므로 만듭니다. 디렉터리가 있는데 읽을 수 없으면
+    // 편집을 거부합니다(fail closed).
+    let project = saved_project("lease-no-create");
+    let locks = TempDir::new("lease-no-create-locks");
+    let mut session = open(&project, &locks, 1);
+    let leases_dir = locks
+        .path()
+        .join(stellar_commands::lock::coordinator::LEASE_DIR);
+    let tx = rename(session.document().unwrap(), 1, 12, "편집");
+    session.apply(&tx, history_label::NONE).unwrap();
+    assert!(session.undo().unwrap());
+    assert!(session.redo().unwrap());
+    assert!(
+        !leases_dir.exists(),
+        "사용자 편집·Undo·Redo는 조정 디렉터리를 만들지 않음"
+    );
+
+    session.begin_gesture(sid(800), &[sid(12)]).unwrap();
+    assert!(leases_dir.exists(), "조작 표시는 조정 디렉터리를 만듦");
+    assert!(session.end_gesture());
+
+    // 조정 디렉터리에 읽을 수 없는 항목(디렉터리)이 있으면 판정할 수 없으므로 거부합니다.
+    let coordinator = coordinator(&project, &locks);
+    std::fs::create_dir_all(coordinator.dir().join("lease-broken.txt")).unwrap();
+    let revision = session.revision();
+    let tx = rename(session.document().unwrap(), 2, 12, "거부");
+    match session.apply(&tx, history_label::NONE) {
+        Err(WindowSessionEditError::Leases(_)) => {}
+        other => panic!("조정자 읽기 실패 거부가 아님: {other:?}"),
+    }
+    assert_eq!(session.revision(), revision);
+    assert_eq!(name_of(&session, 12), "편집");
+}
