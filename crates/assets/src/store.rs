@@ -16,7 +16,9 @@
 //! hash pass 뒤 같은 shard 디렉터리에서 같은 content hash의 content 파일(확장자 무관)을
 //! 찾습니다. 이름과 크기가 맞는 후보는 **내용을 다시 hash해** 같을 때만 재사용합니다. 그런
 //! 파일이 있으면 copy pass를 **건너뛰고**(재복사·재기록 없음) 그 파일을 가리키는 새 record를
-//! 돌려줍니다([`ImportOutcome::Deduplicated`]). record는 AssetId를 포함하지 않으므로 호출자가
+//! 돌려줍니다([`ImportOutcome::Deduplicated`]). 이때 재사용한 파일의 수정 시각만 지금으로 바꿉니다. 에셋 정리
+//! (`crate::gc`)의 유예 시간이 새로 복사한 파일처럼 이 파일도 보호하게 하기 위해서입니다(ADR-0159 결정 5). 수정 시각을
+//! 바꾸지 못하면 재사용하지 않고 copy pass로 새로 기록합니다. record는 AssetId를 포함하지 않으므로 호출자가
 //! 새 AssetId로 같은 content를 참조할 수 있습니다([`crate::catalog::AssetCatalog`]). 크기나
 //! 내용이 다른 같은 이름 파일(bit rot·잘못 commit된 파일 등 손상)은 재사용하지 않고 copy
 //! pass로 새로 기록합니다(같은 이름이면 atomic rename으로 교체되어 복구). 재hash는 기존 파일을
@@ -352,7 +354,7 @@ pub enum ImportOutcome {
     /// 같은 content가 없어 copy pass로 새로 기록했습니다.
     Copied,
     /// 같은 content hash·크기이고 재hash로 내용이 확인된 파일이 이미 있어 재복사하지
-    /// 않았습니다(XIII.5.3).
+    /// 않았습니다(XIII.5.3). 그 파일의 수정 시각은 지금으로 바뀝니다(정리 유예 시간 보호, ADR-0159 결정 5).
     Deduplicated,
 }
 
@@ -484,15 +486,20 @@ impl AssetStore {
         {
             return Err(ImportError::SourceChanged);
         }
-        let (object_path, outcome) =
-            match self.locate_verified_content(&digest.hash, digest.size, &mut buffer, None)? {
-                Some(existing) => (existing, ImportOutcome::Deduplicated),
-                None => {
-                    let object_path = AssetObjectPath::new(&digest.hash, &request.extension);
-                    self.copy_content(source, &digest, &object_path, &mut buffer, observer)?;
-                    (object_path, ImportOutcome::Copied)
-                }
-            };
+        let (object_path, outcome) = match self.locate_verified_content(
+            &digest.hash,
+            digest.size,
+            &mut buffer,
+            None,
+            true,
+        )? {
+            Some(existing) => (existing, ImportOutcome::Deduplicated),
+            None => {
+                let object_path = AssetObjectPath::new(&digest.hash, &request.extension);
+                self.copy_content(source, &digest, &object_path, &mut buffer, observer)?;
+                (object_path, ImportOutcome::Copied)
+            }
+        };
 
         Ok(ImportedAsset {
             record: AssetRecord::new(
@@ -518,7 +525,7 @@ impl AssetStore {
         size: u64,
     ) -> Result<Option<AssetObjectPath>, ImportError> {
         let mut buffer = vec![0u8; STREAM_BUFFER_SIZE];
-        self.locate_verified_content(hash, size, &mut buffer, None)
+        self.locate_verified_content(hash, size, &mut buffer, None, false)
     }
 
     /// asset decoder용 bytes입니다. 같은 fd에서 읽으며 hash와 크기를 확인합니다.
@@ -534,17 +541,20 @@ impl AssetStore {
         }
         let mut bytes = Vec::new();
         let mut buffer = vec![0u8; STREAM_BUFFER_SIZE];
-        let found = self.locate_verified_content(hash, size, &mut buffer, Some(&mut bytes))?;
+        let found =
+            self.locate_verified_content(hash, size, &mut buffer, Some(&mut bytes), false)?;
         Ok(found.map(|_| bytes))
     }
 
-    /// [`AssetStore::locate_content`]의 buffer 재사용 버전(import hash pass buffer).
+    /// [`AssetStore::locate_content`]의 buffer 재사용 버전(import hash pass buffer). `refresh`면 재사용할 파일의 수정
+    /// 시각을 지금으로 바꾸고, 바꾸지 못한 후보는 재사용하지 않습니다(dedup import 전용, 읽기 경로는 `false`).
     fn locate_verified_content(
         &self,
         hash: &ContentHash,
         size: u64,
         buffer: &mut [u8],
         mut bytes: Option<&mut Vec<u8>>,
+        refresh: bool,
     ) -> Result<Option<AssetObjectPath>, ImportError> {
         let locate_error = |e: std::io::Error| ImportError::io(ImportOperation::LocateContent, &e);
         let assets = self.root.join(ASSETS_DIR);
@@ -598,6 +608,7 @@ impl AssetStore {
                 size,
                 buffer,
                 bytes.as_deref_mut(),
+                refresh,
             ) {
                 return Ok(Some(candidate));
             }
@@ -610,6 +621,10 @@ impl AssetStore {
     /// 목록에서 본 항목(`listed`)만 읽습니다: symlink를 따라가지 않고 열고(macOS `O_NOFOLLOW`),
     /// 연 fd의 identity가 `listed`와 같아야 합니다. 읽기 실패도 "확인할 수 없음"이므로 재사용하지
     /// 않습니다(copy pass가 새로 기록).
+    ///
+    /// `refresh`면 내용이 같을 때 같은 fd로 수정 시각을 지금으로 바꿉니다(확인한 그 파일만 바뀜). 바꾸지 못하면 재사용하지
+    /// 않습니다.
+    #[allow(clippy::too_many_arguments)]
     fn content_matches(
         &self,
         object: &AssetObjectPath,
@@ -618,6 +633,7 @@ impl AssetStore {
         size: u64,
         buffer: &mut [u8],
         mut bytes: Option<&mut Vec<u8>>,
+        refresh: bool,
     ) -> bool {
         let Ok(mut file) = open_read(&self.content_path(object), NoFollow::Final) else {
             return false;
@@ -639,8 +655,10 @@ impl AssetStore {
             }
             Ok(())
         }) {
-            Ok(digest) => digest.hash == *hash && digest.size == size,
-            Err(_) => false,
+            Ok(digest) if digest.hash == *hash && digest.size == size => {
+                !refresh || file.set_modified(std::time::SystemTime::now()).is_ok()
+            }
+            Ok(_) | Err(_) => false,
         }
     }
 
@@ -1240,13 +1258,13 @@ mod tests {
             catalog.insert(id(n as u8 + 1), again.record).unwrap();
         }
 
-        // 파일은 하나뿐이고 재기록되지 않았습니다(inode·mtime·내용 불변).
+        // 파일은 하나뿐이고 재기록되지 않았습니다(inode·내용 불변). 수정 시각만 앞으로 갑니다(정리 유예 시간 보호).
         assert_eq!(
             files_under(&fx.project.join("assets")),
             vec![content.clone()]
         );
         let after = std::fs::metadata(&content).unwrap();
-        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        assert!(after.modified().unwrap() >= before.modified().unwrap());
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -1270,6 +1288,54 @@ mod tests {
             .unwrap();
         assert_eq!(distinct.outcome, ImportOutcome::Copied);
         assert_eq!(files_under(&fx.project.join("assets")).len(), 2);
+    }
+
+    /// ADR-0159 결정 5: dedup import는 재사용한 오래된 파일의 수정 시각을 지금으로 바꿔, 저장 전에 정리 명령이 돌아도
+    /// 유예 시간이 그 파일을 보호하게 합니다. 읽기 경로(`locate_content`·`read_content`)는 수정 시각을 바꾸지 않습니다.
+    #[test]
+    fn dedup_import_refreshes_modified_time_of_the_reused_file() {
+        let fx = fixture();
+        let source = fx.outside.join("logo.png");
+        std::fs::write(&source, b"same bytes").unwrap();
+        let first = fx
+            .store
+            .import_file(&ImportRequest::new(&source, png()))
+            .unwrap();
+        let content = fx.store.content_path(&first.object_path);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&content)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let modified = || std::fs::metadata(&content).unwrap().modified().unwrap();
+        // 읽기 경로는 바꾸지 않습니다.
+        let hash = first.record.content_hash;
+        let size = first.record.size;
+        assert!(fx.store.locate_content(&hash, size).unwrap().is_some());
+        assert!(fx.store.read_content(&hash, size, 1024).unwrap().is_some());
+        assert_eq!(modified(), old);
+        let before = std::fs::metadata(&content).unwrap();
+        let started = std::time::SystemTime::now();
+        let again = fx
+            .store
+            .import_file(&ImportRequest::new(&source, png()))
+            .unwrap();
+        assert_eq!(again.outcome, ImportOutcome::Deduplicated);
+        assert!(
+            modified() >= started,
+            "재사용한 파일의 수정 시각이 지금으로 바뀜"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let after = std::fs::metadata(&content).unwrap();
+            assert_eq!(after.ino(), before.ino(), "다시 쓰지 않음");
+        }
+        #[cfg(not(unix))]
+        let _ = before;
+        assert_eq!(std::fs::read(&content).unwrap(), b"same bytes");
     }
 
     #[test]
@@ -1837,7 +1903,8 @@ mod tests {
             &hash,
             4,
             &mut buffer,
-            None
+            None,
+            true
         ));
         // 같은 내용이라도 목록 뒤 다른 항목으로 바뀌었으면 재사용하지 않습니다.
         let replacement = content.with_file_name("replacement");
@@ -1850,7 +1917,8 @@ mod tests {
             &hash,
             4,
             &mut buffer,
-            None
+            None,
+            true
         ));
     }
 }

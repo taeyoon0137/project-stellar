@@ -21,8 +21,10 @@
 //!   삭제보다 먼저 끝나므로 오류 시 삭제된 파일은 없습니다.
 //! - **시작 조건**: storage V.7.4 scheduler가 발급한 [`GcGuard`](idle + 저장 없음)를 요구합니다.
 //!   import·`Update from Source` 호출자는 `GcScheduler::note_activity`(또는 저장 guard)로
-//!   GC와 겹치지 않게 해야 합니다 — dedup import는 기존 파일 mtime을 바꾸지 않으므로 grace
-//!   period만으로는 보호되지 않습니다.
+//!   GC와 겹치지 않게 해야 합니다. scheduler는 한 프로세스 안만 봅니다. 다른 프로세스의 import는 grace period가
+//!   보호합니다: 새로 복사한 파일은 막 기록되었고, dedup import는 재사용한 기존 파일의 수정 시각을 지금으로
+//!   바꿉니다(ADR-0159 결정 5, `crate::store`). grace 판정은 삭제 직전에 다시 `lstat`한 수정 시각으로 하므로 남는
+//!   창은 그 `lstat`과 삭제 사이뿐입니다.
 //! - **삭제 직전 재확인**: 각 파일을 지우기 직전에 파일·shard·`assets/`를 다시 `lstat`해 목록
 //!   수집 때와 같은 항목(`(dev, ino)`)인지 봅니다. 그 사이 symlink·다른 파일·다른 디렉터리로
 //!   바뀌었으면 지우지 않고 이월합니다(경로 기반 검사의 경합 완화, crate 내부 `fs_guard` 모듈).
@@ -412,6 +414,36 @@ mod tests {
         let swept = sweep_unreferenced_assets(&fx.project, &live, GRACE, later(), &guard).unwrap();
         assert_eq!(swept.deleted, preview.deleted);
         assert!(!orphan_path.exists() && kept_path.exists());
+    }
+
+    /// ADR-0159 결정 5: 오래된 참조 없는 파일을 dedup import가 다시 쓰면(record는 아직 저장 전) grace가 보호합니다.
+    #[test]
+    fn dedup_import_puts_an_old_orphan_back_inside_grace() {
+        let fx = fixture();
+        let (_, orphan_path) = import(&fx, "a.png", b"reused");
+        std::fs::File::options()
+            .write(true)
+            .open(&orphan_path)
+            .unwrap()
+            .set_modified(SystemTime::now() - 2 * GRACE)
+            .unwrap();
+        let live = BTreeSet::new();
+        // 지금 sweep하면 지울 파일입니다.
+        let before =
+            preview_unreferenced_assets(&fx.project, &live, GRACE, SystemTime::now()).unwrap();
+        assert_eq!(before.deleted, vec![orphan_path.clone()]);
+        // 같은 bytes를 다시 가져오면 그 파일을 재사용하고 수정 시각이 바뀝니다.
+        let (_, reused) = import(&fx, "b.png", b"reused");
+        assert_eq!(reused, orphan_path);
+        let (scheduler, start) = idle_scheduler();
+        let guard = scheduler
+            .try_begin_gc(start + Duration::from_secs(2))
+            .unwrap();
+        let swept = sweep_unreferenced_assets(&fx.project, &live, GRACE, SystemTime::now(), &guard)
+            .unwrap();
+        assert!(swept.deleted.is_empty());
+        assert_eq!(swept.kept_in_grace, 1);
+        assert!(orphan_path.exists());
     }
 
     #[test]

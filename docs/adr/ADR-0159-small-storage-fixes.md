@@ -90,6 +90,11 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
      원본에서 다시 만들고, 참조 없는 파일을 저장 GC와 같은 유예 시간(`config/storage-gc.yaml` `grace_period_seconds`) 뒤
      지웁니다(`assets::gc`의 symlink·교체 경합 보호 그대로). `--dry-run`은 아무것도 쓰지 않고 같은 판정을 보고합니다
      (`assets::gc::preview_unreferenced_assets`). 텍스트 원본이 없는 프로젝트는 catalog가 없어 판정하지 않고 거부합니다.
+   - 저장 전 가져오기 보호: 저장 잠금은 다른 프로세스가 저장하는 동안만 막습니다. 앱 창에서 가져왔지만 아직 자동
+     저장하지 않은 이미지는 텍스트 원본에 record가 없으므로, 그 파일은 유예 시간이 보호합니다. 새로 복사한 파일은 막
+     기록되었고, 같은 내용을 다시 가져오면(dedup) 재사용한 기존 파일의 수정 시각을 지금으로 바꿉니다(`assets::store`).
+     수정 시각을 바꾸지 못하면 그 파일을 재사용하지 않고 새로 기록합니다. 유예 판정은 삭제 직전에 다시 읽은 수정
+     시각으로 하므로, 남는 창은 그 읽기와 삭제 사이뿐입니다.
    - 줄 끝 보호: `.gitattributes` 문법 전체를 해석하지 않고 Stellar가 쓰는 줄의 상태만 봅니다. 프로젝트 root
      `.gitattributes`에 `assets/**`(또는 `/assets/**`) 패턴과 `-text`·`binary`를 가진 줄이 있고 그 뒤 줄에 `text`·`text=…`·
      `!text`가 없으면 보호된 것으로 봅니다. `stellar assets attributes <프로젝트>`가 끝에 `assets/** -text`를 더합니다(이미
@@ -112,6 +117,10 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   pin을 정할 근거가 없습니다.
 - 이미지 node를 지울 때 record와 파일을 함께 지우기: undo가 node를 되살리면 가리킬 record·파일이 없습니다. undo history가
   끝날 때(창을 닫을 때) 지우는 방식은 다른 창·프로세스의 history를 알 수 없어 안전하게 정할 수 없습니다.
+- 앱 창이 열려 있으면 `stellar assets gc`를 거부하기: 다른 프로세스에서 열린 창을 알아볼 표시가 없습니다(앱은 저장하는
+  동안에만 저장 잠금을 잡고, 가져오는 중이라는 표시는 앱 프로세스 안에만 있음). 표시를 새로 만들면 비정상 종료 뒤 남은
+  표시를 처리하는 규칙도 필요합니다. dedup import가 수정 시각을 바꾸면 새로 복사한 파일과 같은 유예 시간 보호를 받으므로
+  이 방식을 씁니다.
 - 진단을 `stellar validate`에 넣기: validate는 문서별 결과와 오류 수로 종료 코드를 정합니다. 정보·프로젝트 단위 진단을 넣으면
   출력 schema가 바뀌고 의미가 섞입니다. `diagnose`가 종류·심각도 필터를 이미 가집니다.
 - `.gitattributes` 판정을 `git check-attr`로 하기: 신뢰하지 않은 프로젝트에서는 Git을 실행하지 않으므로 진단이 프로젝트
@@ -137,8 +146,13 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   컴포넌트 정의만 가리키는 record는 지우지 않습니다(시험 `records_referenced_only_by_component_definitions_are_kept`).
 - 기존 프로젝트의 `.gitattributes`에 에셋 줄이 없으면 `diagnose`가 경고하고 `stellar assets attributes`가 고칩니다(시험
   `line_ending_diagnostic_and_explicit_fix_for_existing_projects`).
+- 앱 창에서 같은 이미지를 다시 가져온 뒤 저장 전에 `stellar assets gc`가 돌아도, 재사용한 파일은 유예 시간 안이라
+  지우지 않습니다(시험 `gc_keeps_an_old_orphan_that_an_unsaved_import_just_reused`,
+  `dedup_import_refreshes_modified_time_of_the_reused_file`, `dedup_import_puts_an_old_orphan_back_inside_grace`). 그래서
+  dedup import가 기존 에셋 파일의 수정 시각을 바꿉니다. 내용은 그대로라 Git 상태에는 변경으로 보이지 않습니다.
 - 앱 창에서 지운 이미지 node를 undo로 되살린 뒤 그 사이 `stellar assets gc`가 record와 파일을 지웠다면 node는 누락 asset이
-  됩니다. 정리는 사용자가 부르는 명령이라 이 경우를 받아들입니다.
+  됩니다. 가져온 뒤 유예 시간(기본 24시간)이 지나도록 저장하지 않은 창도 같습니다. 정리는 사용자가 부르는 명령이라 이
+  경우를 받아들입니다.
 
 ## Compatibility
 

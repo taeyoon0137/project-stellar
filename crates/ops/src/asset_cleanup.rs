@@ -344,7 +344,8 @@ pub fn default_grace() -> Duration {
 pub struct GcOptions {
     /// 쓰지 않고 할 일만 보고합니다.
     pub dry_run: bool,
-    /// 이보다 최근에 바뀐 에셋 파일은 지우지 않습니다(진행 중 import 보호).
+    /// 이보다 최근에 바뀐 에셋 파일은 지우지 않습니다(다른 프로세스에서 가져왔지만 아직 저장하지 않은 파일 보호,
+    /// dedup import도 수정 시각을 바꿈).
     pub grace: Duration,
     /// 현재 시각(시험 주입용).
     pub now: SystemTime,
@@ -429,7 +430,10 @@ pub fn collect(
     let outcome = if options.dry_run {
         preview_unreferenced_assets(&root, &usage.live_content, options.grace, options.now)
     } else {
-        // 교차 프로세스 저장 잠금을 쥐고 있으므로 이 프로세스 안의 scheduler는 곧바로 GC를 허락합니다.
+        // 이 프로세스(CLI)에는 import도 저장도 없으므로 이 프로세스 안의 scheduler는 곧바로 GC를 허락합니다. 저장 잠금은
+        // 다른 프로세스의 저장(catalog를 쓰는 동안)만 막습니다. 앱 창에서 가져왔지만 아직 저장하지 않은 이미지의 파일은
+        // 유예 시간이 보호합니다. 새로 복사한 파일은 막 기록되었고, 같은 내용을 다시 가져오면(dedup) 재사용한 파일의
+        // 수정 시각을 지금으로 바꾸기 때문입니다(`assets::store`, ADR-0159 결정 5). 유예 시간이 0이면 이 보호가 없습니다.
         let scheduler = GcScheduler::new(Duration::ZERO, Instant::now());
         let gc = scheduler
             .try_begin_gc(Instant::now())
@@ -716,6 +720,54 @@ mod tests {
         let snapshot = crate::snapshot::open_snapshot(root).unwrap();
         let report = crate::validate::validate_snapshot(&snapshot);
         assert_eq!((report.error_count(), report.warning_count()), (0, 0));
+    }
+
+    /// 리뷰 지적: 앱 창이 오래된 참조 없는 파일과 같은 이미지를 다시 가져온 뒤(dedup, 아직 저장 전) 정리 명령이 돌면
+    /// 그 파일을 지우면 안 됩니다. dedup import가 수정 시각을 바꾸므로 기본 유예 시간이 보호합니다.
+    #[test]
+    fn gc_keeps_an_old_orphan_that_an_unsaved_import_just_reused() {
+        use stellar_assets::policy::AssetImportPolicy;
+        use stellar_assets::store::{AssetStore, ImportOutcome};
+        let fx = fixture("asset-gc-dedup");
+        let root = &fx.root;
+        let old = SystemTime::now() - 2 * default_grace();
+        for file in [&fx.used_file, &fx.unused_file, &fx.orphan_file] {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join(file))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // 앱의 가져오기와 같은 store 호출(원본 위치 기록 없음). 텍스트 원본에는 아직 record가 없습니다.
+        let outside = TempDir::new("asset-gc-dedup-source");
+        let source = outside.path.join("photo.png");
+        std::fs::write(&source, b"orphan file").unwrap();
+        let policy =
+            AssetImportPolicy::from_config_str(include_str!("../../../config/asset-import.yaml"))
+                .unwrap();
+        let request = policy
+            .request(&source, &MediaType::new("image/png").unwrap())
+            .unwrap()
+            .without_source_metadata();
+        let imported = AssetStore::new(root.clone()).import_file(&request).unwrap();
+        assert_eq!(imported.outcome, ImportOutcome::Deduplicated);
+        assert_eq!(imported.object_path.to_relative_path(), fx.orphan_file);
+        let report = collect(
+            root,
+            &LockPolicy::None,
+            GcOptions {
+                dry_run: false,
+                grace: default_grace(),
+                now: SystemTime::now(),
+            },
+        )
+        .unwrap();
+        // 지운 이미지의 파일만 지우고, 방금 다시 가져온 파일은 유예 시간 안이라 둡니다.
+        assert_eq!(report.deleted_files, vec![fx.unused_file.clone()]);
+        assert_eq!(report.kept_in_grace, 1);
+        assert!(root.join(&fx.orphan_file).exists());
+        assert!(root.join(&fx.used_file).exists());
     }
 
     #[test]
