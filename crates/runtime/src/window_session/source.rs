@@ -2,8 +2,12 @@
 //!
 //! [`read_disk_state`]가 열기·다시 불러오기·외부 변경 반영·UseCurrentWindow의 유일한 디스크 읽기입니다. stamp
 //! 짝으로 계획([`OpenPlan`])을 정하고 그 계획대로 작업 문서와 base(generation·원본)를 만듭니다. 쓰기는 하지 않으며,
-//! 계획이 요구하는 맞춤 쓰기(원본 전환·cache 다시 만들기)는 호출자가 session 저장 경로로 합니다
-//! ([`super::ProjectWindowSession::reconcile`]).
+//! 계획이 요구하는 맞춤 쓰기(원본 전환·cache 다시 만들기)는 호출자가 합니다([`super::ProjectWindowSession::reconcile`]).
+//!
+//! 원본이 있는 프로젝트의 cache는 언제든 다시 만들 수 있는 사본입니다(ADR-0059 결정 3). cache를 읽을 수 없으면
+//! (pointer·manifest·chunk 손상, Cache·Forward 계획) 열기를 실패시키지 않고 원본에서 읽습니다([`OpenPlan::FromText`],
+//! ADR-0152 결정 1). 원본에서 읽은 열기([`ReadMode::Open`])는 옛 cache 문서를 읽지 않고, 맞춤 쓰기가 원본을 다시
+//! 인코딩하지 않고 cache만 원본에서 다시 만듭니다([`CacheRebuild`], ADR-0152 결정 6).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -11,8 +15,8 @@ use std::sync::Arc;
 use stellar_document::model::DocumentModel;
 use stellar_project::document_io::load::LoadDocumentError;
 use stellar_project::document_io::session::{
-    active_style_defaults, convert_saved, decode_source, observe, read_source, DiskSource,
-    ObserveError, OpenPlan, SourceBase, SourceFiles, SourceLibrary,
+    active_style_defaults, convert_saved, decode_source_with_extras, observe, read_source,
+    DiskSource, ObserveError, OpenPlan, SourceBase, SourceFiles, SourceLibrary,
 };
 use stellar_project::document_io::text_source::TextSourceError;
 use stellar_project::external_change::source::diagnose;
@@ -22,8 +26,32 @@ use stellar_storage::generation::current::CurrentPointerError;
 use stellar_storage::generation::lazy::{LazyGeneration, LazyLoadError, NoopRecorder};
 use stellar_storage::generation::loader::{load_current_generation, LoadError, LoadedGeneration};
 use stellar_storage::hash::ContentHash;
+use stellar_storage::journal::RecoveredTransaction;
 
 use super::{read_disk_document, DocumentPick, WindowSessionLoadError};
+
+/// 디스크 읽기 방식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadMode {
+    /// 창 열기. 원본에서 읽으면(FromText) 옛 cache 문서를 읽지 않고, 열기 맞춤 쓰기가 원본에서 cache를 다시 만듭니다
+    /// ([`CacheRebuild`], ADR-0152 결정 6).
+    Open,
+    /// 다시 불러오기·외부 변경 반영. 원본에서 읽으면 옛 cache 문서를 읽어 다음 저장의 base로 삼습니다(맞춤 쓰기는 다음
+    /// 저장이 함, 기술 아키텍처 §6.4). cache를 읽을 수 없으면 오류입니다(외부 변경 반영 0, UX.4.4). 다시 열면
+    /// [`ReadMode::Open`]이 원본에서 읽고 cache를 고칩니다.
+    Reload,
+}
+
+/// 원본에서 읽은 상태로 cache만 다시 만들 입력(ADR-0152 결정 6). 첫 root 문서는 작업 문서이고 문서 밖 의미는
+/// [`SourceMode::Text`]의 library입니다.
+#[derive(Debug)]
+pub(crate) struct CacheRebuild {
+    /// 원본의 추가 root 문서(원본 순서).
+    pub(crate) extras: Vec<DocumentModel>,
+    /// 읽을 때 본 current pointer(없거나 읽을 수 없으면 `None`). 맞춤 쓰기는 이 값이 그대로일 때만 씁니다(그 사이 다른
+    /// writer가 쓴 cache를 덮지 않음).
+    pub(crate) current: Option<ContentHash>,
+}
 
 /// 창 session의 원본 상태.
 #[derive(Debug, Clone)]
@@ -75,6 +103,12 @@ pub(crate) struct DiskState {
     pub(crate) source: SourceMode,
     /// `stellar.yaml`의 활성 기본값 세트 이름(읽지 못하면 내장 기본 세트).
     pub(crate) style_defaults: String,
+    /// 원본에서 cache만 다시 만들 입력(원본에서 읽었고 옛 cache 문서를 base로 삼지 않았을 때).
+    pub(crate) rebuild: Option<CacheRebuild>,
+    /// 원본에서 대신 읽게 만든 cache 손상의 이유(ADR-0152 결정 1).
+    pub(crate) cache_damage: Option<String>,
+    /// 관찰 전에 복구한 중단된 원본 저장 거래(ADR-0152 결정 5).
+    pub(crate) recovered: Vec<RecoveredTransaction>,
 }
 
 impl DiskState {
@@ -105,6 +139,7 @@ pub(crate) fn read_disk_state(
     identity: &ProjectIdentity,
     pick: DocumentPick,
     chunk_only: Option<&str>,
+    mode: ReadMode,
 ) -> Result<DiskState, WindowSessionLoadError> {
     let root = identity.canonical_target();
     let style_defaults = active_style_defaults(root)
@@ -120,18 +155,21 @@ pub(crate) fn read_disk_state(
             style_defaults,
         ));
     }
-    // 열기 계획은 CLI·MCP와 같은 관찰 함수 하나로 정합니다(ADR-0113 결정 1).
+    // 열기 계획은 CLI·MCP와 같은 관찰 함수 하나로 정합니다(ADR-0113 결정 1). 관찰은 중단된 원본 저장을 먼저 복구합니다.
     let DiskSource {
         text,
         current,
         plan,
+        cache_damage,
+        recovered,
         ..
     } = observe(root).map_err(|error| match error {
         ObserveError::Source(error) => source_error(None, &error),
         ObserveError::Pointer(error) => pointer_error(error),
+        ObserveError::Journal(error) => WindowSessionLoadError::Journal(error.to_string()),
     })?;
-    match plan {
-        OpenPlan::Empty => Ok(DiskState {
+    let mut state = match plan {
+        OpenPlan::Empty => DiskState {
             plan,
             loaded: None,
             owned: BTreeSet::new(),
@@ -141,22 +179,47 @@ pub(crate) fn read_disk_state(
                 library: Some(Arc::default()),
             },
             style_defaults,
-        }),
-        OpenPlan::Cache => {
-            let disk = read_disk_document(identity, pick)?;
-            let base = text.map(|text| text.base).unwrap_or_default();
-            Ok(from_generation(
-                plan,
-                disk,
-                SourceMode::Text {
-                    base,
-                    library: None,
-                },
-                style_defaults,
-            ))
-        }
+            rebuild: None,
+            cache_damage: None,
+            recovered: Vec::new(),
+        },
+        OpenPlan::Cache => match read_disk_document(identity, pick) {
+            Ok(disk) => {
+                let base = text.map(|text| text.base).unwrap_or_default();
+                from_generation(
+                    plan,
+                    disk,
+                    SourceMode::Text {
+                        base,
+                        library: None,
+                    },
+                    style_defaults,
+                )
+            }
+            // 열기에서는 원본이 있으면 cache 손상은 cache가 없는 것과 같습니다(ADR-0152 결정 1). 다시 불러오기·외부 변경
+            // 반영은 맞춤 쓰기를 다음 저장에 미루므로 base로 삼을 cache가 필요해 그대로 오류입니다(UX.4.4 반영 0).
+            Err(error) if mode == ReadMode::Open && cache_damaged(&error) => {
+                let text = text.expect("Cache 계획에는 원본이 있음");
+                let mut state = from_text(identity, pick, text, current, mode, style_defaults)?;
+                state.cache_damage = Some(error.to_string());
+                state
+            }
+            Err(error) => return Err(error),
+        },
         OpenPlan::Forward | OpenPlan::Migrate => {
-            let disk = read_disk_document(identity, pick)?;
+            let disk = match read_disk_document(identity, pick) {
+                Ok(disk) => disk,
+                // 원본이 있으면(Forward) 읽을 수 없는 cache의 앞선 편집은 잃고 원본에서 읽습니다. 원본이 없으면(Migrate)
+                // cache가 유일한 원본이라 오류입니다.
+                Err(error) if mode == ReadMode::Open && text.is_some() && cache_damaged(&error) => {
+                    let text = text.expect("원본이 있음");
+                    let mut state = from_text(identity, pick, text, current, mode, style_defaults)?;
+                    state.cache_damage = Some(error.to_string());
+                    state.recovered = recovered;
+                    return Ok(state);
+                }
+                Err(error) => return Err(error),
+            };
             let source = match disk.as_ref().and_then(|disk| disk.document.as_ref()) {
                 Some((model, _)) => match convert(identity, model, text.as_ref()) {
                     Ok((base, library)) => SourceMode::Text {
@@ -171,58 +234,98 @@ pub(crate) fn read_disk_state(
                     library: None,
                 },
             };
-            Ok(from_generation(plan, disk, source, style_defaults))
+            from_generation(plan, disk, source, style_defaults)
         }
         OpenPlan::FromText => {
             let text = text.expect("FromText는 원본이 있을 때만");
-            let project =
-                decode_source(&text).map_err(|error| source_error(Some(&text), &error))?;
-            let (model, library) = SourceLibrary::split(project);
-            let document_id = model.document_id();
-            if let DocumentPick::Document(expected) = pick {
-                if expected != document_id {
-                    return Err(WindowSessionLoadError::Document(
-                        LoadDocumentError::UnknownDocument { document: expected },
-                    ));
-                }
-            }
-            let (loaded, owned) = if current.is_some() {
-                match read_disk_document(identity, DocumentPick::Document(document_id)) {
-                    Ok(Some(disk)) => (
-                        Some(disk.loaded),
-                        disk.document.map(|(_, owned)| owned).unwrap_or_default(),
-                    ),
-                    Ok(None) => (None, BTreeSet::new()),
-                    Err(WindowSessionLoadError::Document(LoadDocumentError::UnknownDocument {
-                        ..
-                    })) => (
-                        Some(
-                            load_current_generation(root, identity.project_id()).map_err(
-                                |error| {
-                                    WindowSessionLoadError::Generation(LazyLoadError::Load(error))
-                                },
-                            )?,
-                        ),
-                        BTreeSet::new(),
-                    ),
-                    Err(error) => return Err(error),
-                }
-            } else {
-                (None, BTreeSet::new())
-            };
-            Ok(DiskState {
-                plan,
-                loaded,
-                owned,
-                model: Some(model),
-                source: SourceMode::Text {
-                    base: text.base,
-                    library: Some(Arc::new(library)),
-                },
-                style_defaults,
-            })
+            from_text(identity, pick, text, current, mode, style_defaults)?
+        }
+    };
+    if state.cache_damage.is_none() {
+        state.cache_damage = cache_damage;
+    }
+    state.recovered = recovered;
+    Ok(state)
+}
+
+/// 원본에 있어 원본에서 읽으면 되는 cache 읽기 실패인지(손상·누락). 읽는 사이 다른 저장이 끝난 경우, 고른 문서가 cache에
+/// 없는 경우, 편집할 수 없는 schema는 손상이 아니라 그대로 오류입니다.
+fn cache_damaged(error: &WindowSessionLoadError) -> bool {
+    match error {
+        WindowSessionLoadError::Generation(_) => true,
+        WindowSessionLoadError::Document(LoadDocumentError::UnknownDocument { .. }) => false,
+        WindowSessionLoadError::Document(_) => true,
+        _ => false,
+    }
+}
+
+/// 원본에서 읽은 상태(FromText). `current`는 관찰한 current pointer(cache를 쓸 수 없으면 `None`)입니다.
+fn from_text(
+    identity: &ProjectIdentity,
+    pick: DocumentPick,
+    text: SourceFiles,
+    current: Option<ContentHash>,
+    mode: ReadMode,
+    style_defaults: String,
+) -> Result<DiskState, WindowSessionLoadError> {
+    let root = identity.canonical_target();
+    let (project, extras) =
+        decode_source_with_extras(&text).map_err(|error| source_error(Some(&text), &error))?;
+    let (model, library) = SourceLibrary::split(project);
+    let document_id = model.document_id();
+    if let DocumentPick::Document(expected) = pick {
+        if expected != document_id {
+            return Err(WindowSessionLoadError::Document(
+                LoadDocumentError::UnknownDocument { document: expected },
+            ));
         }
     }
+    // 열기는 옛 cache 문서를 읽지 않습니다. 맞춤 쓰기가 원본에서 cache를 새로 만들기 때문입니다(ADR-0152 결정 6).
+    // 다시 불러오기·외부 변경 반영은 맞춤 쓰기를 다음 저장에 미루므로 옛 cache 문서를 그 저장의 base로 읽습니다.
+    let (loaded, owned, rebuild) = match (mode, current) {
+        (ReadMode::Open, current) => (
+            None,
+            BTreeSet::new(),
+            Some(CacheRebuild { extras, current }),
+        ),
+        (ReadMode::Reload, None) => (None, BTreeSet::new(), None),
+        (ReadMode::Reload, Some(_)) => {
+            match read_disk_document(identity, DocumentPick::Document(document_id)) {
+                Ok(Some(disk)) => (
+                    Some(disk.loaded),
+                    disk.document.map(|(_, owned)| owned).unwrap_or_default(),
+                    None,
+                ),
+                Ok(None) => (None, BTreeSet::new(), None),
+                Err(WindowSessionLoadError::Document(LoadDocumentError::UnknownDocument {
+                    ..
+                })) => (
+                    Some(
+                        load_current_generation(root, identity.project_id()).map_err(|error| {
+                            WindowSessionLoadError::Generation(LazyLoadError::Load(error))
+                        })?,
+                    ),
+                    BTreeSet::new(),
+                    None,
+                ),
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    Ok(DiskState {
+        plan: OpenPlan::FromText,
+        loaded,
+        owned,
+        model: Some(model),
+        source: SourceMode::Text {
+            base: text.base,
+            library: Some(Arc::new(library)),
+        },
+        style_defaults,
+        rebuild,
+        cache_damage: None,
+        recovered: Vec::new(),
+    })
 }
 
 fn from_generation(
@@ -246,6 +349,9 @@ fn from_generation(
         model,
         source,
         style_defaults,
+        rebuild: None,
+        cache_damage: None,
+        recovered: Vec::new(),
     }
 }
 

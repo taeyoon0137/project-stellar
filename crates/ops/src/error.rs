@@ -47,6 +47,13 @@ pub enum OpenError {
     Document(DocumentReadError),
     /// 낮은 schema generation의 메모리 migration이 실패했습니다(IX.11.21).
     Migration(String),
+    /// 중단된 원본 저장 거래를 복구하지 못해 반쯤 쓴 원본을 읽지 않았습니다(ADR-0152 결정 5).
+    Journal {
+        /// 다른 저장이 journal을 계속 잡고 있었는지(잠시 뒤 다시 시도하면 됨).
+        busy: bool,
+        /// 이유.
+        message: String,
+    },
 }
 
 impl fmt::Display for OpenError {
@@ -66,6 +73,7 @@ impl fmt::Display for OpenError {
             OpenError::Storage(e) => write!(f, "저장된 generation을 열 수 없습니다: {e}"),
             OpenError::Document(e) => write!(f, "문서 manifest를 해석할 수 없습니다: {e}"),
             OpenError::Migration(e) => write!(f, "메모리 migration 실패: {e}"),
+            OpenError::Journal { message, .. } => f.write_str(message),
         }
     }
 }

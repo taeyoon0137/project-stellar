@@ -6,7 +6,7 @@
 //! | 검사 | 실패 조건 |
 //! |---|---|
 //! | `lockfile` | `stellar.lock.yaml`이 없거나(의존성이 있을 때) 형식이 틀림, 매니페스트 의존성의 최상위 lock entry 없음·내용 불일치(library id·source·repository·version 선택자), 매니페스트에 없는 최상위 entry, 부모 경로가 없는 전이 entry |
-//! | `validation` | 문서 validator 오류(XXIV.1.3 `validate`와 같음) |
+//! | `validation` | 문서 validator 오류와 텍스트 원본을 읽을 수 없음(XXIV.1.3 `validate`와 같음, ADR-0152 결정 3) |
 //! | `migration` | generation 스키마가 이 도구의 스키마와 다름(낮으면 migration 필요, 높으면 지원하지 않는 새 버전) |
 //!
 //! lock 검사는 resolver를 다시 실행하지 않습니다. CI에서 fetch 없이 확인할 수 있는 "매니페스트와
@@ -25,6 +25,7 @@ use stellar_project::yaml::loader::MAX_INPUT_BYTES;
 use crate::error::OpenError;
 use crate::migrate::{SchemaState, CURRENT_SCHEMA_VERSION};
 use crate::revision::ProjectRevision;
+use crate::snapshot::IssueSeverity;
 use crate::snapshot::{open_snapshot, ProjectSnapshot};
 use crate::validate::{validate_snapshot, FindingSeverity};
 
@@ -252,14 +253,22 @@ pub fn run_ci(path: &Path) -> Result<CiReport, OpenError> {
     let snapshot = open_snapshot(path)?;
     let lockfile = check_lockfile(&snapshot);
     let validation = validate_snapshot(&snapshot);
+    // 프로젝트 진단 오류(원본을 읽을 수 없음)가 먼저입니다. cache 없는 CI에서 문서 목록이 비어도 실패합니다.
     let validation = result(
         "validation",
         validation
-            .documents
+            .issues
             .iter()
-            .flat_map(|d| d.findings.iter())
-            .filter(|f| f.severity == FindingSeverity::Error)
-            .map(|f| finding(f.code, format!("문서 {}: {}", f.document, f.message)))
+            .filter(|issue| issue.severity == IssueSeverity::Error)
+            .map(|issue| finding(issue.code, issue.located_message()))
+            .chain(
+                validation
+                    .documents
+                    .iter()
+                    .flat_map(|d| d.findings.iter())
+                    .filter(|f| f.severity == FindingSeverity::Error)
+                    .map(|f| finding(f.code, format!("문서 {}: {}", f.document, f.message))),
+            )
             .collect(),
     );
     let schema = snapshot.generation().map(|g| g.manifest().schema_version);

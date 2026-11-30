@@ -13,6 +13,11 @@
 //!      해석해 읽습니다. 원본이 깨졌으면 열기는 하되 문서 읽기를 원본 진단(파일·줄)으로 거부합니다.
 //!    - [`OpenPlan::Migrate`]: 텍스트 원본이 없는 chunk 프로젝트입니다. generation만 읽습니다.
 //!    - [`OpenPlan::Empty`]: 저장된 것이 없습니다([`ProjectRevision::Unsaved`]).
+//!
+//!    원본이 있으면(읽을 수 없어도) cache는 다시 만들 수 있는 사본입니다. current pointer·manifest·DocumentManifest
+//!    chunk를 읽을 수 없으면 cache 없이 원본에서 읽고, 문서를 읽다가 chunk 손상을 만나면 열 때 읽은 원본으로 대신
+//!    읽습니다(ADR-0152 결정 1). 원본을 읽을 수 없거나 cache가 손상됐거나 중단된 저장을 복구했으면
+//!    [`ProjectSnapshot::issues`]가 알립니다(결정 3·5). 문서 목록이 비어도 원본 오류는 오류입니다.
 //! 4. generation schema를 제품 migration 정책으로 판정합니다(IX.11.21, [`decide`]). 같은 schema는 그대로,
 //!    낮은 schema는 메모리에서만 migration해 읽고(디스크는 그대로), 높은 schema·경로 없는 schema는 열기는
 //!    하되(상태 보고·`stellar migrate` 판정용) 문서 내용 읽기를 [`DocumentReadError::Schema`]로 거부합니다.
@@ -29,7 +34,8 @@
 //!    한 번 평탄화해 둡니다([`ProjectSnapshot::style_defaults`]). 세트 파일 오류는 열기를 막지 않고 세트를 쓰는
 //!    조회에서만 오류입니다. [`ProjectSnapshot::document_model`]은 연 세트 이름을 모델 거울에 넣습니다(ADR-0087).
 //!
-//! 이 경로는 파일을 만들거나 바꾸지 않습니다. cache가 원본보다 뒤처져도 읽기는 cache를 다시 만들지 않습니다(쓰기
+//! 이 경로는 프로젝트 의미 파일을 만들거나 바꾸지 않습니다(관찰이 중단된 원본 저장을 정해진 방향으로 맞추고 옛 배치를
+//! cache 위치로 옮기는 일은 예외). cache가 원본보다 뒤처지거나 손상돼도 읽기는 cache를 다시 만들지 않습니다(쓰기
 //! 경로 [`save`]가 원본과 cache를 함께 맞춥니다). 문서 내용(node 레코드)은 요청할 때
 //! [`ProjectSnapshot::document_records`]로 읽습니다. 모든 결과는 열기 시점에 고정한 원본·generation 하나에서
 //! 나오므로, 다른 writer가 그 뒤에 저장해도 같은 snapshot의 결과는 섞이지 않습니다(chunk는 content-addressed라
@@ -44,6 +50,9 @@ pub mod save;
 #[cfg(test)]
 pub(crate) mod text_tests;
 
+#[cfg(test)]
+mod honesty_tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -55,8 +64,8 @@ use stellar_document::records::DocumentRecords;
 use stellar_project::document_io::load::LoadDocumentError;
 use stellar_project::document_io::manifest::DocumentManifestChunk;
 use stellar_project::document_io::session::{
-    decode_source, observe, source_revision, DiskSource, ObserveError, OpenPlan, SourceBase,
-    SourceFiles, SourceLibrary,
+    decode_source, observe, observe_pointer, source_revision, DiskSource, ObserveError, OpenPlan,
+    SourceBase, SourceFiles, SourceLibrary,
 };
 use stellar_project::external_change::source::{diagnose, SourceDiagnostic};
 use stellar_project::identity::parse_project_id;
@@ -72,6 +81,7 @@ use stellar_storage::generation::current::CurrentPointerError;
 use stellar_storage::generation::lazy::{LazyGeneration, LazyLoadError, NoopRecorder};
 use stellar_storage::generation::loader::LoadError;
 use stellar_storage::hash::ContentHash;
+use stellar_storage::journal::{RecoveredTransaction, RecoveryOutcome};
 
 use crate::core_types::ids::StableId;
 use crate::error::{DocumentReadError, OpenError};
@@ -97,6 +107,151 @@ struct TextDocument {
     context: ContextSet,
     /// 문서 밖 의미(컴포넌트·token·이미지 record).
     library: SourceLibrary,
+}
+
+/// 열기가 알리는 일의 심각도.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueSeverity {
+    /// 오류: 원본을 읽을 수 없어 문서를 판정할 수 없습니다(검증·CI 실패).
+    Error,
+    /// 경고: 열기는 원본으로 했지만 사용자가 알아야 할 일이 있습니다(cache 손상, 보존한 저장 거래).
+    Warning,
+    /// 정보: 중단된 저장을 정해진 방향으로 마저 맞췄습니다.
+    Info,
+}
+
+impl IssueSeverity {
+    /// 고정 이름(`error`·`warning`·`info`).
+    pub fn name(self) -> &'static str {
+        match self {
+            IssueSeverity::Error => "error",
+            IssueSeverity::Warning => "warning",
+            IssueSeverity::Info => "info",
+        }
+    }
+}
+
+/// 문서 하나가 아니라 프로젝트를 연 일에 대한 진단(ADR-0152 결정 1·3·5). [`ProjectSnapshot::issues`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotIssue {
+    /// 심각도.
+    pub severity: IssueSeverity,
+    /// 고정 code: `source-unreadable`(원본을 읽거나 해석할 수 없음), `cache-damaged`(로컬 cache를 읽을 수 없어
+    /// 원본에서 읽음), `save-recovered`(중단된 저장을 마저 맞춤), `save-quarantined`(판단할 수 없는 대상을 남기고
+    /// 거래를 보존함).
+    pub code: &'static str,
+    /// 사람이 읽는 설명.
+    pub message: String,
+    /// 관련 파일(프로젝트 root 기준 `/` 경로). 모르면 `None`.
+    pub path: Option<String>,
+    /// 1-기반 줄.
+    pub line: Option<usize>,
+    /// 1-기반 열.
+    pub column: Option<usize>,
+}
+
+impl SnapshotIssue {
+    fn plain(severity: IssueSeverity, code: &'static str, message: String) -> SnapshotIssue {
+        SnapshotIssue {
+            severity,
+            code,
+            message,
+            path: None,
+            line: None,
+            column: None,
+        }
+    }
+
+    /// 파일·줄·열이 있으면 앞에 붙인 설명(`design/a.stellar.yaml:3:5: …`).
+    pub fn located_message(&self) -> String {
+        match (&self.path, self.line, self.column) {
+            (Some(path), Some(line), Some(column)) => {
+                format!("{path}:{line}:{column}: {}", self.message)
+            }
+            (Some(path), Some(line), None) => format!("{path}:{line}: {}", self.message),
+            (Some(path), None, _) => format!("{path}: {}", self.message),
+            (None, _, _) => self.message.clone(),
+        }
+    }
+
+    /// 원본 진단을 `source-unreadable` 오류로 바꿉니다. 경로는 프로젝트 root 기준(`design/…`)입니다.
+    pub fn source(diagnostic: &SourceDiagnostic) -> SnapshotIssue {
+        SnapshotIssue {
+            severity: IssueSeverity::Error,
+            code: "source-unreadable",
+            message: format!(
+                "텍스트 원본을 읽을 수 없습니다: [{}] {}",
+                diagnostic.code, diagnostic.cause
+            ),
+            path: diagnostic.path.as_ref().map(|path| {
+                format!(
+                    "{}/{path}",
+                    stellar_project::document_io::session::DESIGN_DIR
+                )
+            }),
+            line: diagnostic.line,
+            column: diagnostic.column,
+        }
+    }
+
+    fn cache_damaged(reason: &str) -> SnapshotIssue {
+        SnapshotIssue::plain(
+            IssueSeverity::Warning,
+            "cache-damaged",
+            format!(
+                "로컬 cache(.stellar/cache)를 읽을 수 없어 텍스트 원본에서 읽었습니다. 다음 저장이나 \
+                 `stellar cache rebuild`가 cache를 새로 만듭니다: {reason}"
+            ),
+        )
+    }
+
+    fn recovered(transaction: &RecoveredTransaction) -> SnapshotIssue {
+        let quarantine = format!(".stellar/journal/quarantine-{}", transaction.id);
+        match &transaction.outcome {
+            RecoveryOutcome::Quarantined { conflicts } => SnapshotIssue {
+                path: Some(quarantine.clone()),
+                ..SnapshotIssue::plain(
+                    IssueSeverity::Warning,
+                    "save-quarantined",
+                    format!(
+                        "중단된 원본 저장을 맞추는 중 바깥에서 바뀐 파일이 있어 그 파일은 건드리지 않았습니다: {}. \
+                         저장 전·후 내용은 {quarantine}에 남았습니다. 확인한 뒤 `stellar cache clean-journal`로 지우세요",
+                        conflicts.join(", ")
+                    ),
+                )
+            },
+            RecoveryOutcome::Unreadable => SnapshotIssue {
+                path: Some(quarantine.clone()),
+                ..SnapshotIssue::plain(
+                    IssueSeverity::Warning,
+                    "save-quarantined",
+                    format!(
+                        "중단된 원본 저장 기록을 읽을 수 없어 원본을 건드리지 않고 {quarantine}에 남겼습니다. \
+                         확인한 뒤 `stellar cache clean-journal`로 지우세요"
+                    ),
+                )
+            },
+            outcome => SnapshotIssue::plain(
+                IssueSeverity::Info,
+                "save-recovered",
+                format!(
+                    "중단된 원본 저장을 {}",
+                    match outcome {
+                        RecoveryOutcome::RolledForward => "새 내용으로 마저 맞췄습니다",
+                        RecoveryOutcome::RolledBack => "저장 전 내용으로 되돌렸습니다",
+                        _ => "파일을 바꾸기 전이라 버렸습니다",
+                    }
+                ),
+            ),
+        }
+    }
+}
+
+/// 원본에서 다시 읽은 문서들(cache chunk를 읽지 못했을 때, ADR-0152 결정 1).
+#[derive(Debug)]
+struct SourceFallback {
+    /// 첫 root 문서와 추가 root 문서(원본 순서)의 레코드와 Context.
+    documents: Vec<(DocumentRecords, ContextSet)>,
 }
 
 /// snapshot이 본 텍스트 원본 상태(ADR-0113 결정 1).
@@ -142,6 +297,12 @@ pub struct ProjectSnapshot {
     /// 열 때 본 텍스트 원본 파일과 base(원본이 없으면 `None`).
     source: Option<SourceFiles>,
     text: TextState,
+    /// 열 때 정해진 진단(원본 읽기 실패·cache 손상·복구한 저장, ADR-0152).
+    issues: Vec<SnapshotIssue>,
+    /// cache chunk를 읽지 못한 문서 읽기가 처음 만든 원본 해석 결과(ADR-0152 결정 1).
+    fallback: std::sync::OnceLock<Result<SourceFallback, SourceDiagnostic>>,
+    /// 원본으로 대신 읽게 만든 첫 cache 오류.
+    fallback_reason: std::sync::OnceLock<String>,
 }
 
 impl ProjectSnapshot {
@@ -238,6 +399,80 @@ impl ProjectSnapshot {
         }
     }
 
+    /// 프로젝트를 연 일에 대한 진단(ADR-0152): 원본을 읽을 수 없음(오류), 로컬 cache를 읽을 수 없어 원본에서 읽음
+    /// (경고), 중단된 저장을 복구함(정보·경고). 문서를 읽다가 cache chunk 손상을 만나 원본으로 대신 읽었으면 그 경고도
+    /// 담습니다(그 읽기 뒤에 부르면). 문서 목록을 도는 명령(`validate`·`ci`·`diagnose`·`query project`)은 이 목록을 결과에
+    /// 함께 싣습니다. 원본을 읽을 수 없는 snapshot을 "문서 0개"로 보고하지 않기 위함입니다.
+    pub fn issues(&self) -> Vec<SnapshotIssue> {
+        let mut issues = self.issues.clone();
+        if let Some(reason) = self.fallback_reason.get() {
+            if !issues.iter().any(|issue| issue.code == "cache-damaged") {
+                issues.push(SnapshotIssue::cache_damaged(reason));
+            }
+        }
+        issues
+    }
+
+    /// 오류 심각도 진단이 있는지([`Self::issues`]). 원본을 읽을 수 없으면 `true`입니다.
+    pub fn has_issue_errors(&self) -> bool {
+        self.issues
+            .iter()
+            .any(|issue| issue.severity == IssueSeverity::Error)
+    }
+
+    /// cache chunk를 읽지 못한 문서를 원본에서 읽습니다(ADR-0152 결정 1). 원본은 열 때 메모리로 읽은 파일이라 같은
+    /// snapshot의 다른 결과와 섞이지 않습니다. 원본에 그 문서가 없으면 처음 오류를 돌려줍니다.
+    fn source_fallback(
+        &self,
+        document: StableId,
+        error: DocumentReadError,
+    ) -> Result<DocumentModel, DocumentReadError> {
+        let Some(files) = self.source.as_ref() else {
+            return Err(error);
+        };
+        let decoded = self.fallback.get_or_init(|| {
+            let all = || files.files.keys().cloned().collect();
+            let project = decode_source(files).map_err(|e| diagnose(&files.files, &all(), &e))?;
+            let primary = project.document.document_id();
+            let extras =
+                stellar_project::document_io::session::decode_extra_documents(files, primary)
+                    .map_err(|e| diagnose(&files.files, &all(), &e))?;
+            let mut documents = Vec::with_capacity(1 + extras.len());
+            for model in std::iter::once(&project.document).chain(&extras) {
+                let records = model.to_records().map_err(|e| SourceDiagnostic {
+                    path: None,
+                    line: None,
+                    column: None,
+                    code: "invalid-source",
+                    cause: e.to_string(),
+                })?;
+                documents.push((records, model.context().live(model)));
+            }
+            Ok(SourceFallback { documents })
+        });
+        let fallback = match decoded {
+            Ok(fallback) => fallback,
+            Err(diagnostic) => {
+                return Err(DocumentReadError::Records(format!(
+                    "cache를 읽을 수 없고({error}) 텍스트 원본도 읽을 수 없습니다: {diagnostic}"
+                )))
+            }
+        };
+        let Some((records, context)) = fallback
+            .documents
+            .iter()
+            .find(|(records, _)| records.definition.id == document)
+        else {
+            return Err(error);
+        };
+        let (mut model, _) = DocumentModel::from_records(records.clone())
+            .map_err(|e| DocumentReadError::Records(format!("{e:?}")))?;
+        model.replace_context(context.clone());
+        model.set_style_defaults(self.style_defaults_name());
+        let _ = self.fallback_reason.set(error.to_string());
+        Ok(model)
+    }
+
     /// 원본에서 읽은 문서 밖 의미(FromText일 때만). cache로 연 snapshot은 원본을 해석하지 않았으므로 `None`입니다.
     pub fn decoded_library(&self) -> Option<&SourceLibrary> {
         match &self.text {
@@ -309,13 +544,16 @@ impl ProjectSnapshot {
                 document,
                 &mut NoopRecorder,
             ),
-        }
-        .map_err(|e| match e {
-            LoadDocumentError::UnknownDocument { document } => {
-                DocumentReadError::UnknownDocument { document }
+        };
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
+            Err(LoadDocumentError::UnknownDocument { document }) => {
+                return Err(DocumentReadError::UnknownDocument { document })
             }
-            other => DocumentReadError::Load(other),
-        })?;
+            // 원본이 있는 프로젝트의 cache는 언제든 다시 만들 수 있는 사본입니다. chunk를 읽지 못하면 원본에서 읽습니다
+            // (ADR-0059 결정 3, ADR-0152 결정 1). 원본이 없는 chunk 프로젝트는 cache가 유일한 원본이라 오류입니다.
+            Err(other) => return self.source_fallback(document, DocumentReadError::Load(other)),
+        };
         let mut model = loaded.model;
         model.set_style_defaults(self.style_defaults_name());
         Ok(model)
@@ -371,17 +609,27 @@ fn pointer_error(error: CurrentPointerError) -> OpenError {
     OpenError::Storage(LazyLoadError::Load(LoadError::CurrentPointer(error)))
 }
 
-/// 원본을 관찰합니다. 원본을 읽지 못한 것은 열기 실패가 아니라 문서 읽기 거부입니다(모듈 문서 3번).
+fn journal_error(error: stellar_storage::journal::JournalError) -> OpenError {
+    let busy = matches!(error, stellar_storage::journal::JournalError::Busy);
+    OpenError::Journal {
+        busy,
+        message: ObserveError::Journal(error).to_string(),
+    }
+}
+
+/// 원본을 관찰합니다. 원본을 읽지 못한 것은 열기 실패가 아니라 문서 읽기 거부입니다(모듈 문서 3번). 원본이 있으면
+/// (읽지 못해도) 읽을 수 없는 current pointer는 cache 손상으로 봅니다(ADR-0152 결정 1).
 fn observe_disk(root: &Path) -> Result<(DiskSource, Option<SourceDiagnostic>), OpenError> {
     match observe(root) {
         Ok(disk) => Ok((disk, None)),
         Err(ObserveError::Pointer(error)) => Err(pointer_error(error)),
+        Err(ObserveError::Journal(error)) => Err(journal_error(error)),
         Err(ObserveError::Source(error)) => {
-            let current = match stellar_storage::generation::current::read_current_pointer(root) {
-                Ok(current) => Some(current),
-                Err(CurrentPointerError::Missing { .. }) => None,
-                Err(error) => return Err(pointer_error(error)),
-            };
+            let (current, cache_damage) =
+                observe_pointer(root, true).map_err(|error| match error {
+                    ObserveError::Pointer(error) => pointer_error(error),
+                    other => OpenError::Migration(other.to_string()),
+                })?;
             let diagnostic = diagnose(&BTreeMap::new(), &BTreeSet::new(), &error);
             Ok((
                 DiskSource {
@@ -389,6 +637,8 @@ fn observe_disk(root: &Path) -> Result<(DiskSource, Option<SourceDiagnostic>), O
                     current,
                     stamp: None,
                     plan: OpenPlan::FromText,
+                    cache_damage,
+                    recovered: Vec::new(),
                 },
                 Some(diagnostic),
             ))
@@ -396,7 +646,86 @@ fn observe_disk(root: &Path) -> Result<(DiskSource, Option<SourceDiagnostic>), O
     }
 }
 
+/// 열린 cache generation과 거기서 읽은 문서 정의·revision·chunk 개수.
+struct CacheView {
+    generation: LazyGeneration,
+    revision: ProjectRevision,
+    documents: Vec<DocumentDefinition>,
+    chunk_kinds: Vec<ChunkKindCount>,
+}
+
+/// current generation을 열고 DocumentManifest chunk의 문서 정의를 읽습니다(V.6.6 lazy: 다른 chunk는 읽지 않음).
+fn open_cache(root: &Path, project_id: StableId) -> Result<CacheView, OpenError> {
+    let generation =
+        LazyGeneration::open(root, project_id, &mut NoopRecorder).map_err(OpenError::Storage)?;
+    let manifest = generation.manifest();
+    let (_, manifest_hash) = manifest
+        .encode_with_hash()
+        .map_err(|e| OpenError::Storage(LazyLoadError::Load(LoadError::Manifest(e))))?;
+    let revision = ProjectRevision::Saved {
+        generation: manifest.generation,
+        hash: manifest_hash,
+    };
+    let mut documents = Vec::new();
+    for (pointer, payload) in generation.document_manifest_records() {
+        let chunk = DocumentManifestChunk::decode_for_schema(pointer.schema_version, payload)
+            .map_err(|e| {
+                OpenError::Document(DocumentReadError::Load(LoadDocumentError::Manifest(e)))
+            })?;
+        documents.push(chunk.definition);
+    }
+    let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
+    for pointer in &manifest.chunk_pointers {
+        *counts.entry(pointer.kind.0).or_default() += 1;
+    }
+    let chunk_kinds = counts
+        .into_iter()
+        .map(|(code, count)| ChunkKindCount {
+            name: INITIAL_KINDS
+                .iter()
+                .find(|(kind, _)| kind.0 == code)
+                .map(|(_, name)| *name),
+            code,
+            count,
+        })
+        .collect();
+    Ok(CacheView {
+        generation,
+        revision,
+        documents,
+        chunk_kinds,
+    })
+}
+
+/// 원본 파일을 해석한 상태(FromText).
+fn decode_text(files: &SourceFiles) -> Result<TextState, OpenError> {
+    match decode_source(files) {
+        Ok(project) => {
+            let (model, library) = SourceLibrary::split(project);
+            let context = model.context().live(&model);
+            let mut records = model
+                .to_records()
+                .map_err(|e| OpenError::Document(DocumentReadError::Records(e.to_string())))?;
+            records.sort_canonical();
+            Ok(TextState::Decoded(Box::new(TextDocument {
+                records,
+                context,
+                library,
+            })))
+        }
+        Err(error) => {
+            let all = files.files.keys().cloned().collect();
+            Ok(TextState::Broken(diagnose(&files.files, &all, &error)))
+        }
+    }
+}
+
 /// 프로젝트를 앱 없이 읽기 전용으로 엽니다(모듈 문서 순서).
+///
+/// 원본이 있는 프로젝트(원본을 읽을 수 없어도)의 cache는 언제든 다시 만들 수 있는 사본입니다(ADR-0059 결정 3). current
+/// pointer·manifest·DocumentManifest chunk를 읽을 수 없으면 열기를 실패시키지 않고 cache 없이 원본에서 읽습니다
+/// ([`OpenPlan::FromText`], `cache-damaged` 경고, ADR-0152 결정 1). 원본이 없는 chunk 프로젝트는 cache가 유일한
+/// 원본이라 그대로 [`OpenError::Storage`]입니다.
 pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
     let probe = probe(path)?;
     let project_id = parse_project_id(&probe.manifest.project.id).ok_or_else(|| {
@@ -405,96 +734,64 @@ pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
         }
     })?;
     let (disk, unreadable) = observe_disk(&probe.root)?;
+    let has_source = disk.text.is_some() || unreadable.is_some();
+    let mut plan = disk.plan;
+    let mut cache_damage = disk.cache_damage.clone();
 
-    let generation = match disk.current {
+    let cache = match disk.current {
         None => None,
-        Some(_) => Some(
-            LazyGeneration::open(&probe.root, project_id, &mut NoopRecorder)
-                .map_err(OpenError::Storage)?,
-        ),
-    };
-
-    let text = match (disk.plan, &disk.text, unreadable) {
-        (_, _, Some(diagnostic)) => TextState::Broken(diagnostic),
-        (OpenPlan::FromText, Some(files), None) => match decode_source(files) {
-            Ok(project) => {
-                let (model, library) = SourceLibrary::split(project);
-                let context = model.context().live(&model);
-                let mut records = model
-                    .to_records()
-                    .map_err(|e| OpenError::Document(DocumentReadError::Records(e.to_string())))?;
-                records.sort_canonical();
-                TextState::Decoded(Box::new(TextDocument {
-                    records,
-                    context,
-                    library,
-                }))
+        Some(_) => match open_cache(&probe.root, project_id) {
+            Ok(cache) => Some(cache),
+            Err(error) if has_source => {
+                cache_damage = Some(error.to_string());
+                None
             }
-            Err(error) => {
-                let all = files.files.keys().cloned().collect();
-                TextState::Broken(diagnose(&files.files, &all, &error))
-            }
+            Err(error) => return Err(error),
         },
+    };
+    if cache.is_none() && matches!(plan, OpenPlan::Cache | OpenPlan::Forward) {
+        // cache를 읽을 수 없으면 원본이 Git 원본입니다(cache 없는 열기와 같음).
+        plan = OpenPlan::FromText;
+    }
+
+    let text = match (plan, &disk.text, unreadable) {
+        (_, _, Some(diagnostic)) => TextState::Broken(diagnostic),
+        (OpenPlan::FromText, Some(files), None) => decode_text(files)?,
         (_, Some(_), None) => TextState::Cached,
         (_, None, None) => TextState::Absent,
     };
     let from_text = matches!(text, TextState::Decoded(_) | TextState::Broken(_));
 
-    let schema = match (&generation, from_text) {
-        (Some(generation), false) => decide(
-            generation.manifest().schema_version,
+    let schema = match (&cache, from_text) {
+        (Some(cache), false) => decide(
+            cache.generation.manifest().schema_version,
             &MigrationPolicy::PRODUCT,
         ),
         _ => SchemaDecision::Current,
     };
-    let migrated = match (schema, &generation) {
-        (SchemaDecision::MigrateInMemory { .. }, Some(generation)) => Some(
-            MigratedGeneration::from_lazy(generation, &MigrationPolicy::PRODUCT)
+    let migrated = match (schema, &cache) {
+        (SchemaDecision::MigrateInMemory { .. }, Some(cache)) => Some(
+            MigratedGeneration::from_lazy(&cache.generation, &MigrationPolicy::PRODUCT)
                 .map_err(|e| OpenError::Migration(e.to_string()))?,
         ),
         _ => None,
     };
 
-    let (cache_revision, mut documents, chunk_kinds) = match &generation {
-        None => (ProjectRevision::Unsaved, Vec::new(), Vec::new()),
-        Some(generation) => {
-            let manifest = generation.manifest();
-            let (_, manifest_hash) = manifest
-                .encode_with_hash()
-                .map_err(|e| OpenError::Storage(LazyLoadError::Load(LoadError::Manifest(e))))?;
-            let revision = ProjectRevision::Saved {
-                generation: manifest.generation,
-                hash: manifest_hash,
+    let (cache_revision, mut documents, chunk_kinds, generation) = match cache {
+        None => (ProjectRevision::Unsaved, Vec::new(), Vec::new(), None),
+        Some(cache) => {
+            // 원본을 읽을 수 없으면 문서 목록은 cache의 것입니다(문서 읽기는 원본 진단으로 거부).
+            let documents = if !from_text || matches!(text, TextState::Broken(_)) {
+                cache.documents
+            } else {
+                Vec::new()
             };
-            let mut documents = Vec::new();
-            if !from_text || matches!(text, TextState::Broken(_)) {
-                for (pointer, payload) in generation.document_manifest_records() {
-                    let chunk =
-                        DocumentManifestChunk::decode_for_schema(pointer.schema_version, payload)
-                            .map_err(|e| {
-                            OpenError::Document(DocumentReadError::Load(
-                                LoadDocumentError::Manifest(e),
-                            ))
-                        })?;
-                    documents.push(chunk.definition);
-                }
-            }
-            let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
-            for pointer in &manifest.chunk_pointers {
-                *counts.entry(pointer.kind.0).or_default() += 1;
-            }
-            let chunk_kinds = counts
-                .into_iter()
-                .map(|(code, count)| ChunkKindCount {
-                    name: INITIAL_KINDS
-                        .iter()
-                        .find(|(kind, _)| kind.0 == code)
-                        .map(|(_, name)| *name),
-                    code,
-                    count,
-                })
-                .collect();
-            (revision, documents, chunk_kinds)
+            (
+                cache.revision,
+                documents,
+                cache.chunk_kinds,
+                Some(cache.generation),
+            )
         }
     };
     if let Some(migrated) = &migrated {
@@ -526,6 +823,18 @@ pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
         cache_revision
     };
 
+    let mut issues: Vec<SnapshotIssue> = disk
+        .recovered
+        .iter()
+        .map(SnapshotIssue::recovered)
+        .collect();
+    if let TextState::Broken(diagnostic) = &text {
+        issues.push(SnapshotIssue::source(diagnostic));
+    }
+    if let Some(reason) = &cache_damage {
+        issues.push(SnapshotIssue::cache_damaged(reason));
+    }
+
     // 활성 세트 평탄화는 `active_set`과 같은 두 단계(사용자 세트 읽기 → 평탄화)입니다. 다른 이름의 revision용 세트
     // 상태를 만들 수 있도록 읽은 사용자 세트를 둡니다.
     let selection = active_name(&probe.manifest);
@@ -553,18 +862,26 @@ pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
         generation,
         migrated,
         schema,
-        plan: disk.plan,
+        plan,
         current: disk.current,
         source: disk.text,
         text,
+        issues,
+        fallback: std::sync::OnceLock::new(),
+        fallback_reason: std::sync::OnceLock::new(),
     })
 }
 
 /// 폴더 `root`(작업 트리 또는 materialize한 Git tree)의 텍스트 원본 문서 semantic snapshot(ADR-0113 결정 6). 텍스트
 /// 원본이 없으면 `Ok(None)`이고 호출자는 generation을 읽습니다. 원본이 있으면 cache가 아니라 원본이 Git 원본입니다.
+/// 읽기 전에 중단된 원본 저장을 복구합니다.
 pub fn source_semantic(
     root: &Path,
 ) -> Result<Option<stellar_semantic_diff::snapshot::SemanticSnapshot>, String> {
+    // 작업 트리면 중단된 원본 저장의 섞인 파일을 읽지 않도록 먼저 복구합니다(ADR-0152 결정 5). materialize한 Git tree에는
+    // journal이 없어 아무것도 하지 않습니다.
+    stellar_project::document_io::session::recover_interrupted_saves(root)
+        .map_err(|e| ObserveError::Journal(e).to_string())?;
     let Some(files) =
         stellar_project::document_io::session::read_source(root).map_err(|e| e.to_string())?
     else {

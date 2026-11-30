@@ -300,6 +300,74 @@ pub fn recover(root: &Path) -> Result<RecoveryReport, JournalError> {
     recover_observed(root, &mut Uninterrupted).map_err(Failure::into_error)
 }
 
+/// 복구할 거래(`tx-<id>` 디렉터리)가 있는지 잠금 없이 봅니다(ADR-0152 결정 5). journal 폴더가 없으면 `false`이고,
+/// 폴더를 읽을 수 없으면 `true`입니다(그다음 [`recover`]가 그 오류를 보고합니다). 다른 저장이 진행 중인 거래도
+/// `true`입니다. 읽기 경로는 이 값이 `true`일 때만 잠금을 잡고 [`recover`]를 부릅니다.
+pub fn has_pending(root: &Path) -> bool {
+    let entries = match std::fs::read_dir(join(root, &JOURNAL_DIRS)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(TX_PREFIX))
+    })
+}
+
+/// 복구가 판정하지 못해 보존한 거래(`quarantine-<id>` 디렉터리)의 ID를 이름 순서로 돌려줍니다(ADR-0152 결정 5).
+/// journal 폴더가 없으면 빈 목록입니다. 잠금을 잡지 않고 파일을 바꾸지 않습니다.
+pub fn quarantined(root: &Path) -> io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(join(root, &JOURNAL_DIRS)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        if let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(QUARANTINE_PREFIX))
+            .filter(|id| manifest::valid_txid(id))
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// 보존한 거래 `id`(`quarantine-<id>`)를 지웁니다. 사용자가 원본을 확인한 뒤 부르는 정리입니다(ADR-0152 결정 5).
+/// 다른 저장과 겹치지 않게 journal 잠금 안에서 지우고, 없는 ID는 [`JournalError::InvalidPath`]입니다.
+pub fn remove_quarantined(root: &Path, id: &str) -> Result<(), JournalError> {
+    if !manifest::valid_txid(id) {
+        return Err(JournalError::InvalidPath {
+            path: id.to_owned(),
+            reason: "보존한 거래 ID 형식이 아닙니다",
+        });
+    }
+    let root = root.canonicalize().map_err(|e| io_error(root, e))?;
+    let journal = open_journal(&root)?;
+    let path = journal.path.join(format!("{QUARANTINE_PREFIX}{id}"));
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_dir() => {
+            std::fs::remove_dir_all(&path).map_err(|e| io_error(&path, e))
+        }
+        Ok(_) | Err(_) => Err(JournalError::InvalidPath {
+            path: id.to_owned(),
+            reason: "보존한 거래가 없습니다",
+        }),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // 중단 주입(테스트 전용 관찰자, 프로덕션은 `Uninterrupted`)
 // ---------------------------------------------------------------------------------------------

@@ -184,6 +184,9 @@ pub mod integrity {
         pub documents_checked: usize,
         /// 읽지 못한 문서와 이유(진단에 넣지 않고 따로 보고, `stellar validate`의 `document-load`와 같은 원인).
         pub unreadable: Vec<(StableId, String)>,
+        /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음·cache 손상·복구한 저장, ADR-0152 결정 3). 원본을 읽을 수 없으면
+        /// 검사한 문서가 0개여도 여기에 그 이유가 있습니다.
+        pub issues: Vec<crate::snapshot::SnapshotIssue>,
     }
 
     /// 저장 snapshot에서 앱 상태 없이 계산할 수 있는 진단을 모읍니다: 모든 문서의 미해결 참조(내장 checker), 메모리
@@ -210,6 +213,7 @@ pub mod integrity {
             engine,
             documents_checked,
             unreadable,
+            issues: snapshot.issues(),
         }
     }
 }

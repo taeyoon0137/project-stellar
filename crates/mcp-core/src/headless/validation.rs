@@ -1,11 +1,11 @@
 //! 기존 CLI와 같은 저장 문서 validator 결과를 세션과 revision에 묶어 나눠 반환합니다.
-use super::{count, id, invalid, opt_id, revision, CachedRead};
+use super::{count, id, invalid, opt_id, revision, snapshot_issues, CachedRead};
 use crate::catalog::paging::{self, PageRequest, PageSource};
 use crate::json::JsonValue as J;
 use crate::jsonrpc::RpcError;
 use stellar_ops::core_types::ids::StableId;
 use stellar_ops::revision::ProjectRevision;
-use stellar_ops::snapshot::ProjectSnapshot;
+use stellar_ops::snapshot::{IssueSeverity, ProjectSnapshot, SnapshotIssue};
 use stellar_ops::validate::{validate_snapshot_document, Finding, FindingSeverity};
 
 #[derive(Debug)]
@@ -15,6 +15,9 @@ pub(super) struct FindingsPage {
     documents_checked: usize,
     errors: usize,
     findings: Vec<Finding>,
+    /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음 등, ADR-0152 결정 3). 오류가 있으면 문서 목록이 비어도 유효하지
+    /// 않습니다.
+    issues: Vec<SnapshotIssue>,
 }
 
 fn cursor_key(document: Option<StableId>) -> String {
@@ -44,6 +47,7 @@ impl FindingsPage {
             documents_checked,
             errors,
             findings,
+            issues: snapshot.issues(),
         }
     }
 }
@@ -65,9 +69,19 @@ impl PageSource for FindingsPage {
         vec![
             ("document", opt_id(self.document)),
             ("documents_checked", count(self.documents_checked)),
-            ("valid", J::Bool(self.errors == 0)),
+            (
+                "valid",
+                J::Bool(
+                    self.errors == 0
+                        && !self
+                            .issues
+                            .iter()
+                            .any(|issue| issue.severity == IssueSeverity::Error),
+                ),
+            ),
             ("errors", count(self.errors)),
             ("warnings", count(self.findings.len() - self.errors)),
+            ("issues", snapshot_issues(&self.issues)),
         ]
     }
     fn item(&self, index: usize) -> J {

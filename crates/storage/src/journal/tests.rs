@@ -435,6 +435,43 @@ fn recovery_never_overwrites_external_edits() {
     assert_eq!(snapshot(&dir.path), expected);
 }
 
+/// 읽기 경로가 남은 거래를 잠금 없이 알아보고, 보존한 거래를 사용자가 확인한 뒤 지웁니다(ADR-0152 결정 5).
+#[test]
+fn pending_and_quarantined_transactions_are_listed_and_cleaned() {
+    let dir = fixture("journal-quarantine-list");
+    assert!(!has_pending(&dir.path), "journal 폴더가 없음");
+    assert_eq!(quarantined(&dir.path).unwrap(), Vec::<String>::new());
+    let steps = recorded_steps("journal-quarantine-list-record");
+    let index = steps.iter().position(|s| *s == Step::Publish(2)).unwrap();
+    let _ = commit_observed(
+        &dir.path,
+        &changes(),
+        LIMIT,
+        &mut FaultAt::new(index, Fault::Crash),
+    );
+    assert!(has_pending(&dir.path), "중단된 거래가 남음");
+    std::fs::write(dir.path.join("design/views/about.yaml"), b"user edit\n").unwrap();
+    let report = recover(&dir.path).unwrap();
+    let id = report.transactions[0].id.clone();
+    assert!(!has_pending(&dir.path));
+    assert_eq!(quarantined(&dir.path).unwrap(), std::slice::from_ref(&id));
+    assert!(matches!(
+        remove_quarantined(&dir.path, "../x"),
+        Err(JournalError::InvalidPath { .. })
+    ));
+    assert!(matches!(
+        remove_quarantined(&dir.path, "0abc"),
+        Err(JournalError::InvalidPath { .. })
+    ));
+    remove_quarantined(&dir.path, &id).unwrap();
+    assert_eq!(quarantined(&dir.path).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        std::fs::read(dir.path.join("design/views/about.yaml")).unwrap(),
+        b"user edit\n",
+        "보존 폴더를 지워도 대상은 그대로"
+    );
+}
+
 #[test]
 fn stale_expected_hash_writes_nothing() {
     let dir = fixture("journal-stale");

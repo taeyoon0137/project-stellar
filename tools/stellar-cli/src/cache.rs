@@ -1,12 +1,17 @@
-//! `stellar cache status|rebuild|gc|migrate [--convert] <프로젝트>`(ADR-0122, ADR-0131). 동작은
-//! `stellar_ops::git_cache`가 합니다.
+//! `stellar cache status|rebuild|gc|migrate [--convert] <프로젝트>`(ADR-0122, ADR-0131)와
+//! `stellar cache clean-journal <프로젝트> [--all | <거래 ID>...]`(ADR-0152 결정 5). 동작은 `stellar_ops::git_cache`가
+//! 합니다.
 
 use crate::exit::ExitStatus;
 use crate::json::JsonValue;
 use crate::output::{CliError, Success};
-use stellar_ops::git_cache::{self, CacheCommandError, GcReport, LegacyConversion, Rebuild};
+use stellar_ops::git_cache::{
+    self, CacheCommandError, GcReport, JournalCleanup, LegacyConversion, Rebuild,
+    RecoveredTransaction, RecoveryOutcome,
+};
 
-const USAGE: &str = "cache status|rebuild|gc|migrate [--convert] <프로젝트>";
+const USAGE: &str =
+    "cache status|rebuild|gc|migrate [--convert] <프로젝트> | cache clean-journal <프로젝트> [--all | <거래 ID>...]";
 
 fn count(n: usize) -> JsonValue {
     JsonValue::int(i64::try_from(n).unwrap_or(i64::MAX))
@@ -35,6 +40,31 @@ fn gc_json(gc: &GcReport) -> JsonValue {
         ("deleted", count(gc.deleted)),
         ("kept_in_grace", count(gc.kept_in_grace)),
         ("carry_over", count(gc.carry_over.len())),
+        ("quarantine_deleted", count(gc.quarantine_deleted)),
+    ])
+}
+
+fn strings(values: &[String]) -> JsonValue {
+    JsonValue::Array(
+        values
+            .iter()
+            .map(|v| JsonValue::string(v.clone()))
+            .collect(),
+    )
+}
+
+fn recovery_json(transaction: &RecoveredTransaction) -> JsonValue {
+    let (outcome, conflicts): (&str, &[String]) = match &transaction.outcome {
+        RecoveryOutcome::Discarded => ("discarded", &[]),
+        RecoveryOutcome::RolledBack => ("rolled-back", &[]),
+        RecoveryOutcome::RolledForward => ("rolled-forward", &[]),
+        RecoveryOutcome::Quarantined { conflicts } => ("quarantined", conflicts),
+        RecoveryOutcome::Unreadable => ("unreadable", &[]),
+    };
+    JsonValue::object(vec![
+        ("id", JsonValue::string(transaction.id.clone())),
+        ("outcome", JsonValue::string(outcome)),
+        ("conflicts", strings(conflicts)),
     ])
 }
 
@@ -66,9 +96,39 @@ fn parse(args: &[String]) -> Option<(&str, bool, &String)> {
     }
 }
 
+/// `clean-journal <프로젝트> [--all | <거래 ID>...]`의 지울 것.
+fn parse_cleanup(rest: &[String]) -> Option<JournalCleanup> {
+    match rest {
+        [] => Some(JournalCleanup::List),
+        [all] if all == "--all" => Some(JournalCleanup::All),
+        ids if ids.iter().all(|id| !id.starts_with('-')) => {
+            Some(JournalCleanup::Remove(ids.to_vec()))
+        }
+        _ => None,
+    }
+}
+
 /// `cache` 명령을 실행합니다.
 pub fn run(args: &[String]) -> Result<Success, CliError> {
     let usage = || CliError::usage(USAGE);
+    if let [operation, project, rest @ ..] = args {
+        if operation == "clean-journal" && !project.starts_with("--") {
+            let cleanup = parse_cleanup(rest).ok_or_else(usage)?;
+            let report = git_cache::clean_journal(std::path::Path::new(project), &cleanup)
+                .map_err(|error| {
+                    CliError::new(ExitStatus::Failure, "cache-error", error.to_string())
+                        .with_context(project.clone())
+                })?;
+            return Ok(Success {
+                result: JsonValue::object(vec![
+                    ("operation", JsonValue::string("clean-journal")),
+                    ("quarantined", strings(&report.quarantined)),
+                    ("removed", strings(&report.removed)),
+                ]),
+                diagnostics: Vec::new(),
+            });
+        }
+    }
     let (operation, convert, project) = parse(args).ok_or_else(usage)?;
     let root = std::path::Path::new(project);
     let fail = |error: CacheCommandError| {
@@ -104,6 +164,16 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                 ),
                 ("generations", count(status.generations)),
                 ("legacy_moved", count(status.migrated.moved.moved)),
+                (
+                    "cache_damage",
+                    JsonValue::opt_string(status.cache_damage.as_deref()),
+                ),
+                ("cache_quarantine", count(status.cache_quarantine)),
+                ("journal_quarantine", strings(&status.journal_quarantine)),
+                (
+                    "recovered",
+                    JsonValue::Array(status.recovered.iter().map(recovery_json).collect()),
+                ),
             ])
         }
         "rebuild" => {

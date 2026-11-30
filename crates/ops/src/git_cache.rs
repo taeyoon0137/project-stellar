@@ -6,9 +6,10 @@
 //!
 //! | 명령 | 동작 | 쓰기 |
 //! |---|---|---|
-//! | `status` | cache 위치·열기 계획·current·세대 수·옛 배치 여부 | 원본이 있으면 옛 배치를 옮김(옛 pointer는 버림). 원본 없는 옛 배치는 거부 |
-//! | `rebuild` | 원본과 짝이 아닌 cache를 원본에서 다시 만듦(clone 직후·Git pull 뒤) | cache·stamp(저장 잠금 안) |
-//! | `gc` | 보존 정책(`config/storage-gc.yaml`) 밖 cache 파일을 지움 | cache만(저장 잠금 안) |
+//! | `status` | cache 위치·열기 계획·current·세대 수·옛 배치 여부·cache 손상·격리 항목 수·보존한 저장 거래 | 원본이 있으면 옛 배치를 옮김(옛 pointer는 버림). 원본 없는 옛 배치는 거부. 중단된 저장 거래 복구 |
+//! | `rebuild` | 원본과 짝이 아니거나 손상된 cache를 원본에서 다시 만듦(clone 직후·Git pull 뒤, ADR-0152 결정 2) | cache·stamp(저장 잠금 안) |
+//! | `gc` | 보존 정책(`config/storage-gc.yaml`) 밖 cache 파일과 유예가 지난 격리 파일을 지움 | cache만(저장 잠금 안) |
+//! | `clean-journal` | 중단된 저장 복구가 판정하지 못해 보존한 거래(`.stellar/journal/quarantine-<id>`)를 보이고, 고른 것을 지움(ADR-0152 결정 5) | journal 보존 폴더만 |
 //! | `migrate` | 옛 배치 이동 → Git index에서 옛 경로 빼기(원본이 있을 때) → 다시 만들기 → GC | cache·index |
 //! | `migrate --convert` | 원본 없는 옛 chunk 프로젝트를 텍스트 원본으로 바꾼 뒤(`stellar_project::cache::convert_legacy`, 앱 열기와 같은 함수) `migrate`와 같은 절차. Git index에는 새 원본을 넣고 옛 경로를 뺌 | 원본·cache·index |
 //!
@@ -25,6 +26,7 @@ use stellar_project::cache::{
 pub use stellar_project::cache::{GcReport, LayoutMigration, LegacyConversion, Rebuild};
 use stellar_project::document_io::session::observe;
 use stellar_storage::hash::ContentHash;
+pub use stellar_storage::journal::{RecoveredTransaction, RecoveryOutcome};
 
 use crate::lock::{LockError, LockPolicy, SaveLock};
 
@@ -69,6 +71,14 @@ pub struct CacheStatus {
     pub generations: usize,
     /// 관찰 때 옛 배치를 옮겼는지.
     pub migrated: LayoutMigration,
+    /// 원본이 있어 cache 없이 관찰한 cache 손상(읽을 수 없는 current pointer의 이유).
+    pub cache_damage: Option<String>,
+    /// cache 격리 폴더(`.stellar/cache/quarantine/`)의 항목 수.
+    pub cache_quarantine: usize,
+    /// 중단된 저장 복구가 보존한 거래 ID(`.stellar/journal/quarantine-<id>`).
+    pub journal_quarantine: Vec<String>,
+    /// 관찰 전에 복구한 중단된 저장 거래.
+    pub recovered: Vec<RecoveredTransaction>,
 }
 
 fn canonical(root: &Path) -> Result<PathBuf, CacheCommandError> {
@@ -106,6 +116,8 @@ pub fn status(root: &Path) -> Result<CacheStatus, CacheCommandError> {
     let migrated =
         migrate_working_tree_with(&root, LegacyLayout::Refuse).map_err(CacheCommandError::Cache)?;
     let disk = observe(&root).map_err(|e| CacheCommandError::Observe(e.to_string()))?;
+    let journal_quarantine = stellar_storage::journal::quarantined(&root)
+        .map_err(|e| CacheCommandError::Observe(format!("저장 journal 보존 폴더: {e}")))?;
     Ok(CacheStatus {
         location: stellar_project::cache::CACHE_RELATIVE,
         plan: disk.plan.code(),
@@ -113,6 +125,64 @@ pub fn status(root: &Path) -> Result<CacheStatus, CacheCommandError> {
         current: disk.current,
         generations: manifest_count(&root),
         migrated,
+        cache_damage: disk.cache_damage,
+        cache_quarantine: stellar_project::cache::quarantine_count(&root),
+        journal_quarantine,
+        recovered: disk.recovered,
+    })
+}
+
+/// [`clean_journal`]이 지울 것.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JournalCleanup {
+    /// 지우지 않고 보존한 거래 목록만 봅니다.
+    List,
+    /// 이 ID들을 지웁니다(하나라도 없으면 아무것도 지우지 않고 오류).
+    Remove(Vec<String>),
+    /// 보존한 거래를 모두 지웁니다.
+    All,
+}
+
+/// [`clean_journal`] 결과.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalCleanupReport {
+    /// 지우기 전 보존한 거래 ID(이름 순서).
+    pub quarantined: Vec<String>,
+    /// 지운 거래 ID.
+    pub removed: Vec<String>,
+}
+
+/// 중단된 저장 복구가 판정하지 못해 보존한 거래(`.stellar/journal/quarantine-<id>`)를 보이거나 지웁니다(ADR-0152 결정 5).
+/// 보존 폴더에는 그 저장의 원래 내용과 새 내용이 있으므로, 사용자가 원본을 확인한 뒤 ID를 골라 지웁니다. 원본 파일과
+/// cache는 바꾸지 않습니다.
+pub fn clean_journal(
+    root: &Path,
+    cleanup: &JournalCleanup,
+) -> Result<JournalCleanupReport, CacheCommandError> {
+    let root = canonical(root)?;
+    let quarantined = stellar_storage::journal::quarantined(&root)
+        .map_err(|e| CacheCommandError::Observe(format!("저장 journal 보존 폴더: {e}")))?;
+    let targets: Vec<String> = match cleanup {
+        JournalCleanup::List => Vec::new(),
+        JournalCleanup::All => quarantined.clone(),
+        JournalCleanup::Remove(ids) => {
+            if let Some(missing) = ids.iter().find(|id| !quarantined.contains(id)) {
+                return Err(CacheCommandError::Observe(format!(
+                    "보존한 저장 거래가 없습니다: {missing}"
+                )));
+            }
+            ids.clone()
+        }
+    };
+    let mut removed = Vec::new();
+    for id in targets {
+        stellar_storage::journal::remove_quarantined(&root, &id)
+            .map_err(|e| CacheCommandError::Observe(e.to_string()))?;
+        removed.push(id);
+    }
+    Ok(JournalCleanupReport {
+        quarantined,
+        removed,
     })
 }
 

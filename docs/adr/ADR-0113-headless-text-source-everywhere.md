@@ -179,3 +179,12 @@ generation은 그대로라 revision도 그대로입니다.
 - 텍스트 원본이 있는 프로젝트: 바꿀 것이 없습니다. 다음 CLI·MCP 쓰기가 원본과 cache를 함께 씁니다.
 - 텍스트 원본이 없는 chunk 프로젝트: 지금처럼 generation만 씁니다. 앱에서 처음 열거나 `stellar text-source adopt`로 옮깁니다.
 - merge driver를 이미 등록한 저장소: `stellar merge-driver install <프로젝트>`를 다시 실행하면 텍스트 원본 pattern 줄만 더합니다.
+
+## 개정(2026-12-01, ADR-0152)
+
+- 결정 1의 `open_snapshot`은 원본이 있는 프로젝트에서 cache(current pointer·manifest·DocumentManifest chunk)를 읽을 수 없으면
+  열기를 실패시키지 않고 원본에서 읽습니다. 문서 읽기에서 chunk 손상을 만나도 열 때 읽은 원본으로 대신 읽습니다. 둘 다
+  `cache-damaged` 경고입니다(ADR-0152 결정 1).
+- 원본을 읽을 수 없는 snapshot은 문서 목록이 비어도 `source-unreadable` 오류 진단을 가집니다(`ProjectSnapshot::issues`).
+  `validate`·`ci`는 실패하고, 조회·진단 결과에 실리며, 비교·병합은 그 입력을 오류로 끝냅니다(ADR-0152 결정 3).
+- 관찰은 원본을 읽기 전에 중단된 원본 저장을 복구합니다(ADR-0152 결정 5).
