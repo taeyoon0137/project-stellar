@@ -614,8 +614,10 @@ struct Reader<'a> {
     files: &'a BTreeMap<String, String>,
     used: BTreeSet<String>,
     records: DocumentRecords,
-    /// `records.nodes` 순서의 원본 위치(파일, `nodes` 항목 번호). validator 위반 위치에 씁니다.
-    origins: Vec<(String, usize)>,
+    /// 읽은 View·Frame 파일(`origins`의 파일 번호).
+    origin_files: Vec<String>,
+    /// `records.nodes` 순서의 원본 위치(파일 번호, `nodes` 항목 번호). validator 위반 위치에 씁니다.
+    origins: Vec<(usize, usize)>,
     /// View StableId → View 파일.
     view_paths: BTreeMap<StableId, String>,
     /// 페이지 StableId → `pages` 항목 번호.
@@ -649,6 +651,8 @@ impl Reader<'_> {
         let mut last = None;
         let items = sequence(value, "nodes")
             .map_err(|e| locate_error(files, path, &[Step::Key("nodes")], e))?;
+        let file = self.origin_files.len();
+        self.origin_files.push(path.to_owned());
         for (index, item) in items.iter().enumerate() {
             let at = |error| item_error(files, path, index, item, error);
             if item.get(REF).is_some() {
@@ -667,7 +671,7 @@ impl Reader<'_> {
             last = Some(record.id);
             ids.insert(record.id);
             parents.push((record.id, record.parent, index));
-            self.origins.push((path.to_owned(), index));
+            self.origins.push((file, index));
             self.records.nodes.push(record);
             self.records.modifier_stacks.extend(stack);
             self.records.layout_records.extend(layout);
@@ -723,8 +727,8 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// node 하나의 첫 원본 위치(파일, 항목 번호).
-    fn origin_of(&self, node: StableId) -> Option<&(String, usize)> {
+    /// node 하나의 첫 원본 위치(파일 번호, 항목 번호).
+    fn origin_of(&self, node: StableId) -> Option<&(usize, usize)> {
         self.records
             .nodes
             .iter()
@@ -737,9 +741,13 @@ impl Reader<'_> {
         &self,
         location: &ViolationLocation,
     ) -> Option<(String, Vec<Step<'static>>)> {
-        let node_item = |origin: Option<&(String, usize)>| {
-            origin
-                .map(|(path, index)| (path.clone(), vec![Step::Key("nodes"), Step::Index(*index)]))
+        let node_item = |origin: Option<&(usize, usize)>| {
+            origin.map(|(file, index)| {
+                (
+                    self.origin_files[*file].clone(),
+                    vec![Step::Key("nodes"), Step::Index(*index)],
+                )
+            })
         };
         match location {
             ViolationLocation::Node { index, .. } => node_item(self.origins.get(*index)),
@@ -822,6 +830,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
         files,
         used: BTreeSet::new(),
         records: DocumentRecords::new(DocumentDefinition::new(StableId::NIL, String::new())),
+        origin_files: Vec::new(),
         origins: Vec::new(),
         view_paths: BTreeMap::new(),
         page_indexes: BTreeMap::new(),
