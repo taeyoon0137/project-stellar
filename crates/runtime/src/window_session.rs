@@ -840,6 +840,12 @@ pub enum StaleResolveError {
     Save(WindowSessionSaveError),
     /// UseLatestDisk 읽기 실패. 메모리 편집을 유지합니다.
     Load(WindowSessionLoadError),
+    /// UseCurrentWindow가 최신 디스크 문서를 이 창 문서로 바꾸면 에이전트 lease 안 node가 바뀝니다(ADR-0146 개정
+    /// 2026-11-30). lease를 쥔 에이전트의 변경을 옛 값으로 되쓰게 되므로 아무것도 쓰지 않았습니다. lease가 끝난 뒤 다시
+    /// 고르거나 UseLatestDisk를 고릅니다. 판정은 사용자 편집과 같은 [`stellar_commands::lock::lease::execute_leased_as`]입니다.
+    Leased(stellar_commands::lock::lease::LeaseViolation),
+    /// 에이전트 lease 조정자를 읽지 못해 판정할 수 없으므로 쓰지 않았습니다(fail closed, ADR-0146 결정 2).
+    Leases(stellar_commands::lock::coordinator::CoordinatorError),
 }
 
 impl fmt::Display for StaleResolveError {
@@ -853,6 +859,13 @@ impl fmt::Display for StaleResolveError {
             }
             StaleResolveError::Save(error) => write!(f, "{error}"),
             StaleResolveError::Load(error) => write!(f, "{error}"),
+            StaleResolveError::Leased(violation) => write!(
+                f,
+                "최신 디스크의 에이전트 lease 안 내용을 이 창 버전으로 덮을 수 없습니다: {violation}"
+            ),
+            StaleResolveError::Leases(error) => {
+                write!(f, "에이전트 lease를 확인할 수 없어 쓰지 않았습니다: {error}")
+            }
         }
     }
 }
@@ -1127,6 +1140,46 @@ fn read_disk_document(
         return Err(WindowSessionLoadError::ConcurrentSave);
     }
     Ok(Some(DiskDocument { loaded, document }))
+}
+
+/// UseCurrentWindow가 최신 디스크 문서(`latest`)를 이 창 문서(`window`)로 바꿀 때의 lease 판정(ADR-0146 개정 2026-11-30).
+///
+/// 두 문서의 차이를 외부 원본 반영과 같은 [`ApplyExternalSnapshot`] 하나로 만들어 최신 문서 사본에 사용자 편집으로
+/// 판정합니다(`execute_leased_as`, 창 history·`stellar apply`와 같은 판정 경로). 차이가 활성 lease subtree(또는 lease root의
+/// 조상 이동)와 겹치면 그 위반입니다. 차이를 만들거나 실행할 수 없으면 판정할 수 없으므로 거부합니다(fail closed,
+/// [`ViolationReason::Unjudged`]). 이 문서에 lease가 없으면 사본을 만들지 않습니다.
+///
+/// [`ViolationReason::Unjudged`]: stellar_commands::lock::lease::ViolationReason::Unjudged
+fn overwrite_leases(
+    latest: DocumentModel,
+    window: &DocumentModel,
+    leases: &stellar_commands::lock::lease::LeaseTable,
+) -> Result<(), stellar_commands::lock::lease::LeaseViolation> {
+    use stellar_commands::lock::lease::{
+        execute_leased_as, Actor, LeaseViolation, LeasedExecutionError, ViolationReason,
+    };
+    if !leases.covers_document(latest.document_id()) {
+        return Ok(());
+    }
+    let unjudged = LeaseViolation {
+        node: StableId::NIL,
+        reason: ViolationReason::Unjudged,
+    };
+    let apply = ApplyExternalSnapshot::between_models(&latest, window).map_err(|_| unjudged)?;
+    if apply.is_empty() {
+        return Ok(());
+    }
+    // 판정만 하는 사본입니다. 결과 문서·history는 버리고, 쓰기는 이 창 문서 snapshot으로 합니다.
+    let mut state = DocumentState::new(latest);
+    let transaction = apply.into_transaction(
+        CommandId::from_stable_id(crate::agent_session::fresh_id()),
+        state.revision(),
+    );
+    match execute_leased_as(&mut state, &transaction, leases, Some(Actor::User)) {
+        Ok(_) => Ok(()),
+        Err(LeasedExecutionError::Lease(violation)) => Err(violation),
+        Err(_) => Err(unjudged),
+    }
 }
 
 /// generation의 이미지 asset metadata chunk(asset id → hash).
@@ -2196,7 +2249,9 @@ impl ProjectWindowSession {
     ///
     /// 디스크가 이 창의 base와 같으면(stale이 아님) [`StaleResolveError::NotStale`], 디스크 generation·원본을 외부
     /// writer가 만들었으면 두 선택지 대신 reconciliation 대기이므로 [`StaleResolveError::ReconciliationRequired`]
-    /// 입니다(결정 2). 어느 실패에서도 이 창 문서·history는 그대로입니다.
+    /// 입니다(결정 2). UseCurrentWindow가 덮을 최신 디스크 내용이 에이전트 lease 안이면 [`StaleResolveError::Leased`],
+    /// lease 조정자를 읽지 못하면 [`StaleResolveError::Leases`]입니다(ADR-0146 개정 2026-11-30). 어느 실패에서도 이 창
+    /// 문서·history는 그대로입니다.
     pub fn resolve_stale(
         &mut self,
         choice: StaleSaveChoice,
@@ -2223,10 +2278,12 @@ impl ProjectWindowSession {
             // UseCurrentWindow는 writer 출처를 판정한 그 generation·원본 위에서만 씁니다. 판정 뒤 다른 writer(외부
             // 포함)가 저장했으면 다시 stale입니다(ADR-0083 결정 1·2).
             Some((judged, _, StaleResolution::Choose)) => match choice {
-                StaleSaveChoice::UseCurrentWindow => self
-                    .save_over_judged(judged, lock_dir)
-                    .map(StaleResolved::Saved)
-                    .map_err(StaleResolveError::Save),
+                StaleSaveChoice::UseCurrentWindow => {
+                    // 덮을 최신 디스크 내용이 에이전트 lease 안인지 사용자 편집과 같은 조정자·판정으로 봅니다.
+                    let leases = self.current_leases().map_err(StaleResolveError::Leases)?;
+                    self.save_over_judged(judged, &leases, lock_dir)
+                        .map(StaleResolved::Saved)
+                }
                 StaleSaveChoice::UseLatestDisk => self
                     .reload_latest_disk()
                     .map(|discarded_history_entries| StaleResolved::Reloaded {
@@ -2245,17 +2302,19 @@ impl ProjectWindowSession {
         &mut self,
         judged: ContentHash,
         lock_dir: impl FnOnce() -> Result<std::path::PathBuf, LockError>,
-    ) -> Result<SaveOutcome, WindowSessionSaveError> {
+    ) -> Result<SaveOutcome, StaleResolveError> {
         let source = self
             .source
             .base()
             .and_then(|base| document_source_moved(&self.identity, base))
             .map(|(mark, _)| mark);
+        let leases = self.current_leases().map_err(StaleResolveError::Leases)?;
         self.save_over_judged(
             DiskMark {
                 manifest: Some(judged),
                 source,
             },
+            &leases,
             lock_dir,
         )
     }
@@ -2272,8 +2331,10 @@ impl ProjectWindowSession {
     fn save_over_judged(
         &mut self,
         judged: DiskMark,
+        leases: &stellar_commands::lock::lease::LeaseTable,
         lock_dir: impl FnOnce() -> Result<std::path::PathBuf, LockError>,
-    ) -> Result<SaveOutcome, WindowSessionSaveError> {
+    ) -> Result<SaveOutcome, StaleResolveError> {
+        let save = StaleResolveError::Save;
         let Some(document) = self.document.as_ref() else {
             return Ok(SaveOutcome {
                 generation: self.generation_number(),
@@ -2293,20 +2354,22 @@ impl ProjectWindowSession {
             })) => {
                 let root = self.identity.canonical_target();
                 let loaded = load_current_generation(root, self.identity.project_id())
-                    .map_err(WindowSessionSaveError::Reload)?;
+                    .map_err(|error| save(WindowSessionSaveError::Reload(error)))?;
                 Some(DiskDocument {
                     loaded,
                     document: None,
                 })
             }
-            Err(error) => return Err(WindowSessionSaveError::Rebase(Box::new(error))),
+            Err(error) => return Err(save(WindowSessionSaveError::Rebase(Box::new(error)))),
         };
         let found = disk.as_ref().map(|disk| disk.loaded.manifest_hash);
         if found != judged.manifest {
-            return Err(WindowSessionSaveError::Stale(BaseCheckError::StaleBase {
-                expected: judged.manifest,
-                found,
-            }));
+            return Err(save(WindowSessionSaveError::Stale(
+                BaseCheckError::StaleBase {
+                    expected: judged.manifest,
+                    found,
+                },
+            )));
         }
         // 원본: 판정한 원본과 지금 원본이 같아야 하고, 그 파일 hash가 새 기대 hash입니다. 문서 밖 의미는 writer가 그
         // 원본에서 다시 읽습니다.
@@ -2318,10 +2381,10 @@ impl ProjectWindowSession {
                     let paths = moved
                         .map(|(_, now)| base.changed_paths(&now).into_iter().collect())
                         .unwrap_or_default();
-                    return Err(WindowSessionSaveError::SourceStale { paths });
+                    return Err(save(WindowSessionSaveError::SourceStale { paths }));
                 }
                 if moved.as_ref().map(|(mark, _)| *mark) == Some(SourceMark::Unreadable) {
-                    return Err(source_error("텍스트 원본을 읽지 못했습니다"));
+                    return Err(save(source_error("텍스트 원본을 읽지 못했습니다")));
                 }
                 Some(match moved {
                     Some((_, now)) => TextCapture {
@@ -2335,17 +2398,26 @@ impl ProjectWindowSession {
                 })
             }
         };
-        let (base, owned_chunks) = match disk {
-            Some(disk) => (
-                Some(disk.loaded),
-                disk.document.map(|(_, chunks)| chunks).unwrap_or_default(),
-            ),
-            None => (None, BTreeSet::new()),
+        let (base, latest, owned_chunks) = match disk {
+            Some(disk) => match disk.document {
+                Some((model, chunks)) => (Some(disk.loaded), Some(model), chunks),
+                None => (Some(disk.loaded), None, BTreeSet::new()),
+            },
+            None => (None, None, BTreeSet::new()),
         };
+        // 이 창 문서로 바꿀 때 바뀌는 node가 에이전트 lease 안이면 쓰지 않습니다(ADR-0146 개정 2026-11-30). 다른 창의 자동
+        // 저장에 lease 안 에이전트 batch가 들어 있으면 그 node를 옛 값으로 되쓰게 되기 때문입니다. 최신 generation에 이
+        // 문서가 없으면 덮을 내용이 없습니다.
+        if let Some(latest) = latest {
+            overwrite_leases(latest, document.state.model(), leases)
+                .map_err(StaleResolveError::Leased)?;
+        }
         let revision = document.state.revision();
-        let snapshot = self
-            .snapshot_of(document)
-            .map_err(|error| WindowSessionSaveError::Serialize(SerializeError::Model(error)))?;
+        let snapshot = self.snapshot_of(document).map_err(|error| {
+            save(WindowSessionSaveError::Serialize(SerializeError::Model(
+                error,
+            )))
+        })?;
         let capture = SaveCapture {
             identity: self.identity.clone(),
             base: base.clone(),
@@ -2359,7 +2431,7 @@ impl ProjectWindowSession {
                 self.style_defaults_base.clone(),
             ),
         };
-        let written = capture.write(lock_dir)?;
+        let written = capture.write(lock_dir).map_err(save)?;
         let wrote = written.saved.is_some();
         let source_files = written.text.as_ref().map_or(0, |text| text.files);
         let cache_stale = written.cache_stale;

@@ -209,7 +209,7 @@ fn use_current_window_does_not_overwrite_an_external_save_after_the_judgement() 
     let dir = locks.path().to_path_buf();
     assert!(matches!(
         b.save_over_latest_with_lock_dir(judged, move || Ok(dir)),
-        Err(WindowSessionSaveError::Stale(_))
+        Err(StaleResolveError::Save(WindowSessionSaveError::Stale(_)))
     ));
     assert_eq!(
         current_bytes(project.path()),

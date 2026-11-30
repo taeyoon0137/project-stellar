@@ -246,3 +246,85 @@ fn user_edits_read_leases_without_creating_the_coordination_directory() {
     assert_eq!(session.revision(), revision);
     assert_eq!(name_of(&session, 12), "편집");
 }
+
+#[test]
+fn use_current_window_does_not_write_over_a_leased_agent_change_saved_by_another_window() {
+    // ADR-0146 개정(2026-11-30): 다른 창의 자동 저장에 lease 안 에이전트 batch가 들어 있으면, 이 창의 두 선택지 "이 창
+    // 버전으로 저장"이 그 node를 옛 값으로 되쓰지 않고 이유와 함께 거부합니다. lease가 끝나면 같은 선택이 그대로 씁니다.
+    use stellar_agent_edit::attached::edit::agent_transaction;
+    use stellar_commands::command::Command;
+    use stellar_storage::generation::current::read_current_pointer;
+
+    let project = saved_project("lease-use-current");
+    let locks = TempDir::new("lease-use-current-locks");
+    let mut a = open(&project, &locks, 1);
+    let mut b = open(&project, &locks, 2);
+    let tx = rename(b.document().unwrap(), 2, 12, "B 편집");
+    b.apply(&tx, history_label::NONE).unwrap();
+
+    let mut agent = WindowAgentEdit::default();
+    let agent_session = AgentSessionId(sid(700));
+    let lease = LeaseId(sid(900));
+    {
+        let mut window = AgentWindow::new(&mut a, &mut agent);
+        window
+            .start_session(agent_session, SessionOrigin::ExternalClient, "외부", 10)
+            .unwrap();
+        let targets = LeaseTargets {
+            document: sid(1),
+            targets: vec![sid(11)],
+            externals: Vec::new(),
+        };
+        window.submit_lease(agent_session, lease, &targets).unwrap();
+        assert_eq!(
+            window
+                .approve_lease(lease, UserUiAction::from_user_interface())
+                .unwrap(),
+            LeaseState::Granted
+        );
+        let tx = agent_transaction(
+            window.session().revision(),
+            lease,
+            CommandId::from_stable_id(StableId::new_v7(1, 0x0d0d, 1)),
+            vec![Command::rename_node(sid(11), "에이전트".to_string())],
+        );
+        let proposal = window.queue_proposal(agent_session, tx).unwrap();
+        window
+            .apply_proposal(agent_session, proposal, UserUiAction::from_user_interface())
+            .unwrap();
+    }
+    // 창 A의 자동 저장과 같은 쓰기: 에이전트 batch가 디스크에 들어갑니다.
+    assert!(a.save_now().unwrap().written);
+    assert_eq!(
+        b.stale_state().unwrap(),
+        Some((WriterProvenance::AppWindow, StaleResolution::Choose))
+    );
+    let before = read_current_pointer(project.path()).unwrap();
+    match b.resolve_stale(StaleSaveChoice::UseCurrentWindow) {
+        Err(StaleResolveError::Leased(violation)) => {
+            assert_eq!(violation.node, sid(11));
+            assert_eq!(violation.reason, ViolationReason::Leased(lease));
+        }
+        other => panic!("lease 거부가 아님: {other:?}"),
+    }
+    assert_eq!(
+        read_current_pointer(project.path()).unwrap(),
+        before,
+        "아무것도 쓰지 않음"
+    );
+    assert!(b.has_unsaved_changes(), "B 편집은 메모리에 남음");
+    assert_eq!(name_of(&b, 12), "B 편집");
+
+    // 에이전트가 끝내 lease가 풀리면 같은 선택이 이 창 버전을 씁니다(두 선택지 의미 그대로).
+    AgentWindow::new(&mut a, &mut agent)
+        .complete(
+            agent_session,
+            CommandId::from_stable_id(StableId::new_v7(2, 0x0d0d, 2)),
+        )
+        .unwrap();
+    assert!(matches!(
+        b.resolve_stale(StaleSaveChoice::UseCurrentWindow),
+        Ok(StaleResolved::Saved(_))
+    ));
+    assert!(!b.has_unsaved_changes());
+}
