@@ -1,4 +1,5 @@
 //! 컴포넌트 CLI는 같은 원본 폴더를 변경하는 협조적 writer와 저장 잠금을 공유합니다.
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::apply::ApplyError;
@@ -188,10 +189,29 @@ pub fn create(
     root: StableId,
 ) -> Result<ComponentInfo, Error> {
     let source = ComponentSource::new(id, name, root)?;
-    let _project = project_guard(dir)?;
-    let _guard = lock(dir)?;
-    let (file, hash) = component_source::create(dir, &source)?;
-    Ok(info(&source, file, hash))
+    // 새 프로젝트에는 `design/components/`가 없습니다. 폴더가 없으면 부모 폴더에서 프로젝트를 찾고, 프로젝트 잠금을
+    // 잡은 뒤 폴더를 한 단계만 만듭니다(ADR-0159 결정 2). 이후 단계가 실패하면 이번에 만든 빈 폴더를 지웁니다.
+    let missing = dir
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    let project_dir = match dir.parent() {
+        Some(parent) if missing && !parent.as_os_str().is_empty() => parent,
+        Some(_) if missing => Path::new("."),
+        _ => dir,
+    };
+    let _project = project_guard(project_dir)?;
+    let created = component_source::ensure_library_dir(dir)?;
+    let written = lock(dir).and_then(|_guard| Ok(component_source::create(dir, &source)?));
+    match written {
+        Ok((file, hash)) => Ok(info(&source, file, hash)),
+        Err(error) => {
+            if created {
+                // 비어 있을 때만 지워집니다(다른 생성자가 그 사이 쓴 파일은 남음).
+                let _ = std::fs::remove_dir(dir);
+            }
+            Err(error)
+        }
+    }
 }
 
 fn lock_source_project(
@@ -568,5 +588,80 @@ mod tests {
             Err(Error::Unsupported(_))
         ));
         assert_eq!(file_digest(root), before);
+    }
+
+    #[test]
+    fn first_component_in_new_project_creates_the_component_folder() {
+        // S22: 새 프로젝트에는 design/components/가 없습니다. 첫 create가 폴더를 만들고 빈 라이브러리로 시작해야 합니다.
+        let dir = TempDir::new("component-create-new-project");
+        let root = &dir.path;
+        scaffold_project(root);
+        let folder = root.join("design/components");
+        assert!(!folder.exists(), "scaffold는 컴포넌트 폴더를 만들지 않음");
+        let id = |n| StableId::new_v7(11, 0, n);
+        let created = create(&folder, "Chip".into(), id(1), id(2)).unwrap();
+        assert!(folder.is_dir());
+        assert_eq!(created.file.parent(), Some(folder.as_path()));
+        assert_eq!(check(&folder).unwrap().len(), 1);
+        // 같은 폴더의 두 번째 create는 기존 라이브러리를 읽어 ID 중복을 그대로 거부합니다.
+        assert!(create(&folder, "Other".into(), id(1), id(3)).is_err());
+        assert_eq!(check(&folder).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn create_does_not_build_missing_intermediate_folders() {
+        let dir = TempDir::new("component-create-missing-parent");
+        let root = &dir.path;
+        scaffold_project(root);
+        let folder = root.join("design/nested/components");
+        let id = |n| StableId::new_v7(12, 0, n);
+        assert!(matches!(
+            create(&folder, "Chip".into(), id(1), id(2)),
+            Err(Error::Io(std::io::ErrorKind::NotFound))
+        ));
+        assert!(!root.join("design/nested").exists());
+    }
+
+    #[test]
+    fn failed_create_in_missing_folder_leaves_no_empty_folder() {
+        // chunk 컴포넌트가 있는 프로젝트는 텍스트 원본 create를 거부합니다. 그때 이번에 만든 폴더는 남기지 않습니다.
+        let dir = TempDir::new("component-create-rollback");
+        let root = &dir.path;
+        scaffold_project(root);
+        let id = |n| StableId::new_v7(13, 0, n);
+        let chunks = [LogicalChunkState::Dirty {
+            chunk_id: ChunkId::from_stable_id(id(9)),
+            kind: KIND_COMPONENT_LIBRARY,
+            schema_version: 1,
+            payload: ComponentLibrary::new().encode(),
+        }];
+        let plan = build_save_plan(None, project_id(), 1, &chunks, vec![]).unwrap();
+        run_save(
+            root,
+            &plan,
+            &mut SavedGenerationState::new(None),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let folder = root.join("design/components");
+        assert!(matches!(
+            create(&folder, "Chip".into(), id(1), id(2)),
+            Err(Error::Unsupported(_))
+        ));
+        assert!(!folder.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_folder_is_not_created_through() {
+        let dir = TempDir::new("component-create-dangling");
+        let root = &dir.path;
+        scaffold_project(root);
+        let target = root.join("elsewhere");
+        let folder = root.join("design/components");
+        std::os::unix::fs::symlink(&target, &folder).unwrap();
+        let id = |n| StableId::new_v7(14, 0, n);
+        assert!(create(&folder, "Chip".into(), id(1), id(2)).is_err());
+        assert!(!target.exists(), "끊긴 symlink의 대상을 만들지 않음");
     }
 }

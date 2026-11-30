@@ -479,12 +479,45 @@ fn decode_named(
 }
 
 /// 기존 원본을 대체하지 않고 지정 폴더에 새 컴포넌트를 기록합니다.
+///
+/// 폴더가 아직 없으면(새 프로젝트에는 `design/components/`가 없음) [`ensure_library_dir`]로 한 단계만 만들고 빈
+/// 라이브러리로 시작합니다([`read_project_library`]가 폴더 부재를 빈 집합으로 보는 것과 같음, ADR-0159 결정 2).
 pub fn create(
     dir: &Path,
     source: &ComponentSource,
 ) -> Result<(PathBuf, ContentHash), TextSourceError> {
+    ensure_library_dir(dir)?;
     let (library, files) = read_library(dir)?;
     create_in(dir, source, library, files)
+}
+
+/// 컴포넌트 원본 폴더가 없으면 만들고 `true`를 돌려줍니다. 이미 있으면 아무것도 하지 않습니다(`false`).
+///
+/// - 마지막 경로 요소 하나만 만듭니다. 부모 폴더가 없으면 `NotFound`입니다(중간 폴더를 지어내지 않음).
+/// - `dir` 자리에 어떤 항목이든(끊긴 symlink 포함) 있으면 만들지 않습니다. 끊긴 symlink를 따라 그 대상을 만들지
+///   않으므로 기존 읽기의 symlink 규칙이 그대로 적용됩니다.
+/// - 부모는 실제 경로로 해석한 뒤 그 안에 만듭니다. 쓰기([`source_file::write_checked`])가 부모를 실제 경로로 해석하는
+///   것과 같은 위치입니다.
+pub fn ensure_library_dir(dir: &Path) -> Result<bool, TextSourceError> {
+    match fs::symlink_metadata(dir) {
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let Some(name) = dir.file_name() else {
+        return Err(invalid("컴포넌트 폴더 이름이 필요합니다"));
+    };
+    let parent = dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    match fs::create_dir(parent.join(name)) {
+        Ok(()) => Ok(true),
+        // 다른 생성자가 먼저 만들었습니다. 만든 항목이 무엇이든 다음 읽기가 같은 규칙으로 판정합니다.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn create_in(
