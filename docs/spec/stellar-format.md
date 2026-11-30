@@ -80,6 +80,8 @@ big-endian입니다.
   (`storage::atomic_file`). 이 이름은 content-addressed 이름이 아니므로 reader와 GC는 무시합니다.
 - 새 프로젝트 scaffold는 `stellar.yaml`, `stellar.lock.yaml`, `.gitignore`, `.gitattributes`와 빈
   `design/`·`assets/`를 만듭니다. 첫 generation은 만들지 않습니다(`project::scaffold`).
+- 에셋 파일은 원본 bytes 그대로여야 파일 이름의 hash와 맞습니다. 그래서 기본 `.gitattributes`의 마지막 줄
+  `assets/** -text`가 `assets/` 아래 파일의 Git 줄 끝 변환을 끕니다(ADR-0159 결정 1).
 
 기술 아키텍처 §19와 다른 점(현재 구현이 기준):
 

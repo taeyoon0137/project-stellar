@@ -22,7 +22,11 @@ pub const DEFAULT_GITIGNORE: &str = "\
 Thumbs.db
 ";
 
-/// 기본 `.gitattributes` 내용(고정). 텍스트는 LF로 정규화하고 흔한 에셋은 binary로 표시.
+/// 기본 `.gitattributes` 내용(고정). 텍스트는 LF로 정규화하고 흔한 에셋은 binary로 표시합니다.
+///
+/// 마지막 줄 [`ASSETS_ATTRIBUTE_LINE`]은 `assets/` 아래 파일의 줄 끝 변환을 끕니다. 에셋 파일 이름은 원본 bytes의
+/// content hash라서(SVG처럼 텍스트로 보이는 형식, 모르는 형식의 `.bin` 포함) Git이 CRLF를 LF로 바꾸면 clone한 쪽
+/// 파일이 자기 이름의 hash와 달라집니다(ADR-0159 결정 1). 뒤의 줄이 앞의 줄을 덮으므로 `*` 줄보다 뒤에 둡니다.
 pub const DEFAULT_GITATTRIBUTES: &str = "\
 * text=auto eol=lf
 *.png binary
@@ -30,7 +34,11 @@ pub const DEFAULT_GITATTRIBUTES: &str = "\
 *.jpeg binary
 *.gif binary
 *.webp binary
+assets/** -text
 ";
+
+/// `.gitattributes`에서 `assets/` 아래 파일의 줄 끝 변환을 끄는 줄(ADR-0159 결정 1).
+pub const ASSETS_ATTRIBUTE_LINE: &str = "assets/** -text";
 
 /// 기본 매니페스트(빈 target_profiles·dependencies).
 pub fn default_manifest(project_name: &str, project_id: &str) -> Manifest {
@@ -134,6 +142,72 @@ mod tests {
         // 디렉터리.
         assert!(dir.path.join("design").is_dir());
         assert!(dir.path.join("assets").is_dir());
+    }
+
+    /// 시스템 Git을 전역·시스템 config 없이 실행합니다(사용자 `core.autocrlf` 등이 결과를 바꾸지 않게).
+    fn git(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Scaffold Test")
+            .env("GIT_AUTHOR_EMAIL", "scaffold@stellar.invalid")
+            .env("GIT_COMMITTER_NAME", "Scaffold Test")
+            .env("GIT_COMMITTER_EMAIL", "scaffold@stellar.invalid")
+            .output()
+            .ok()?;
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Some(output)
+    }
+
+    #[test]
+    fn assets_line_is_last_so_it_overrides_text_normalization() {
+        // 뒤의 줄이 앞의 줄을 덮습니다. `* text=auto` 뒤에 있어야 에셋 줄 끝 변환이 꺼집니다.
+        assert_eq!(
+            DEFAULT_GITATTRIBUTES.lines().last(),
+            Some(ASSETS_ATTRIBUTE_LINE)
+        );
+        assert_eq!(
+            DEFAULT_GITATTRIBUTES.lines().next(),
+            Some("* text=auto eol=lf")
+        );
+    }
+
+    #[test]
+    fn committed_text_like_asset_keeps_original_bytes_after_clone() {
+        // S06: CRLF SVG를 content hash 이름으로 commit한 뒤 clone해도 bytes가 같아야 합니다.
+        let dir = TempDir::new();
+        let repo = dir.path.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        write_default_scaffold(&repo, NAME, ID).unwrap();
+        if git(&repo, &["init", "-q", "-b", "main"]).is_none() {
+            return; // 시스템 Git 없음.
+        }
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\">\r\n<rect/>\r\n</svg>\r\n";
+        let unknown = b"line one\r\nline two\r\n";
+        let mut paths = Vec::new();
+        for (bytes, ext) in [(&svg[..], "svg"), (&unknown[..], "bin")] {
+            let hex = stellar_storage::hash::ContentHash::compute(bytes).digest_hex();
+            let relative = format!("assets/{}/sha256-{hex}.{ext}", &hex[..2]);
+            std::fs::create_dir_all(repo.join(&relative).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(&relative), bytes).unwrap();
+            paths.push((relative, bytes));
+        }
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "assets"]).unwrap();
+        git(&dir.path, &["clone", "-q", "repo", "clone"]).unwrap();
+        for (relative, bytes) in paths {
+            assert_eq!(
+                std::fs::read(dir.path.join("clone").join(&relative)).unwrap(),
+                bytes,
+                "{relative}: clone한 에셋 bytes가 원본(파일 이름의 hash)과 다름"
+            );
+        }
     }
 
     #[test]
