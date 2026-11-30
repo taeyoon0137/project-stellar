@@ -1609,14 +1609,17 @@ impl ProjectWindowSession {
     }
 
     /// 이 창의 저장 잠금 디렉터리(Save Now·열기 뒤 맞춤 쓰기). 유휴 GC도 같은 디렉터리를 잡습니다(ADR-0145 결정 7).
+    /// 에이전트 lease 조정자 위치도 이 값 하나에서 정합니다(창 판정·조작 표시와 이 창의 에이전트 편집 상태, ADR-0146 개정).
     pub(crate) fn lock_dir(&self) -> &LockDir {
         &self.lock_dir
     }
 
-    /// 저장 잠금 디렉터리를 바꿉니다(시험의 임시 디렉터리 등).
+    /// 저장 잠금 디렉터리를 바꿉니다(앱 runtime이 연 창을 쓰는 시험의 임시 디렉터리). 직접 여는 창은
+    /// [`ProjectWindowSession::load_with_lock_dir`]를 씁니다. 이미 정한 lease 조정자 위치도 버립니다.
     #[cfg(test)]
     pub(crate) fn set_lock_dir(&mut self, lock_dir: LockDir) {
         self.lock_dir = lock_dir;
+        self.leases = None;
     }
 
     /// 문서를 연 뒤 로드한 외부 library(열기 진단·사전 검사, XV.5.5).
@@ -2788,6 +2791,26 @@ pub(crate) mod test_fixtures {
     /// 결정론적 id.
     pub fn sid(n: u64) -> StableId {
         StableId::new_v7(n, 0, n)
+    }
+
+    /// `dir`로 고정한 저장 잠금 디렉터리. 에이전트 lease 조정자도 이 아래에 있습니다(창·에이전트·CLI가 같은 위치).
+    pub fn locks_at(dir: &Path) -> super::LockDir {
+        let dir = dir.to_path_buf();
+        super::LockDir::new(move || Ok(dir.clone()))
+    }
+
+    /// 저장 잠금 디렉터리를 `locks`로 고정해 창 `n`을 엽니다.
+    pub fn open_with_locks(
+        project: &TempDir,
+        locks: &TempDir,
+        n: u64,
+    ) -> super::ProjectWindowSession {
+        super::ProjectWindowSession::load_with_lock_dir(
+            identity(project.path()),
+            window(n),
+            locks_at(locks.path()),
+        )
+        .unwrap()
     }
 
     pub fn window(n: u64) -> WindowSessionId {

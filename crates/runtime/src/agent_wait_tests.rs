@@ -17,7 +17,7 @@ use crate::agent_frame::AgentFrontEnd;
 use crate::agent_io::AgentReply;
 use crate::app::{AppRuntime, WindowSessionHandle};
 use crate::app_window_tests::{open_project, open_window};
-use crate::window_session::test_fixtures::{saved_project, sid, TempDir};
+use crate::window_session::test_fixtures::{locks_at, saved_project, sid, TempDir};
 use stellar_agent_protocol::host::HostRefusal;
 use stellar_agent_protocol::outcome::ResultKind;
 
@@ -42,7 +42,7 @@ fn app(tag: &str) -> App {
     let (window, _, _) = open_window(&app, owner);
     let dir = locks.path().to_path_buf();
     app.with_agent_edit(window, move |w| {
-        *w.agent = WindowAgentEdit::with_lock_dir(dir);
+        w.session.set_lock_dir(locks_at(&dir));
     })
     .unwrap()
     .wait_timeout(WAIT)
@@ -357,8 +357,7 @@ fn status_round_trip_is_far_below_the_wait_margin() {
 fn gesture_retry_conflict_closes_the_request_as_lease_conflict() {
     // gesture 때문에 기다리던 lease 요청을 gesture 뒤 다시 시도했을 때 다른 lease와 겹치면, 사용자 승인 때 겹친 경우와
     // 같이 세션에서 떼고 판정 `lease-conflict`를 남깁니다(XIX.4.6, XIX.4.7, XIX.9.5).
-    use crate::window_session::test_fixtures::{identity, window};
-    use crate::window_session::ProjectWindowSession;
+    use crate::window_session::test_fixtures::open_with_locks;
     use stellar_agent_edit::agent_history::SessionOrigin;
     use stellar_agent_edit::lease::{LeaseServiceError, LeaseTargets};
     use stellar_commands::lock::coordinator::Gesture;
@@ -366,8 +365,8 @@ fn gesture_retry_conflict_closes_the_request_as_lease_conflict() {
 
     let project = saved_project("agent-wait-retry-conflict");
     let locks = TempDir::new("agent-wait-retry-conflict-locks");
-    let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut session = open_with_locks(&project, &locks, 1);
+    let mut agent = WindowAgentEdit::default();
     let mut w = AgentWindow::new(&mut session, &mut agent);
     let targets = LeaseTargets {
         document: sid(1),

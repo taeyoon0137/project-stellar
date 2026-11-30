@@ -19,12 +19,11 @@ use stellar_agent_edit::provenance::UserUiAction;
 use stellar_local_ipc::frame::Frame;
 
 use super::*;
-use crate::agent_edit::WindowAgentEdit;
 use crate::agent_frame::AgentFrontEnd;
 use crate::agent_io::{AgentReply, AgentRequest};
 use crate::app::AppRuntime;
 use crate::app_window_tests::{open_project, open_window};
-use crate::window_session::test_fixtures::{saved_project, sid, TempDir};
+use crate::window_session::test_fixtures::{locks_at, saved_project, sid, TempDir};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -244,7 +243,7 @@ fn another_connection_cannot_use_or_complete_a_foreign_lease() {
     let (window, _, _) = open_window(&app, owner);
     let dir = locks.path().to_path_buf();
     app.with_agent_edit(window, move |w| {
-        *w.agent = WindowAgentEdit::with_lock_dir(dir);
+        w.session.set_lock_dir(locks_at(&dir));
     })
     .unwrap()
     .wait_timeout(WAIT)

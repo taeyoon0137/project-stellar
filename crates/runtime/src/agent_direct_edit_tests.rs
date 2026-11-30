@@ -16,7 +16,7 @@ use stellar_ops::snapshot::open_snapshot;
 use super::*;
 use crate::agent_edit::AgentWindow;
 use crate::agent_observe::drain;
-use crate::window_session::test_fixtures::{identity, saved_project, sid, window, TempDir};
+use crate::window_session::test_fixtures::{open_with_locks, saved_project, sid, TempDir};
 use crate::window_session::{ExternalSync, ProjectWindowSession};
 
 fn ui() -> UserUiAction {
@@ -39,8 +39,9 @@ fn fixture(tag: &str) -> Fixture {
     let project = saved_project(tag);
     let agent_locks = TempDir::new(&format!("{tag}-agent-locks"));
     let cli_locks = TempDir::new(&format!("{tag}-cli-locks"));
-    let session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let agent = WindowAgentEdit::with_lock_dir(agent_locks.path().to_path_buf());
+    // 창과 에이전트는 창 session의 잠금 디렉터리 하나를 씁니다.
+    let session = open_with_locks(&project, &agent_locks, 1);
+    let agent = WindowAgentEdit::default();
     Fixture {
         project,
         _agent_locks: agent_locks,

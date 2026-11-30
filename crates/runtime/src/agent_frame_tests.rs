@@ -11,10 +11,10 @@ use stellar_commands::command::Command;
 use stellar_core_types::ids::StableId;
 
 use super::*;
-use crate::agent_edit::{project_revision, WindowAgentEdit};
+use crate::agent_edit::project_revision;
 use crate::app::AppRuntime;
 use crate::app_window_tests::{open_project, open_window};
-use crate::window_session::test_fixtures::{saved_project, sid, TempDir};
+use crate::window_session::test_fixtures::{locks_at, saved_project, sid, TempDir};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -34,7 +34,7 @@ fn app(tag: &str) -> App {
     let dir = locks.path().to_path_buf();
     let mut ticket = app
         .with_agent_edit(window, move |agent| {
-            *agent.agent = WindowAgentEdit::with_lock_dir(dir);
+            agent.session.set_lock_dir(locks_at(&dir));
         })
         .unwrap();
     ticket.wait_timeout(WAIT).unwrap().unwrap().unwrap();

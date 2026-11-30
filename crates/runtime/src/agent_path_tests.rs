@@ -19,7 +19,9 @@ use super::*;
 use crate::app::{AppRuntime, RuntimeEvent, WindowSessionHandle};
 use crate::app_window_tests::{next_solicited, open_project, open_window};
 use crate::canvas::{CanvasCache, SharedScenes};
-use crate::window_session::test_fixtures::{identity, rename, saved_project, sid, window, TempDir};
+use crate::window_session::test_fixtures::{
+    locks_at, open_with_locks, rename, saved_project, sid, window, TempDir,
+};
 use crate::window_session::ProjectWindowSession;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -83,8 +85,8 @@ fn approved_batch_and_user_command_invalidate_the_scene_the_same_way() {
     // 창 cache가 새 scene을 만들고, 바뀌지 않으면 같은 scene을 다시 씁니다.
     let project = saved_project("agent-path-scene");
     let locks = TempDir::new("agent-path-scene-locks");
-    let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut session = open_with_locks(&project, &locks, 1);
+    let mut agent = WindowAgentEdit::default();
     let mut cache = CanvasCache::default();
     let mut shared = SharedScenes::default();
     let first = cache.current(&session, None, &mut shared).unwrap();
@@ -133,8 +135,8 @@ fn library_guard_is_the_same_pre_check_for_both_paths() {
     // 경로가 검사를 거친 뒤에도 제안은 그대로 적용됩니다(검사 실패 경로는 `AgentEditError::Window`).
     let project = saved_project("agent-path-guard");
     let locks = TempDir::new("agent-path-guard-locks");
-    let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut session = open_with_locks(&project, &locks, 1);
+    let mut agent = WindowAgentEdit::default();
     let tx = rename(session.document().unwrap(), 60, 12, "사용자");
     assert_eq!(session.check_libraries(&tx), Ok(()));
     let mut agent_window = AgentWindow::new(&mut session, &mut agent);
@@ -239,7 +241,7 @@ fn approved_batch_reaches_autosave_like_a_user_command() {
     let (window, _, _) = open_window(&app, owner);
     let dir = locks.path().to_path_buf();
     app.with_agent_edit(window, move |agent| {
-        *agent.agent = WindowAgentEdit::with_lock_dir(dir);
+        agent.session.set_lock_dir(locks_at(&dir));
     })
     .unwrap()
     .wait()
@@ -313,8 +315,8 @@ fn ten_approved_batches_are_one_window_history_entry() {
     // 완료가 "에이전트 편집" 항목 하나를 만듭니다. 창 Undo 한 번이 10개를 모두 되돌립니다.
     let project = saved_project("agent-path-group");
     let locks = TempDir::new("agent-path-group-locks");
-    let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut session = open_with_locks(&project, &locks, 1);
+    let mut agent = WindowAgentEdit::default();
     let mut window = AgentWindow::new(&mut session, &mut agent);
     grant(&mut window);
     let entries = |w: &AgentWindow<'_>| w.session().history().history().entries().len();
@@ -429,7 +431,8 @@ fn library_read_only_refusal_is_the_same_for_user_command_and_approved_batch() {
 
     // 승인 batch 경로의 거부.
     let locks = TempDir::new("agent-path-library-refusal-locks");
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    session.set_lock_dir(locks_at(locks.path()));
+    let mut agent = WindowAgentEdit::default();
     let mut w = AgentWindow::new(&mut session, &mut agent);
     w.start_session(session_id(), SessionOrigin::ExternalClient, "외부", 1)
         .unwrap();

@@ -17,7 +17,6 @@
 //!   보낸 요청은 [`crate::agent_io`]를 거쳐 들어오고 이 동작을 부를 수 없습니다(ADR-0005 §3).
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use stellar_agent_edit::agent_history::{
     AgentEditSessions, ChunkApplied, CompletedEdit, EndReason, ProposalId, SessionContext,
@@ -64,9 +63,9 @@ pub struct WindowAgentEdit {
     pub(crate) provenance: AgentChangeProvenance,
     pub(crate) labels: AgentEntryLabels,
     pub(crate) permissions: PermissionStore,
+    /// lease 요청·보유. 조정자는 창 session의 저장 잠금 디렉터리([`ProjectWindowSession::lock_dir`]) 아래에 처음 요청 때
+    /// 엽니다. 위치 설정은 창 session 하나입니다(ADR-0146 개정 2026-11-30).
     pub(crate) leases: Option<AgentEditLeases>,
-    /// lease 조정 디렉터리(없으면 OS 사용자 데이터의 공용 잠금 디렉터리).
-    lock_dir: Option<PathBuf>,
     /// 앱이 시작한 세션(agent-host AgentSession)과 편집 세션 id 대응(ADR-0124 결정 1).
     pub(crate) hosted: crate::agent_session::HostedSessions,
     /// 직접 파일 편집 경고 기록(XIX.8.2, ADR-0139 결정 3).
@@ -77,14 +76,6 @@ pub struct WindowAgentEdit {
 }
 
 impl WindowAgentEdit {
-    /// lease 조정 디렉터리를 정해 만듭니다(테스트의 임시 디렉터리 등).
-    pub fn with_lock_dir(lock_dir: PathBuf) -> WindowAgentEdit {
-        WindowAgentEdit {
-            lock_dir: Some(lock_dir),
-            ..WindowAgentEdit::default()
-        }
-    }
-
     /// 세션 관리자(읽기).
     pub fn sessions(&self) -> &AgentEditSessions {
         &self.sessions
@@ -128,11 +119,11 @@ impl WindowAgentEdit {
         session: &ProjectWindowSession,
     ) -> Result<&mut AgentEditLeases, AgentEditError> {
         if self.leases.is_none() {
-            let lock_dir = match &self.lock_dir {
-                Some(dir) => dir.clone(),
-                None => stellar_ops::lock::default_lock_dir()
-                    .map_err(|_| AgentEditError::Lease(LeaseServiceError::Identity))?,
-            };
+            // 창 판정·조작 표시와 같은 위치입니다(창 session의 저장 잠금 디렉터리 하나).
+            let lock_dir = session
+                .lock_dir()
+                .get()
+                .map_err(|_| AgentEditError::Lease(LeaseServiceError::Identity))?;
             let identity = session.identity();
             let coordinator = open_project_coordinator(
                 &lock_dir,

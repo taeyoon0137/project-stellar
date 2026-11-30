@@ -8,10 +8,10 @@ use stellar_commands::command::Command;
 
 use super::tests::{apply_waiting_proposal, approve_waiting_lease, while_user};
 use super::*;
-use crate::agent_edit::{project_revision, AgentWindow, WindowAgentEdit};
+use crate::agent_edit::{project_revision, AgentWindow};
 use crate::app::AppRuntime;
 use crate::app_window_tests::{open_project, open_window};
-use crate::window_session::test_fixtures::{saved_project, sid, TempDir};
+use crate::window_session::test_fixtures::{locks_at, saved_project, sid, TempDir};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -62,7 +62,7 @@ fn attached_edits_change_only_the_bound_window() {
     for window in [a, b] {
         let dir = locks.path().to_path_buf();
         on(&app, window, move |w| {
-            *w.agent = WindowAgentEdit::with_lock_dir(dir);
+            w.session.set_lock_dir(locks_at(&dir));
         });
     }
     let before_b = trace(&app, b);

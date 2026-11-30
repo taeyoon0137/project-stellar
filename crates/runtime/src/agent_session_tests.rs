@@ -12,7 +12,9 @@ use stellar_commands::lock::lease::LeaseId;
 
 use super::*;
 use crate::agent_edit::WindowAgentEdit;
-use crate::window_session::test_fixtures::{identity, saved_project, sid, window, TempDir};
+use crate::window_session::test_fixtures::{
+    identity, open_with_locks, saved_project, sid, window, TempDir,
+};
 use crate::window_session::ProjectWindowSession;
 
 fn ui() -> UserUiAction {
@@ -33,8 +35,8 @@ struct Fixture {
 fn fixture(tag: &str) -> Fixture {
     let project = saved_project(tag);
     let locks = TempDir::new(&format!("{tag}-locks"));
-    let session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let session = open_with_locks(&project, &locks, 1);
+    let agent = WindowAgentEdit::default();
     Fixture {
         _project: project,
         _locks: locks,

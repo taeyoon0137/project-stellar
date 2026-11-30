@@ -113,7 +113,7 @@ fn stellar_apply_and_the_app_window_see_the_same_lease() {
     let project = saved_project("lease-cli");
     let locks = TempDir::new("lease-cli-locks");
     let mut session = open(&project, &locks, 1);
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut agent = WindowAgentEdit::default();
     let mut window = AgentWindow::new(&mut session, &mut agent);
     let agent_session = AgentSessionId(sid(700));
     window
@@ -170,7 +170,7 @@ fn a_lease_request_waits_for_the_users_gesture_and_is_granted_after_it_ends() {
     let project = saved_project("lease-gesture");
     let locks = TempDir::new("lease-gesture-locks");
     let mut session = open(&project, &locks, 1);
-    let mut agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let mut agent = WindowAgentEdit::default();
     let mut window = AgentWindow::new(&mut session, &mut agent);
     window.begin_gesture(sid(800), &[sid(11)]).unwrap();
     let agent_session = AgentSessionId(sid(700));

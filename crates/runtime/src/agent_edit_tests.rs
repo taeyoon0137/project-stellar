@@ -14,7 +14,9 @@ use stellar_commands::lock::lease::LeaseId;
 use stellar_core_types::ids::StableId;
 
 use super::*;
-use crate::window_session::test_fixtures::{identity, rename, saved_project, sid, window, TempDir};
+use crate::window_session::test_fixtures::{
+    identity, open_with_locks, rename, saved_project, sid, window, TempDir,
+};
 use crate::window_session::ProjectWindowSession;
 
 const S: u64 = 700;
@@ -65,8 +67,8 @@ struct Fixture {
 fn fixture(tag: &str) -> Fixture {
     let project = saved_project(tag);
     let locks = TempDir::new(&format!("{tag}-locks"));
-    let session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let agent = WindowAgentEdit::with_lock_dir(locks.path().to_path_buf());
+    let session = open_with_locks(&project, &locks, 1);
+    let agent = WindowAgentEdit::default();
     Fixture {
         _project: project,
         _locks: locks,

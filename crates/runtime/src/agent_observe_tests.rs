@@ -14,7 +14,7 @@ use stellar_ops::lock::LockPolicy;
 use stellar_ops::snapshot::open_snapshot;
 
 use super::*;
-use crate::window_session::test_fixtures::{identity, rename, saved_project, sid, window, TempDir};
+use crate::window_session::test_fixtures::{open_with_locks, rename, saved_project, sid, TempDir};
 use crate::window_session::{ExternalSync, ProjectWindowSession};
 
 fn ui() -> UserUiAction {
@@ -41,8 +41,8 @@ fn fixture(tag: &str) -> Fixture {
     let project = saved_project(tag);
     let agent_locks = TempDir::new(&format!("{tag}-agent-locks"));
     let cli_locks = TempDir::new(&format!("{tag}-cli-locks"));
-    let session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
-    let agent = WindowAgentEdit::with_lock_dir(agent_locks.path().to_path_buf());
+    let session = open_with_locks(&project, &agent_locks, 1);
+    let agent = WindowAgentEdit::default();
     Fixture {
         project,
         _agent_locks: agent_locks,
@@ -119,6 +119,14 @@ fn user_edits_reach_the_provenance_index_at_state_publication() {
     user_rename(&mut window, 50, 12, "먼저");
     assert_eq!(window.session.agent_watch.len(), 0, "관찰 비용 0");
     let batch = agent_batch(&mut window);
+    // lease 동안에는 사용자가 그 subtree를 바꿀 수 없으므로(창과 에이전트가 같은 조정자) 완료해 lease를 풉니다. 완료된
+    // batch도 표시는 남습니다.
+    window
+        .complete(
+            session_id(),
+            stellar_commands::id::CommandId::from_stable_id(StableId::new_v7(2, 0x0d0d, 2)),
+        )
+        .unwrap();
     drain(&mut window);
     assert!(
         window.session.agent_watch.changes,
