@@ -1397,29 +1397,42 @@ mod tests {
         use stellar_commands::document::records::{NodePayload, NodeRecord};
         use stellar_core_types::order_key::OrderKey;
 
+        /// View root마다 Frame 500개인 View를 `frames / 500`개 둔 문서. 텍스트 원본 파일 하나(View 하나)가 한도 안이라
+        /// 기본 저장 경로(텍스트 원본)로 열립니다(ADR-0158). View 0의 root는 10, 첫 Frame은 11입니다.
         fn model(frames: u64) -> DocumentModel {
+            const PER_VIEW: u64 = 500;
             let mut definition = DocumentDefinition::new(sid(1), "측정".to_string());
             let mut page = PageDefinition::new(sid(2), "페이지".to_string());
-            page.add_view(ViewDefinition::new(sid(3), "화면".to_string(), sid(10)))
+            let views = frames.div_ceil(PER_VIEW);
+            for v in 0..views {
+                page.add_view(ViewDefinition::new(
+                    sid(100_000 + v),
+                    format!("화면 {v}"),
+                    sid(10 + v * 1_000),
+                ))
                 .unwrap();
+            }
             definition.add_page(page).unwrap();
             let mut model = DocumentModel::new(definition);
-            let mut key = None;
-            for n in 0..=frames {
-                let order = OrderKey::between(key.as_ref(), None);
-                model
-                    .insert_node(NodeRecord {
-                        id: sid(10 + n),
-                        parent: (n > 0).then(|| sid(10)),
-                        order_key: order.clone(),
-                        visible: true,
-                        locked: false,
-                        display_name: format!("n{n}"),
-                        payload: NodePayload::Frame(FramePayload::default()),
-                    })
-                    .unwrap();
-                if n > 0 {
-                    key = Some(order);
+            for v in 0..views {
+                let root = 10 + v * 1_000;
+                let mut key = None;
+                for n in 0..=PER_VIEW.min(frames - v * PER_VIEW) {
+                    let order = OrderKey::between(key.as_ref(), None);
+                    model
+                        .insert_node(NodeRecord {
+                            id: sid(root + n),
+                            parent: (n > 0).then(|| sid(root)),
+                            order_key: order.clone(),
+                            visible: true,
+                            locked: false,
+                            display_name: format!("n{n}"),
+                            payload: NodePayload::Frame(FramePayload::default()),
+                        })
+                        .unwrap();
+                    if n > 0 {
+                        key = Some(order);
+                    }
                 }
             }
             model
@@ -1433,6 +1446,12 @@ mod tests {
             let project = saved_project_with("autosave-measure", &[&model(frames)]);
             let mut session =
                 ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
+            // 측정은 기본 저장 경로(텍스트 원본)여야 합니다. chunk 전용 session이면 쓰기 값이 다른 경로의 값입니다.
+            assert_eq!(
+                session.chunk_only_reason(),
+                None,
+                "chunk 전용 session으로 열렸습니다"
+            );
             println!("Frame {frames}: capture(document thread) / write(writer) / apply(document thread) ms");
             for round in 0..7u64 {
                 let tx = rename(

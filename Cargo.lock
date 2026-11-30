@@ -190,6 +190,7 @@ version = "0.0.0"
 dependencies = [
  "stellar-agent-host",
  "stellar-assets",
+ "stellar-commands",
  "stellar-core-types",
  "stellar-diagnostics",
  "stellar-document",
@@ -200,6 +201,7 @@ dependencies = [
  "stellar-project",
  "stellar-renderer-core",
  "stellar-renderer-metal",
+ "stellar-runtime",
  "stellar-scene",
  "stellar-storage",
  "xtask",

@@ -1,8 +1,13 @@
 //! chunk 목표 크기 측정 harness (V.6.3).
 //!
 //! 64KiB, 256KiB, 1MiB 후보 각각에 대해 합성 데이터셋으로 저장·로드·Git delta를
-//! 측정하고 raw 수치를 `docs/status/chunk-size-benchmark.md`에 기록합니다.
+//! 측정하고 raw 수치를 보고서로 씁니다. 기본 위치는 Git 추적 밖 `target/chunk-size-benchmark.md`이고
+//! `--output <path>`로 바꿉니다(ADR-0158). 저장소 문서(`docs/status/chunk-size-benchmark.md`, V.6.3 기록)를
+//! 덮어쓰지 않습니다.
 //! **결론은 자동 선택하지 않습니다** — 임계치 확정(V.6.4)의 ADR 입력 자료입니다.
+//!
+//! Git delta는 chunk를 Git이 담던 옛 배치(ADR-0122 이전)의 값입니다. 지금 chunk는 Git 밖 cache라 이 값은 현재
+//! 저장소 크기와 무관합니다. 텍스트 원본 열기·저장은 `stellar-bench-fixtures`의 `text_source_benchmark`가 잽니다.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -219,6 +224,7 @@ pub fn render_report(results: &[CandidateResult]) -> String {
     );
     out.push_str("- 데이터셋: 결정적 pseudo-random 8MiB, 단일 지점 수정은 중앙 chunk 16바이트.\n");
     out.push_str("- 측정 환경: DEV-MAC 로컬 1회 실행 — 절대값은 참고용이며 후보 간 상대 비교가 목적입니다.\n");
+    out.push_str("- Git delta는 chunk를 Git이 담던 옛 배치(ADR-0122 이전)의 값입니다. 지금 chunk는 Git 밖 cache입니다.\n");
     out.push_str(
         "- **본 보고서는 결론을 포함하지 않습니다.** 임계치 확정은 ADR(V.6.4)에서 수행합니다.\n\n",
     );
@@ -240,8 +246,13 @@ pub fn render_report(results: &[CandidateResult]) -> String {
     out
 }
 
-/// harness 전체를 실행하고 보고서를 기록합니다.
-pub fn run_bench(repo_root: &Path) -> Result<PathBuf, String> {
+/// `--output`이 없을 때의 보고서 위치(Git 추적 밖).
+pub fn default_output(repo_root: &Path) -> PathBuf {
+    repo_root.join("target").join("chunk-size-benchmark.md")
+}
+
+/// harness 전체를 실행하고 보고서를 `output`(없으면 [`default_output`])에 기록합니다.
+pub fn run_bench(repo_root: &Path, output: Option<&Path>) -> Result<PathBuf, String> {
     let work = std::env::temp_dir().join(format!("stellar-chunk-bench-{}", std::process::id()));
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
 
@@ -252,10 +263,10 @@ pub fn run_bench(repo_root: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&work);
 
     let report = render_report(&results);
-    let out_path = repo_root
-        .join("docs")
-        .join("status")
-        .join("chunk-size-benchmark.md");
+    let out_path = output.map_or_else(|| default_output(repo_root), Path::to_path_buf);
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     std::fs::write(&out_path, report).map_err(|e| e.to_string())?;
     Ok(out_path)
 }
@@ -263,6 +274,17 @@ pub fn run_bench(repo_root: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_report_stays_out_of_tracked_docs() {
+        // ADR-0158: 기본 보고서 위치는 Git 추적 밖 target/이고 저장소 문서를 덮어쓰지 않습니다.
+        let root = Path::new("/repo");
+        assert_eq!(
+            default_output(root),
+            Path::new("/repo/target/chunk-size-benchmark.md")
+        );
+        assert!(!default_output(root).starts_with(root.join("docs")));
+    }
 
     #[test]
     fn dataset_is_deterministic() {
