@@ -7,9 +7,11 @@
 //! | 문서 | 모양 |
 //! |---|---|
 //! | `synthetic-<n>` | `stellar-bench-fixtures` synthetic(View당 500 node, 여러 page·View) |
-//! | `one-view-<n>` | View 하나: root 아래 Frame 묶음 40개, 묶음마다 Frame 249개(하위 Frame 묶음이 분할 파일이 됨) |
+//! | `one-view-<n>` | View 하나: root 아래 Frame 묶음 `n / 250`개, 묶음마다 Frame 249개(하위 Frame 묶음이 분할 파일이 됨). root를 더해 node는 `n + 1`개 |
 //!
-//! 단계마다 시간(ms)과 그 단계 뒤 프로세스 RSS(KiB, `ps -o rss=`)를 남깁니다.
+//! 단계마다 시간(ms)과 그 단계 뒤 프로세스 RSS(KiB, `ps -o rss=`)를 남깁니다. 측정 실행은 문서마다 이 시험 binary를
+//! 새 프로세스로 띄워 재므로(`text_source_case_in_own_process`), RSS는 앞 문서의 메모리를 담지 않은 그 문서만의 값입니다.
+//! 측정 시작 RSS(`start`, 시험 harness와 프로세스 기본 몫)도 함께 남깁니다.
 //!
 //! | 단계 | 범위 |
 //! |---|---|
@@ -22,8 +24,9 @@
 //! 열림) 실패합니다. 측정이 기본 저장 경로가 아닌 경로를 재지 않게 하기 위함입니다.
 //!
 //! - 측정 실행(release, 결과 JSON 한 줄): `cargo test --release -p stellar-bench-fixtures --test text_source_benchmark -- --ignored --nocapture`
-//!   synthetic 10,000·50,000과 one-view 10,000을 재고, synthetic 두 크기의 cold·warm 열기와 저장 중앙값을 예산과 비교합니다.
-//!   넘은 항목이 있으면 실패합니다(회귀 gate). `STELLAR_TEXT_SOURCE_BENCH_OUT=<path>`면 같은 JSON을 그 파일에도 씁니다.
+//!   synthetic 10,000·50,000과 one-view 10,000을 문서마다 새 프로세스에서 재고, synthetic 두 크기의 cold·warm 열기와
+//!   저장 중앙값을 예산과 비교합니다. 넘은 항목이 있으면 실패합니다(회귀 gate). 반복은 cold·warm·저장 5회, status
+//!   3회이고 중앙값은 홀수 개의 가운데 값입니다. `STELLAR_TEXT_SOURCE_BENCH_OUT=<path>`면 같은 JSON을 그 파일에도 씁니다.
 //! - 기본 `cargo test`는 1,000 node 문서 두 개로 경로·계획·JSON 구성만 확인합니다(시간 판정 없음).
 
 use std::path::{Path, PathBuf};
@@ -120,6 +123,19 @@ impl Case {
         }
     }
 
+    /// [`Case::name`]의 역.
+    fn parse(name: &str) -> Option<Case> {
+        let (shape, nodes) = if let Some(n) = name.strip_prefix("synthetic-") {
+            (Shape::Synthetic, n)
+        } else {
+            (Shape::OneView, name.strip_prefix("one-view-")?)
+        };
+        Some(Case {
+            shape,
+            nodes: nodes.parse().ok()?,
+        })
+    }
+
     fn model(self) -> DocumentModel {
         match self.shape {
             Shape::Synthetic => synthetic(self.nodes),
@@ -127,6 +143,36 @@ impl Case {
         }
     }
 }
+
+/// 측정 실행의 문서(ADR-0158).
+const BENCH_CASES: [Case; 3] = [
+    Case {
+        shape: Shape::Synthetic,
+        nodes: 10_000,
+    },
+    Case {
+        shape: Shape::Synthetic,
+        nodes: 50_000,
+    },
+    Case {
+        shape: Shape::OneView,
+        nodes: 10_000,
+    },
+];
+
+/// 측정 실행의 반복 횟수. 판정하는 단계(cold·warm·저장)는 홀수 5회라 중앙값이 가운데 측정값입니다.
+const BENCH_REPS: Reps = Reps {
+    cold: 5,
+    warm: 5,
+    save: 5,
+    status: 3,
+};
+
+/// 자식 프로세스가 잴 문서 이름을 받는 환경 변수.
+const CASE_ENV: &str = "STELLAR_TEXT_SOURCE_BENCH_CASE";
+
+/// 자식 프로세스 결과 줄의 머리.
+const CASE_LINE: &str = "text-source-case";
 
 /// 반복 횟수.
 #[derive(Debug, Clone, Copy)]
@@ -148,8 +194,8 @@ struct Measured {
     warm_open_ms: Vec<f64>,
     save_edit_ms: Vec<f64>,
     status_ms: Vec<f64>,
-    /// 단계 뒤 RSS(KiB): cold_open, warm_open, save_edit, status.
-    rss_kib: [u64; 4],
+    /// RSS(KiB): 측정 시작(문서를 만들기 전), cold_open·warm_open·save_edit·status 단계 뒤.
+    rss_kib: [u64; 5],
 }
 
 fn ms(started: Instant) -> f64 {
@@ -219,6 +265,7 @@ fn open(root: &Path, n: u64, expected: OpenPlan) -> (ProjectWindowSession, f64) 
 
 /// 저장한 프로젝트를 만들고 단계를 잽니다.
 fn measure(case: Case, reps: Reps) -> Measured {
+    let rss_start = rss_kib();
     let dir = TempDir::new(&case.name());
     let root: PathBuf = dir.path.join("project");
     scaffold_project(&root);
@@ -239,7 +286,7 @@ fn measure(case: Case, reps: Reps) -> Measured {
         .grant(&ProjectIdentity::new(project_id(), &root).expect("identity"))
         .expect("신뢰 등록");
 
-    let mut rss = [0u64; 4];
+    let mut rss = [rss_start, 0, 0, 0, 0];
     let mut window_no = 0u64;
     let mut cold_open_ms = Vec::new();
     for _ in 0..reps.cold {
@@ -249,7 +296,7 @@ fn measure(case: Case, reps: Reps) -> Measured {
         cold_open_ms.push(elapsed);
         drop(session);
     }
-    rss[0] = rss_kib();
+    rss[1] = rss_kib();
     let mut warm_open_ms = Vec::new();
     for _ in 0..reps.warm {
         window_no += 1;
@@ -257,7 +304,7 @@ fn measure(case: Case, reps: Reps) -> Measured {
         warm_open_ms.push(elapsed);
         drop(session);
     }
-    rss[1] = rss_kib();
+    rss[2] = rss_kib();
 
     window_no += 1;
     let (mut session, _) = open(&root, window_no, OpenPlan::Cache);
@@ -288,7 +335,7 @@ fn measure(case: Case, reps: Reps) -> Measured {
         assert!(outcome.written, "저장이 쓰지 않았습니다");
     }
     drop(session);
-    rss[2] = rss_kib();
+    rss[3] = rss_kib();
 
     let mut status_ms = Vec::new();
     for _ in 0..reps.status {
@@ -304,7 +351,7 @@ fn measure(case: Case, reps: Reps) -> Measured {
             "이름 바꾸기가 의미 변경으로 보여야 합니다"
         );
     }
-    rss[3] = rss_kib();
+    rss[4] = rss_kib();
     Measured {
         name: case.name(),
         nodes,
@@ -318,14 +365,16 @@ fn measure(case: Case, reps: Reps) -> Measured {
     }
 }
 
-/// 중앙값(짝수 개면 아래 중앙).
+/// 중앙값. 짝수 개면 가운데 두 값의 평균입니다(두 값일 때 작은 값이 되지 않게). 측정 반복은 홀수입니다.
 fn median(values: &[f64]) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    sorted
-        .get((sorted.len().max(1) - 1) / 2)
-        .copied()
-        .unwrap_or(0.0)
+    let n = sorted.len();
+    match n {
+        0 => 0.0,
+        _ if n % 2 == 1 => sorted[n / 2],
+        _ => (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0,
+    }
 }
 
 /// 예산 위반(문서, 항목, 중앙값 ms, 예산 ms).
@@ -353,6 +402,94 @@ fn judge(results: &[Measured], budget: &TextSourceIoBudget) -> Vec<Violation> {
     out
 }
 
+/// 자식 프로세스 결과 한 줄(`text-source-case key=value ...`). 시간은 f64 왕복 표기라 손실이 없습니다.
+fn encode(m: &Measured) -> String {
+    let join = |values: &[f64]| {
+        values
+            .iter()
+            .map(f64::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let rss: Vec<String> = m.rss_kib.iter().map(u64::to_string).collect();
+    format!(
+        "{CASE_LINE} name={} nodes={} files={} bytes={} cold={} warm={} save={} status={} rss={}",
+        m.name,
+        m.nodes,
+        m.source_files,
+        m.source_bytes,
+        join(&m.cold_open_ms),
+        join(&m.warm_open_ms),
+        join(&m.save_edit_ms),
+        join(&m.status_ms),
+        rss.join(",")
+    )
+}
+
+/// [`encode`]의 역. 형식이 맞지 않으면 `None`.
+fn decode(line: &str) -> Option<Measured> {
+    let mut fields = std::collections::HashMap::new();
+    let mut parts = line.split(' ');
+    if parts.next()? != CASE_LINE {
+        return None;
+    }
+    for part in parts {
+        let (key, value) = part.split_once('=')?;
+        fields.insert(key, value);
+    }
+    let times = |key: &str| -> Option<Vec<f64>> {
+        let text = *fields.get(key)?;
+        if text.is_empty() {
+            return Some(Vec::new());
+        }
+        text.split(',').map(|v| v.parse().ok()).collect()
+    };
+    let rss: Vec<u64> = fields
+        .get("rss")?
+        .split(',')
+        .map(|v| v.parse().ok())
+        .collect::<Option<_>>()?;
+    Some(Measured {
+        name: (*fields.get("name")?).to_owned(),
+        nodes: fields.get("nodes")?.parse().ok()?,
+        source_files: fields.get("files")?.parse().ok()?,
+        source_bytes: fields.get("bytes")?.parse().ok()?,
+        cold_open_ms: times("cold")?,
+        warm_open_ms: times("warm")?,
+        save_edit_ms: times("save")?,
+        status_ms: times("status")?,
+        rss_kib: rss.try_into().ok()?,
+    })
+}
+
+/// 이 시험 binary를 새 프로세스로 띄워 문서 하나를 잽니다(RSS가 앞 문서의 메모리를 담지 않게).
+fn measure_in_own_process(case: Case) -> Measured {
+    let exe = std::env::current_exe().expect("시험 binary 경로");
+    let output = std::process::Command::new(exe)
+        .args([
+            "text_source_case_in_own_process",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CASE_ENV, case.name())
+        .output()
+        .expect("측정 프로세스 실행");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{} 측정 프로세스 실패: {}\n{stdout}",
+        case.name(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // 시험 harness가 시험 이름을 같은 줄 앞에 찍으므로 줄 안에서 머리를 찾습니다.
+    stdout
+        .lines()
+        .find_map(|line| line.find(CASE_LINE).and_then(|at| decode(&line[at..])))
+        .unwrap_or_else(|| panic!("{} 측정 결과 줄이 없습니다:\n{stdout}", case.name()))
+}
+
 fn list(values: &[f64]) -> String {
     let items: Vec<String> = values.iter().map(|v| format!("{v:.1}")).collect();
     format!("[{}]", items.join(", "))
@@ -365,8 +502,8 @@ fn to_json(results: &[Measured], violations: &[Violation]) -> String {
         .map(|m| {
             format!(
                 "{{\"document\": \"{}\", \"nodes\": {}, \"source_files\": {}, \"source_bytes\": {}, \"cold_open_ms\": {}, \
-                 \"warm_open_ms\": {}, \"save_edit_ms\": {}, \"status_ms\": {}, \"rss_kib\": {{\"cold_open\": {}, \
-                 \"warm_open\": {}, \"save_edit\": {}, \"status\": {}}}}}",
+                 \"warm_open_ms\": {}, \"save_edit_ms\": {}, \"status_ms\": {}, \"rss_kib\": {{\"start\": {}, \
+                 \"cold_open\": {}, \"warm_open\": {}, \"save_edit\": {}, \"status\": {}}}}}",
                 m.name,
                 m.nodes,
                 m.source_files,
@@ -378,7 +515,8 @@ fn to_json(results: &[Measured], violations: &[Violation]) -> String {
                 m.rss_kib[0],
                 m.rss_kib[1],
                 m.rss_kib[2],
-                m.rss_kib[3]
+                m.rss_kib[3],
+                m.rss_kib[4]
             )
         })
         .collect();
@@ -434,6 +572,19 @@ fn small_projects_measure_the_text_source_paths() {
     assert_eq!(results[0].nodes, 1_000);
     // 한 View 문서는 묶음 Frame이 분할 파일이 되어 파일이 여러 개입니다.
     assert!(results[1].source_files > 2, "{:?}", results[1]);
+    // 자식 프로세스 결과 줄은 손실 없이 다시 읽힙니다.
+    for m in &results {
+        let back = decode(&encode(m)).expect("결과 줄");
+        assert_eq!(format!("{back:?}"), format!("{m:?}"));
+        assert!(m.rss_kib.iter().all(|&kib| kib > 0), "{m:?}");
+    }
+    for case in BENCH_CASES {
+        assert_eq!(Case::parse(&case.name()).map(Case::name), Some(case.name()));
+    }
+    assert!(Case::parse("other-10").is_none());
+    // 중앙값: 홀수 개는 가운데 값, 짝수 개는 가운데 두 값의 평균(두 값의 작은 값이 아님).
+    assert_eq!(median(&[5.0, 1.0, 3.0]), 3.0);
+    assert_eq!(median(&[5_530.0, 2_985.0]), 4_257.5);
     let json = to_json(&results, &[]);
     assert!(json.starts_with("{\"schema\": \"stellar.text-source-io-result.v1\""));
     assert!(json.contains("\"document\": \"one-view-1000\""));
@@ -446,27 +597,10 @@ fn small_projects_measure_the_text_source_paths() {
 #[test]
 #[ignore = "release 측정: cargo test --release -p stellar-bench-fixtures --test text_source_benchmark -- --ignored --nocapture"]
 fn text_source_io_stays_within_budget() {
-    let reps = Reps {
-        cold: 2,
-        warm: 5,
-        save: 5,
-        status: 2,
-    };
-    let cases = [
-        Case {
-            shape: Shape::Synthetic,
-            nodes: 10_000,
-        },
-        Case {
-            shape: Shape::Synthetic,
-            nodes: 50_000,
-        },
-        Case {
-            shape: Shape::OneView,
-            nodes: 10_000,
-        },
-    ];
-    let results: Vec<Measured> = cases.into_iter().map(|case| measure(case, reps)).collect();
+    let results: Vec<Measured> = BENCH_CASES
+        .into_iter()
+        .map(measure_in_own_process)
+        .collect();
     let violations = judge(&results, &budget());
     let json = to_json(&results, &violations);
     println!("{json}");
@@ -474,4 +608,17 @@ fn text_source_io_stays_within_budget() {
         std::fs::write(path, format!("{json}\n")).expect("결과 쓰기");
     }
     assert!(violations.is_empty(), "열기·저장 예산 초과: {violations:?}");
+}
+
+/// 측정 실행이 문서마다 띄우는 자식 프로세스의 본문입니다. `STELLAR_TEXT_SOURCE_BENCH_CASE`가 없으면(직접 `--ignored`로
+/// 함께 실행될 때) 아무것도 하지 않습니다.
+#[test]
+#[ignore = "text_source_io_stays_within_budget가 문서마다 새 프로세스로 실행합니다"]
+fn text_source_case_in_own_process() {
+    let Some(name) = std::env::var_os(CASE_ENV) else {
+        return;
+    };
+    let name = name.to_string_lossy();
+    let case = Case::parse(&name).unwrap_or_else(|| panic!("알 수 없는 문서: {name}"));
+    println!("{}", encode(&measure(case, BENCH_REPS)));
 }
