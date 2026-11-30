@@ -725,7 +725,7 @@ project crate는 제한 YAML 값을 형식 중립 트리로 1:1 바꿔 그 모�
   | `apple` | `minimum_os` | `major[.minor[.patch]]`(major 9999·minor 999 이하), canonical `26.0` |
   | `android` | `api_level` | 1 이상 10진 정수 |
   | `android` | `ui_system_version` | `major[.minor[.patch]]` |
-  | `web` | `baseline` | Baseline 연도 2000~9999 |
+  | `web` | `baseline` | Baseline 연도 2000\~9999 |
   | `web` | `capability_set_version` | 1 이상 10진 정수 |
 
   `profile_schema_version`은 1(지원 범위보다 새 값은 거부), `registry_version`은 1 이상 정수입니다. 다른 종류의 키가 섞이면

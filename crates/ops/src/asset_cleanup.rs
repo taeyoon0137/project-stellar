@@ -8,11 +8,17 @@
 //!
 //! # 참조 판정
 //!
-//! 텍스트 원본(Git 원본) 전체를 해석해 판정합니다([`usage_from_source`]). 첫 문서, 추가 root 문서(ADR-0131 결정 3),
-//! 컴포넌트 정의의 Image node가 가리키는 asset id가 참조입니다(문서 모델에서 asset을 가리키는 것은 Image node뿐). 하나라도
-//! 해석하지 못하면 판정하지 않습니다(빠진 참조로 record를 지우지 않음). 살아 있는 content는 남는 이미지 record와 문서가
-//! 등록한 글꼴 asset record의 content hash입니다. 같은 content를 여러 record가 공유하면 하나만 남아도 파일을 지우지
-//! 않습니다(`assets::gc`).
+//! 첫 문서, 추가 root 문서(ADR-0131 결정 3), 컴포넌트 정의의 Image node가 가리키는 asset id가 참조입니다(문서 모델에서
+//! asset을 가리키는 것은 Image node뿐). 살아 있는 content는 남는 이미지 record와 문서가 등록한 글꼴 asset record의 content
+//! hash입니다. 같은 content를 여러 record가 공유하면 하나만 남아도 파일을 지우지 않습니다(`assets::gc`). 판정 함수는 하나
+//! (`usage_of`)이고 입력을 얻는 방법만 둘입니다.
+//!
+//! - 정리 명령은 텍스트 원본(Git 원본) 전체를 해석합니다([`usage_from_source`]). 원본 안 symlink는 원본 읽기가 거부하므로
+//!   빠진 컴포넌트로 record를 지우지 않습니다.
+//! - 진단은 열린 snapshot의 문서 읽기(cache 부분 로딩 포함), 컴포넌트 원본, catalog 파일만 읽습니다(원본 전체를 다시
+//!   해석하지 않음, ADR-0159 Performance).
+//!
+//! 어느 쪽이든 하나라도 읽지 못하면 판정하지 않습니다.
 //!
 //! # 자동 정리를 하지 않는 이유
 //!
