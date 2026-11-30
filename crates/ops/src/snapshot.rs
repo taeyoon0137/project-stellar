@@ -574,15 +574,24 @@ pub fn source_semantic(
         let all = files.files.keys().cloned().collect();
         diagnose(&files.files, &all, &e).to_string()
     })?;
-    let mut records = project.document.to_records().map_err(|e| e.to_string())?;
-    records.sort_canonical();
-    let context = project.document.context().live(&project.document);
-    crate::diff::snapshot_of(&[crate::diff::DocumentInput {
-        records: &records,
-        context: &context,
-    }])
-    .map(Some)
-    .map_err(|e| e.0)
+    // 추가 root 문서(ADR-0131 결정 3)도 원본 의미입니다. cache generation이 모든 root 문서를 담으므로 비교도 모두
+    // 담습니다(ADR-0145 결정 2).
+    let extra = stellar_project::document_io::session::decode_extra_documents(
+        &files,
+        project.document.document_id(),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut parts = Vec::with_capacity(1 + extra.len());
+    for model in std::iter::once(&project.document).chain(&extra) {
+        let mut records = model.to_records().map_err(|e| e.to_string())?;
+        records.sort_canonical();
+        parts.push((records, model.context().live(model)));
+    }
+    let inputs: Vec<crate::diff::DocumentInput<'_>> = parts
+        .iter()
+        .map(|(records, context)| crate::diff::DocumentInput { records, context })
+        .collect();
+    crate::diff::snapshot_of(&inputs).map(Some).map_err(|e| e.0)
 }
 
 /// 열 때 읽은 사용자 세트(`sets`, 읽지 못했으면 `None`이고 그 오류는 `active`에 있음)로 `name`의 revision용 세트

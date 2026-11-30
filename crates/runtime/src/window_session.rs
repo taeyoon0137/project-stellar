@@ -1001,7 +1001,7 @@ impl LockDir {
         LockDir(std::sync::Arc::new(f))
     }
 
-    fn get(&self) -> Result<std::path::PathBuf, LockError> {
+    pub(crate) fn get(&self) -> Result<std::path::PathBuf, LockError> {
         (self.0)()
     }
 }
@@ -1601,6 +1601,17 @@ impl ProjectWindowSession {
             .map_or(0, |loaded| loaded.manifest.generation)
     }
 
+    /// 이 창의 저장 잠금 디렉터리(Save Now·열기 뒤 맞춤 쓰기). 유휴 GC도 같은 디렉터리를 잡습니다(ADR-0145 결정 7).
+    pub(crate) fn lock_dir(&self) -> &LockDir {
+        &self.lock_dir
+    }
+
+    /// 저장 잠금 디렉터리를 바꿉니다(시험의 임시 디렉터리 등).
+    #[cfg(test)]
+    pub(crate) fn set_lock_dir(&mut self, lock_dir: LockDir) {
+        self.lock_dir = lock_dir;
+    }
+
     /// 문서를 연 뒤 로드한 외부 library(열기 진단·사전 검사, XV.5.5).
     pub fn libraries(&self) -> &crate::library::WindowLibraries {
         &self.libraries
@@ -1618,6 +1629,22 @@ impl ProjectWindowSession {
         self.libraries = std::sync::Arc::new(libraries);
     }
 
+    /// 사용 프로젝트 자신의 component library: 창이 읽은 텍스트 원본 library, 없으면 디스크 원본
+    /// ([`crate::library::disk_components`]). 외부 library 사전 검사와 문서 참조 진단이 같이 씁니다.
+    pub(crate) fn own_components(
+        &self,
+    ) -> std::borrow::Cow<'_, stellar_document::component::definition::ComponentLibrary> {
+        match &self.source {
+            SourceMode::Text {
+                library: Some(library),
+                ..
+            } => std::borrow::Cow::Borrowed(&library.components),
+            _ => {
+                std::borrow::Cow::Owned(crate::library::disk_components(self.identity.root_path()))
+            }
+        }
+    }
+
     /// transaction을 기록하기 전 외부 library 읽기 전용 사전 검사(XV.5.3, ADR-0127 결정 3).
     pub(crate) fn check_libraries(
         &self,
@@ -1628,15 +1655,7 @@ impl ProjectWindowSession {
         };
         self.libraries
             .check(
-                || match &self.source {
-                    SourceMode::Text {
-                        library: Some(library),
-                        ..
-                    } => std::borrow::Cow::Borrowed(&library.components),
-                    _ => std::borrow::Cow::Owned(crate::library::disk_components(
-                        self.identity.root_path(),
-                    )),
-                },
+                || self.own_components(),
                 document.state.model(),
                 transaction,
             )

@@ -61,3 +61,15 @@
 - lock entry의 선언 선택자와 repository 비교 키가 같으면 같은 commit을 씁니다. 같은 저장소의 tag를 다른 commit으로 옮긴 경우(force
   push)는 `stellar library update`로만 다시 해석합니다(의도한 동작).
 - MCP 도구는 더하지 않았습니다(mcp-core 소유 밖).
+
+## 후속: `stellar.yaml` 읽기 하나로 (2026-11-24, ADR-0145)
+
+- 결정: [ADR-0145](../adr/ADR-0145-git-library-followups-interfaces-documents-units.md) 결정 6. lane `followups-git-library`.
+- `library_resolve::read_manifest_file`(없으면 `Ok(None)`, 읽은 bytes 함께)을 `ManifestEdit::open`과 `library_open::read_manifest`가 같이 씁니다. 동작은 같습니다.
+- 변경 파일: `crates/project/src/library_resolve.rs`, `crates/project/src/library_open.rs`.
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-project --lib library_` | 9 passed(`edit_and_library_open_share_one_manifest_reader`: 없는 파일·정상·문법 오류·symlink를 두 호출자가 같은 규칙으로 판정) |
+
+- 남은 위험: `saved_project.rs`의 프로젝트 열기 manifest 읽기는 다른 오류 형식이라 이번 범위 밖입니다.

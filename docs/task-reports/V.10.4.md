@@ -76,3 +76,23 @@
 | `cargo test -p stellar-project -p stellar-storage --no-fail-fast` | 826 passed, 0 failed |
 
 - 남은 범위·위험: semantic Git 원본 단위 분류와 merge driver pattern은 `interfaces/`·`documents/`를 아직 모릅니다(문서 전체 묶음으로 stage, Git 줄 병합). 식 텍스트 문법은 canonical AST hex라 사람이 읽기 어렵습니다(expressions crate가 텍스트 문법을 정하면 schema를 올려 바꿈). 명세 `docs/spec/text-source-v4.md`는 이 lane 소유 밖이라 새 형식을 더하지 않았습니다(ADR-0131에 형식을 적음).
+
+## 후속: interface·추가 root 문서의 Git 단위·merge driver·삭제 (2026-11-24, ADR-0145)
+
+- 결정: [ADR-0145](../adr/ADR-0145-git-library-followups-interfaces-documents-units.md) 결정 2·4·9. lane `followups-git-library`. 위 절 "남은 범위·위험"의 semantic Git 원본 단위·merge driver pattern 항목을 처리했습니다.
+- 원본 단위: `design/interfaces/<이름>.stellar.yaml`은 같은 이름의 컴포넌트 단위에, `design/documents/<slug>/` 아래 파일은 그 문서의 `document.stellar.yaml` 단위에 속하고 목록 파일은 따로 한 단위입니다. 목록과 폴더가 어긋나는 선택은 필수 동반 단위입니다.
+- 변경 ID stage가 index 원본을 다시 쓸 때 추가 문서 파일을 지우던 결함을 고치고, 추가 문서 안 변경은 그 문서 폴더로 다시 씁니다. 원본 의미 비교(`snapshot::source_semantic`)가 추가 문서도 담습니다.
+- merge driver: 세 경로를 `.gitattributes` 대상에 더했습니다. 문서 폴더 파일은 그 폴더만으로 텍스트 원본 병합, 목록은 문서 경로 3-way, interface는 member id별 3-way 뒤 원본 reader 검증·canonical 재인코딩입니다. 첫 문서 병합과 conflict 세션은 두 경로를 결과 밖으로 봅니다.
+- `stellar component-source delete <파일> <원본 hash>`: 정의와 같은 이름의 interface를 한 journal 거래로 지웁니다.
+- 변경 파일: `crates/ops/src/git.rs`, `crates/ops/src/git/companion.rs`, `crates/ops/src/git_source_unit_tests.rs`(신규), `crates/ops/src/git_merge_sources.rs`·`git_merge_sources_tests.rs`(신규), `crates/ops/src/snapshot.rs`, `crates/ops/src/merge_text.rs`, `crates/ops/src/candidate/{install,session}.rs`, `crates/ops/src/lib.rs`, `crates/ops/src/component_source.rs`, `crates/ops/src/library_fixture.rs`, `tools/stellar-cli/src/{merge_driver,component_source,cli}.rs`, `tools/stellar-cli/tests/fixtures/help.txt`.
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-ops --lib git::source_unit_tests` | 4 passed: 경로 분류, interface가 컴포넌트 단위로 stage, 새 문서 폴더만 고르면 목록 동반 요구(index 불변)·승인 뒤 둘 다, 기존 문서 폴더만 바꾸면 목록 요구 없음, 추가 문서 unstage 동반, 첫 문서 변경 stage가 추가 문서를 남김, 추가 문서 안 변경 stage가 그 폴더만 바꿈 |
+| `cargo test -p stellar-ops --lib git::companion` | 5 passed(목록·폴더 짝: 추가·삭제·마지막 문서·이미 어긋난 짝) |
+| `cargo test -p stellar-ops --lib git_merge_sources` | 4 passed: pattern, 목록 추가·삭제 합침·서로 다른 순서 거부, 문서 폴더 파일의 서로 다른 node 변경 병합, 첫 문서 병합이 추가 문서를 다른 파일로 보지 않음, interface member 병합·같은 Property 충돌·검증 실패·전부 삭제 |
+| `cargo test -p stellar-cli --lib component_source` | 1 passed: 정의와 interface를 함께 지움, 다른 hash는 아무것도 지우지 않음, 남은 원본이 읽힘 |
+| `cargo test -p stellar-cli --test merge_driver --test text_source_git` | 7 passed, 3 passed |
+| `cargo test -p stellar-ops --lib` | 208 passed, 0 failed, 2 ignored |
+
+- 남은 위험: interface 병합 결과는 ours 정의 문맥으로 검증하므로 theirs가 정의와 interface를 함께 바꿔 ours 정의로 읽히지 않으면 conflict로 남습니다. conflict 세션은 interface·추가 문서 conflict를 의미 병합하지 않고 unsupported로 둡니다. 같은 이름의 추가 문서가 늘면 slug 접미사가 바뀌어 문서 단위 경로가 바뀝니다(codec 규칙). 창 session의 문서 밖 파일 판정(`session::is_library_path`)은 아직 `interfaces/`를 컴포넌트 쪽으로 보지 않습니다(project crate, 이 lane 소유 밖). merge driver의 새 경로를 실제 Git merge로 끝까지 도는 CLI 통합 시험은 없습니다(함수 단위 시험만).

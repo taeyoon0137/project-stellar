@@ -257,3 +257,17 @@ DEV-MAC release, 다른 lane이 동시에 돌던 부하 상태입니다. 자세�
 | `cargo test -p stellar-integration-tests --test git_cache_out` | 4 passed(옛 pointer를 cache pointer로 쓰지 않는 새 규칙으로 기대값 한 줄을 고침) |
 
 - 남은 위험: 변환 뒤 Git에 넣기 전에 `.stellar/cache/`를 지우면 변환 표시가 사라져 다음 열기가 옛 배치를 옮깁니다(그때는 `git add design` 필요). 앱 창의 FromText 맞춤 쓰기는 cache가 없을 때 첫 문서만 generation에 씁니다(원본에는 모든 문서가 남음, `stellar cache rebuild`가 모두 다시 만듦). REF-MAC 실측·예산 판정은 여전히 하지 않았습니다.
+
+## 후속: 변환 중 unstage와 유휴 GC 잠금 (2026-11-24, ADR-0145)
+
+- 결정: [ADR-0145](../adr/ADR-0145-git-library-followups-interfaces-documents-units.md) 결정 5·7. lane `followups-git-library`.
+- 변환 표시가 있을 때 semantic Git unstage는 바꾼 원본을 `git add`하지 않고 옛 경로도 index에 둡니다(`GitSession::migrate_cache_for_unstage`). 변경 ID unstage는 `GitError::ConvertedSourceNotStaged`로 이유를 알립니다. 전환은 stage·commit·`stellar cache migrate`가 합니다.
+- 유휴 GC는 잠금 폴더 설정(`IdleGcConfig::lock_dir`)을 지우고 그 프로젝트 창의 Save Now 잠금 폴더(`ProjectWindowSession::lock_dir`)를 씁니다. 시험은 창의 Save Now 폴더만 바꾸고 GC와 Save Now가 같은 잠금으로 배제되는지 확인합니다.
+- 변경 파일: `crates/ops/src/git.rs`, `crates/ops/src/git_conversion_tests.rs`(신규), `crates/runtime/src/app/gc.rs`, `crates/runtime/src/app/gc/tests.rs`, `crates/runtime/src/window_session.rs`(잠금 폴더 접근자).
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-ops --lib git::conversion_tests` | 1 passed: 변경 ID unstage 거부(`ConvertedSourceNotStaged`), 옛 배치 HEAD의 generation 묶음 unstage는 후보를 만들지 못해 실패하고 index·변환 표시·작업 트리 옛 배치 그대로(기존 한계, 검토 때 결과를 확인하도록 시험을 고침), 다음 stage가 성공하고 원본을 넣고 옛 배치를 뺌 |
+| `cargo test -p stellar-runtime --lib app::gc` | 3 passed: 다른 writer가 창의 Save Now 폴더 잠금을 쥐면 GC `LockBusy`·Save Now 실패, 풀리면 Save Now 저장 뒤 GC 정리 |
+
+- 남은 위험: 자동 저장 writer는 창 잠금 폴더가 아니라 기본 폴더를 직접 씁니다(`app/autosave.rs`, 이 lane 소유 밖). 제품에서는 둘 다 기본 폴더라 같지만, 시험 폴더를 주입하면 자동 저장만 다른 폴더입니다. `stellar_project::cache` 모듈 문서의 "unstage" 언급(표·`untrack_legacy` 설명)은 그대로입니다(소유 밖). 옛 배치 HEAD의 generation 묶음 unstage는 후보 tree를 열 때 옛 배치 경로가 옮겨져 실패합니다(이 결정 전부터 있던 한계, index는 바뀌지 않음).

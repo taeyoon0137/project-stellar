@@ -16,6 +16,9 @@
 //!   쓰기 표시를 세운 뒤에만 쓰므로, 판정 job이 쓰기 표시가 내려간 것을 본 동안에는 같은 프로세스의 저장이 시작되지
 //!   않습니다. 그래서 정리가 교차 프로세스 저장 잠금을 쥐어도 이 앱의 저장이 `Busy`로 실패하지 않습니다. 다른
 //!   프로세스(CLI·MCP)가 잠금을 쥐고 있으면 기다리지 않고 건너뛰고 다음 관찰에서 다시 시도합니다.
+//!   잠금 디렉터리는 따로 설정하지 않고 그 프로젝트 창의 Save Now와 같은 디렉터리
+//!   (`ProjectWindowSession::lock_dir`)를 씁니다. 창이 없으면 제품 기본 디렉터리입니다. 그래서 정리와 저장이 같은
+//!   잠금으로 배제됩니다(ADR-0145 결정 7).
 //! - **무엇을**: 보존 정책(`config/storage-gc.yaml`)으로 current·최근 정상 세대·stamp 짝을 남기고, 남긴 세대가 참조하지
 //!   않으며 유예 시간이 지난 cache 파일만 지웁니다. 한 번이라도 정리했으면 사용자 임시 폴더의 snapshot 보관소
 //!   ([`SnapshotStore::prune`])도 같은 유예 시간으로 정리합니다.
@@ -28,7 +31,7 @@ use std::sync::Condvar;
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
 
-use stellar_ops::lock::{default_lock_dir, LockError, SaveLock};
+use stellar_ops::lock::{LockError, SaveLock};
 use stellar_project::cache::{collect_garbage, default_retention, GcReport, SnapshotStore};
 use stellar_storage::gc::retention::RetentionPolicy;
 use stellar_storage::gc::scheduler::GcScheduler;
@@ -36,6 +39,7 @@ use stellar_storage::generation::current::read_current_pointer;
 use stellar_storage::hash::ContentHash;
 
 use crate::command_queue::{CoalesceKey, SubmitOptions};
+use crate::window_session::LockDir;
 
 /// 마지막 활동 뒤 정리를 시작하기까지의 기본 시간.
 pub const IDLE_THRESHOLD: Duration = Duration::from_secs(60);
@@ -52,9 +56,6 @@ const COALESCE_KEY: CoalesceKey = CoalesceKey::Custom(0x4944_4C45_5F47_4300);
 /// 일정 thread 이름.
 const THREAD_NAME: &str = "stellar-idle-gc";
 
-/// 잠금 폴더 공급자.
-pub type LockDirSource = Arc<dyn Fn() -> Result<PathBuf, LockError> + Send + Sync>;
-
 /// 유휴 GC 설정.
 #[derive(Clone)]
 pub struct IdleGcConfig {
@@ -64,8 +65,6 @@ pub struct IdleGcConfig {
     pub poll: Duration,
     /// 보존 정책.
     pub retention: RetentionPolicy,
-    /// 교차 프로세스 저장 잠금 폴더(저장과 같은 폴더).
-    pub lock_dir: LockDirSource,
     /// 함께 정리할 snapshot 보관소(`None`이면 정리하지 않음).
     pub store: Option<SnapshotStore>,
 }
@@ -82,14 +81,12 @@ impl fmt::Debug for IdleGcConfig {
 }
 
 impl Default for IdleGcConfig {
-    /// 제품 기본값: [`IDLE_THRESHOLD`], [`POLL_INTERVAL`], `config/storage-gc.yaml`, 기본 잠금 폴더, 사용자 snapshot
-    /// 보관소.
+    /// 제품 기본값: [`IDLE_THRESHOLD`], [`POLL_INTERVAL`], `config/storage-gc.yaml`, 사용자 snapshot 보관소.
     fn default() -> IdleGcConfig {
         IdleGcConfig {
             idle: IDLE_THRESHOLD,
             poll: POLL_INTERVAL,
             retention: default_retention(),
-            lock_dir: Arc::new(default_lock_dir),
             store: SnapshotStore::user(),
         }
     }
@@ -192,6 +189,16 @@ fn busy(sessions: &AppSessions, project: ProjectSessionId, writing: bool) -> boo
             })
 }
 
+/// 프로젝트 `project`의 저장 잠금 디렉터리: 그 프로젝트 창의 Save Now와 같은 디렉터리, 창이 없으면 제품 기본.
+fn project_lock_dir(sessions: &AppSessions, project: ProjectSessionId) -> LockDir {
+    sessions
+        .windows
+        .values()
+        .find(|entry| entry.project == project)
+        .map(|entry| entry.session.lock_dir().clone())
+        .unwrap_or_default()
+}
+
 /// 판정 job 본체(document thread, 모듈 문서). `now`는 단조 시각입니다.
 fn observe(
     ctx: &DocumentContext,
@@ -229,7 +236,8 @@ fn observe(
         let Some(_guard) = tracker.scheduler.try_begin_gc(now) else {
             continue;
         };
-        let outcome = match (config.lock_dir)()
+        let outcome = match project_lock_dir(sessions, *id)
+            .get()
             .and_then(|dir| SaveLock::for_identity(&dir, &project.identity))
         {
             Ok(_lock) => match collect_garbage(root, &config.retention, SystemTime::now()) {

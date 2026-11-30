@@ -620,8 +620,13 @@ impl ConflictSession {
                     }
                     for relative in text.base.ours().keys() {
                         let path = project_path(relative);
+                        // 컴포넌트 원본(정의·interface)과 추가 root 문서는 이 결과 밖이라 지우지 않습니다(ADR-0145
+                        // 결정 4).
                         if !files.contains_key(relative)
-                            && !relative.starts_with("components/")
+                            && !crate::merge_text::is_component_file(relative)
+                            && !stellar_project::document_io::source_v4::documents::is_documents_path(
+                                relative,
+                            )
                             && self.root.join(&path).exists()
                         {
                             writes.insert(path.clone(), None);

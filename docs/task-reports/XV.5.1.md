@@ -95,3 +95,15 @@
   저장된 프로젝트에서 두 chunk를 읽는 경로 자체가 아직 없습니다. 그 reader를 만드는 작업이 trait 구현과 읽기
   중 상한 계약(P4)을 함께 검증해야 합니다. 통합 판단에서 이 차이를 완료 기준 미달로 보면 `[~]`로 낮추고, 이
   행을 선행으로 둔 XV.5.2·XV.5.4·XV.7.1·XV.7.2도 함께 다시 판정해야 합니다.
+
+## 후속: 계산 token export (2026-11-24, ADR-0145)
+
+- 결정: [ADR-0145](../adr/ADR-0145-git-library-followups-interfaces-documents-units.md) 결정 1. lane `followups-git-library`. ADR-0131 결정 2가 남긴 "리터럴만 읽는 export"를 고쳤습니다.
+- token set export 목록이 리터럴·계산 token을 합친 id 순서입니다. 계산 token의 타입 표기는 선언 타입, 값 지문은 기본 식 canonical AST bytes입니다. 이름·타입·식이 바뀌면 export가 바뀝니다.
+- 변경 파일: `crates/project/src/library_exports.rs`.
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-project --lib library_exports` | 1 passed: 계산 token이 id 순서로 들어감, 이름·참조 대상·선언 타입 변경이 export를 바꿈, 개수 상한은 두 종류를 함께 셈 |
+
+- 남은 위험: 계산 token 식이 참조하는 다른 library token(`references`)은 여전히 비어 있습니다(리터럴 token과 같음, 문서 원본이 외부 token 참조를 저장하지 않음).

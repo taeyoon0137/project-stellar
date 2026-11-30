@@ -7,11 +7,15 @@
 //! |---|---|---|
 //! | View instance → 컴포넌트 정의 | 후보 문서의 instance가 가리키는 정의가 후보 컴포넌트 원본에 없음 | 원천(stage: 작업 트리, unstage: HEAD)에서 그 정의를 담은 컴포넌트 파일. 원천에도 없으면 View generation 묶음 |
 //! | 컴포넌트 정의 → token | 후보 컴포넌트 원본의 `local-tokens`가 가리키는 token이 후보 token set 원본에 없음 | 원천에서 그 token을 담은 token set 파일(`design/tokens/<slug>.stellar.yaml`). 원천 token set에도 없으면 원천 컴포넌트 파일(원천이 참조를 뺐을 때) |
+//! | 추가 root 문서 목록 ↔ 문서 폴더 | 후보 목록(`design/documents.stellar.yaml`)이 가리키는 문서 폴더가 후보에 없거나, 후보에 있는 문서 폴더를 목록이 가리키지 않음 | 원천에 그 폴더가 있으면(목록이 가리키는 쪽) 그 문서 단위, 없으면 목록 파일. 목록에 없는 폴더는 원천 목록이 가리키면 목록 파일, 아니면 그 문서 단위(ADR-0145 결정 2) |
 //!
 //! 후보는 "단위에 속한 경로는 원천, 나머지는 기준 index"입니다. 기준 index에서 이미 끊겨 있던 참조는 이 선택이 만든 문제가
 //! 아니므로 동반을 요구하지 않습니다. token 참조가 원천에서도 끊겨 있으면(외부 library token 등 프로젝트 token set 밖의
 //! token, 또는 작업 트리 자체가 끊긴 상태) 어느 단위로도 이을 수 없으므로 막지 않습니다. 이는 semantic dependency
 //! graph(XIV.5.2)가 같은 diff 안에서 추가·제거되는 대상만 의존으로 보는 것과 같은 범위입니다.
+//!
+//! token set의 token은 리터럴·계산 token 모두입니다(`TokenSetSource::token_ids`, ADR-0131 결정 2). 목록·폴더 짝의
+//! 동반은 단위 이름이 곧 이유라 [`CompanionReason`] 항목을 더하지 않습니다(그 형식은 컴포넌트·token 참조용).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -46,6 +50,21 @@ pub(super) struct ComponentFile {
 pub(super) type ComponentFiles = BTreeMap<GitPath, ComponentFile>;
 /// 저장소 경로 → token set 원본의 token ID.
 pub(super) type TokenFiles = BTreeMap<GitPath, BTreeSet<StableId>>;
+
+/// 추가 root 문서 목록 파일(저장소 root 기준).
+pub(super) const DOCUMENTS_LIST: &str = "design/documents.stellar.yaml";
+/// 추가 root 문서 폴더(저장소 root 기준).
+const DOCUMENTS_FOLDER: &str = "design/documents/";
+
+/// 추가 root 문서 원본(ADR-0131 결정 3)의 목록과 폴더.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct DocumentFiles {
+    /// 목록 파일 경로 → 목록이 가리키는 문서 단위 경로(`design/documents/<slug>/document.stellar.yaml`). 목록 파일이
+    /// 없으면 빈 map입니다.
+    pub lists: BTreeMap<GitPath, BTreeSet<GitPath>>,
+    /// 파일이 하나라도 있는 문서 폴더의 단위 경로.
+    pub folders: BTreeMap<GitPath, ()>,
+}
 
 /// 문서들이 참조하는 컴포넌트 정의 ID.
 pub(super) fn component_refs<'a>(
@@ -126,10 +145,86 @@ pub(super) fn token_files(root: &Path) -> Result<TokenFiles, PrepareStageError> 
         let set = token::decode(&text).map_err(|e| invalid(format!("{name}: {e}")))?;
         out.insert(
             GitPath::from_bytes(format!("{TOKENS_DIR}{name}").as_bytes()),
-            set.tokens.iter().map(|t| t.id).collect(),
+            // 리터럴·계산 token 모두(ADR-0131 결정 2). 계산 token만 담은 set도 그 token을 잇는 동반 단위입니다.
+            set.token_ids().into_iter().collect(),
         );
     }
     Ok(out)
+}
+
+/// 프로젝트 root의 추가 root 문서 목록과 폴더. 없으면 빈 값입니다.
+///
+/// 목록은 문서 경로 목록만 꺼냅니다(형식 검사는 원본 reader `source_v4::documents::decode`가 후보 tree를 다시 열 때
+/// 함). 정규 파일만 읽고 symlink는 따르지 않으며, 읽지 못하면 실패합니다(fail closed).
+pub(super) fn document_files(root: &Path) -> Result<DocumentFiles, PrepareStageError> {
+    use stellar_project::yaml::load_restricted;
+    let invalid = |reason: String| PrepareStageError::DocumentsSource(reason);
+    let mut out = DocumentFiles::default();
+    let list = root.join(DOCUMENTS_LIST);
+    match std::fs::symlink_metadata(&list) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(invalid(format!("{DOCUMENTS_LIST}: 정규 파일이 아닙니다")))
+        }
+        Ok(_) => {
+            let bytes = source_file::read(&list, MAX_INPUT_BYTES as u64)
+                .map_err(|e| invalid(format!("{DOCUMENTS_LIST}: {:?}", e.kind())))?;
+            let text = String::from_utf8(bytes)
+                .map_err(|_| invalid(format!("{DOCUMENTS_LIST}: UTF-8이 아닌 텍스트 원본")))?;
+            let value =
+                load_restricted(&text).map_err(|e| invalid(format!("{DOCUMENTS_LIST}: {e}")))?;
+            let entries = value
+                .get("documents")
+                .and_then(|documents| documents.as_sequence())
+                .ok_or_else(|| invalid(format!("{DOCUMENTS_LIST}: documents 목록이 없습니다")))?;
+            let mut listed = BTreeSet::new();
+            for entry in entries {
+                let path = entry.as_scalar().ok_or_else(|| {
+                    invalid(format!("{DOCUMENTS_LIST}: 문서 경로가 문자열이 아닙니다"))
+                })?;
+                listed.insert(GitPath::from_bytes(format!("design/{path}").as_bytes()));
+            }
+            out.lists
+                .insert(GitPath::from_bytes(DOCUMENTS_LIST.as_bytes()), listed);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(invalid(format!("{DOCUMENTS_LIST}: {:?}", e.kind()))),
+    }
+    let folder = root.join(DOCUMENTS_FOLDER);
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(invalid(format!("{DOCUMENTS_FOLDER}: {:?}", e.kind()))),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| invalid(format!("{DOCUMENTS_FOLDER}: {:?}", e.kind())))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let meta = std::fs::symlink_metadata(entry.path())
+            .map_err(|e| invalid(format!("{name}: {:?}", e.kind())))?;
+        if meta.is_dir() && has_file(&entry.path())? {
+            out.folders.insert(
+                GitPath::from_bytes(
+                    format!("{DOCUMENTS_FOLDER}{name}/document.stellar.yaml").as_bytes(),
+                ),
+                (),
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// 폴더 아래(symlink를 따르지 않음)에 파일이 하나라도 있는지.
+fn has_file(dir: &Path) -> Result<bool, PrepareStageError> {
+    let invalid = |e: std::io::Error| PrepareStageError::DocumentsSource(format!("{:?}", e.kind()));
+    for entry in std::fs::read_dir(dir).map_err(invalid)? {
+        let entry = entry.map_err(invalid)?;
+        let meta = std::fs::symlink_metadata(entry.path()).map_err(invalid)?;
+        if !meta.is_dir() || has_file(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 후보의 파일 집합: 단위에 속한 경로는 원천, 나머지는 기준 index.
@@ -169,6 +264,10 @@ pub(super) struct CompanionInputs<'a> {
     pub index_tokens: &'a TokenFiles,
     /// 원천의 token set 원본.
     pub source_tokens: &'a TokenFiles,
+    /// 기준 index의 추가 root 문서 목록·폴더.
+    pub index_documents: &'a DocumentFiles,
+    /// 원천의 추가 root 문서 목록·폴더.
+    pub source_documents: &'a DocumentFiles,
 }
 
 /// 새로 끊기는 참조가 없어질 때까지 필요한 단위를 더한 집합(고정점)과 이유(모듈 문서 표).
@@ -195,7 +294,8 @@ pub(super) fn companion_closure(
     let mut reasons = Vec::new();
     loop {
         let added = component_step(inputs, &base_dangling, &mut units, &mut reasons)?
-            || token_step(inputs, &base_dangling_tokens, &mut units, &mut reasons);
+            || token_step(inputs, &base_dangling_tokens, &mut units, &mut reasons)
+            || documents_step(inputs, &mut units);
         if !added {
             break;
         }
@@ -301,6 +401,51 @@ fn token_step(
     false
 }
 
+/// 추가 root 문서 목록 ↔ 문서 폴더(모듈 문서 표). 단위를 하나 더했으면 `true`.
+fn documents_step(inputs: &CompanionInputs<'_>, units: &mut BTreeSet<SourceUnit>) -> bool {
+    let index = inputs.index_documents;
+    let source = inputs.source_documents;
+    let listed: BTreeSet<&GitPath> = candidate(&index.lists, &source.lists, units)
+        .flat_map(|(_, documents)| documents.iter())
+        .collect();
+    let present: BTreeSet<&GitPath> = candidate(&index.folders, &source.folders, units)
+        .map(|(path, _)| path)
+        .collect();
+    let base_listed: BTreeSet<&GitPath> = index.lists.values().flatten().collect();
+    let list_unit = SourceUnit::File(GitPath::from_bytes(DOCUMENTS_LIST.as_bytes()));
+    for document in listed.symmetric_difference(&present) {
+        // 기준 index에서 이미 어긋나 있던 짝은 이 선택이 만든 문제가 아닙니다.
+        if base_listed.contains(document) != index.folders.contains_key(*document) {
+            continue;
+        }
+        let folder_unit = SourceUnit::File((*document).clone());
+        let needed = if listed.contains(document) {
+            // 목록이 가리키는데 폴더가 없음: 원천에 폴더가 있으면 그 폴더, 없으면 원천 목록(그 문서를 뺀 목록).
+            if source.folders.contains_key(*document) {
+                folder_unit
+            } else {
+                list_unit.clone()
+            }
+        } else if source
+            .lists
+            .values()
+            .any(|listed| listed.contains(*document))
+        {
+            // 폴더가 있는데 목록이 가리키지 않음: 원천 목록이 가리키면 그 목록, 아니면 폴더를 원천과 맞춤(지움).
+            list_unit.clone()
+        } else {
+            folder_unit
+        };
+        // 원천에서도 어긋난 짝은 어느 단위로도 이을 수 없습니다. 후보 tree를 다시 열 때 원본 reader가 거부합니다.
+        if units.contains(&needed) {
+            continue;
+        }
+        units.insert(needed);
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,11 +472,14 @@ mod tests {
     const CARD: &str = "design/components/Card.stellar.yaml";
     const BRAND: &str = "design/tokens/brand.stellar.yaml";
 
+    #[derive(Default)]
     struct Case {
         index_defs: ComponentFiles,
         source_defs: ComponentFiles,
         index_tokens: TokenFiles,
         source_tokens: TokenFiles,
+        index_documents: DocumentFiles,
+        source_documents: DocumentFiles,
     }
 
     impl Case {
@@ -349,6 +497,8 @@ mod tests {
                 source_defs: &self.source_defs,
                 index_tokens: &self.index_tokens,
                 source_tokens: &self.source_tokens,
+                index_documents: &self.index_documents,
+                source_documents: &self.source_documents,
             };
             let selected = selected.iter().map(|p| SourceUnit::File(path(p))).collect();
             companion_closure(&inputs, &selected)
@@ -363,6 +513,7 @@ mod tests {
             source_defs: [(path(CARD), file(10, &[1]))].into(),
             index_tokens: TokenFiles::new(),
             source_tokens: [(path(BRAND), set(&[1]))].into(),
+            ..Case::default()
         };
         let (units, reasons) = case.run(&[CARD]).unwrap();
         assert_eq!(
@@ -386,6 +537,7 @@ mod tests {
             source_defs: ComponentFiles::new(),
             index_tokens: [(path(BRAND), set(&[1]))].into(),
             source_tokens: TokenFiles::new(),
+            ..Case::default()
         };
         let (units, reasons) = unstage.run(&[BRAND]).unwrap();
         assert!(units.contains(&SourceUnit::File(path(CARD))));
@@ -401,6 +553,7 @@ mod tests {
             source_defs: [(path(CARD), file(10, &[]))].into(),
             index_tokens: [(path(BRAND), set(&[1]))].into(),
             source_tokens: TokenFiles::new(),
+            ..Case::default()
         };
         let (units, reasons) = case.run(&[BRAND]).unwrap();
         assert!(units.contains(&SourceUnit::File(path(CARD))));
@@ -421,6 +574,7 @@ mod tests {
             source_defs: [(path(CARD), file(10, &[9]))].into(),
             index_tokens: TokenFiles::new(),
             source_tokens: [(path(BRAND), set(&[1]))].into(),
+            ..Case::default()
         };
         assert_eq!(external.run(&[CARD]).unwrap().1, []);
         // index에서 이미 끊겨 있던 token 참조는 이 선택이 만든 문제가 아닙니다.
@@ -429,7 +583,140 @@ mod tests {
             source_defs: [(path(CARD), file(10, &[1]))].into(),
             index_tokens: TokenFiles::new(),
             source_tokens: [(path(BRAND), set(&[1]))].into(),
+            ..Case::default()
         };
         assert_eq!(already.run(&[CARD]).unwrap().1, []);
+    }
+
+    const LIST: &str = "design/documents.stellar.yaml";
+    const ABOUT: &str = "design/documents/about/document.stellar.yaml";
+    const HELP: &str = "design/documents/help/document.stellar.yaml";
+
+    fn documents(listed: &[&str], folders: &[&str]) -> DocumentFiles {
+        DocumentFiles {
+            lists: if listed.is_empty() && folders.is_empty() {
+                BTreeMap::new()
+            } else {
+                [(path(LIST), listed.iter().map(|p| path(p)).collect())].into()
+            },
+            folders: folders.iter().map(|p| (path(p), ())).collect(),
+        }
+    }
+
+    /// 추가 root 문서 목록과 폴더는 서로 필요한 동반 단위입니다(ADR-0145 결정 2): 새 문서 폴더만 고르면 목록을, 목록만
+    /// 고르면 새 폴더를 요구합니다. 이미 있는 문서 폴더 안의 변경은 목록을 요구하지 않습니다.
+    #[test]
+    fn extra_document_folder_and_list_are_companions() {
+        let added = Case {
+            index_documents: documents(&[ABOUT], &[ABOUT]),
+            source_documents: documents(&[ABOUT, HELP], &[ABOUT, HELP]),
+            ..Case::default()
+        };
+        let both = BTreeSet::from([SourceUnit::File(path(HELP)), SourceUnit::File(path(LIST))]);
+        let (units, reasons) = added.run(&[HELP]).unwrap();
+        assert_eq!(units, both);
+        assert!(reasons.is_empty(), "목록·폴더 짝은 이유 항목이 없음");
+        assert_eq!(added.run(&[LIST]).unwrap().0, both);
+        assert_eq!(
+            added.run(&[ABOUT]).unwrap().0,
+            BTreeSet::from([SourceUnit::File(path(ABOUT))])
+        );
+
+        // 문서 삭제(원천에서 목록·폴더 둘 다 뺌): 폴더만 고르면 목록, 목록만 고르면 폴더를 요구합니다.
+        let removed = Case {
+            index_documents: documents(&[ABOUT, HELP], &[ABOUT, HELP]),
+            source_documents: documents(&[ABOUT], &[ABOUT]),
+            ..Case::default()
+        };
+        assert_eq!(removed.run(&[HELP]).unwrap().0, both);
+        assert_eq!(removed.run(&[LIST]).unwrap().0, both);
+
+        // 마지막 추가 문서를 지워 목록 파일도 사라지는 경우도 같습니다.
+        let last = Case {
+            index_documents: documents(&[HELP], &[HELP]),
+            source_documents: DocumentFiles::default(),
+            ..Case::default()
+        };
+        assert_eq!(last.run(&[HELP]).unwrap().0, both);
+
+        // 기준 index에서 이미 어긋난 짝은 요구하지 않습니다.
+        let broken = Case {
+            index_documents: documents(&[ABOUT, HELP], &[ABOUT]),
+            source_documents: documents(&[ABOUT, HELP], &[ABOUT]),
+            ..Case::default()
+        };
+        assert_eq!(
+            broken.run(&[ABOUT]).unwrap().0,
+            BTreeSet::from([SourceUnit::File(path(ABOUT))])
+        );
+    }
+
+    /// token set 원본의 token은 리터럴·계산 token 모두입니다(`TokenSetSource::token_ids`, ADR-0145 결정 3).
+    #[test]
+    fn token_files_include_computed_tokens() {
+        use stellar_document::expressions::ast::{
+            ExprNode, ExprNodeId, ExpressionAst, ReferenceTarget,
+        };
+        use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+        let dir = crate::test_support::TempDir::new("companion-computed-tokens");
+        let literal = sid(2);
+        let computed = sid(3);
+        let root = ExprNodeId::new(sid(13));
+        let set = token::TokenSetSource {
+            id: sid(1),
+            name: "brand".into(),
+            tokens: vec![token::TokenSource {
+                id: literal,
+                name: "space/4".into(),
+                expression: sid(12),
+                value: crate::core_types::typed_value::TypedValue::Length(
+                    crate::core_types::value::Length::new(16.0).unwrap(),
+                ),
+            }],
+            computed: vec![token::ComputedTokenSource {
+                id: computed,
+                name: "space/gutter".into(),
+                value_type: TypeSpec::required(ExpressionType::Length),
+                default: ExpressionAst::new(
+                    root,
+                    vec![ExprNode::reference(
+                        root,
+                        ReferenceTarget::Token(crate::core_types::reference::TokenRef::new(
+                            literal,
+                        )),
+                    )],
+                )
+                .unwrap(),
+            }],
+        };
+        std::fs::create_dir_all(dir.path.join(TOKENS_DIR)).unwrap();
+        std::fs::write(
+            dir.path.join(TOKENS_DIR).join("brand.stellar.yaml"),
+            token::encode(&set).unwrap(),
+        )
+        .unwrap();
+        let files = token_files(&dir.path).unwrap();
+        assert_eq!(
+            files[&path(BRAND)],
+            BTreeSet::from([literal, computed]),
+            "계산 token도 동반 판정의 token"
+        );
+        // 계산 token을 참조하는 새 컴포넌트는 그 token set을 동반으로 요구합니다.
+        let case = Case {
+            source_defs: [(path(CARD), file(10, &[]))].into(),
+            source_tokens: files,
+            ..Case::default()
+        };
+        let mut card = case.source_defs[&path(CARD)].clone();
+        card.tokens.insert(computed);
+        let case = Case {
+            source_defs: [(path(CARD), card)].into(),
+            ..case
+        };
+        assert!(case
+            .run(&[CARD])
+            .unwrap()
+            .0
+            .contains(&SourceUnit::File(path(BRAND))));
     }
 }

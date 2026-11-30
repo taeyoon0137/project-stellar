@@ -103,3 +103,17 @@
 - 문서 레코드·binding이 token을 저장하게 되면 View → token 의존을 같은 모듈에 더해야 합니다.
 - staging 파이프라인은 index를 저장 프로젝트로 다시 열므로 generation(`design/current`)이 있는 프로젝트가 대상입니다. 시험도 앱 저장처럼
   텍스트 원본과 generation을 함께 씁니다.
+
+## 후속: 계산 token과 추가 root 문서 동반 (2026-11-24, ADR-0145)
+
+- 결정: [ADR-0145](../adr/ADR-0145-git-library-followups-interfaces-documents-units.md) 결정 2·3. lane `followups-git-library`.
+- token set 원본의 token id를 `TokenSetSource::token_ids`(리터럴·계산 token)로 모읍니다. 계산 token을 참조하는 새 컴포넌트가 그 token set을 동반으로 요구합니다.
+- 추가 root 문서 목록과 문서 폴더가 어긋나는 선택(새 폴더만, 목록만, 삭제 한쪽만)은 필수 동반 단위입니다. 이 동반은 `reasons`에 항목을 더하지 않습니다(단위 이름이 이유).
+- 변경 파일: `crates/ops/src/git/companion.rs`, `crates/ops/src/git.rs`.
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test -p stellar-ops --lib git::companion` | 5 passed(`token_files_include_computed_tokens`, `extra_document_folder_and_list_are_companions` 포함) |
+| `cargo test -p stellar-ops --lib git::source_unit_tests` | 4 passed(실제 Git: 새 문서 폴더만 stage하면 목록 동반 요구) |
+
+- 남은 위험: CLI JSON `reasons`의 형식은 그대로라 목록·폴더 동반은 `required` 목록에만 나옵니다.

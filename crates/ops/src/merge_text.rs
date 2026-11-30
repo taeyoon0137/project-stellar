@@ -11,7 +11,9 @@
 //! 3. 문서 밖 의미는 단위별 3-way입니다. 이미지 record·token set은 id별로 비교해 한쪽만 바뀌었으면 그쪽을, 둘이 같으면
 //!    그 값을 받습니다. 두 쪽이 다르게 바꿨으면 병합하지 않습니다([`TextMergeError`]).
 //!    컴포넌트 정의는 파일마다 컴포넌트 원본 병합(XXIV.2.1)이 따로 다루므로 이 병합의 쓰기 결과에 넣지 않습니다
-//!    ([`TextMergeBase::encode`]는 `components/` 파일을 빼고 돌려줌). 인코딩 검증에는 한쪽만 바뀐 쪽을, 둘 다 바뀌었으면
+//!    ([`TextMergeBase::encode`]는 `components/`·`interfaces/` 파일을 빼고 돌려줌, interface는
+//!    [`crate::git_merge_sources`]). 추가 root 문서(`documents.stellar.yaml`·`documents/`)도 이 병합 밖입니다(첫 문서
+//!    codec이 건너뜀). 인코딩 검증에는 한쪽만 바뀐 쪽을, 둘 다 바뀌었으면
 //!    ours 정의를 씁니다.
 //! 4. 결과 snapshot을 문서 레코드로 되돌려 원본 파일 집합으로 인코딩하고, 다시 읽은 의미가 결과와 같을 때만 받습니다.
 //!
@@ -27,6 +29,8 @@ use std::fmt;
 use std::path::Path;
 
 use stellar_project::document_io::session::{SourceLibrary, STYLE_DEFAULTS_PREFIX};
+use stellar_project::document_io::source_v4::documents::is_documents_path;
+use stellar_project::document_io::source_v4::interface;
 use stellar_project::document_io::source_v4::project::{decode, encode, TextProject};
 use stellar_semantic_diff::snapshot::SemanticSnapshot;
 use stellar_semantic_merge::apply::{reconcile, Reconciliation};
@@ -53,6 +57,12 @@ pub const ATTRIBUTE_PATTERNS: [&str; 5] = [
 
 /// `design/` 기준 경로 → 원본 텍스트.
 pub type Files = BTreeMap<String, String>;
+
+/// `design/` 기준 경로가 컴포넌트 원본 병합이 맡는 파일(정의 `components/`, interface `interfaces/`)인지. 이 병합의
+/// 쓰기 결과에 넣지 않습니다(ADR-0145 결정 4).
+pub fn is_component_file(relative: &str) -> bool {
+    relative.starts_with("components/") || interface::is_interface_path(relative)
+}
 
 /// 프로젝트 기준 `path`가 이 병합이 다루는 텍스트 원본 파일인지(문서·View·Frame 하위 파일·catalog·Context·token).
 /// 컴포넌트 원본(`design/components/`)과 기본값 세트(`design/style-defaults/`)는 아닙니다.
@@ -255,7 +265,7 @@ impl TextMergeBase {
             return Err(TextMergeError::Lossy { side: "result" });
         }
         let mut files = encoded.files;
-        files.retain(|path, _| !path.starts_with("components/"));
+        files.retain(|path, _| !is_component_file(path));
         Ok(files)
     }
 }
@@ -392,7 +402,9 @@ pub fn merge_text_file(
     let mut others: Vec<String> = files
         .keys()
         .chain(sides.ours.keys())
-        .filter(|path| path.as_str() != relative && !path.starts_with("components/"))
+        .filter(|path| {
+            path.as_str() != relative && !is_component_file(path) && !is_documents_path(path)
+        })
         .filter(|path| files.get(*path) != sides.ours.get(*path))
         .cloned()
         .collect();
