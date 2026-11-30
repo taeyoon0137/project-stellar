@@ -10,8 +10,8 @@
 //! - **실패**: worker가 결과를 내지 못하면(worker 없음·crash·시간·메모리 상한·잘못된 응답) 호출 지점은 그 입력을 쓰지
 //!   않습니다. in-process로 대신 해석하지 않습니다(fail closed). 알릴 해결 방법은 [`worker_failure_hint`]입니다.
 //!
-//! 호출 지점: 저장 View 내보내기의 이미지 asset([`crate::export_view`], PNG·SVG), project 글꼴 열기·가져오기
-//! ([`ParserFontCheck`], 앱 runtime 글꼴 loader).
+//! 호출 지점: 저장 View 내보내기의 이미지 asset([`crate::export_view`], PNG·SVG)과 앱 runtime의 project 글꼴 열기
+//! ([`ParserFontCheck`])입니다. project 글꼴 가져오기는 검사를 인자로 받는 서명만 바꿨고 아직 제품 호출자가 없습니다.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

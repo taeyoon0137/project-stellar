@@ -126,9 +126,18 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
 - 신뢰하지 않은 프로젝트의 이미지 asset 내보내기(CLI·MCP)와 앱 project 글꼴 열기는 worker에서 먼저 해석되고, parser crash·
   메모리 폭주·무한 loop는 worker만 끝냅니다. 시험: `ops` `export_png::view::isolation_tests`, `parser_isolation::tests`,
   runtime `canvas::text::fonts::tests`, project `fonts::project_font::tests`, worker crate `tests/isolation.rs`.
-- **앱 bundle(후속)**: 앱 bundle에는 worker가 없으므로, 앱에서 신뢰하지 않은 프로젝트의 project 글꼴은 이 변경부터 기본
-  chain으로 그립니다(결정 4). 프로젝트를 신뢰하면 앱 안에서 엽니다. worker를 bundle에 넣는 일은 ADR-0144 개정(2026-11-30)대로
-  출시 inventory 형식 판 2와 검사, Xcode build phase를 같은 변경에서 바꾸는 후속 작업입니다.
+- **앱 bundle(알려진 회귀, 별도 후속)**: 앱 bundle에는 worker가 없습니다(`release_build.bundled_executables: []`). 그래서
+  앱에서 신뢰하지 않은 프로젝트의 project 글꼴은 이 변경부터 기본 chain으로 그립니다(결정 4). 프로젝트를 Git으로 받아 처음
+  연 상태가 이 경우이고, 기준 commit에서는 같은 글꼴을 열었습니다. 실패한 face는 cache되어 앱을 다시 열거나 record가 바뀌기
+  전까지 다시 시도하지 않습니다. 프로젝트를 신뢰하거나 `STELLAR_PARSER_ISOLATION=in-process`이면 앱 안에서 엽니다.
+  - 선택: worker를 bundle에 넣는 일은 이 변경에 넣지 않고 별도 후속으로 둡니다. ADR-0144 개정(2026-11-30)대로 출시
+    inventory 형식 판 2, 그 검사(`xtask` release inventory), Xcode build phase를 같은 변경에서 바꿔야 하는데, 이 작업 묶음이
+    맡은 범위(이미지·글꼴 해석 호출 지점과 worker crate) 밖입니다. 이 변경을 통합할 때는 그 후속을 작업 행으로 등록하고,
+    앱에서 신뢰하지 않은 프로젝트의 글꼴이 기본 chain으로 그려진다는 것을 알려진 회귀로 남깁니다.
+  - fail open(worker가 없으면 앱 안에서 해석)으로 회귀를 피하지 않는 이유는 Alternatives 첫 항목과 같습니다.
+- **시간 상한**: PNG 검사의 시간 상한은 10초 그대로입니다. 기본 decoder 상한의 경계 입력(8192² 16-bit RGBA, 2^26 × 1
+  16-bit RGBA)은 release worker에서 약 1.3초였습니다(부하 15 안팎). 최적화 없는 시험 build는 같은 입력에 약 13초라, 경계
+  시험만 시간 상한을 늘립니다.
 - CLI를 cargo로 빌드하면 worker는 같은 target 폴더에 생깁니다(`cargo build --workspace`). `stellar` 실행 파일만 따로 옮기면
   신뢰하지 않은 프로젝트의 이미지 내보내기는 `png-rejected`로 실패합니다(메시지가 방법을 알림).
 - `sfnt::read_font_file`(가져오기와 시스템 글꼴의 container probe)은 계속 앱 안에서 실행합니다. worker crate가 `project`에
@@ -155,9 +164,20 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
 
 성능 예산 파일은 바꾸지 않습니다. DEV-MAC(Apple Silicon), release build, 다른 작업 11개가 동시에 빌드하는 부하에서 잰 값입니다.
 
-- 요청 하나당 worker 추가 시간(`cargo test -p stellar-parser-worker --release --test isolation -- --ignored --nocapture measure`,
-  50회 중앙값): PNG 3×2 in-process 2\~3 µs → worker 10\~17 ms, PNG 2048×2048(해제 16 MiB) 13\~16 ms → 40\~45 ms, 글꼴 검사
-  Arial.ttf(773 KB) 58 µs → 11 ms. process 시작·종료 자체가 3.5\~5.8 ms이고 나머지는 감시 loop 간격과 요청 복사입니다.
+- 요청 하나당 worker 추가 시간(`STELLAR_MEASURE_FONT=/System/Library/Fonts/Supplemental/Arial.ttf cargo test -p
+  stellar-parser-worker --release --test isolation -- --ignored --nocapture measure`, 실행 하나가 50회 중앙값). worker 쪽 값은
+  부하에 따라 실행마다 수 배씩 달라지므로 하나의 값이 아니라 실행 묶음별 범위로 적습니다. in-process 값은 묶음 사이에 거의
+  같습니다(PNG 3×2 약 2 µs, 2048×2048 14\~17 ms, Arial.ttf 53\~67 µs).
+
+  | 실행 묶음(1분 부하 평균) | PNG 3×2 worker | PNG 2048×2048(해제 16 MiB) worker | 글꼴 검사 Arial.ttf(773 KB) worker |
+  | --- | --- | --- | --- |
+  | 처음 보고(횟수·부하 기록 없음) | 10\~17 ms | 40\~45 ms | 11 ms |
+  | 반박 검토, 4회(13\~25) | 5.2\~77.2 ms | 38.0\~93.1 ms | 27.6\~72.0 ms |
+  | 이번 수정 뒤, 4회(25\~28) | 4.9\~7.8 ms | 23.0\~26.5 ms | 5.1\~9.1 ms |
+  | 이번 수정 뒤, 4회(17\~20) | 5.7\~12.0 ms | 24.6\~39.1 ms | 6.0\~15.2 ms |
+
+  가장 작은 값(약 5 ms)은 처음 보고에서 잰 process 시작·종료 비용(3.5\~5.8 ms)에 가깝고, 나머지는 감시 loop 간격, 요청
+  복사, 다른 작업과의 CPU 경쟁으로 봅니다. 다른 빌드가 없는 기계에서는 아직 재지 않았습니다.
 - `stellar export png`(이미지 asset 하나, 15회 교대 실행 중앙값): 1024×1024 PNG 기준 commit 92.1 ms → in-process 설정 84.0 ms
   → 신뢰하지 않은 프로젝트 기본(worker) 100.1 ms, 신뢰한 프로젝트 기본 84.2 ms. 2048×2048은 498.3 → 385.2 → 424.3 ms.
   이미지가 없는 View는 27.6 → 27.1 ms(차이 없음, 신뢰 저장소 읽기 포함). in-process가 빨라진 것은 asset당 decode가 세 번에서
