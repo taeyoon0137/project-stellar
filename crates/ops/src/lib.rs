@@ -105,6 +105,15 @@ pub mod codegen;
 /// PNG 내보내기 실행과 atomic 저장 (XX.2.3, ADR-0103).
 pub mod export_png;
 
+/// 저장 View 이미지 내보내기 공용 준비: scene 변환·입력 고정·사전 진단 (XXIV.1.4, ADR-0142).
+pub mod export_view;
+
+/// 저장 View → SVG 파일 (XXIV.1.4, ADR-0142).
+pub mod export_svg;
+
+/// 생성 코드 파일 집합과 출력 디렉터리 쓰기(머리 경고 marker 포함) (XXII.5.3, ADR-0142).
+pub mod export_files;
+
 /// 토큰 → Web CSS custom property·생성 상수 (XXII.2.3, ADR-0106).
 pub mod export_web_tokens;
 

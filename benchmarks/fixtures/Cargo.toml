@@ -16,6 +16,14 @@ stellar-assets = { path = "../../crates/assets" }
 stellar-scene = { path = "../../crates/scene" }
 stellar-renderer-core = { path = "../../crates/renderer-core" }
 
+[dev-dependencies]
+# export background workload benchmark(XX.5.3, ADR-0142 결정 6): interaction은 `cargo xtask replay`의 core replay runner,
+# export는 `stellar render`·MCP와 같은 ops PNG 경로, 판정은 diagnostics release gate를 그대로 씁니다. xtask는 이 crate에
+# 의존하므로 integration test 전용 dev 의존입니다(제품 crate graph 밖, ADR-0019 결정 3).
+xtask = { path = "../../tools/xtask" }
+stellar-ops = { path = "../../crates/ops", features = ["test-support"] }
+stellar-diagnostics = { path = "../../crates/diagnostics" }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 stellar-renderer-metal = { path = "../../crates/renderer-metal" }
 

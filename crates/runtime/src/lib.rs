@@ -77,6 +77,8 @@ pub mod reconcile;
 
 /// 프리뷰 입력 기록 파일 저장소: 프로젝트 밖 사용자 위치 (XXX.4.2, ADR-0141).
 pub mod preview_recording;
+/// 창 base 이후 generation 사슬의 writer 판정: 사이에 외부 writer generation이 있으면 reconciliation (XXIV.4.6, ADR-0142).
+pub mod external_change;
 
 /// 창 session을 앱 runtime 경계로 다루는 테스트.
 #[cfg(test)]

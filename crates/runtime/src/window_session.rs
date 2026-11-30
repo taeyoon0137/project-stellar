@@ -1940,9 +1940,14 @@ impl ProjectWindowSession {
         if !generation_moved && source.is_none() {
             return Ok(None);
         }
+        // base 이후 사슬 전체를 봅니다: 사이에 외부 writer generation이 있으면 외부입니다(XXIV.4.6, ADR-0142 결정 5).
+        let base = self
+            .loaded
+            .as_ref()
+            .map(|loaded| (loaded.manifest.generation, loaded.manifest_hash));
         let generation_writer = current
             .filter(|_| generation_moved)
-            .map(|current| writer_provenance(root, &current));
+            .map(|current| crate::external_change::generation_writer(root, base, &current));
         let source_writer = source.map(|mark| match mark {
             SourceMark::Digest(digest) => writer_provenance(root, &digest),
             SourceMark::Unreadable => WriterProvenance::External,

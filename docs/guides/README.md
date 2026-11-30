@@ -13,6 +13,7 @@
 | 문서 | 내용 | 기준 커밋 |
 |---|---|---|
 | [stellar-cli.md](stellar-cli.md) | headless `stellar` 명령, JSON 결과와 종료 코드, ADR-0005 L1 계획. [기존 신뢰 프로젝트에서 MCP로 문서 읽기](stellar-cli.md#신뢰된-프로젝트를-mcp로-읽기) | `993d7d0` (기존 inspect 예시), `bc5b2db2` (MCP 예시) |
+| [generated-code.md](generated-code.md) | 생성 코드는 단방향: 생성 파일 머리 경고, 출력 디렉터리의 사용자 파일 보존, 다시 가져오는 명령이 없는 이유 | 이 문서를 더한 커밋(ADR-0142) |
 | [crate-map.md](crate-map.md) | workspace member 32개의 책임, 주요 module, 허용 의존(crate graph 정책)과 실제 의존, 주요 ADR | `939d142` |
 
 ## 관련 문서
