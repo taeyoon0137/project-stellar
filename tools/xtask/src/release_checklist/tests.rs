@@ -372,21 +372,6 @@ fn tests_outside_the_default_run_are_not_evidence() {
         ],
     );
     let check = |link: &str| check_test_link(&package.0, link);
-    for ok in [
-        "src/unit.rs::fast",
-        "src/unit.rs::blank_line",
-        "src/unit.rs::ignored_only_with_feature",
-        "src/unit.rs::unix_only",
-        "src/unit.rs::macos_only",
-        "src/unit.rs::not_windows",
-        "src/unit.rs::test_on_unix",
-        "src/unit.rs::in_inline",
-        "src/nested/deep.rs::deep_ok",
-        "src/imp.rs::imp_ok",
-        "tests/it.rs::integration_ok",
-    ] {
-        assert_eq!(check(ok), Ok(()), "{ok}");
-    }
     for (bad, reason) in [
         ("src/unit.rs::slow", "#[ignore]"),
         ("src/unit.rs::commented", "#[test] 함수"),
@@ -407,6 +392,22 @@ fn tests_outside_the_default_run_are_not_evidence() {
     ] {
         let err = check(bad).unwrap_err();
         assert!(err.contains(reason), "{bad}: {err}");
+    }
+    // macOS에서 도는 cfg와 Rust가 같은 항목으로 읽는 형태(속성과 함수 사이 빈 줄 등)는 받습니다.
+    for ok in [
+        "src/unit.rs::fast",
+        "src/unit.rs::blank_line",
+        "src/unit.rs::ignored_only_with_feature",
+        "src/unit.rs::unix_only",
+        "src/unit.rs::macos_only",
+        "src/unit.rs::not_windows",
+        "src/unit.rs::test_on_unix",
+        "src/unit.rs::in_inline",
+        "src/nested/deep.rs::deep_ok",
+        "src/imp.rs::imp_ok",
+        "tests/it.rs::integration_ok",
+    ] {
+        assert_eq!(check(ok), Ok(()), "{ok}");
     }
 }
 
