@@ -4,7 +4,7 @@
 //! 혼합입니다. map 순회 순서는 결과에 쓰지 않으므로(조회만) hash 값이 결과에 영향을 주지 않습니다. 신뢰할 수 없는
 //! 입력의 충돌 공격은 상한 검사(node 수·깊이)로 막힌 범위 안에서만 생깁니다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
@@ -78,6 +78,9 @@ impl Hasher for FastHasher {
 
 /// [`FastHasher`]를 쓰는 HashMap.
 pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+
+/// [`FastHasher`]를 쓰는 HashSet.
+pub(crate) type FastSet<K> = HashSet<K, BuildHasherDefault<FastHasher>>;
 
 #[cfg(test)]
 mod tests {
