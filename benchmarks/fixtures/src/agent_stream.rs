@@ -562,8 +562,12 @@ mod tests {
     }
 
     /// 원문 보기 준비는 수신처 lock 안에서 snapshot만 만들고 표시 텍스트 변환은 lock 밖에서 합니다. 상한이 찬 부하에서
-    /// 준비 한 번이 걸린 시간보다 그동안의 lock 한 번 점유 최대(reader 디코드 포함)와 reader 쪽 무수신 구간이 훨씬 짧습니다.
-    /// 준비가 lock을 잡고 변환하면 두 값이 준비 시간만큼 커집니다(reader가 그동안 조각을 처리하지 못함).
+    /// 원문 보기를 한 번 준비하는 동안의 lock 한 번 점유 최대(reader 디코드 포함)와 reader 쪽 무수신 구간이 같은 내용의
+    /// 표시 텍스트 변환 한 번 시간보다 훨씬 짧습니다. 준비가 lock을 잡고 변환하면 두 값이 변환 시간만큼 커집니다(reader가
+    /// 그동안 조각을 처리하지 못함).
+    ///
+    /// 기준은 준비 호출 전체 시간이 아니라 reader를 멈춘 뒤 따로 잰 변환 시간입니다. in-process reader는 조각 사이에 쉬지
+    /// 않아 준비 호출이 lock을 얻기까지 수 초를 기다릴 수 있고, 그 대기가 기준에 들어가면 lock 안에서 변환해도 통과합니다.
     #[test]
     fn raw_view_preparation_does_not_hold_the_receiver_lock() {
         let root = repo_root();
@@ -572,24 +576,28 @@ mod tests {
             ..StreamConfig::default()
         };
         let load = StreamLoad::start_in_process(&root, config).unwrap();
+        let output = load.output.clone();
         while load.raw_stats().len < load.raw_stats().cap {
             std::thread::yield_now();
         }
         load.start_reception_window(Duration::from_secs(3600));
-        let view = load.raw_view_handle();
-        let t0 = Instant::now();
-        assert!(view.prepare() > 0);
-        let prepared = t0.elapsed();
+        assert!(load.raw_view_handle().prepare() > 0);
         let held = load.take_max_lock_hold();
         let reception = load.reception();
         let _ = load.stop();
+        // reader가 멈춘 뒤라 lock 대기 없이 같은 크기(상한)의 내용을 변환합니다.
+        let snapshot = output.raw_snapshot();
+        assert_eq!(snapshot.len(), output.raw_stats().cap);
+        let t0 = Instant::now();
+        assert!(snapshot.display_text().len() >= snapshot.len());
+        let convert = t0.elapsed();
         assert!(
-            held * 2 < prepared,
-            "lock 점유 최대 {held:?}, 준비 {prepared:?}"
+            held * 2 < convert,
+            "lock 점유 최대 {held:?}, 변환 {convert:?}"
         );
         assert!(
-            reception.max_gap * 2 < prepared,
-            "{reception:?}, 준비 {prepared:?}"
+            reception.max_gap * 2 < convert,
+            "{reception:?}, 변환 {convert:?}"
         );
     }
 }
