@@ -49,6 +49,7 @@ items:
       - "scripts/macos/bundle_check.sh"
       - "scripts/macos/sign_release.sh"
       - "scripts/macos/release_build.sh"
+      - "scripts/macos/smoke.sh"
     manual:
       owner: product-owner
       evidence: "docs/task-reports/XVI.9.4.md"
