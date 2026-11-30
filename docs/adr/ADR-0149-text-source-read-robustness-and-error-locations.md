@@ -77,8 +77,7 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
    `|||||||`·`>>>>>>>`(뒤가 줄 끝이나 공백)나 줄 전체 `=======`가 있으면, 다른 원인 대신 그 파일의 첫 표시 줄(열 1)을
    `merge-conflict` code로 알리고 "`stellar merge-driver resolve`로 해결하거나 표시를 지우세요"라고 안내합니다. 위치 없는
    오류의 `diagnose`도 같은 검사를 먼저 합니다. 검사는 읽기에 실패했을 때만 하므로 정상 열기 비용이 없고, 제한 YAML
-   loader 공용 규칙이 아니라 텍스트 원본 경로의 규칙입니다(`stellar.yaml` 등 다른 입력의 `=======` 키 같은 값은 그대로
-   loader 규칙을 따름).
+   loader 공용 규칙이 아니라 텍스트 원본 경로의 규칙입니다(`stellar.yaml` 등 다른 입력은 그대로 loader 규칙만 따름).
 7. **AppleDouble 파일은 원본이 아닙니다.** 이름이 `._`로 시작하고 내용이 AppleDouble 머리 `00 05 16 07`로 시작하는 정규
    파일(`stellar_storage::source_file::is_apple_double`)은 다중 파일 원본 목록(`read_dir`)과 컴포넌트 원본 폴더 목록에서
    건너뜁니다. 원본 집합·digest·외부 변경 감지·저장의 base에 들어가지 않으므로 저장이 지우지도 않습니다. 이름만 `._`인
@@ -101,7 +100,7 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 | `YamlValue`에 위치를 넣음 | 모든 YAML 입력의 값 tree가 커지고 비교(`PartialEq`)·생성 코드가 모두 바뀝니다. 위치는 오류 경로에서만 필요해 그때 다시 읽는 쪽을 골랐습니다 |
 | 오류 메시지 문자열에 `경로:줄:열`만 붙임 | 진단·CLI가 위치를 다시 문자열에서 떼어 내야 합니다. 구조로 실었습니다 |
 | `ops` 열기 경로가 `diagnose`에 넘기는 "바뀐 파일"을 base와 다른 파일로 좁힘 | 열기에는 파일별 base hash가 없고(stamp는 전체 digest), 위치를 오류에 싣자 추정이 필요 없어졌습니다. 열기 경로 구조는 바꾸지 않았습니다 |
-| 충돌 표시 검사를 `load_restricted`에 넣음 | `stellar.yaml`·잠금 파일 등 다른 제한 YAML 입력에서 `=======` 같은 키가 지금은 문법상 받아들여질 수 있어 오탐 여부를 확인하지 못했습니다. 텍스트 원본에서는 이런 줄이 최상위 키 자리라 받아들여질 수 없고, 실패한 읽기에서만 보므로 오탐이 결과를 바꾸지 않습니다 |
+| 충돌 표시 검사를 `load_restricted`에 넣음 | `stellar.yaml`·잠금 파일 등 다른 제한 YAML 입력에서 같은 모양의 줄이 오탐이 되는지 확인하지 못했습니다. 텍스트 원본에서는 이런 줄이 최상위 키 자리라 정상 원본에 나올 수 없고, 실패한 읽기에서만 보므로 오탐이 결과를 바꾸지 않습니다 |
 | `._`로 시작하는 이름을 모두 건너뜀 | 사용자가 그런 이름의 컴포넌트를 만들면 그 원본이 조용히 사라집니다. 머리까지 봐서 AppleDouble만 뺐습니다 |
 | hard link 오류면 저장을 거부하고 안내만 함 | USB 드라이브로 프로젝트를 옮기는 흔한 경우에 새 View·컴포넌트를 만들 수 없습니다. 남는 창은 기존 파일 교체와 같은 종류라 받아들였습니다 |
 | macOS `renamex_np(RENAME_EXCL)`로 대상이 없을 때만 rename | `man 2 renamex_np`는 `RENAME_EXCL`이 그 기능을 지원하는 파일 시스템(`VOL_CAP_INT_RENAME_EXCL`)에서만 된다고 적고, exFAT의 지원 여부는 확인하지 못했습니다. storage crate는 외부 의존성 없이 std만 씁니다 |
@@ -112,8 +111,8 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 - 선행 BOM이 있는 `stellar.yaml`·텍스트 원본·잠금 파일을 받아들입니다. golden corpus `stellar-yaml-bom`은 거부에서
   받아들임(canonical 아님)으로 바뀌었습니다.
 - 다른 구현이 corpus로 판정받을 때 BOM을 받아들여야 합니다. 오류 이름의 `@줄:열`은 형식 계약이 아니라 영향이 없습니다.
-- `TextSourceError`를 변형 단위로 `match`하는 코드는 `Located`를 다뤄야 합니다. 종류만 보는 곳은 `cause()`를 씁니다
-  (`library_exports`, `ops::text_source`, `external_change::source`).
+- `TextSourceError`를 변형 단위로 `match`하는 코드는 `Located`를 다뤄야 합니다. `library_exports`는 `cause()`로 종류만
+  보고, `ops::text_source`(CLI 오류)와 `external_change::source::diagnose`(진단)는 위치를 옮깁니다.
 - 1 MiB 초과 원본은 Io(exit 74)에서 Invalid(exit 65, `file-too-large`)로 바뀌었습니다. library export 읽기에서는 `Io`
   대신 `Corrupt`입니다.
 - exFAT 볼륨에 옮긴 프로젝트를 열고 새 원본 파일을 만드는 저장을 할 수 있습니다. 그 볼륨에서 새 파일 게시의 경쟁
@@ -135,6 +134,9 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 - 위치 tree는 `load_restricted_located`를 부를 때만 만듭니다. 열기·저장의 `decode`는 그대로 `load_restricted`입니다.
   디스크 node 줄 범위(`open_dir`, `--source-span`)는 View·Frame·컴포넌트 파일을 한 번 더 읽습니다. 저장(`encode`)의
   표는 예전 줄 스캔이라 저장 비용이 늘지 않습니다.
+- 성공한 `decode`에 더한 일은 node마다 (파일 번호, 항목 번호) 하나를 기록하는 것뿐입니다. 같은 기계에서 release로
+  node 45,031개·파일 32개·19,091,467 bytes 원본을 21번 읽은 중앙값은 고치기 전 958·605·1,268 ms, 고친 뒤 647·675·980 ms
+  (번갈아 세 번)였습니다. 다른 빌드가 함께 돌던 기계라 흔들림이 차이보다 커서 늘었다고 볼 근거는 없습니다.
 
 ## Security
 
