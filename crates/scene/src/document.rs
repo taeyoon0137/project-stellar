@@ -1855,12 +1855,14 @@ pub fn scene_edits<'a>(
         }
     }
     // 9. skip 기록: 다시 변환한 node(이번에 기록을 쓴 node 포함)와 빠진 node(와 그 자식)의 이전 기록을 빼고 이번
-    //    기록을 넣은 뒤, 바뀐 key를 남은 기록으로 정합니다.
+    //    기록을 넣은 뒤, 바뀐 key를 남은 기록으로 정합니다. View 밖으로 나간 node는 source에 없던 node(skip된 node, 그
+    //    node가 Boolean host면 operand 기록 포함)도 기록을 뺍니다. 전체 변환은 View 밖 node를 보지 않습니다.
     for key in &gone_set {
         if source.get(*key).is_some() && !upserts.contains_key(key) {
             dropped.push(key.id());
         }
     }
+    dropped.extend(left.iter().copied());
     reconverted.extend(converted_records.iter().map(|(_, _, owner)| *owner));
     current.layout = layout;
     let mut dirty = Vec::new();

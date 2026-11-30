@@ -926,3 +926,43 @@ fn a_shared_operand_keeps_the_record_written_by_the_remaining_host() {
     }
     assert!(!built.skipped.contains_key(&SceneKey::node(sid(32))));
 }
+
+#[test]
+fn a_skipped_node_moved_out_of_the_view_by_a_pathless_record_loses_its_skip_record() {
+    // 외부 변경 반영은 node를 떼었다 다시 넣으며 경로 없는 구조 기록만 남깁니다. skip된 node(source에 없음)를 View
+    // 밖으로 옮기면 그 node의 skip 기록도 지워야 합니다(Boolean host면 operand 기록도).
+    let (library, component) = library();
+    let variant = VariantOverrideSet::new();
+    let mut model = world(component);
+    let mut stack = ModifierStack::new(sid(33));
+    stack.insert(transform_modifier(33, 1.)).unwrap();
+    model.set_modifier_stack(stack).unwrap();
+    // 30은 Frame 32를 읽는 Boolean host이고 Frame 21(View 4)로 옮깁니다.
+    let mut stack = ModifierStack::new(sid(30));
+    stack.insert(boolean_modifier(sid(30), &[32])).unwrap();
+    model.set_modifier_stack(stack).unwrap();
+    let mut built = document_scene_source(&model, sid(10), options(&library, &variant)).unwrap();
+    assert_eq!(
+        built.skipped.get(&SceneKey::node(sid(33))),
+        Some(&SkipReason::UnsupportedModifiers)
+    );
+    assert_eq!(
+        built.skipped.get(&SceneKey::node(sid(32))),
+        Some(&SkipReason::UnsupportedModifiers)
+    );
+    let mut recorder = ChangeRecorder::new();
+    for node in [33u64, 30] {
+        let mut record = model.remove_leaf(sid(node)).unwrap();
+        record.parent = Some(sid(21));
+        model.insert_node(record).unwrap();
+        recorder.structure(sid(node));
+    }
+    let changes = recorder.finish(stellar_core_types::revision::DocumentRevision(2));
+    scene_edits(&model, &mut built, &changes, options(&library, &variant)).unwrap();
+    let fresh = document_scene_source(&model, sid(10), options(&library, &variant)).unwrap();
+    assert_eq!(built.source, fresh.source);
+    assert_eq!(built.members, fresh.members);
+    assert_eq!(built.operand_hosts, fresh.operand_hosts);
+    assert_eq!(built.skipped, fresh.skipped);
+    assert!(built.skipped.is_empty(), "{:?}", built.skipped);
+}
