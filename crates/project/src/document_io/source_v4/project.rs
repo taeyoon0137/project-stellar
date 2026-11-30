@@ -28,24 +28,29 @@ use stellar_core_types::ids::StableId;
 use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
 use stellar_document::layout_record::LayoutRecord;
-use stellar_document::model::DocumentModel;
+use stellar_document::model::{DocumentModel, LoadModelError};
 use stellar_document::modifier::ModifierStack;
 use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
-use stellar_document::validate::validate_document;
+use stellar_document::validate::{validate_document, DocumentViolation, ViolationLocation};
 use stellar_storage::source_file;
 
 use super::super::component_source::ComponentSource;
-use super::super::text_codec::{field, fields, mapping, scalar, text};
+use super::super::text_codec::{field, fields, mapping, scalar, text, unknown_key_name};
 use super::super::text_source::TextSourceError;
 use super::catalog::{self, AssetCatalog, CATALOG_PATH};
 use super::context::{self, CONTEXT_PATH};
 use super::css::{self, invalid, unsupported};
 use super::slug::unique_slugs;
-use super::span::{canonical_node_spans, node_spans, SourceSpan, SpanTable};
+use super::span::{
+    canonical_node_spans, conflict_marker, locate, locate_exact, locate_unique_key, node_spans,
+    SourceSpan, SpanTable, Step,
+};
 use super::token::{self, TokenSetSource};
 use super::{documents, interface, node, VERSION};
 use crate::yaml::loader::MAX_INPUT_BYTES;
-use crate::yaml::{load_restricted, write_canonical, write_canonical_checked, YamlValue};
+use crate::yaml::{
+    load_restricted, write_canonical, write_canonical_checked, LoaderError, Position, YamlValue,
+};
 
 /// 문서 파일 경로(`design/` 기준).
 pub const DOCUMENT_PATH: &str = "document.stellar.yaml";
@@ -138,12 +143,22 @@ fn header(format: &str) -> Vec<(YamlValue, YamlValue)> {
     ]
 }
 
-fn check_header(value: &YamlValue, format: &str) -> Result<(), TextSourceError> {
-    if get(value, "format")? != format {
-        return Err(unsupported(format!("{format} 파일이 아닙니다")));
+/// 파일 머리(`format`·`schema_version`)를 확인합니다. 오류는 그 키 위치를 붙입니다.
+fn check_header(
+    files: &BTreeMap<String, String>,
+    path: &str,
+    value: &YamlValue,
+    format: &str,
+) -> Result<(), TextSourceError> {
+    let at = |key, error| locate_error(files, path, &[Step::Key(key)], error);
+    if get(value, "format").map_err(|e| at("format", e))? != format {
+        return Err(at(
+            "format",
+            unsupported(format!("{format} 파일이 아닙니다")),
+        ));
     }
-    if get(value, "schema_version")? != VERSION {
-        return Err(unsupported("텍스트 원본 버전"));
+    if get(value, "schema_version").map_err(|e| at("schema_version", e))? != VERSION {
+        return Err(at("schema_version", unsupported("텍스트 원본 버전")));
     }
     Ok(())
 }
@@ -523,10 +538,88 @@ fn span_table(
 
 // --- 읽기 ---
 
+/// 오류에 `path` 파일 안 `steps` 위치를 붙입니다(ADR-0149 결정 5). 모르는 키 오류는 `steps`의 그 직접 키를, 없으면
+/// `steps` 아래에서 한 번만 나오는 같은 이름 키를 가리킵니다. 파일을 다시 읽는 일은 오류 경로에서만 합니다.
+fn locate_error(
+    files: &BTreeMap<String, String>,
+    path: &str,
+    steps: &[Step<'_>],
+    error: TextSourceError,
+) -> TextSourceError {
+    if error.location().is_some() {
+        return error;
+    }
+    let position = files.get(path).and_then(|text| {
+        unknown_key_name(&error)
+            .and_then(|key| {
+                let mut direct = steps.to_vec();
+                direct.push(Step::Key(key));
+                locate_exact(text, &direct).or_else(|| locate_unique_key(text, steps, key))
+            })
+            .or_else(|| locate(text, steps))
+    });
+    error.at(path, position, None)
+}
+
+/// `nodes`의 `index`번째 항목 `item`을 읽다 난 오류에 그 항목 위치와 node id 문맥을 붙입니다.
+fn item_error(
+    files: &BTreeMap<String, String>,
+    path: &str,
+    index: usize,
+    item: &YamlValue,
+    error: TextSourceError,
+) -> TextSourceError {
+    if error.location().is_some() {
+        return error;
+    }
+    let context = match item.get("id").and_then(YamlValue::as_scalar) {
+        Some(id) => format!("node {id}"),
+        None => format!("nodes의 {}번째 항목", index + 1),
+    };
+    locate_error(
+        files,
+        path,
+        &[Step::Key("nodes"), Step::Index(index)],
+        error,
+    )
+    .context(context)
+}
+
+/// 제한 loader 문법 오류를 그 파일 위치와 `yaml-syntax` code로 바꿉니다.
+fn syntax_error(path: &str, error: LoaderError) -> TextSourceError {
+    let position = (error.line > 0).then_some(Position {
+        line: error.line,
+        col: error.col,
+    });
+    invalid(format!("{}({})", error.message, error.kind.code())).at(
+        path,
+        position,
+        Some("yaml-syntax"),
+    )
+}
+
+/// 남은 Git 병합 충돌 표시를 오류로 만듭니다(ADR-0149 결정 6). 경로 순서로 첫 파일의 첫 표시 줄입니다.
+pub(crate) fn merge_conflict(files: &BTreeMap<String, String>) -> Option<TextSourceError> {
+    files.iter().find_map(|(path, text)| {
+        conflict_marker(text).map(|position| {
+            invalid(
+                "Git 병합 충돌 표시가 남아 있습니다. `stellar merge-driver resolve`로 해결하거나 표시를 지우세요",
+            )
+            .at(path, Some(position), Some("merge-conflict"))
+        })
+    })
+}
+
 struct Reader<'a> {
     files: &'a BTreeMap<String, String>,
     used: BTreeSet<String>,
     records: DocumentRecords,
+    /// `records.nodes` 순서의 원본 위치(파일, `nodes` 항목 번호). validator 위반 위치에 씁니다.
+    origins: Vec<(String, usize)>,
+    /// View StableId → View 파일.
+    view_paths: BTreeMap<StableId, String>,
+    /// 페이지 StableId → `pages` 항목 번호.
+    page_indexes: BTreeMap<StableId, usize>,
 }
 
 impl Reader<'_> {
@@ -538,7 +631,7 @@ impl Reader<'_> {
         if !self.used.insert(path.to_owned()) {
             return Err(invalid(format!("같은 파일을 두 번 참조합니다: {path}")));
         }
-        load_restricted(source).map_err(|e| invalid(format!("{path}: {e}")))
+        load_restricted(source).map_err(|e| syntax_error(path, e))
     }
 
     /// View 또는 Frame 파일의 `nodes`를 읽습니다. `root`의 부모는 참조한 파일에 있어야 합니다.
@@ -549,62 +642,165 @@ impl Reader<'_> {
         root: StableId,
         outer: &BTreeSet<StableId>,
     ) -> Result<(), TextSourceError> {
+        let files = self.files;
         let mut ids = BTreeSet::new();
         let mut refs = Vec::new();
         let mut parents = Vec::new();
         let mut last = None;
-        for item in sequence(value, "nodes")? {
+        let items = sequence(value, "nodes")
+            .map_err(|e| locate_error(files, path, &[Step::Key("nodes")], e))?;
+        for (index, item) in items.iter().enumerate() {
+            let at = |error| item_error(files, path, index, item, error);
             if item.get(REF).is_some() {
-                fields(item, &[REF])?;
-                refs.push(resolve_ref(path, get(item, REF)?)?);
+                fields(item, &[REF]).map_err(at)?;
+                let target = get(item, REF).and_then(|target| resolve_ref(path, target));
+                refs.push((target.map_err(at)?, index));
                 continue;
             }
             if !refs.is_empty() {
-                return Err(invalid("$ref 항목은 node 뒤에 씁니다"));
+                return Err(at(invalid("$ref 항목은 node 뒤에 씁니다")));
             }
-            let ((record, stack, layout), guides) = node::parse_document_node(item)?;
+            let ((record, stack, layout), guides) = node::parse_document_node(item).map_err(at)?;
             if last.is_some_and(|prev| prev >= record.id) {
-                return Err(invalid("node는 StableId 오름차순, 중복 없이 씁니다"));
+                return Err(at(invalid("node는 StableId 오름차순, 중복 없이 씁니다")));
             }
             last = Some(record.id);
             ids.insert(record.id);
-            parents.push((record.id, record.parent));
+            parents.push((record.id, record.parent, index));
+            self.origins.push((path.to_owned(), index));
             self.records.nodes.push(record);
             self.records.modifier_stacks.extend(stack);
             self.records.layout_records.extend(layout);
             self.records.node_guides.extend(guides);
         }
         if !ids.contains(&root) {
-            return Err(invalid(format!("{path}: 파일 root node가 없습니다")));
+            return Err(locate_error(
+                files,
+                path,
+                &[Step::Key("nodes")],
+                invalid(format!("파일 root node {root}가 없습니다")),
+            ));
         }
-        for (id, parent) in parents {
+        for (id, parent, index) in parents {
             let ok = if id == root {
                 parent.is_none_or(|p| outer.contains(&p))
             } else {
                 parent.is_some_and(|p| ids.contains(&p))
             };
             if !ok {
-                return Err(invalid(format!(
-                    "{path}: node {id}의 부모가 이 파일(하위 파일 root는 참조한 파일)에 없습니다"
-                )));
+                return Err(item_error(
+                    files,
+                    path,
+                    index,
+                    &items[index],
+                    invalid("부모가 이 파일(하위 파일 root는 참조한 파일)에 없습니다"),
+                ));
             }
         }
-        if refs.windows(2).any(|w| w[0] >= w[1]) {
-            return Err(invalid("$ref는 경로 오름차순, 중복 없이 씁니다"));
+        if let Some(pair) = refs.windows(2).find(|w| w[0].0 >= w[1].0) {
+            let index = pair[1].1;
+            return Err(item_error(
+                files,
+                path,
+                index,
+                &items[index],
+                invalid("$ref는 경로 오름차순, 중복 없이 씁니다"),
+            ));
         }
-        for target in refs {
-            let value = self.load(&target)?;
-            fields(&value, &["format", "schema_version", "frame", "nodes"])?;
-            check_header(&value, "stellar-frame")?;
-            let frame = css::parse_id(get(&value, "frame")?)?;
+        for (target, index) in refs {
+            let value = self
+                .load(&target)
+                .map_err(|e| item_error(files, path, index, &items[index], e))?;
+            let at = |steps: &[Step<'_>], error| locate_error(files, &target, steps, error);
+            fields(&value, &["format", "schema_version", "frame", "nodes"])
+                .map_err(|e| at(&[], e))?;
+            check_header(files, &target, &value, "stellar-frame")?;
+            let frame = get(&value, "frame")
+                .and_then(css::parse_id)
+                .map_err(|e| at(&[Step::Key("frame")], e))?;
             self.nodes(&target, &value, frame, &ids)?;
         }
         Ok(())
     }
+
+    /// node 하나의 첫 원본 위치(파일, 항목 번호).
+    fn origin_of(&self, node: StableId) -> Option<&(String, usize)> {
+        self.records
+            .nodes
+            .iter()
+            .position(|record| record.id == node)
+            .and_then(|index| self.origins.get(index))
+    }
+
+    /// validator 위반 위치를 원본 파일·줄로 바꿉니다.
+    fn violation_place(
+        &self,
+        location: &ViolationLocation,
+    ) -> Option<(String, Vec<Step<'static>>)> {
+        let node_item = |origin: Option<&(String, usize)>| {
+            origin
+                .map(|(path, index)| (path.clone(), vec![Step::Key("nodes"), Step::Index(*index)]))
+        };
+        match location {
+            ViolationLocation::Node { index, .. } => node_item(self.origins.get(*index)),
+            ViolationLocation::ModifierStack { owner: node, .. }
+            | ViolationLocation::Modifier { node, .. }
+            | ViolationLocation::PathElement { node, .. }
+            | ViolationLocation::Property { node, .. } => node_item(self.origin_of(*node)),
+            ViolationLocation::View(id) => self
+                .view_paths
+                .get(id)
+                .map(|path| (path.clone(), vec![Step::Key("view")])),
+            ViolationLocation::Page(id) => self.page_indexes.get(id).map(|index| {
+                (
+                    DOCUMENT_PATH.to_owned(),
+                    vec![Step::Key("pages"), Step::Index(*index)],
+                )
+            }),
+            ViolationLocation::Document(_) => {
+                Some((DOCUMENT_PATH.to_owned(), vec![Step::Key("document")]))
+            }
+            ViolationLocation::Typography(_) => {
+                Some((CATALOG_PATH.to_owned(), vec![Step::Key("text-styles")]))
+            }
+        }
+    }
+
+    /// 문서 모델을 만들지 못한 오류에 첫 위반의 원본 위치를 붙입니다. id 중복이면 먼저 나온 곳도 적습니다.
+    fn model_error(&self, error: LoadModelError) -> TextSourceError {
+        let LoadModelError::Invalid(validation) = &error else {
+            return invalid(error);
+        };
+        let Some(first) = validation.violations.first() else {
+            return invalid(error);
+        };
+        let files = self.files;
+        let mut message = error.to_string();
+        if let DocumentViolation::DuplicateId { first: earlier, .. } = first {
+            if let Some((path, steps)) = self.violation_place(earlier) {
+                let place = files
+                    .get(&path)
+                    .and_then(|text| locate(text, &steps))
+                    .map_or(path.clone(), |at| format!("{path}:{}:{}", at.line, at.col));
+                message.push_str(&format!(" (먼저 나온 곳 {place})"));
+            }
+        }
+        match self.violation_place(&first.location()) {
+            Some((path, steps)) => locate_error(files, &path, &steps, invalid(message)),
+            None => invalid(message),
+        }
+    }
 }
 
 /// 다중 파일 v4를 읽어 프로젝트 의미를 재구축합니다.
+///
+/// 오류에는 파일·줄·열을 붙입니다(ADR-0149 결정 5). 읽지 못한 원본에 Git 병합 충돌 표시가 남아 있으면 다른 원인보다
+/// 그 표시를 먼저 알립니다(결정 6).
 pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourceError> {
+    decode_files(files).map_err(|error| merge_conflict(files).unwrap_or(error))
+}
+
+fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourceError> {
     for path in files.keys() {
         let known = path == DOCUMENT_PATH
             || path == CATALOG_PATH
@@ -619,95 +815,141 @@ pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourc
             || interface::is_interface_path(path)
             || documents::is_documents_path(path);
         if !known {
-            return Err(invalid(format!(
-                "텍스트 원본에 모르는 파일이 있습니다: {path}"
-            )));
+            return Err(invalid("텍스트 원본이 모르는 경로의 파일입니다").at(path, None, None));
         }
     }
     let mut reader = Reader {
         files,
         used: BTreeSet::new(),
         records: DocumentRecords::new(DocumentDefinition::new(StableId::NIL, String::new())),
+        origins: Vec::new(),
+        view_paths: BTreeMap::new(),
+        page_indexes: BTreeMap::new(),
     };
-    let document = reader.load(DOCUMENT_PATH)?;
+    let at_document = |steps: &[Step<'_>], error| locate_error(files, DOCUMENT_PATH, steps, error);
+    let document = reader
+        .load(DOCUMENT_PATH)
+        .map_err(|e| e.at(DOCUMENT_PATH, None, None))?;
     fields(
         &document,
         &["format", "schema_version", "document", "pages"],
-    )?;
-    check_header(&document, "stellar-document")?;
-    let doc = field(&document, "document")?;
-    fields(doc, &["id", "display_name"])?;
-    let mut definition = DocumentDefinition::new(
-        css::parse_id(get(doc, "id")?)?,
-        get(doc, "display_name")?.to_owned(),
-    );
-    for page in sequence(&document, "pages")? {
-        fields(page, &["id", "display_name", "views"])?;
-        let mut page_definition = PageDefinition::new(
-            css::parse_id(get(page, "id")?)?,
-            get(page, "display_name")?.to_owned(),
-        );
-        for view_ref in sequence(page, "views")? {
-            let path = text(view_ref)?.to_owned();
-            if !path.starts_with("pages/") {
-                return Err(invalid(format!(
-                    "View 파일은 pages/ 아래에 있어야 합니다: {path}"
-                )));
-            }
-            resolve_ref(DOCUMENT_PATH, &path)?;
-            let value = reader.load(&path)?;
-            fields(&value, &["format", "schema_version", "view", "nodes"])?;
-            check_header(&value, "stellar-view")?;
-            let view = field(&value, "view")?;
-            let mut view_keys = vec!["id", "display_name", "root_frame"];
-            view_keys.extend(
-                super::view_data::VIEW_KEYS
-                    .iter()
-                    .filter(|k| view.get(k).is_some()),
-            );
-            fields(view, &view_keys)?;
-            let root = css::parse_id(get(view, "root_frame")?)?;
-            let view_id = css::parse_id(get(view, "id")?)?;
-            page_definition
-                .add_view(ViewDefinition::new(
-                    view_id,
-                    get(view, "display_name")?.to_owned(),
-                    root,
+    )
+    .map_err(|e| at_document(&[], e))?;
+    check_header(files, DOCUMENT_PATH, &document, "stellar-document")?;
+    let mut definition = (|| {
+        let doc = field(&document, "document")?;
+        fields(doc, &["id", "display_name"])?;
+        Ok(DocumentDefinition::new(
+            css::parse_id(get(doc, "id")?)?,
+            get(doc, "display_name")?.to_owned(),
+        ))
+    })()
+    .map_err(|e| at_document(&[Step::Key("document")], e))?;
+    let pages = sequence(&document, "pages").map_err(|e| at_document(&[], e))?;
+    for (page_index, page) in pages.iter().enumerate() {
+        let page_at = [Step::Key("pages"), Step::Index(page_index)];
+        let (mut page_definition, view_refs) = (|| {
+            fields(page, &["id", "display_name", "views"])?;
+            Ok((
+                PageDefinition::new(
+                    css::parse_id(get(page, "id")?)?,
+                    get(page, "display_name")?.to_owned(),
+                ),
+                sequence(page, "views")?,
+            ))
+        })()
+        .map_err(|e| at_document(&page_at, e))?;
+        reader.page_indexes.insert(page_definition.id, page_index);
+        for (view_index, view_ref) in view_refs.iter().enumerate() {
+            let ref_at = [
+                Step::Key("pages"),
+                Step::Index(page_index),
+                Step::Key("views"),
+                Step::Index(view_index),
+            ];
+            let path = (|| {
+                let path = text(view_ref)?.to_owned();
+                if !path.starts_with("pages/") {
+                    return Err(invalid(format!(
+                        "View 파일은 pages/ 아래에 있어야 합니다: {path}"
+                    )));
+                }
+                resolve_ref(DOCUMENT_PATH, &path)?;
+                Ok(path)
+            })()
+            .map_err(|e| at_document(&ref_at, e))?;
+            let value = reader.load(&path).map_err(|e| at_document(&ref_at, e))?;
+            let at_view = |steps: &[Step<'_>], error| locate_error(files, &path, steps, error);
+            fields(&value, &["format", "schema_version", "view", "nodes"])
+                .map_err(|e| at_view(&[], e))?;
+            check_header(files, &path, &value, "stellar-view")?;
+            let (view_definition, variants) = (|| {
+                let view = field(&value, "view")?;
+                let mut view_keys = vec!["id", "display_name", "root_frame"];
+                view_keys.extend(
+                    super::view_data::VIEW_KEYS
+                        .iter()
+                        .filter(|k| view.get(k).is_some()),
+                );
+                fields(view, &view_keys)?;
+                let root = css::parse_id(get(view, "root_frame")?)?;
+                let view_id = css::parse_id(get(view, "id")?)?;
+                Ok((
+                    ViewDefinition::new(view_id, get(view, "display_name")?.to_owned(), root),
+                    super::view_data::parse_variant_fields(view, view_id)?,
                 ))
-                .map_err(invalid)?;
-            reader
-                .records
-                .view_variants
-                .extend(super::view_data::parse_variant_fields(view, view_id)?);
+            })()
+            .map_err(|e| at_view(&[Step::Key("view")], e))?;
+            let root = view_definition.root_frame;
+            reader.view_paths.insert(view_definition.id, path.clone());
+            page_definition
+                .add_view(view_definition)
+                .map_err(|e| at_view(&[Step::Key("view")], invalid(e)))?;
+            reader.records.view_variants.extend(variants);
             reader.nodes(&path, &value, root, &BTreeSet::new())?;
         }
-        definition.add_page(page_definition).map_err(invalid)?;
+        definition
+            .add_page(page_definition)
+            .map_err(|e| at_document(&page_at, invalid(e)))?;
     }
+    let at_catalog = |steps: &[Step<'_>], error| locate_error(files, CATALOG_PATH, steps, error);
     let catalog = catalog::decode(
         files
             .get(CATALOG_PATH)
-            .ok_or_else(|| invalid("asset catalog가 없습니다"))?,
-    )?;
+            .ok_or_else(|| invalid("asset catalog가 없습니다").at(CATALOG_PATH, None, None))?,
+    )
+    .map_err(|e| at_catalog(&[], e))?;
     reader.used.insert(CATALOG_PATH.to_owned());
     for document_id in catalog.text_styles.keys() {
         if *document_id != definition.id {
-            return Err(invalid("catalog의 Text style 표가 다른 문서를 가리킵니다"));
+            return Err(at_catalog(
+                &[Step::Key("text-styles")],
+                invalid("catalog의 Text style 표가 다른 문서를 가리킵니다"),
+            ));
         }
     }
     if let Some(styles) = catalog.text_styles.get(&definition.id) {
         if styles.is_empty() {
-            return Err(invalid("빈 Text style 표는 catalog에 쓰지 않습니다"));
+            return Err(at_catalog(
+                &[Step::Key("text-styles")],
+                invalid("빈 Text style 표는 catalog에 쓰지 않습니다"),
+            ));
         }
         definition.text_styles = styles.clone();
     }
     let mut components = ComponentLibrary::new();
     let mut token_sets = Vec::new();
+    let mut token_paths = Vec::new();
     for (path, source) in files {
+        let at_file = |error| locate_error(files, path, &[], error);
         if path.starts_with("components/") {
-            ComponentSource::from_text(source)?.add_to(&mut components)?;
+            ComponentSource::from_text(source)
+                .and_then(|component| component.add_to(&mut components))
+                .map_err(at_file)?;
             reader.used.insert(path.clone());
         } else if path.starts_with("tokens/") {
-            token_sets.push(token::decode(source)?);
+            token_sets.push(token::decode(source).map_err(at_file)?);
+            token_paths.push(path);
             reader.used.insert(path.clone());
         } else if documents::is_documents_path(path) {
             // 추가 root 문서는 [`documents::decode`]가 읽습니다. 이 문서 하나의 의미에는 들어가지 않습니다.
@@ -717,7 +959,8 @@ pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourc
     let mut interfaces = false;
     for (path, source) in files {
         if interface::is_interface_path(path) {
-            interface::apply(&mut components, path, source)?;
+            interface::apply(&mut components, path, source)
+                .map_err(|e| locate_error(files, path, &[], e))?;
             reader.used.insert(path.clone());
             interfaces = true;
         }
@@ -726,27 +969,41 @@ pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourc
         components = interface::validate_library(components)?;
     }
     let mut ids = BTreeSet::new();
-    if token_sets.iter().any(|set| !ids.insert(set.id)) {
-        return Err(invalid("중복 token set id"));
+    if let Some(index) = token_sets.iter().position(|set| !ids.insert(set.id)) {
+        return Err(locate_error(
+            files,
+            token_paths[index],
+            &[Step::Key("set")],
+            invalid("중복 token set id"),
+        ));
     }
     token_sets.sort_by_key(|set| set.id);
     let context_set = match files.get(CONTEXT_PATH) {
         Some(source) => {
             reader.used.insert(CONTEXT_PATH.to_owned());
-            let set = context::decode(source)?;
+            let set =
+                context::decode(source).map_err(|e| locate_error(files, CONTEXT_PATH, &[], e))?;
             if set.is_empty() {
-                return Err(invalid("빈 Context 원본은 쓰지 않습니다"));
+                return Err(invalid("빈 Context 원본은 쓰지 않습니다").at(
+                    CONTEXT_PATH,
+                    None,
+                    None,
+                ));
             }
             Some(set)
         }
         None => None,
     };
     if let Some(unused) = files.keys().find(|path| !reader.used.contains(*path)) {
-        return Err(invalid(format!("어디서도 참조하지 않은 파일: {unused}")));
+        return Err(invalid("어디서도 참조하지 않은 파일입니다").at(unused, None, None));
     }
-    let mut records = reader.records;
+    let mut records = std::mem::replace(
+        &mut reader.records,
+        DocumentRecords::new(DocumentDefinition::new(StableId::NIL, String::new())),
+    );
     records.definition = definition;
-    let (mut document, _) = DocumentModel::from_records(records).map_err(invalid)?;
+    let (mut document, _) =
+        DocumentModel::from_records(records).map_err(|e| reader.model_error(e))?;
     if let Some(set) = context_set {
         document.replace_context(set);
     }
@@ -760,6 +1017,32 @@ pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourc
 
 // --- 디스크 ---
 
+/// 파일 하나를 읽은 실패를 그 경로의 오류로 바꿉니다(ADR-0149 결정 5). `limit`보다 큰 파일은 `file-too-large`
+/// 입니다. `limit`이 파일 하나 상한보다 작으면 원본 전체 상한에 걸린 것입니다.
+fn read_error(relative: &str, limit: u64, error: std::io::Error) -> TextSourceError {
+    if error.kind() != std::io::ErrorKind::FileTooLarge {
+        return TextSourceError::from(error).at(relative, None, None);
+    }
+    let message = if limit < MAX_INPUT_BYTES as u64 {
+        format!("텍스트 원본 전체 크기가 상한 {MAX_PROJECT_BYTES} bytes를 넘습니다")
+    } else {
+        format!("파일 크기가 상한 {MAX_INPUT_BYTES} bytes를 넘습니다")
+    };
+    invalid(message).at(relative, None, Some("file-too-large"))
+}
+
+/// UTF-8이 아닌 원본의 첫 잘못된 byte 위치(줄, 그 줄에서 앞선 문자 수 + 1).
+fn utf8_error(relative: &str, bytes: &[u8], error: &std::str::Utf8Error) -> TextSourceError {
+    let valid = std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default();
+    let line = valid.matches('\n').count() + 1;
+    let col = valid
+        .rsplit('\n')
+        .next()
+        .map_or(0, |last| last.chars().count())
+        + 1;
+    invalid("UTF-8이 아닌 텍스트 원본").at(relative, Some(Position { line, col }), None)
+}
+
 fn collect(
     root: &Path,
     dir: &Path,
@@ -767,33 +1050,53 @@ fn collect(
     out: &mut BTreeMap<String, String>,
     budget: &mut u64,
 ) -> Result<(), TextSourceError> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    let at_dir = |error: std::io::Error| {
+        let error = TextSourceError::from(error);
+        if prefix.is_empty() {
+            error
+        } else {
+            error.at(prefix, None, None)
+        }
+    };
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .and_then(|entries| entries.collect::<Result<_, _>>())
+        .map_err(at_dir)?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| invalid("UTF-8이 아닌 파일 이름"))?;
+        let Ok(name) = entry.file_name().into_string() else {
+            let lossy = join(prefix, &entry.file_name().to_string_lossy());
+            return Err(invalid("UTF-8이 아닌 파일 이름").at(lossy, None, None));
+        };
         let path = entry.path();
-        let kind = fs::symlink_metadata(&path)?.file_type();
         let relative = join(prefix, &name);
+        let kind = fs::symlink_metadata(&path)
+            .map_err(|e| TextSourceError::from(e).at(relative.as_str(), None, None))?
+            .file_type();
         if kind.is_symlink() {
-            return Err(invalid(format!(
-                "텍스트 원본 안의 symlink는 따르지 않습니다: {relative}"
-            )));
+            return Err(
+                invalid("텍스트 원본 안의 symlink는 따르지 않습니다").at(relative, None, None)
+            );
         }
         if kind.is_dir() {
             collect(root, &path, &relative, out, budget)?;
         } else if name.ends_with(EXT) {
             if out.len() == MAX_PROJECT_FILES {
-                return Err(invalid("텍스트 원본 파일 수 상한 초과"));
+                return Err(invalid(format!(
+                    "텍스트 원본 파일 수 상한 {MAX_PROJECT_FILES}개를 넘습니다"
+                ))
+                .at(relative, None, None));
             }
-            let bytes = source_file::read(&path, (*budget).min(MAX_INPUT_BYTES as u64))?;
+            let limit = (*budget).min(MAX_INPUT_BYTES as u64);
+            let bytes =
+                source_file::read(&path, limit).map_err(|e| read_error(&relative, limit, e))?;
             *budget -= bytes.len() as u64;
-            out.insert(
-                relative,
-                String::from_utf8(bytes).map_err(|_| invalid("UTF-8이 아닌 텍스트 원본"))?,
-            );
+            let text = match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(error) => {
+                    return Err(utf8_error(&relative, error.as_bytes(), &error.utf8_error()))
+                }
+            };
+            out.insert(relative, text);
         }
     }
     let _ = root;

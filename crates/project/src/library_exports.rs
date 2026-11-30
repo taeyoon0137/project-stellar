@@ -69,10 +69,13 @@ pub fn read_library_resources(
 }
 
 fn source_failure(error: TextSourceError) -> ExportReadFailure {
-    match error {
+    // 위치(ADR-0149)는 분류에 쓰지 않고 원인 종류만 봅니다.
+    match error.cause() {
         TextSourceError::Io(e) => ExportReadFailure::Io { kind: e.kind() },
         TextSourceError::Unsupported(_) => ExportReadFailure::UnsupportedSchema,
-        TextSourceError::Invalid(_) | TextSourceError::Changed => ExportReadFailure::Corrupt,
+        TextSourceError::Invalid(_) | TextSourceError::Changed | TextSourceError::Located(_) => {
+            ExportReadFailure::Corrupt
+        }
     }
 }
 

@@ -379,6 +379,22 @@ fn encode_v2(model: &DocumentModel) -> Result<String, TextSourceError> {
     write_canonical_checked(&value).map_err(invalid)
 }
 
+/// 모르는 키 오류 메시지 머리.
+const UNKNOWN_KEY: &str = "알 수 없는 키: ";
+
+/// mapping의 모르는 키 `name` 오류. 읽기 오류 위치 찾기가 [`unknown_key_name`]으로 그 키 줄을 찾습니다(ADR-0149 결정 5).
+pub(crate) fn unknown_key(name: &str) -> TextSourceError {
+    TextSourceError::Unsupported(format!("{UNKNOWN_KEY}{name}"))
+}
+
+/// [`unknown_key`] 오류의 키 이름.
+pub(crate) fn unknown_key_name(error: &TextSourceError) -> Option<&str> {
+    match error.cause() {
+        TextSourceError::Unsupported(message) => message.strip_prefix(UNKNOWN_KEY),
+        _ => None,
+    }
+}
+
 pub(super) fn fields(value: &YamlValue, required: &[&str]) -> Result<(), TextSourceError> {
     let pairs = value
         .as_mapping()
@@ -386,9 +402,7 @@ pub(super) fn fields(value: &YamlValue, required: &[&str]) -> Result<(), TextSou
     for (key, _) in pairs {
         let name = text(key)?;
         if !required.contains(&name) {
-            return Err(TextSourceError::Unsupported(format!(
-                "알 수 없는 키: {name}"
-            )));
+            return Err(unknown_key(name));
         }
     }
     for name in required {

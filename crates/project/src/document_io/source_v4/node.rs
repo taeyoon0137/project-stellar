@@ -1006,7 +1006,7 @@ fn known_fields(value: &YamlValue, allowed: &[&str]) -> Result<(), TextSourceErr
     for (key, _) in pairs {
         let name = text(key)?;
         if !allowed.contains(&name) {
-            return Err(unsupported(format!("알 수 없는 키: {name}")));
+            return Err(super::super::text_codec::unknown_key(name));
         }
     }
     Ok(())

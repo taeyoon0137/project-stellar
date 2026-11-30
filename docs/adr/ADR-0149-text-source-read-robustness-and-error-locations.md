@@ -20,6 +20,13 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
   결정 6은 손 편집 파일도 그 파일 기준 줄이라고 했지만 맞지 않았습니다.
 - node 공통 키, Frame payload, View mapping은 키 순서를 바꿔도 받아들였지만, 문서 node의 `layout` mapping만 longhand 번호
   순서가 아니면 거부했습니다(exit 65). ADR-0086 결정 6은 쓰기 순서만 정했고 읽기 거부는 정하지 않았습니다.
+- 다중 파일 원본 읽기 오류는 문법 오류만 파일·줄·열이 있었습니다. 모르는 키(`알 수 없는 키: colour`), 빠진 키, 값 정규형
+  위반, node 종류 오타, 순서 위반, validator 위반(파일 사이 id 중복: `node …(#3): … (#2)와 중복`), 1 MiB 초과(`FileTooLarge`,
+  exit 74), UTF-8 아님은 경로도 줄도 없었습니다. 값 tree(`YamlValue`)에 위치가 없고 해석 함수가 문맥을 붙이지 않았기
+  때문입니다. 진단(`external_change::source::diagnose`)은 메시지 속 경로나 "바뀐 파일이 하나"일 때만 경로를 냈는데,
+  열기 경로(`ops::snapshot`, `TextSourceSession::open`)는 모든 파일을 바뀐 파일로 넘겨 그 추정이 사실상 쓰이지 않았습니다.
+- merge driver 없이 `git merge`가 남긴 충돌 표시(`<<<<<<<` 등)는 표시 다음 줄의 `simple key expect ':'` 문법 오류로
+  보였고 충돌이라는 안내가 없었습니다. 텍스트 원본은 Git 병합이 주 경로라 가장 자주 만날 깨짐입니다.
 
 ## Decision
 
@@ -42,6 +49,28 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 4. **mapping 키 순서는 읽을 때 따지지 않습니다.** `layout` mapping도 다른 mapping처럼 순서와 무관하게 읽고, 같은
    longhand를 두 번 쓴 경우만 거부합니다(같은 mapping의 같은 키는 loader가 먼저 `duplicate-key`로 거부합니다). 쓰기는
    지금처럼 longhand 번호 순서입니다. ADR-0086 결정 6에 개정 절을 더했습니다.
+5. **읽기 오류는 위치를 싣습니다.** `TextSourceError`에 `Located` 변형(경로, 1-기반 줄·열, 선택 진단 code, 위치 없는
+   원인)을 더합니다. 종류는 원인(`cause()`)이 정하므로 분류(Invalid·Unsupported·Io와 CLI 종료 코드)는 그대로입니다.
+   - 다중 파일 reader(`source_v4::project::decode`)가 파일마다 오류를 감쌉니다. `nodes` 항목의 오류는 그 항목 `-` 위치와
+     `node <id>`(id를 못 읽으면 항목 번호) 문맥, 모르는 키 오류는 그 키 위치(그 mapping의 직접 키, 없으면 항목 안에서
+     한 번만 나오는 같은 이름 키), View·문서·catalog·Context·컴포넌트·token 파일의 오류는 그 파일과 해당 키 위치입니다.
+     문법 오류는 loader 위치와 `yaml-syntax` code입니다. 위치 계산은 그 파일을 위치 tree로 다시 읽는 일이라 오류
+     경로에서만 합니다.
+   - validator 위반은 첫 위반의 보고 위치(`ViolationLocation`)를 원본으로 옮깁니다. reader가 `records.nodes` 순서대로
+     원본 위치(파일, 항목 번호)를 기록하므로 node index로 정확히 짚습니다. View·페이지·문서 위반은 그 정의 위치입니다.
+     id 중복이면 먼저 나온 곳도 메시지에 적습니다.
+   - 디스크 읽기(`read_dir`)의 실패는 그 파일 경로를 붙입니다. 파일 하나 1 MiB 초과와 원본 전체 상한 초과는
+     `file-too-large` code의 Invalid(dataerr, exit 65)이고, UTF-8이 아니면 첫 잘못된 byte의 줄·열입니다.
+   - `diagnose`는 위치가 있으면 그대로 진단으로 옮깁니다. 그래서 열기·외부 변경·`stellar query`·앱이 같은 위치를
+     보여 주고, "바뀐 파일" 추정에 기대지 않습니다. 위치가 없는 오류(다른 읽기 경로)만 예전 규칙을 씁니다.
+   - `stellar text-source check-project`는 같은 위치를 오류 메시지 앞 `경로:줄:열`로 냅니다(`TextSourceOperationError`
+     변환). 추가 root 문서 폴더의 오류는 `documents/<slug>/` 기준 경로로 옮깁니다.
+6. **남은 Git 병합 충돌 표시를 먼저 알립니다.** 다중 파일 원본을 읽지 못했을 때 어떤 파일에 줄 맨 앞 `<<<<<<<`·
+   `|||||||`·`>>>>>>>`(뒤가 줄 끝이나 공백)나 줄 전체 `=======`가 있으면, 다른 원인 대신 그 파일의 첫 표시 줄(열 1)을
+   `merge-conflict` code로 알리고 "`stellar merge-driver resolve`로 해결하거나 표시를 지우세요"라고 안내합니다. 위치 없는
+   오류의 `diagnose`도 같은 검사를 먼저 합니다. 검사는 읽기에 실패했을 때만 하므로 정상 열기 비용이 없고, 제한 YAML
+   loader 공용 규칙이 아니라 텍스트 원본 경로의 규칙입니다(`stellar.yaml` 등 다른 입력의 `=======` 키 같은 값은 그대로
+   loader 규칙을 따름).
 
 ## Alternatives
 
@@ -50,6 +79,10 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 | BOM을 받지 않고 `bom` 전용 오류로 줄 1·열 1을 알림 | 원인은 알기 쉬워지지만 편집기 설정 하나로 원본 전체가 열리지 않습니다. BOM은 내용이 아니라 인코딩 표시이고 같은 parser의 bytes 경로도 떼므로 받아들이는 쪽을 골랐습니다 |
 | node 줄 스캐너만 넓힘(빈 줄·주석 건너뛰기, `-` 들여쓰기로 항목 찾기, 항목 안 어디서든 id 키 찾기, 따옴표 없는 id) | 작지만 flow 표기, 따옴표 키, 여러 줄 스칼라를 다시 흉내 내야 하고 reader와 다르게 읽을 여지가 남습니다. 오류 위치 찾기(결정 5)도 같은 위치 정보가 필요해 loader에서 한 번 만들었습니다 |
 | `layout` 순서 거부를 유지하고 명세·오류 메시지에 기대 순서를 적음 | 같은 파일 안에서 mapping마다 손 편집 규칙이 달라 예측하기 어렵습니다. 순서는 값이 아니라 쓰기 bytes의 문제이고 다음 저장이 정규 순서로 다시 씁니다 |
+| `YamlValue`에 위치를 넣음 | 모든 YAML 입력의 값 tree가 커지고 비교(`PartialEq`)·생성 코드가 모두 바뀝니다. 위치는 오류 경로에서만 필요해 그때 다시 읽는 쪽을 골랐습니다 |
+| 오류 메시지 문자열에 `경로:줄:열`만 붙임 | 진단·CLI가 위치를 다시 문자열에서 떼어 내야 합니다. 구조로 실었습니다 |
+| `ops` 열기 경로가 `diagnose`에 넘기는 "바뀐 파일"을 base와 다른 파일로 좁힘 | 열기에는 파일별 base hash가 없고(stamp는 전체 digest), 위치를 오류에 싣자 추정이 필요 없어졌습니다. 열기 경로 구조는 바꾸지 않았습니다 |
+| 충돌 표시 검사를 `load_restricted`에 넣음 | `stellar.yaml`·잠금 파일 등 다른 제한 YAML 입력에서 `=======` 같은 키가 지금은 문법상 받아들여질 수 있어 오탐 여부를 확인하지 못했습니다. 텍스트 원본에서는 이런 줄이 최상위 키 자리라 받아들여질 수 없고, 실패한 읽기에서만 보므로 오탐이 결과를 바꾸지 않습니다 |
 | 열 기준을 0부터로 문서를 고침 | `LoaderError`·`SourceDiagnostic` 문서와 `non-printable`·`lookahead-too-large`가 이미 1부터이고, 줄도 1부터입니다. 문서를 따르는 쪽으로 맞췄습니다 |
 
 ## Consequences
@@ -57,6 +90,10 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 - 선행 BOM이 있는 `stellar.yaml`·텍스트 원본·잠금 파일을 받아들입니다. golden corpus `stellar-yaml-bom`은 거부에서
   받아들임(canonical 아님)으로 바뀌었습니다.
 - 다른 구현이 corpus로 판정받을 때 BOM을 받아들여야 합니다. 오류 이름의 `@줄:열`은 형식 계약이 아니라 영향이 없습니다.
+- `TextSourceError`를 변형 단위로 `match`하는 코드는 `Located`를 다뤄야 합니다. 종류만 보는 곳은 `cause()`를 씁니다
+  (`library_exports`, `ops::text_source`, `external_change::source`).
+- 1 MiB 초과 원본은 Io(exit 74)에서 Invalid(exit 65, `file-too-large`)로 바뀌었습니다. library export 읽기에서는 `Io`
+  대신 `Corrupt`입니다.
 
 ## Compatibility
 
@@ -67,6 +104,7 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 ## Performance
 
 - BOM 확인은 첫 문자 비교 한 번입니다. 열 보정은 오류 경로에서만 합니다.
+- 오류 위치와 충돌 표시는 읽기에 실패했을 때만 찾습니다. 성공한 열기·외부 변경 반영의 비용은 그대로입니다.
 - 위치 tree는 `load_restricted_located`를 부를 때만 만듭니다. 열기·저장의 `decode`는 그대로 `load_restricted`입니다.
   디스크 node 줄 범위(`open_dir`, `--source-span`)는 View·Frame·컴포넌트 파일을 한 번 더 읽습니다. 저장(`encode`)의
   표는 예전 줄 스캔이라 저장 비용이 늘지 않습니다.

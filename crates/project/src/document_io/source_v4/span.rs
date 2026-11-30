@@ -1,4 +1,4 @@
-//! node → 파일·줄 범위 표(V.10.10, ADR-0077 결정 6, ADR-0149 결정 3).
+//! node → 파일·줄 범위 표(V.10.10, ADR-0077 결정 6, ADR-0149 결정 3)와 원본 안 위치 찾기.
 //!
 //! 디스크 원본은 사람·에이전트·`git merge`가 고친 파일일 수 있습니다. [`node_spans`]는 reader와 같은 제한 loader로
 //! 파일을 읽어 최상위 `nodes` 목록 항목의 범위를 loader event 위치로 찾습니다. 그래서 reader가 받아들이는 손 편집
@@ -12,6 +12,9 @@
 //! [`canonical_node_spans`]는 writer가 방금 쓴 텍스트 전용의 빠른 줄 스캔입니다. canonical writer는 항목을 `  -` 한 줄로
 //! 시작하고 첫 키 `    id: "<StableId>"`를 쓰며 문자열을 한 줄로 escape하므로, 같은 텍스트에서 [`node_spans`]와 같은
 //! 결과를 냅니다. 저장마다 파일을 다시 parse하지 않으려고 둡니다.
+//!
+//! [`locate`]·[`locate_exact`]·[`locate_unique_key`]는 읽기 오류의 줄·열을, [`conflict_marker`]는 남은 Git 병합 충돌
+//! 표시를 찾습니다(ADR-0149 결정 5·6). 오류 경로에서만 부릅니다.
 
 use std::collections::BTreeMap;
 
@@ -150,6 +153,17 @@ fn mapping_entry<'v, 'l>(
     Some((*key_at, &pairs[index].1, child))
 }
 
+fn sequence_item<'v, 'l>(
+    value: &'v YamlValue,
+    located: &'l Located,
+    index: usize,
+) -> Option<(&'v YamlValue, &'l Located)> {
+    let (YamlValue::Sequence(items), Located::Sequence { items: at, .. }) = (value, located) else {
+        return None;
+    };
+    Some((items.get(index)?, at.get(index)?))
+}
+
 /// `text`의 최상위 `nodes` 목록에서 node 항목의 줄 범위를 찾습니다. `$ref` 항목과 id를 StableId로 읽을 수 없는 항목은
 /// 건너뜁니다. 제한 YAML로 읽을 수 없는 텍스트는 빈 목록입니다(그 파일은 reader가 거부합니다).
 pub fn node_spans(file: &str, text: &str) -> Vec<(StableId, SourceSpan)> {
@@ -230,6 +244,107 @@ pub(crate) fn canonical_node_spans(file: &str, text: &str) -> Vec<(StableId, Sou
         }
     }
     out
+}
+
+/// 원본 안 한 곳으로 가는 길의 한 단계.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step<'a> {
+    /// mapping 키.
+    Key(&'a str),
+    /// sequence 항목 번호(0부터).
+    Index(usize),
+}
+
+/// `steps`를 따라가 닿은 값과 그 위치. 길이 끊기면 마지막으로 닿은 곳입니다.
+fn walk<'v, 'l>(
+    lines: &Lines<'_>,
+    value: &'v YamlValue,
+    located: &'l Located,
+    steps: &[Step<'_>],
+) -> (Position, &'v YamlValue, &'l Located, bool) {
+    let (mut at, mut value, mut located) = (located.first(), value, located);
+    for step in steps {
+        let next = match step {
+            Step::Key(key) => mapping_entry(value, located, key),
+            Step::Index(index) => sequence_item(value, located, *index)
+                .map(|(item, item_at)| (lines.item_start(item_at), item, item_at)),
+        };
+        let Some((next_at, next_value, next_located)) = next else {
+            return (at, value, located, false);
+        };
+        (at, value, located) = (next_at, next_value, next_located);
+    }
+    (at, value, located, true)
+}
+
+/// `text`에서 `steps`가 가리키는 곳의 위치. 키는 키 위치, 항목은 `-` 위치입니다. 길이 중간에 끊기면 마지막으로 닿은
+/// 곳이고, 제한 YAML로 읽을 수 없으면 `None`입니다.
+pub(crate) fn locate(text: &str, steps: &[Step<'_>]) -> Option<Position> {
+    let (value, located) = load_restricted_located(text).ok()?;
+    let lines = Lines::new(text);
+    Some(walk(&lines, &value, &located, steps).0)
+}
+
+/// [`locate`]와 같지만 길 끝까지 닿았을 때만 위치를 돌려줍니다.
+pub(crate) fn locate_exact(text: &str, steps: &[Step<'_>]) -> Option<Position> {
+    let (value, located) = load_restricted_located(text).ok()?;
+    let lines = Lines::new(text);
+    let (at, _, _, reached) = walk(&lines, &value, &located, steps);
+    reached.then_some(at)
+}
+
+/// Git 병합 충돌 표시가 있는 첫 줄의 위치(열 1). 표시는 줄 맨 앞의 `<<<<<<<`, `|||||||`, `>>>>>>>`(뒤가 줄 끝이나
+/// 공백)와 `=======`(줄 전체)입니다. 텍스트 원본에서 이런 줄은 최상위 키 자리라 정상 원본에는 나올 수 없습니다.
+pub(crate) fn conflict_marker(text: &str) -> Option<Position> {
+    Lines::new(text)
+        .0
+        .iter()
+        .enumerate()
+        .find_map(|(index, line)| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let marker = ["<<<<<<<", "|||||||", ">>>>>>>"].iter().any(|marker| {
+                line.strip_prefix(marker)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+            }) || line == "=======";
+            marker.then_some(Position {
+                line: index + 1,
+                col: 1,
+            })
+        })
+}
+
+/// `steps`가 가리키는 값 안에서 mapping 키 `key`가 정확히 한 번 나오면 그 키 위치. 없거나 여러 번이면 `None`입니다.
+pub(crate) fn locate_unique_key(text: &str, steps: &[Step<'_>], key: &str) -> Option<Position> {
+    fn collect(value: &YamlValue, located: &Located, key: &str, out: &mut Vec<Position>) {
+        match (value, located) {
+            (YamlValue::Mapping(pairs), Located::Mapping { entries, .. }) => {
+                for ((k, v), (key_at, child)) in pairs.iter().zip(entries) {
+                    if k.as_scalar() == Some(key) {
+                        out.push(*key_at);
+                    }
+                    collect(v, child, key, out);
+                }
+            }
+            (YamlValue::Sequence(items), Located::Sequence { items: at, .. }) => {
+                for (item, item_at) in items.iter().zip(at) {
+                    collect(item, item_at, key, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (value, located) = load_restricted_located(text).ok()?;
+    let lines = Lines::new(text);
+    let (_, value, located, reached) = walk(&lines, &value, &located, steps);
+    if !reached {
+        return None;
+    }
+    let mut found = Vec::new();
+    collect(value, located, key, &mut found);
+    match found.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -328,5 +443,72 @@ mod tests {
             canonical_node_spans("p.stellar.yaml", &text),
             node_spans("p.stellar.yaml", &text)
         );
+    }
+
+    #[test]
+    fn locate_finds_keys_and_items() {
+        let (a, b) = (id(1), id(2));
+        let text = format!(
+            "format: x\nnodes:\n  -\n    id: \"{a}\"\n    payload:\n      width: 1px\n      colour: red\n  - id: \"{b}\"\n    colour: blue\n"
+        );
+        let at = |line, col| Some(Position { line, col });
+        assert_eq!(locate(&text, &[Step::Key("format")]), at(1, 1));
+        assert_eq!(
+            locate(&text, &[Step::Key("nodes"), Step::Index(0)]),
+            at(3, 3)
+        );
+        assert_eq!(
+            locate(&text, &[Step::Key("nodes"), Step::Index(1)]),
+            at(8, 3)
+        );
+        // 길이 끊기면 마지막으로 닿은 곳.
+        assert_eq!(
+            locate(&text, &[Step::Key("nodes"), Step::Index(5)]),
+            at(2, 1)
+        );
+        assert_eq!(
+            locate_unique_key(&text, &[Step::Key("nodes"), Step::Index(0)], "colour"),
+            at(7, 7)
+        );
+        assert_eq!(
+            locate_unique_key(&text, &[Step::Key("nodes"), Step::Index(1)], "colour"),
+            at(9, 5)
+        );
+        // 파일 전체에서는 두 번 나오므로 고르지 않습니다.
+        assert_eq!(locate_unique_key(&text, &[], "colour"), None);
+        assert_eq!(
+            locate_exact(
+                &text,
+                &[Step::Key("nodes"), Step::Index(1), Step::Key("colour")]
+            ),
+            at(9, 5)
+        );
+        assert_eq!(
+            locate_exact(&text, &[Step::Key("nodes"), Step::Index(5)]),
+            None
+        );
+        assert_eq!(locate("x", &[]), at(1, 1));
+        assert_eq!(locate("a: [", &[]), None);
+    }
+
+    #[test]
+    fn conflict_markers_are_found_at_the_marker_line() {
+        let text = "a: 1\n<<<<<<< HEAD\nb: 2\n=======\nb: 3\n>>>>>>> topic\n";
+        assert_eq!(conflict_marker(text), Some(Position { line: 2, col: 1 }));
+        let diff3 = "a: 1\n||||||| base\n";
+        assert_eq!(conflict_marker(diff3), Some(Position { line: 2, col: 1 }));
+        assert_eq!(
+            conflict_marker("\u{feff}a: 1\r\n=======\r\n"),
+            Some(Position { line: 2, col: 1 })
+        );
+        // 들여쓴 줄, 더 긴 줄, 값 안의 같은 글자는 표시가 아닙니다.
+        for text in [
+            "a: 1\n  <<<<<<< x\n",
+            "a: 1\n========\n",
+            "a: \"<<<<<<< x\"\n",
+            "a: 1\n<<<<<<<<\n",
+        ] {
+            assert_eq!(conflict_marker(text), None, "{text:?}");
+        }
     }
 }

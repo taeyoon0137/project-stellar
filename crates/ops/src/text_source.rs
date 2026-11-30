@@ -76,6 +76,19 @@ impl From<TextSourceError> for TextSourceOperationError {
             TextSourceError::Unsupported(message) => Self::Unsupported(message),
             TextSourceError::Changed => Self::Changed,
             TextSourceError::Io(error) => Self::Io(error.kind()),
+            // 원본 위치(ADR-0149 결정 5)는 메시지 앞 `경로:줄:열`로 옮깁니다. 종류는 원인을 따릅니다.
+            TextSourceError::Located(located) => {
+                let place = located.place();
+                match located.cause {
+                    TextSourceError::Invalid(message) => {
+                        Self::Invalid(format!("{place}: {message}"))
+                    }
+                    TextSourceError::Unsupported(message) => {
+                        Self::Unsupported(format!("{place}: {message}"))
+                    }
+                    other => Self::from(other),
+                }
+            }
         }
     }
 }

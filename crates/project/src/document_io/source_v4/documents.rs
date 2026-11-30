@@ -182,7 +182,11 @@ pub fn decode(
                 "추가 root 문서 폴더 안에 다른 추가 문서가 있습니다: {dir}"
             )));
         }
-        let project = decode_project(&sub).map_err(|e| invalid(format!("{dir}: {e}")))?;
+        // 위치가 붙은 오류(ADR-0149 결정 5)는 경로를 `design/` 기준으로 옮깁니다.
+        let project = decode_project(&sub).map_err(|e| match e.location() {
+            Some(_) => e.within(&dir),
+            None => invalid(format!("{dir}: {e}")),
+        })?;
         if !project.components.is_empty()
             || !project.token_sets.is_empty()
             || !project.images.is_empty()

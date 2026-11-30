@@ -35,6 +35,106 @@ pub enum TextSourceError {
     Changed,
     /// 파일 접근 오류.
     Io(io::Error),
+    /// 원본 안 위치(파일·줄·열)를 붙인 오류(ADR-0149 결정 5). 종류는 [`TextSourceError::cause`]로 봅니다.
+    Located(Box<LocatedSourceError>),
+}
+
+/// 원본 안 위치를 붙인 [`TextSourceError`].
+#[derive(Debug)]
+pub struct LocatedSourceError {
+    /// `design/` 기준 파일 경로(`/` 구분).
+    pub path: String,
+    /// 1-기반 줄. 모르면 `None`.
+    pub line: Option<usize>,
+    /// 1-기반 열(문자 단위). 모르면 `None`.
+    pub column: Option<usize>,
+    /// 원인 종류와 따로 정한 진단 code(`yaml-syntax`, `merge-conflict`, `file-too-large`). `None`이면 원인 종류로 정합니다.
+    pub code: Option<&'static str>,
+    /// 위치가 없는 원인.
+    pub cause: TextSourceError,
+}
+
+impl LocatedSourceError {
+    /// 알 수 있는 데까지의 `경로:줄:열`.
+    pub fn place(&self) -> String {
+        match (self.line, self.column) {
+            (Some(line), Some(column)) => format!("{}:{line}:{column}", self.path),
+            (Some(line), None) => format!("{}:{line}", self.path),
+            _ => self.path.clone(),
+        }
+    }
+
+    /// 종류 접두어 없는 원인 메시지.
+    pub fn message(&self) -> String {
+        match &self.cause {
+            TextSourceError::Invalid(message) | TextSourceError::Unsupported(message) => {
+                message.clone()
+            }
+            TextSourceError::Io(error) => error.to_string(),
+            other => other.to_string(),
+        }
+    }
+}
+
+impl TextSourceError {
+    /// 위치를 벗긴 원인. 위치가 없으면 자기 자신입니다.
+    pub fn cause(&self) -> &TextSourceError {
+        match self {
+            Self::Located(located) => &located.cause,
+            other => other,
+        }
+    }
+
+    /// 붙은 위치.
+    pub fn location(&self) -> Option<&LocatedSourceError> {
+        match self {
+            Self::Located(located) => Some(located),
+            _ => None,
+        }
+    }
+
+    /// `path` 파일의 위치를 붙입니다. 이미 위치가 있으면 더 안쪽에서 찾은 위치이므로 그대로 둡니다.
+    pub fn at(
+        self,
+        path: impl Into<String>,
+        position: Option<crate::yaml::Position>,
+        code: Option<&'static str>,
+    ) -> TextSourceError {
+        if self.location().is_some() {
+            return self;
+        }
+        Self::Located(Box::new(LocatedSourceError {
+            path: path.into(),
+            line: position.map(|p| p.line),
+            column: position.map(|p| p.col),
+            code,
+            cause: self,
+        }))
+    }
+
+    /// 원인 메시지 앞에 문맥(예: `node <id>`)을 붙입니다. 위치는 그대로입니다.
+    pub fn context(self, context: impl fmt::Display) -> TextSourceError {
+        match self {
+            Self::Invalid(message) => Self::Invalid(format!("{context}: {message}")),
+            Self::Unsupported(message) => Self::Unsupported(format!("{context}: {message}")),
+            Self::Located(mut located) => {
+                located.cause = located.cause.context(context);
+                Self::Located(located)
+            }
+            other => other,
+        }
+    }
+
+    /// 위치 경로 앞에 `dir`(끝 `/` 포함)을 붙입니다. 하위 폴더를 따로 읽은 결과를 `design/` 기준으로 옮길 때 씁니다.
+    pub fn within(self, dir: &str) -> TextSourceError {
+        match self {
+            Self::Located(mut located) => {
+                located.path = format!("{dir}{}", located.path);
+                Self::Located(located)
+            }
+            other => other,
+        }
+    }
 }
 
 impl fmt::Display for TextSourceError {
@@ -44,6 +144,17 @@ impl fmt::Display for TextSourceError {
             Self::Unsupported(message) => write!(f, "지원하지 않는 텍스트 원본 의미: {message}"),
             Self::Changed => f.write_str("원본이 외부에서 변경되었습니다. 다시 열고 병합하세요"),
             Self::Io(error) => write!(f, "텍스트 원본 I/O: {error}"),
+            Self::Located(located) => {
+                let place = located.place();
+                match &located.cause {
+                    Self::Invalid(message) => write!(f, "텍스트 원본 검증: {place}: {message}"),
+                    Self::Unsupported(message) => {
+                        write!(f, "지원하지 않는 텍스트 원본 의미: {place}: {message}")
+                    }
+                    Self::Io(error) => write!(f, "텍스트 원본 I/O: {place}: {error}"),
+                    other => write!(f, "{place}: {other}"),
+                }
+            }
         }
     }
 }

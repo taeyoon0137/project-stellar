@@ -323,3 +323,21 @@ text-styles:                 # 문서 StableId 오름차순, 각 항목은 위 T
 ## Git 병합
 
 줄이 병합 단위입니다. 사이에 바뀌지 않은 줄이 있는 두 속성(예: `background`와 `width`)은 일반 `git merge`로 합쳐집니다. registry 순서에서 바로 이웃한 두 줄(`width`·`height`, 이웃한 모서리)을 서로 다른 브랜치가 바꾸면 Git 텍스트 충돌로 남고 자동 해결은 merge driver(XXIV.2.1) 이후입니다.
+
+## 읽기 오류와 위치
+
+다중 파일 원본을 읽지 못하면 오류에 파일(`design/` 기준)과 1부터 센 줄·열을 붙입니다(ADR-0149 결정 5·6). `stellar text-source check-project`는 메시지 앞에 `경로:줄:열`을 쓰고, 열기·외부 변경·`stellar query`의 진단(`SourceDiagnostic`)은 같은 위치와 아래 code를 냅니다.
+
+| 원인 | 위치 | 진단 code |
+|---|---|---|
+| 제한 YAML 문법 오류(중복 키, anchor, tag 등) | loader가 가리킨 곳 | `yaml-syntax` |
+| 남은 Git 병합 충돌 표시(줄 맨 앞 `<<<<<<<`·`\|\|\|\|\|\|\|`·`>>>>>>>`, 줄 전체 `=======`) | 경로 순서로 첫 파일의 첫 표시 줄, 열 1. 다른 원인보다 먼저 알림 | `merge-conflict` |
+| 파일 하나 1 MiB 초과, 원본 전체 상한 초과 | 그 파일 | `file-too-large` |
+| UTF-8이 아님 | 첫 잘못된 byte의 줄·열 | `invalid-source` |
+| `nodes` 항목의 모르는 키 | 그 키 | `unsupported-source` |
+| `nodes` 항목의 빠진 키, 값 정규형 위반, 모르는 node 종류, 순서 위반, 부모 위치 위반 | 그 항목의 `-`(메시지에 `node <id>`) | `invalid-source` 또는 `unsupported-source` |
+| View·문서·catalog·Context·컴포넌트·token 파일의 키·값 오류 | 그 파일의 해당 키(모르면 파일) | 원인 종류 |
+| 문서 validator 위반(파일 사이 id 중복, 부모 순환, OrderKey 중복 등) | 첫 위반의 node 항목·View·페이지 정의. id 중복이면 먼저 나온 곳도 메시지에 적음 | `invalid-source` |
+| 모르는 경로, 참조하지 않은 파일 | 그 파일(줄 없음) | `invalid-source` |
+
+충돌 표시는 merge driver(`stellar merge-driver install`)를 쓰지 않은 텍스트 merge가 남깁니다. `stellar merge-driver resolve`로 해결하거나 표시를 지운 뒤 다시 엽니다.
