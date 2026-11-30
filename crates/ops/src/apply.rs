@@ -1030,13 +1030,11 @@ fn project_leases(
     let LockPolicy::Required { dir } = lock else {
         return Ok(LeaseTable::new());
     };
-    // 이 프로젝트 key의 조정 디렉터리까지 봅니다. 다른 프로젝트가 `agent-leases`를 만들었어도 이 프로젝트 key
-    // 디렉터리가 없으면 lease를 잡은 쪽이 없고, 열기(`open`)가 디렉터리를 만들지 않게 합니다.
+    // 이 프로젝트 key의 조정 디렉터리가 없으면 lease를 잡은 쪽이 없고, 열기(`open`)가 디렉터리를 만들지 않게 합니다.
     let (base, key) = crate::lock::lease_location(dir, snapshot.project_id(), snapshot.root())
         .map_err(ApplyError::Lock)?;
-    match std::fs::symlink_metadata(base.join(&key)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(LeaseTable::new()),
-        _ => {}
+    if crate::lock::lease_dir_missing(&base, &key) {
+        return Ok(LeaseTable::new());
     }
     crate::lock::lease_coordinator(dir, snapshot.project_id(), snapshot.root())
         .map_err(ApplyError::Lock)?

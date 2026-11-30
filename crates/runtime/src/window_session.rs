@@ -1768,12 +1768,10 @@ impl ProjectWindowSession {
             Ok(table) => Ok(table),
             Err(error) => {
                 // 연 뒤 조정 디렉터리가 지워졌으면 여는 때와 같이 lease를 잡은 쪽이 없습니다. 다음 읽기가 다시 봅니다.
-                let gone = self.leases.watch.as_ref().is_some_and(|watch| {
-                    matches!(
-                        std::fs::symlink_metadata(watch.coordinator().dir()),
-                        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound
-                    )
-                });
+                let gone = matches!(
+                    &self.leases.location,
+                    Some(Some((base, key))) if stellar_ops::lock::lease_dir_missing(base, key)
+                );
                 if gone {
                     self.leases.watch = None;
                     return Ok(stellar_commands::lock::lease::LeaseTable::new());
@@ -1826,12 +1824,8 @@ impl ProjectWindowSession {
             return Ok(None);
         };
         if self.leases.watch.is_none() {
-            // 이 프로젝트 key의 조정 디렉터리까지 봅니다(다른 프로젝트가 `agent-leases`를 만들었을 수 있음).
-            let missing = matches!(
-                std::fs::symlink_metadata(base.join(key)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            );
-            if missing && !create {
+            // 판정용 읽기는 조정 디렉터리를 만들지 않습니다(`stellar apply`와 같은 규칙 하나).
+            if !create && stellar_ops::lock::lease_dir_missing(base, key) {
                 return Ok(None);
             }
             let coordinator = ProjectLockCoordinator::open(base, key)?;
