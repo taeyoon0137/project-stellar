@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::*;
 use crate::export_png::fixture::{document_id, save_image_project, solid_png, view_id, Variant};
 use crate::export_svg::{render_view_svg_with, ViewSvgError};
-use crate::parser_isolation::{ParserIsolation, WorkerProcess};
+use crate::parser_isolation::{worker_failure_hint, ParserIsolation, WorkerFailure, WorkerProcess};
 use crate::snapshot::open_snapshot;
 use crate::test_support::{scaffold_project, TempDir};
 use stellar_assets::isolate::frame::{read_payload, read_request_header, RequestHeader};
@@ -152,7 +152,7 @@ fn image_assets_are_checked_once_in_the_worker_and_render_the_same_bytes() {
     assert_sent_check(&count, &png);
 }
 
-/// worker가 결과를 내지 못하면(crash·worker 없음·시간 상한) 내보내기는 거부이고 파일을 쓰지 않습니다. 진단 확인
+/// worker가 결과를 내지 못하면(crash·worker 없음·시간·메모리 상한) 내보내기는 거부이고 파일을 쓰지 않습니다. 진단 확인
 /// (`accept_issues`)으로도 넘기지 않고 in-process로 대신 해석하지 않습니다.
 #[test]
 fn worker_failures_reject_the_export_without_writing() {
@@ -169,10 +169,16 @@ fn worker_failures_reject_the_export_without_writing() {
             ..WorkerLimits::default()
         },
     );
+    let memory = shell(
+        "/bin/cat > /dev/null; exit 86",
+        &[],
+        WorkerLimits::default(),
+    );
     for (policy, expected) in [
         (&crash, "비정상 종료"),
         (&missing, "worker를 시작하지 못했습니다"),
         (&slow, "시간 상한"),
+        (&memory, "메모리 상한"),
     ] {
         let mut req = request(&dir);
         req.accept_issues = true;
@@ -189,11 +195,27 @@ fn worker_failures_reject_the_export_without_writing() {
             Err(ViewSvgError::Prepare(ViewExportError::Rejected(_)))
         ));
     }
-    // worker 없음은 고치는 방법을 함께 알립니다.
+    // worker 없음·메모리·시간 상한은 설정 값에 맞춘 고치는 방법을 함께 알리고, crash는 앱 안 해석을 권하지 않습니다.
+    for (policy, failure) in [
+        (
+            &missing,
+            WorkerFailure::SpawnFailed(std::io::ErrorKind::NotFound),
+        ),
+        (&memory, WorkerFailure::MemoryLimitExceeded),
+        (&slow, WorkerFailure::TimedOut),
+    ] {
+        let error = render_view_png_with(&snapshot, &request(&dir), policy).unwrap_err();
+        if let Some(hint) = worker_failure_hint(&failure) {
+            assert!(error.to_string().contains(&format!(" ({hint})")), "{error}");
+        }
+    }
     let error = render_view_png_with(&snapshot, &request(&dir), &missing).unwrap_err();
     assert!(error
         .to_string()
-        .contains("STELLAR_PARSER_ISOLATION=in-process"));
+        .contains("stellar-parser-worker)이 필요합니다"));
+    assert_eq!(worker_failure_hint(&WorkerFailure::Crashed), None);
+    let error = render_view_png_with(&snapshot, &request(&dir), &crash).unwrap_err();
+    assert!(!error.to_string().contains("in-process"), "{error}");
     // 같은 process에서 다음 내보내기는 그대로 동작합니다.
     assert!(render_view_png_with(&snapshot, &request(&dir), &ParserIsolation::InProcess).is_ok());
 }

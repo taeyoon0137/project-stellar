@@ -184,3 +184,57 @@ fn unreadable_project_roots_are_untrusted() {
         ));
     }
 }
+
+/// worker 실패 안내는 설정 값에 맞습니다: `auto`(없음·빈 값)만 프로젝트 신뢰를 안내하고, `worker`·모르는 값은 그 값이
+/// 신뢰한 프로젝트도 worker로 보낸다고 알립니다. `in-process` 설정에서 worker를 썼다면(호출자가 정책을 직접 넘김) 설정
+/// 안내가 없습니다. crash 같은 parser 실패에는 앱 안 해석을 권하지 않습니다.
+#[test]
+fn failure_hints_follow_the_setting_value() {
+    use std::ffi::OsStr;
+    let spawn = WorkerFailure::SpawnFailed(std::io::ErrorKind::NotFound);
+    let memory = WorkerFailure::MemoryLimitExceeded;
+    for auto in [None, Some(OsStr::new("")), Some(OsStr::new("auto"))] {
+        let hint = failure_hint(&spawn, auto).unwrap();
+        assert!(
+            hint.contains("stellar-parser-worker)이 필요합니다"),
+            "{hint}"
+        );
+        assert!(hint.contains("프로젝트를 신뢰하거나"), "{hint}");
+        assert!(
+            hint.contains("STELLAR_PARSER_ISOLATION=in-process"),
+            "{hint}"
+        );
+        let hint = failure_hint(&memory, auto).unwrap();
+        assert!(hint.contains("이 이미지를 믿을 수 있으면"), "{hint}");
+        assert!(hint.contains("프로젝트를 신뢰하거나"), "{hint}");
+    }
+    let worker = failure_hint(&spawn, Some(OsStr::new("worker"))).unwrap();
+    assert!(!worker.contains("프로젝트를 신뢰하거나"), "{worker}");
+    assert!(
+        worker.contains("STELLAR_PARSER_ISOLATION=worker이면 신뢰한 프로젝트도 worker에서"),
+        "{worker}"
+    );
+    assert!(
+        worker.contains("STELLAR_PARSER_ISOLATION=in-process로 두면"),
+        "{worker}"
+    );
+    let unknown = failure_hint(&WorkerFailure::TimedOut, Some(OsStr::new("off"))).unwrap();
+    assert!(!unknown.contains("프로젝트를 신뢰하거나"), "{unknown}");
+    assert!(
+        unknown
+            .contains("STELLAR_PARSER_ISOLATION 값 \"off\"은(는) 모르는 값이라 worker로 읽으므로"),
+        "{unknown}"
+    );
+    assert_eq!(
+        failure_hint(&spawn, Some(OsStr::new("in-process"))).as_deref(),
+        Some("parser worker 실행 파일(stellar-parser-worker)이 필요합니다")
+    );
+    assert_eq!(failure_hint(&memory, Some(OsStr::new("in-process"))), None);
+    for failure in [
+        WorkerFailure::Crashed,
+        WorkerFailure::NoReply,
+        WorkerFailure::BadRequest("x".into()),
+    ] {
+        assert_eq!(failure_hint(&failure, None), None, "{failure}");
+    }
+}

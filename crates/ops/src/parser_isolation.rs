@@ -8,16 +8,18 @@
 //!   프로젝트(저장소 없음·읽기 실패·`stellar.yaml` 해석 실패 포함)는 worker process입니다.
 //! - **worker 위치**: `STELLAR_PARSER_WORKER`(절대 경로) 또는 현재 실행 파일 옆의 `stellar-parser-worker`입니다.
 //! - **실패**: worker가 결과를 내지 못하면(worker 없음·crash·시간·메모리 상한·잘못된 응답) 호출 지점은 그 입력을 쓰지
-//!   않습니다. in-process로 대신 해석하지 않습니다(fail closed).
+//!   않습니다. in-process로 대신 해석하지 않습니다(fail closed). 알릴 해결 방법은 [`worker_failure_hint`]입니다.
 //!
 //! 호출 지점: 저장 View 내보내기의 이미지 asset([`crate::export_view`], PNG·SVG), project 글꼴 열기·가져오기
 //! ([`ParserFontCheck`], 앱 runtime 글꼴 loader).
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub use stellar_assets::isolate::{
     IsolationSetting, ParserIsolation, WorkerDiagnostic, WorkerFailure, WorkerProcess,
 };
+use stellar_assets::isolate::{FLAG_AUTO, FLAG_IN_PROCESS, FLAG_WORKER, SETTING_ENV};
 use stellar_parser_worker::font::FontProbeRequest;
 use stellar_project::fonts::check::{FontCheckFailure, FontFaceCheck};
 use stellar_project::identity::{parse_project_id, ProjectIdentity};
@@ -60,6 +62,56 @@ pub fn root_parser_isolation(root: &Path) -> ParserIsolation {
     match id {
         Some(id) => project_parser_isolation(root, id),
         None => IsolationSetting::from_env().resolve(false, WorkerProcess::locate),
+    }
+}
+
+/// worker가 결과를 내지 못했을 때 알릴 해결 방법(ADR-0160 결정 4). 현재 process 환경의 설정 값에 맞춥니다.
+///
+/// - worker를 시작하지 못함(`SpawnFailed`): worker 실행 파일이 필요하다는 것과 앱 안에서 해석하는 방법.
+/// - 메모리·시간 상한(`MemoryLimitExceeded`·`TimedOut`): 이미지를 믿을 수 있을 때 앱 안에서 해석하는 방법.
+/// - 그 밖(crash·잘못된 응답 등): 없음. parser가 그 입력에서 실패했으므로 앱 안 해석을 권하지 않습니다.
+///
+/// 앱 안에서 해석하는 방법은 설정이 `auto`이면 프로젝트 신뢰와 `in-process` 설정이고, `worker`·모르는 값이면 그 값이
+/// 신뢰한 프로젝트도 worker로 보낸다는 것과 바꿀 값입니다. 설정이 `in-process`인데 worker를 썼다면 호출자가 정책을 직접
+/// 넘긴 것이므로 설정 안내를 붙이지 않습니다.
+pub fn worker_failure_hint(failure: &WorkerFailure) -> Option<String> {
+    failure_hint(failure, std::env::var_os(SETTING_ENV).as_deref())
+}
+
+fn failure_hint(failure: &WorkerFailure, setting: Option<&OsStr>) -> Option<String> {
+    let remedy = in_process_remedy(setting);
+    match failure {
+        WorkerFailure::SpawnFailed(_) => Some(match remedy {
+            Some(remedy) => format!("{WORKER_NEEDED}. {remedy}"),
+            None => WORKER_NEEDED.to_string(),
+        }),
+        WorkerFailure::MemoryLimitExceeded | WorkerFailure::TimedOut => {
+            remedy.map(|remedy| format!("이 이미지를 믿을 수 있으면: {remedy}"))
+        }
+        _ => None,
+    }
+}
+
+const WORKER_NEEDED: &str = "parser worker 실행 파일(stellar-parser-worker)이 필요합니다";
+
+fn in_process_remedy(setting: Option<&OsStr>) -> Option<String> {
+    let switch = format!("{SETTING_ENV}={FLAG_AUTO}(신뢰한 프로젝트만) 또는 {SETTING_ENV}={FLAG_IN_PROCESS}로 두면 앱 안에서 해석합니다");
+    match IsolationSetting::from_env_value(setting.map(OsStr::to_os_string)) {
+        IsolationSetting::Auto => Some(format!(
+            "프로젝트를 신뢰하거나 {SETTING_ENV}={FLAG_IN_PROCESS}로 두면 앱 안에서 해석합니다"
+        )),
+        IsolationSetting::InProcess => None,
+        IsolationSetting::Worker => {
+            let value = setting.map(OsStr::to_string_lossy).unwrap_or_default();
+            let read = if value == FLAG_WORKER {
+                format!("{SETTING_ENV}={FLAG_WORKER}이면")
+            } else {
+                format!("{SETTING_ENV} 값 {value:?}은(는) 모르는 값이라 {FLAG_WORKER}로 읽으므로")
+            };
+            Some(format!(
+                "{read} 신뢰한 프로젝트도 worker에서 해석합니다. {switch}"
+            ))
+        }
     }
 }
 

@@ -53,8 +53,13 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
    상한, 잘못된 응답) 그 입력은 쓰지 않습니다. in-process로 대신 해석하지 않습니다. parser의 typed 거부(잘린 PNG,
    SFNT가 아닌 bytes 등)는 두 정책에서 같은 값이고 이전과 같은 결과입니다.
    - 내보내기: worker 실패는 `ViewExportError::Rejected`(CLI `png-rejected`·`svg-rejected`, 종료 1)이고 파일을 쓰지 않습니다.
-     `--accept-issues`로도 넘기지 않습니다. 메시지는 asset id와 진단이고, worker를 시작하지 못했으면 고치는 방법(신뢰 또는
-     `STELLAR_PARSER_ISOLATION=in-process`)을 붙입니다. typed 거부는 이전처럼 읽을 수 없는 이미지(없는 이미지 사전 진단)입니다.
+     `--accept-issues`로도 넘기지 않습니다. 메시지는 asset id와 진단입니다. typed 거부는 이전처럼 읽을 수 없는 이미지(없는
+     이미지 사전 진단)입니다.
+   - 고치는 방법 안내(`stellar_ops::parser_isolation::worker_failure_hint`): worker를 시작하지 못함, 메모리 상한, 시간 상한에만
+     붙입니다. 안내는 그때의 설정 값에 맞춥니다. `auto`(없음·빈 값)이면 프로젝트 신뢰 또는 `in-process` 설정을 알리고,
+     `worker`이거나 모르는 값이면 그 값(모르는 값은 그대로 보여 줌)이 신뢰한 프로젝트도 worker로 보낸다는 것과 `auto`·
+     `in-process`로 바꾸는 방법을 알립니다. 설정이 `in-process`인데 worker를 썼다면 호출자가 정책을 직접 넘긴 것이므로 설정
+     안내를 붙이지 않습니다. crash·잘못된 응답처럼 parser가 그 입력에서 실패한 경우에는 앱 안 해석을 권하지 않습니다.
    - 앱 글꼴 loader: 그 face는 읽지 못한 face(`None`)이고 기본 chain으로 그립니다. 같은 face·record 조합은 다시 시도하지
      않습니다(기존 load 실패와 같은 cache).
    - 가져오기: `ProjectFontImportError::FaceCheck { face_index, failure }`이고 record를 만들지 않습니다. 이미 복사한 content는
@@ -142,7 +147,7 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
   올리지 않습니다(ADR-0143 개정).
 - 공개 API: `stellar_assets::isolate::{IsolationSetting, SETTING_ENV, WORKER_PATH_ENV, FLAG_AUTO, WorkerProcess::locate}`,
   `stellar_parser_worker::{PngCheckJob, PngSummary, png::check_png_isolated, png::png_check_memory_bytes}`,
-  `stellar_ops::parser_isolation`,
+  `stellar_ops::parser_isolation`(`worker_failure_hint` 포함),
   `stellar_project::fonts::check`가 새로 생깁니다. `ProjectFontRecord::load_face`·`load_document_face`·`import_project_font`는
   검사 인자를 더 받고, `ProjectFaceError::Check`·`ProjectFontImportError::FaceCheck` variant가 생깁니다.
 

@@ -21,7 +21,8 @@
 //!   않은 프로젝트는 worker process). 검사 결과는 asset마다 한 번만 만들고 사전 진단·렌더·SVG writer가 같이 씁니다.
 //!   - typed 거부(잘린 PNG 등)는 두 정책에서 같고, 이전처럼 읽을 수 없는 이미지(없는 이미지 진단)입니다.
 //!   - worker가 결과를 내지 못하면(worker 없음·crash·시간·메모리 상한) [`ViewExportError::Rejected`]이고 파일을 쓰지
-//!     않습니다. `accept_issues`로도 넘기지 않고, in-process로 대신 해석하지 않습니다.
+//!     않습니다. `accept_issues`로도 넘기지 않고, in-process로 대신 해석하지 않습니다. worker 없음·시간·메모리 상한이면
+//!     설정 값에 맞춘 해결 방법을 붙입니다([`worker_failure_hint`]).
 //!   - 렌더(CPU target)는 검사를 통과한 같은 bytes를 같은 decoder 상한([`DecodeLimits::default`])으로 앱 안에서 다시
 //!     decode합니다. decoder는 결정론적이므로 worker를 통과한 입력은 같은 경로를 같은 결과로 지납니다.
 //!   - 검사의 worker 메모리 상한은 그 decoder 상한에서 계산합니다(`check_png_isolated`, ADR-0160 개정). 앱 안 재해석이
@@ -64,7 +65,7 @@ use stellar_storage::chunk::kinds::KIND_ASSET_METADATA;
 use stellar_storage::chunk::store::ChunkStore;
 use stellar_storage::hash::ContentHash;
 
-use crate::parser_isolation::{ParserIsolation, WorkerDiagnostic, WorkerFailure};
+use crate::parser_isolation::{worker_failure_hint, ParserIsolation, WorkerDiagnostic};
 use stellar_parser_worker::png::{check_png_isolated, PngCheckJob};
 
 use crate::core_types::ids::StableId;
@@ -256,14 +257,11 @@ impl ExportAssetSource for GenerationAssets {
     }
 }
 
-/// worker 실패를 내보내기 거부 문장으로 바꿉니다.
+/// worker 실패를 내보내기 거부 문장으로 바꿉니다. 해결 방법은 설정 값에 맞춥니다([`worker_failure_hint`]).
 fn worker_rejection(asset: StableId, diagnostic: &WorkerDiagnostic) -> ViewExportError {
-    let hint = match diagnostic.failure {
-        WorkerFailure::SpawnFailed(_) => {
-            " (parser worker 실행 파일이 필요합니다. 신뢰한 프로젝트이거나 STELLAR_PARSER_ISOLATION=in-process이면 앱 안에서 해석합니다)"
-        }
-        _ => "",
-    };
+    let hint = worker_failure_hint(&diagnostic.failure)
+        .map(|hint| format!(" ({hint})"))
+        .unwrap_or_default();
     ViewExportError::Rejected(format!(
         "이미지 asset {asset}를 격리 해석하지 못했습니다: {diagnostic}{hint}"
     ))
