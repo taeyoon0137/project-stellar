@@ -1147,6 +1147,8 @@ impl Pipeline {
                     .set_preview(preview, &self.wall)
                     .map_err(|e| format!("scene preview: {e}"))?;
                 self.record_build(built);
+                // 가시 후보는 지금 scene(preview 포함)의 bounds로 고릅니다.
+                self.index.refresh(self.scene.snapshot());
             }
             self.cold_pending = false;
         } else if let Some((edits, dirty)) = commit {

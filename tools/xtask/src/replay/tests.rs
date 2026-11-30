@@ -256,6 +256,52 @@ fn render_draws_only_viewport_candidates() {
 }
 
 #[test]
+fn cold_first_preview_culls_with_the_previewed_bounds() {
+    // 회귀(ADR-0158 결정 4): cold 측정 첫 event가 preview를 넣으면, 처음부터 만든 공간 인덱스를 preview 뒤 scene으로
+    // 갱신해야 가시 후보가 preview 뒤 bounds로 골라집니다. 첫 card를 끌다가 측정 첫 event에서 viewport 밖으로
+    // 옮기면, 그 frame의 가시 후보는 warm(preview마다 갱신)과 같아야 합니다.
+    let fixture = load_fixture(&SMALL).unwrap();
+    let drag = replay(ReplayScenario::Drag, &fixture);
+    let (x, y) = match drag.events[0].input {
+        super::file::ReplayInput::Down { x, y } => (x, y),
+        ref other => panic!("{other:?}"),
+    };
+    let event = |n: u64, input| super::file::ReplayEvent {
+        at_nanos: n * super::runner::FRAME_NANOS,
+        input,
+    };
+    let file = |cache| ReplayFile {
+        cache,
+        measure_from: 2,
+        events: vec![
+            event(0, super::file::ReplayInput::Down { x, y }),
+            event(
+                1,
+                super::file::ReplayInput::Move {
+                    x: x + 10.0,
+                    y: y + 10.0,
+                },
+            ),
+            event(
+                2,
+                super::file::ReplayInput::Move {
+                    x: x + 5_000.0,
+                    y: y + 10.0,
+                },
+            ),
+        ],
+        ..drag.clone()
+    };
+    let warm = run_replay(&file(CacheState::Warm), &fixture).unwrap();
+    let cold = run_replay(&file(CacheState::Cold), &fixture).unwrap();
+    assert_eq!(
+        (cold.cull_candidates, cold.cull_visible),
+        (warm.cull_candidates, warm.cull_visible),
+        "cold 첫 frame이 preview 전 bounds로 가시 후보를 골랐습니다"
+    );
+}
+
+#[test]
 fn other_fixtures_replay_the_same_scenarios() {
     // fixture(ADR-0158 결정 1): 큰 문서(가시 node가 문서의 10분의 1)와 64단 깊이 문서도 같은 시나리오를 재생합니다.
     for spec in [
