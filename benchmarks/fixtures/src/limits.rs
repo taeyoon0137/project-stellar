@@ -6,6 +6,9 @@
 //! - [`visible_nodes`]: 문서 fixture. viewport 안 **유효 가시**(자신과 모든 조상의 visible이
 //!   true이고 world bounds가 viewport와 겹침) node가 정확히 목표 수이고, 숨김 subtree와 viewport
 //!   밖 subtree를 함께 둡니다. 문서 validator(VI.10.1)를 통과합니다.
+//! - [`large_document`]: 같은 구성에서 viewport 밖 subtree를 늘려 활성 문서 node 수를 정확히 목표로 맞춘 문서
+//!   fixture입니다(§5.3 활성 문서 200,000 node, 가시 20,000). 재생 측정(ADR-0158)이 씁니다.
+//! - [`deep_document_fixture`]: [`deep_document`]를 재생 측정이 쓰는 [`VisibleFixture`] 모양으로 감쌉니다.
 //! - [`component_instances`]: 컴포넌트 fixture. 영속 문서 레코드에는 아직 ComponentInstance
 //!   payload variant가 없으므로(VI.10), IX.2 scene 표현(`NodeColumns` + `ScenePayloads` +
 //!   `ComponentLibrary`)으로 만듭니다. library 등록 검증(IX.1.1)과 모든 인스턴스의 expansion
@@ -95,7 +98,8 @@ pub struct VisibleFixture {
     pub root: StableId,
     /// viewport(View root 좌표계).
     pub viewport: Rect,
-    /// 구성상 유효 가시 node 수(= 목표).
+    /// 유효 가시 node 수. [`visible_nodes`]·[`large_document`]는 구성상 목표와 같고, [`deep_document_fixture`]는
+    /// [`count_visible_in_viewport`] 검산 값입니다.
     pub visible_nodes: usize,
     /// 숨김 subtree node 수(section 포함).
     pub hidden_nodes: usize,
@@ -105,6 +109,16 @@ pub struct VisibleFixture {
     pub cards: Vec<StableId>,
     /// content hash.
     pub content_hash: ContentHash,
+}
+
+/// 격자 문서의 구성(가시 card 뒤에 숨김 section과 viewport 밖 section).
+struct GridSpec {
+    /// 문서 이름.
+    title: &'static str,
+    /// 유효 가시 node 목표(root 포함).
+    visible: usize,
+    /// viewport 밖 section 아래 card node 수(section 제외). 마지막 card는 남은 수만큼만 둡니다.
+    offscreen_card_nodes: usize,
 }
 
 /// 가시 node가 정확히 `target`개인 문서 fixture를 만듭니다.
@@ -120,6 +134,89 @@ pub fn visible_nodes(seed: u64, target: usize) -> Result<VisibleFixture, Fixture
             reason: "가시 node 목표는 1..=1,000,000이어야 합니다",
         });
     }
+    let spec = GridSpec {
+        title: "Visible 20k",
+        visible: target,
+        offscreen_card_nodes: OFFSCREEN_CARDS * CARD_NODES,
+    };
+    let (built, cards) = grid_document(seed, &spec)?;
+    let mut digest = FixtureDigest::new("visible-nodes", seed);
+    digest.parameter("target", target as u64);
+    digest.document(&built.serialized);
+    Ok(grid_fixture(built, cards, &spec, digest.finish()))
+}
+
+/// 활성 문서 node 수 목표 상한(오입력 방지).
+pub const MAX_LARGE_TOTAL: usize = 1_000_000;
+
+/// 활성 문서 node 수 목표(아키텍처 §5.3).
+pub const LARGE_DOCUMENT_TARGET: usize = 200_000;
+
+/// 활성 문서 node가 정확히 `total`개이고 그중 가시 node가 `total / 10`(최대 20,000)개인 문서 fixture를 만듭니다.
+///
+/// [`visible_nodes`]와 같은 격자 구성(가시 card → 숨김 section → viewport 밖 section)이고, viewport 밖 section의
+/// card 수만 늘려 node 수를 맞춥니다. 기본 목표 200,000은 §5.3의 활성 문서 상한과 가시 상한 20,000을 함께
+/// 채웁니다. 가시 node가 화면 밖 node보다 훨씬 적은 문서에서 culling·증분 경로가 문서 전체에 비례하지 않는지 재생
+/// 측정(ADR-0158)이 확인합니다.
+pub fn large_document(seed: u64, total: usize) -> Result<VisibleFixture, FixtureError> {
+    if total > MAX_LARGE_TOTAL {
+        return Err(FixtureError::InvalidSpec {
+            reason: "활성 문서 node 목표는 1,000,000 이하여야 합니다",
+        });
+    }
+    let visible = (total / 10).min(VISIBLE_NODES_TARGET);
+    // root·가시 card(visible) + 숨김 section(1 + card) + viewport 밖 section(1).
+    let fixed = visible + 1 + HIDDEN_CARDS * CARD_NODES + 1;
+    if visible == 0 || total < fixed {
+        return Err(FixtureError::InvalidSpec {
+            reason: "활성 문서 node 목표가 가시 card·숨김 section보다 작습니다",
+        });
+    }
+    let spec = GridSpec {
+        title: "Large 200k",
+        visible,
+        offscreen_card_nodes: total - fixed,
+    };
+    let (built, cards) = grid_document(seed, &spec)?;
+    let mut digest = FixtureDigest::new("large-document", seed);
+    digest.parameter("total", total as u64);
+    digest.parameter("visible", visible as u64);
+    digest.document(&built.serialized);
+    Ok(grid_fixture(built, cards, &spec, digest.finish()))
+}
+
+/// 격자 문서의 [`VisibleFixture`].
+fn grid_fixture(
+    built: BuiltDocument,
+    cards: Vec<StableId>,
+    spec: &GridSpec,
+    content_hash: ContentHash,
+) -> VisibleFixture {
+    let definition = built.model.definition();
+    let view = &definition.pages[0].views[0];
+    let (view, root) = (view.id, view.root_frame);
+    VisibleFixture {
+        built,
+        view,
+        root,
+        viewport: Rect::new(
+            Vec2::ZERO,
+            Size2::new(VIEWPORT_W, VIEWPORT_H).unwrap_or(Size2::ZERO),
+        ),
+        visible_nodes: spec.visible,
+        hidden_nodes: 1 + HIDDEN_CARDS * CARD_NODES,
+        offscreen_nodes: 1 + spec.offscreen_card_nodes,
+        cards,
+        content_hash,
+    }
+}
+
+/// 격자 문서를 만듭니다. (문서, 가시 card id 목록)을 돌려줍니다.
+fn grid_document(
+    seed: u64,
+    spec: &GridSpec,
+) -> Result<(BuiltDocument, Vec<StableId>), FixtureError> {
+    let target = spec.visible;
     let cols = (VIEWPORT_W as Quarter * 4) / CELL;
     let rows = (VIEWPORT_H as Quarter * 4) / CELL;
     // root 1 + card(5 node)들. 마지막 card는 남은 수만큼만.
@@ -135,7 +232,7 @@ pub fn visible_nodes(seed: u64, target: usize) -> Result<VisibleFixture, Fixture
     let document = ids.next_id();
     let view = ids.next_id();
     let root = ids.next_id();
-    let mut definition = DocumentDefinition::new(document, "Visible 20k".to_string());
+    let mut definition = DocumentDefinition::new(document, spec.title.to_string());
     let mut page = PageDefinition::new(ids.next_id(), "Dashboard".to_string());
     page.add_view(ViewDefinition::new(view, "Viewport".to_string(), root))
         .map_err(FixtureError::Definition)?;
@@ -225,8 +322,12 @@ pub fn visible_nodes(seed: u64, target: usize) -> Result<VisibleFixture, Fixture
             ..FramePayload::default()
         }),
     ));
-    let offscreen_keys = OrderKey::evenly_spaced(OFFSCREEN_CARDS);
+    let offscreen_cards = spec.offscreen_card_nodes.div_ceil(CARD_NODES);
+    let offscreen_keys = OrderKey::evenly_spaced(offscreen_cards);
+    let mut remaining = spec.offscreen_card_nodes;
     for (i, key) in offscreen_keys.into_iter().enumerate() {
+        let nodes = remaining.min(CARD_NODES);
+        remaining -= nodes;
         let i = i as Quarter;
         push_card(
             &mut rng,
@@ -237,28 +338,11 @@ pub fn visible_nodes(seed: u64, target: usize) -> Result<VisibleFixture, Fixture
             key,
             (i % cols) * CELL,
             (i / cols) * CELL,
-            CARD_NODES,
+            nodes,
         );
     }
 
-    let built = finish_document(records)?;
-    let mut digest = FixtureDigest::new("visible-nodes", seed);
-    digest.parameter("target", target as u64);
-    digest.document(&built.serialized);
-    Ok(VisibleFixture {
-        built,
-        view,
-        root,
-        viewport: Rect::new(
-            Vec2::ZERO,
-            Size2::new(VIEWPORT_W, VIEWPORT_H).unwrap_or(Size2::ZERO),
-        ),
-        visible_nodes: target,
-        hidden_nodes: 1 + HIDDEN_CARDS * CARD_NODES,
-        offscreen_nodes: 1 + OFFSCREEN_CARDS * CARD_NODES,
-        cards: card_ids,
-        content_hash: digest.finish(),
-    })
+    Ok((finish_document(records)?, card_ids))
 }
 
 /// card Frame 하나와 leaf `nodes - 1`개(최대 4)를 넣고 card id를 돌려줍니다.
@@ -1122,5 +1206,39 @@ pub fn deep_document(seed: u64, depth: u32) -> Result<DeepDocument, FixtureError
         built,
         deepest: parent,
         content_hash: digest.finish(),
+    })
+}
+
+/// [`deep_document`]를 재생 측정이 쓰는 [`VisibleFixture`]로 감쌉니다(ADR-0158).
+///
+/// viewport는 [`visible_nodes`]와 같은 1920 × 1080이고 View root 원점에 놓입니다. 편집 대상 card는 View root 직계
+/// Frame(64단 chain의 첫 단) 하나입니다. 가시 node 수는 [`count_visible_in_viewport`]로 셉니다(bounds가 텍스트
+/// 배치에 달린 Text는 세지 않음). 숨김·viewport 밖 subtree는 없습니다.
+pub fn deep_document_fixture(seed: u64, depth: u32) -> Result<VisibleFixture, FixtureError> {
+    let deep = deep_document(seed, depth)?;
+    let definition = deep.built.model.definition();
+    let view = &definition.pages[0].views[0];
+    let (view, root) = (view.id, view.root_frame);
+    let viewport = Rect::new(
+        Vec2::ZERO,
+        Size2::new(VIEWPORT_W, VIEWPORT_H).unwrap_or(Size2::ZERO),
+    );
+    let model = &deep.built.model;
+    let cards = model
+        .children_in_order(root)
+        .into_iter()
+        .filter(|id| matches!(model.payload(*id), Some(NodePayload::Frame(_))))
+        .collect();
+    let visible_nodes = count_visible_in_viewport(model, root, &viewport)?;
+    Ok(VisibleFixture {
+        built: deep.built,
+        view,
+        root,
+        viewport,
+        visible_nodes,
+        hidden_nodes: 0,
+        offscreen_nodes: 0,
+        cards,
+        content_hash: deep.content_hash,
     })
 }

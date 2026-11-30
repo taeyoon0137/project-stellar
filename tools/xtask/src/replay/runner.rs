@@ -8,8 +8,11 @@
 //! | T1 | 좌표 변환, 누름·hover면 canvas hit test(transient handle 먼저), 상호작용 상태 기계, key 해석 |
 //! | T2 | 뗌 확정이면 `CommandTransaction` 하나를 history에 기록, undo·redo면 history 재생(이동은 preview만) |
 //! | T3 | 바뀐 node의 scene source 편집(View Variant 포함), 증분 layout과 layout rect 무효화 |
-//! | T4 | scene 갱신(preview 주입 또는 확정 반영), 확정 뒤 공간 인덱스, render graph compile·batching |
+//! | T4 | scene 갱신(preview 주입 또는 확정 반영), 바뀐 scene의 공간 인덱스 갱신, viewport 가시 후보(culling), render graph compile·batching |
 //! | T5 | core에는 GPU 제출이 없어 T4와 같습니다 |
+//!
+//! render graph는 공간 인덱스로 고른 가시 후보([`visible_candidates`])만 그립니다(ADR-0158). 그래서 화면 밖 node는
+//! draw에 들지 않고, 가시 후보 계산 비용이 T4에 들어갑니다.
 //!
 //! T1~T5는 T0에 그 event 처리 시작부터의 실제 경과를 더한 값입니다. 그래서 trace는 ManualClock timeline에 맞춰
 //! 정렬되고 구간 값은 실제 계산 시간입니다. 같은 재생은 trace 수와 마지막 scene semantic hash가 같습니다.
@@ -30,12 +33,21 @@
 //! | variant-change | `commit n`: 짝수 단계는 card 10개 중 1개를 숨기는 View Variant, 홀수 단계는 Variant 없음 |
 //! | undo | setup: 첫 card를 `samples`번 끌어 history를 쌓음. 측정: `cmd+z` |
 //! | redo | setup: undo와 같고 모두 undo. 측정: `cmd+shift+z` |
+//! | property-edit | `commit n`(판정 밖 측정, ADR-0158): `n % 4`가 0이면 첫 card 아래 가장 깊은 Frame의 width·height, 1이면 큰 컨테이너(View root 직계 Frame 가운데 자손이 가장 많은 것)의 변환, 2면 첫 card의 배경색, 3이면 첫 card의 변환을 확정 command 하나로 바꿉니다. 같은 종류의 짝수 번째는 바꾸고 홀수 번째는 되돌립니다 |
 //!
 //! card는 fixture가 알려 준 편집 대상 Frame([`VisibleFixture::cards`])입니다. 숨김 section과 viewport 밖 section은
 //! card가 아닙니다.
 //!
 //! Text Edit·Token Propagation·Component Update는 엔진 경로가 아직 문서 → scene에 이어지지 않아
 //! ([`CoreReplay::NotConnected`]) 재생 파일을 만들지 않습니다.
+//!
+//! # fixture(ADR-0158)
+//!
+//! | 이름 | 규모 | 문서 |
+//! |---|---|---|
+//! | `visible-nodes` | 가시 node 목표(기본 20,000) | 가시 card, 숨김 section, viewport 밖 section |
+//! | `large-document` | 활성 문서 node 목표(기본 200,000) | 같은 구성에서 viewport 밖 section을 늘림(가시는 10분의 1, 최대 20,000) |
+//! | `deep-document` | 깊이(기본 64) | View root 아래 Frame 64단 chain(단마다 Shape·Text 형제) |
 //!
 //! # cache setup(XVI.2.6)
 //!
@@ -46,7 +58,9 @@
 
 use std::time::Instant;
 
-use stellar_bench_fixtures::limits::{visible_nodes, VisibleFixture};
+use stellar_bench_fixtures::limits::{
+    deep_document_fixture, large_document, visible_nodes, VisibleFixture,
+};
 use stellar_commands::change::{node_keys, ChangeRecorder, ChangeSet};
 use stellar_commands::command::Command;
 use stellar_commands::id::{CommandId, CommandOrigin};
@@ -56,6 +70,7 @@ use stellar_commands::selection::WindowViewState;
 use stellar_commands::state::DocumentState;
 use stellar_commands::transaction::CommandTransaction;
 use stellar_core_types::clock::MonotonicClock;
+use stellar_core_types::color::{Color, ColorSpace};
 use stellar_core_types::ids::{StableId, WindowSessionId};
 use stellar_core_types::property::PropertyPath;
 use stellar_core_types::revision::DocumentRevision;
@@ -68,6 +83,7 @@ use stellar_diagnostics::interaction::{
 use stellar_diagnostics::latency_scenario::{
     check_cache_setup, CacheBuild, CacheObservation, CoreReplay,
 };
+use stellar_diagnostics::result::FixtureName;
 use stellar_diagnostics::trace_schema::{validate, TraceRecord};
 use stellar_document::component::variant_override::VariantOverrideSet;
 use stellar_document::frame::keys as frame_keys;
@@ -95,7 +111,7 @@ use stellar_scene::narrow_phase::{LayoutBoxesOnly, NarrowPhaseOptions};
 use stellar_scene::source::{SceneKey, SourceEdit, SourceKind};
 use stellar_scene::spatial::SceneSpatialIndex;
 use stellar_scene::transient::{hit_test_canvas, CanvasHit, HandleMetrics, TransientLayer};
-use stellar_scene::visibility::Viewport;
+use stellar_scene::visibility::{visible_candidates, Viewport};
 
 use super::file::{FixtureSpec, Modifiers, ReplayEvent, ReplayFile, ReplayInput, ReplayScenario};
 
@@ -159,12 +175,35 @@ pub struct ReplayRun {
     pub scene_build_p99_nanos: u64,
     /// render graph compile·batching 시간 p99(ns).
     pub graph_compile_p99_nanos: u64,
+    /// 가시 후보 계산(culling) 시간 p99(ns, T4 안).
+    pub cull_p99_nanos: u64,
+    /// 마지막 frame의 가시 후보 계산: 공간 인덱스 후보 수.
+    pub cull_candidates: usize,
+    /// 마지막 frame의 가시 후보 계산: render graph에 넘긴 가시 node 수.
+    pub cull_visible: usize,
+}
+
+/// fixture마다 `--size`를 주지 않았을 때의 규모(ADR-0158).
+pub const fn default_fixture_size(name: FixtureName) -> u64 {
+    match name {
+        FixtureName::VisibleNodes => stellar_bench_fixtures::limits::VISIBLE_NODES_TARGET as u64,
+        FixtureName::LargeDocument => stellar_bench_fixtures::limits::LARGE_DOCUMENT_TARGET as u64,
+        FixtureName::DeepDocument => stellar_bench_fixtures::limits::NESTING_TARGET as u64,
+    }
 }
 
 /// fixture를 만듭니다.
 pub fn load_fixture(spec: &FixtureSpec) -> Result<VisibleFixture, String> {
-    let target = usize::try_from(spec.size).map_err(|_| "fixture 규모가 너무 큽니다".to_owned())?;
-    visible_nodes(spec.seed, target).map_err(|e| format!("fixture 생성 실패: {e:?}"))
+    let size = usize::try_from(spec.size).map_err(|_| "fixture 규모가 너무 큽니다".to_owned())?;
+    let built = match spec.name {
+        FixtureName::VisibleNodes => visible_nodes(spec.seed, size),
+        FixtureName::LargeDocument => large_document(spec.seed, size),
+        FixtureName::DeepDocument => {
+            let depth = u32::try_from(size).map_err(|_| "fixture 깊이가 너무 큽니다".to_owned())?;
+            deep_document_fixture(spec.seed, depth)
+        }
+    };
+    built.map_err(|e| format!("fixture 생성 실패: {e:?}"))
 }
 
 /// fixture 문서 사본(재생마다 새 DocumentState).
@@ -355,8 +394,8 @@ pub fn standard_replay(
                 .filter(|c| c.0 > 0.0 && c.1 > 0.0 && c.0 < view.0 && c.1 < view.1)
                 .take(16)
                 .collect();
-            if inside.len() < 2 {
-                return Err("화면 안 card가 2개보다 적습니다".to_owned());
+            if inside.is_empty() {
+                return Err("화면 안 card가 없습니다".to_owned());
             }
             for i in 0..samples.div_ceil(2) {
                 let c = inside[i as usize % inside.len()];
@@ -364,7 +403,7 @@ pub fn standard_replay(
                 timeline.push(ReplayInput::Up { x: c.0, y: c.1 });
             }
         }
-        ReplayScenario::VariantChange => {
+        ReplayScenario::VariantChange | ReplayScenario::PropertyEdit => {
             for step in 0..samples {
                 timeline.push(ReplayInput::Commit { step });
             }
@@ -415,6 +454,63 @@ fn variant_sets(cards: &[StableId]) -> [VariantOverrideSet; 2] {
     [hidden, VariantOverrideSet::new()]
 }
 
+/// Property Edit 시나리오의 편집 대상(ADR-0158).
+#[derive(Debug, Clone, Copy)]
+struct PropertyTargets {
+    /// width·height를 바꿀 Frame: 첫 card에서 첫 Frame 자식을 따라 내려간 가장 깊은 Frame.
+    layout: StableId,
+    /// 변환을 바꿀 큰 컨테이너: View root 직계 표시 Frame 가운데 자손이 가장 많은 것.
+    container: StableId,
+    /// 배경색과 변환을 바꿀 첫 card.
+    card: StableId,
+}
+
+impl PropertyTargets {
+    fn of(model: &DocumentModel, root: StableId, cards: &[StableId]) -> Option<PropertyTargets> {
+        let is_frame = |id: StableId| {
+            matches!(
+                model.payload(id),
+                Some(stellar_document::records::NodePayload::Frame(_))
+            )
+        };
+        let card = *cards.first()?;
+        let mut layout = card;
+        while let Some(child) = model
+            .children_in_order(layout)
+            .into_iter()
+            .find(|id| is_frame(*id))
+        {
+            layout = child;
+        }
+        let descendants = |id: StableId| {
+            let mut count = 0usize;
+            let mut stack = vec![id];
+            while let Some(node) = stack.pop() {
+                let children = model.children_in_order(node);
+                count += children.len();
+                stack.extend(children);
+            }
+            count
+        };
+        let visible = |id: StableId| {
+            model
+                .runtime_id(id)
+                .and_then(|r| model.columns().get(r))
+                .is_some_and(|fields| fields.visible)
+        };
+        let container = model
+            .children_in_order(root)
+            .into_iter()
+            .filter(|id| is_frame(*id) && visible(*id))
+            .max_by_key(|id| descendants(*id))?;
+        Some(PropertyTargets {
+            layout,
+            container,
+            card,
+        })
+    }
+}
+
 /// 재생 상태.
 struct Pipeline {
     scenario: ReplayScenario,
@@ -435,6 +531,12 @@ struct Pipeline {
     layer: TransientLayer,
     variants: [VariantOverrideSet; 2],
     variant: Option<usize>,
+    /// Property Edit 편집 대상과 첫 card의 원래 배경색.
+    property: Option<(PropertyTargets, Option<Color>)>,
+    /// 마지막 frame 가시 후보 (후보 수, 가시 node 수).
+    cull: (usize, usize),
+    /// frame마다 가시 후보 계산 시간(ns).
+    cull_nanos: Vec<u64>,
     wall: WallClock,
     scene_traces: Vec<SceneBuildTrace>,
     graph_traces: Vec<RenderGraphCompileTrace>,
@@ -497,6 +599,13 @@ impl Pipeline {
         scenario: ReplayScenario,
     ) -> Result<Pipeline, String> {
         let variants = variant_sets(cards);
+        let property = PropertyTargets::of(&model, root, cards).map(|targets| {
+            let background = match model.payload(targets.card) {
+                Some(stellar_document::records::NodePayload::Frame(frame)) => frame.background,
+                _ => None,
+            };
+            (targets, background)
+        });
         let state = DocumentState::new(model);
         let source = document_scene_source(state.model(), root, SceneSourceOptions::default())
             .map_err(|e| format!("scene source: {e}"))?;
@@ -531,6 +640,9 @@ impl Pipeline {
             layer: TransientLayer::new(),
             variants,
             variant: None,
+            property,
+            cull: (0, 0),
+            cull_nanos: Vec::new(),
             wall,
             scene_traces: vec![first],
             graph_traces: Vec::new(),
@@ -617,10 +729,16 @@ impl Pipeline {
 
     fn render(&mut self) -> Result<(), String> {
         let viewport = self.viewport()?;
+        // culling(XI.3.2): 공간 인덱스로 viewport 가시 후보를 고르고 그 node만 그립니다.
+        let started = MonotonicClock::now_nanos(&self.wall);
+        let visible = visible_candidates(&self.index, &viewport);
+        self.cull_nanos
+            .push(MonotonicClock::now_nanos(&self.wall).saturating_sub(started));
+        self.cull = (visible.stats.candidates, visible.items.len());
         let input = CompileInput {
             snapshot: self.scene.snapshot(),
             viewport: &viewport,
-            visible: None,
+            visible: Some(&visible),
             surface_format: TextureFormat::Bgra8Unorm,
             clear: ClearColor::TRANSPARENT,
             boundaries: EffectBoundaries::Minimal,
@@ -744,6 +862,55 @@ impl Pipeline {
             .map_err(|e| format!("transaction: {e:?}"))
     }
 
+    /// Property Edit 확정 단계의 command(ADR-0158). `step % 4`가 편집 종류, `step / 4`의 짝·홀이 바꿈·되돌림입니다.
+    fn property_commands(&self, step: u64) -> Result<Vec<Command>, String> {
+        let (targets, background) = self
+            .property
+            .ok_or("Property Edit 대상(card·컨테이너)이 없습니다")?;
+        let forward = (step / 4).is_multiple_of(2);
+        let delta = if forward { 1.0 } else { -1.0 };
+        let model = self.state.model();
+        let frame = |id: StableId| match model.payload(id) {
+            Some(stellar_document::records::NodePayload::Frame(frame)) => Ok(frame.clone()),
+            _ => Err("Property Edit 대상이 Frame이 아닙니다".to_owned()),
+        };
+        let shifted = |id: StableId| -> Result<Command, String> {
+            let (a, b, c, d, tx, ty) = frame(id)?.transform.components();
+            Ok(Command::SetProperty(SetProperty {
+                node: id,
+                key: frame_keys::TRANSFORM,
+                value: PropertyValue::Transform(
+                    Transform2D::new(a, b, c, d, tx + delta, ty).map_err(|_| "변환")?,
+                ),
+            }))
+        };
+        Ok(match step % 4 {
+            0 => {
+                let size = frame(targets.layout)?.size;
+                let size =
+                    Size2::new(size.width() + delta, size.height() + delta).map_err(|_| "크기")?;
+                SetProperty::frame_dimensions(targets.layout, size)
+                    .into_iter()
+                    .map(Command::SetProperty)
+                    .collect()
+            }
+            1 => vec![shifted(targets.container)?],
+            2 => {
+                let color = if forward {
+                    Some(Color::new(ColorSpace::Srgb, 0.9, 0.2, 0.3, 1.0).map_err(|_| "색")?)
+                } else {
+                    background
+                };
+                vec![Command::SetProperty(SetProperty {
+                    node: targets.card,
+                    key: frame_keys::BACKGROUND,
+                    value: PropertyValue::OptionalColor(color),
+                })]
+            }
+            _ => vec![shifted(targets.card)?],
+        })
+    }
+
     /// View Variant 확정 단계(짝수: 숨김 Variant, 홀수: Variant 없음).
     fn switch_variant(&mut self, step: u64) -> EventChange {
         let next = step.is_multiple_of(2).then_some(0);
@@ -791,6 +958,7 @@ impl Pipeline {
         let mut outcome: Option<InteractionOutcome> = None;
         let mut history_step: Option<bool> = None;
         let mut variant_step: Option<u64> = None;
+        let mut property_step: Option<u64> = None;
         // T1: 좌표 변환·hit test·상태 기계·key 해석.
         match *input {
             ReplayInput::Down { x, y } => {
@@ -873,14 +1041,17 @@ impl Pipeline {
                 }
             }
             ReplayInput::Commit { step } => {
-                // 확정 단계의 뜻은 시나리오가 정합니다. 지금은 Variant Change만 정의합니다.
-                if self.scenario != ReplayScenario::VariantChange {
-                    return Err(format!(
-                        "{} 시나리오는 commit 단계를 정의하지 않습니다",
-                        self.scenario.name()
-                    ));
+                // 확정 단계의 뜻은 시나리오가 정합니다. Variant Change와 Property Edit만 정의합니다.
+                match self.scenario {
+                    ReplayScenario::VariantChange => variant_step = Some(step),
+                    ReplayScenario::PropertyEdit => property_step = Some(step),
+                    _ => {
+                        return Err(format!(
+                            "{} 시나리오는 commit 단계를 정의하지 않습니다",
+                            self.scenario.name()
+                        ))
+                    }
                 }
-                variant_step = Some(step)
             }
             ReplayInput::Text { .. } => {
                 return Err(
@@ -917,6 +1088,15 @@ impl Pipeline {
         }
         if let Some(step) = variant_step {
             change = Some(self.switch_variant(step));
+        }
+        if let Some(step) = property_step {
+            let commands = self.property_commands(step)?;
+            if let Some(changes) = self.record_commands(commands)? {
+                change = Some(EventChange {
+                    changes,
+                    extra: Vec::new(),
+                });
+            }
         }
         trace.mark(Stage::T2, elapsed(&self.wall)).map_err(err)?;
         // T3: scene source 편집과 증분 layout.
@@ -982,12 +1162,15 @@ impl Pipeline {
                 .set_preview(preview, &self.wall)
                 .map_err(|e| format!("scene preview: {e}"))?;
             self.record_build(built);
+            // 가시 후보는 지금 scene(preview 포함)의 bounds로 고릅니다.
+            self.index.refresh(self.scene.snapshot());
         } else if outcome.is_some() && !self.scene.preview().is_empty() {
             let built = self
                 .scene
                 .clear_preview(&self.wall)
                 .map_err(|e| format!("scene: {e}"))?;
             self.record_build(built);
+            self.index.refresh(self.scene.snapshot());
         }
         if reselect {
             if let Some(node) = self.selection.first().copied() {
@@ -1089,6 +1272,9 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
     Ok(ReplayRun {
         scene_build_p99_nanos,
         graph_compile_p99_nanos,
+        cull_p99_nanos: p99(pipeline.cull_nanos.clone()),
+        cull_candidates: pipeline.cull.0,
+        cull_visible: pipeline.cull.1,
         scenario: file.scenario,
         traces,
         setup_events: file.measure_from,

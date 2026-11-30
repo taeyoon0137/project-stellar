@@ -10,10 +10,9 @@ use stellar_scene::incremental::SceneBuildTrace;
 /// 테스트용 판정 sample 수(CLI 기본은 1,000).
 const SAMPLES: u64 = 12;
 
-/// core replay가 실행할 수 있는 시나리오.
+/// core replay가 실행할 수 있는 시나리오(판정 밖 측정 포함).
 fn supported() -> Vec<ReplayScenario> {
-    ReplayScenario::ALL
-        .into_iter()
+    ReplayScenario::every()
         .filter(|s| s.core_replay() == CoreReplay::Supported)
         .collect()
 }
@@ -114,7 +113,8 @@ fn every_supported_scenario_yields_the_requested_samples() {
     // 검증 기준(XVI.2.5): 시나리오마다 sample을 요청한 수 이상 만듭니다(CLI 기본 1,000).
     let fixture = load_fixture(&SMALL).unwrap();
     let scenarios = supported();
-    assert_eq!(scenarios.len(), 10);
+    // §38.1 게이트 10개 + 판정 밖 property-edit.
+    assert_eq!(scenarios.len(), 11);
     for scenario in scenarios {
         let run = run_replay(&replay(scenario, &fixture), &fixture).unwrap();
         assert!(
@@ -195,6 +195,23 @@ fn scenarios_exercise_their_engine_paths() {
         run_replay(&odd, &fixture).unwrap().scene_hash,
         pan.scene_hash
     );
+    // property-edit(ADR-0158): 단계마다 확정 transaction 하나와 scene commit 하나입니다. 종류마다 짝수 번 바꾸고
+    // 되돌리면(16단계 = 종류마다 4번) 처음 scene으로 돌아갑니다.
+    let property = run(ReplayScenario::PropertyEdit);
+    assert_eq!(property.document_revision.0, SAMPLES);
+    assert_eq!(property.scene_builds as u64, 1 + SAMPLES);
+    let round_trip = standard_replay(
+        ReplayScenario::PropertyEdit,
+        SMALL,
+        &fixture,
+        16,
+        CacheState::Warm,
+    )
+    .unwrap();
+    let round_trip = run_replay(&round_trip, &fixture).unwrap();
+    assert_eq!(round_trip.document_revision.0, 16);
+    assert_eq!(round_trip.scene_hash, pan.scene_hash);
+    assert_ne!(property.scene_hash, pan.scene_hash);
 }
 
 #[test]
@@ -213,6 +230,98 @@ fn variant_change_hides_only_cards() {
         "단계마다 다시 만든 node {per_step}개 > card {picked}개 subtree"
     );
     assert!(per_step >= picked, "{per_step}");
+}
+
+#[test]
+fn render_draws_only_viewport_candidates() {
+    // P18 culling(ADR-0158): render graph는 공간 인덱스로 고른 viewport 가시 후보만 그립니다. viewport 밖 section은
+    // 후보에 들지 않고, 숨김 section은 후보에서 빠집니다.
+    let fixture = load_fixture(&SMALL).unwrap();
+    for scenario in [ReplayScenario::Pan, ReplayScenario::Drag] {
+        let run = run_replay(&replay(scenario, &fixture), &fixture).unwrap();
+        assert!(run.cull_visible > 0, "{scenario:?}");
+        assert!(
+            run.cull_visible <= fixture.visible_nodes,
+            "{scenario:?}: 가시 후보 {} > 가시 node {}",
+            run.cull_visible,
+            fixture.visible_nodes
+        );
+        assert!(
+            (run.cull_candidates as u64)
+                < (fixture.built.model.node_count() as u64) - (fixture.offscreen_nodes as u64),
+            "{scenario:?}: viewport 밖 section이 후보에 들었습니다({})",
+            run.cull_candidates
+        );
+    }
+}
+
+#[test]
+fn other_fixtures_replay_the_same_scenarios() {
+    // P18 fixture(ADR-0158): 큰 문서(가시 node가 문서의 10분의 1)와 64단 깊이 문서도 같은 시나리오를 재생합니다.
+    for spec in [
+        FixtureSpec {
+            name: FixtureName::LargeDocument,
+            seed: 3,
+            size: 20_000,
+        },
+        FixtureSpec {
+            name: FixtureName::DeepDocument,
+            seed: 3,
+            size: 64,
+        },
+    ] {
+        let fixture = load_fixture(&spec).unwrap();
+        for scenario in supported() {
+            for cache in CACHE_STATES {
+                let file = standard_replay(scenario, spec, &fixture, 4, cache).unwrap();
+                let run = run_replay(&file, &fixture)
+                    .unwrap_or_else(|e| panic!("{spec:?} {scenario:?} {cache:?}: {e}"));
+                assert!(run.traces.len() >= 4, "{spec:?} {scenario:?}");
+                assert!(
+                    run.cache_consistent,
+                    "{spec:?} {scenario:?} {cache:?} {:?}",
+                    run.cache_observation
+                );
+                assert!(run.cull_visible > 0, "{spec:?} {scenario:?}");
+            }
+        }
+        // 재생 파일은 fixture 이름·규모를 그대로 담고 다시 읽힙니다.
+        let file =
+            standard_replay(ReplayScenario::Drag, spec, &fixture, 4, CacheState::Warm).unwrap();
+        let parsed = ReplayFile::parse(&file.to_text()).unwrap();
+        assert_eq!(parsed.fixture, spec);
+    }
+    // 큰 문서: 활성 node 20,000 중 가시 2,000. 화면 밖 node는 가시 후보에 들지 않습니다.
+    let large = load_fixture(&FixtureSpec {
+        name: FixtureName::LargeDocument,
+        seed: 3,
+        size: 20_000,
+    })
+    .unwrap();
+    assert_eq!(large.built.model.node_count(), 20_000);
+    assert_eq!(large.visible_nodes, 2_000);
+    let pan = run_replay(&replay_spec(ReplayScenario::Pan, &large), &large).unwrap();
+    assert!(pan.cull_visible <= 2_000, "{}", pan.cull_visible);
+    // 깊이 문서: 편집 대상 card는 64단 chain의 첫 단이고, property-edit의 layout 대상은 가장 깊은 Frame입니다.
+    let deep = load_fixture(&FixtureSpec {
+        name: FixtureName::DeepDocument,
+        seed: 3,
+        size: 64,
+    })
+    .unwrap();
+    assert_eq!(deep.cards.len(), 1);
+}
+
+fn replay_spec(
+    scenario: ReplayScenario,
+    fixture: &stellar_bench_fixtures::limits::VisibleFixture,
+) -> ReplayFile {
+    let spec = FixtureSpec {
+        name: FixtureName::LargeDocument,
+        seed: 3,
+        size: fixture.built.model.node_count() as u64,
+    };
+    standard_replay(scenario, spec, fixture, SAMPLES, CacheState::Warm).unwrap()
 }
 
 #[test]
@@ -418,9 +527,45 @@ fn cli_records_and_runs_replay_files() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 20);
+    // §38.1 게이트 10개와 판정 밖 property-edit, 각각 warm·cold.
+    assert_eq!(names.len(), 22);
     assert!(names.contains(&"undo.cold.replay".to_owned()));
+    assert!(names.contains(&"property-edit.warm.replay".to_owned()));
     assert!(!names.iter().any(|n| n.starts_with("text-edit")));
+    // 다른 fixture: `--size`가 없으면 fixture 기본 규모(깊이 64)를 씁니다.
+    let deep = dir.join("deep.replay");
+    run_cli(
+        &args(&[
+            "record",
+            "hover",
+            "--out",
+            deep.to_str().unwrap(),
+            "--fixture",
+            "deep-document",
+            "--samples",
+            "3",
+        ]),
+        &repo_root(),
+    )
+    .unwrap();
+    let deep_text = std::fs::read_to_string(&deep).unwrap();
+    assert!(deep_text.contains("\nfixture deep-document 1 64\n"));
+    assert_eq!(
+        run_cli(
+            &args(&[
+                "record",
+                "hover",
+                "--out",
+                deep.to_str().unwrap(),
+                "--fixture",
+                "my-project",
+            ]),
+            &repo_root(),
+        )
+        .unwrap_err()
+        .0,
+        64
+    );
     run_cli(
         &args(&[
             "run",

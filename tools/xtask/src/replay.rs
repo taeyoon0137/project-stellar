@@ -2,23 +2,26 @@
 //! ADR-0096).
 //!
 //! ```text
-//! cargo xtask replay record <scenario> --out <file> [--seed N] [--size N] [--samples N] [--cache warm|cold]
-//! cargo xtask replay record-suite --dir <dir> [--seed N] [--size N] [--samples N]
+//! cargo xtask replay record <scenario> --out <file> [--fixture <name>] [--seed N] [--size N] [--samples N]
+//!     [--cache warm|cold]
+//! cargo xtask replay record-suite --dir <dir> [--fixture <name>] [--seed N] [--size N] [--samples N]
 //! cargo xtask replay run <file>... [--out <result.json>] [--gate]
 //!     [--commit <hex>] [--hardware-model <s>] [--hardware-cpu <s>] [--memory-gib <n>]
 //!     [--os-build <s>] [--app-build <s>]
 //! ```
 //!
-//! - `record`는 synthetic fixture(`visible-nodes`, 기본 seed 1, 가시 node 20,000)를 만들어 표준 scenario의 재생
-//!   파일을 씁니다. 판정 sample은 `--samples`(기본 1,000)개 이상, cache setup은 `--cache`(기본 warm)입니다. 파일은
-//!   프로젝트 밖 아무 경로에나 둡니다.
+//! - `record`는 synthetic fixture(기본 `visible-nodes`, seed 1, 가시 node 20,000)를 만들어 표준 scenario의 재생
+//!   파일을 씁니다. `--fixture`는 `visible-nodes`·`large-document`·`deep-document`이고, `--size`를 주지 않으면
+//!   fixture마다 기본 규모(가시 20,000·활성 문서 200,000·깊이 64)를 씁니다(ADR-0158). 판정 sample은
+//!   `--samples`(기본 1,000)개 이상, cache setup은 `--cache`(기본 warm)입니다. 파일은 프로젝트 밖 아무 경로에나
+//!   둡니다.
 //! - `record-suite`는 core replay가 실행할 수 있는 시나리오마다 warm·cold 재생 파일
-//!   (`<scenario>.<cache>.replay`)을 `--dir`에 씁니다. 엔진 경로가 이어지지 않은 시나리오는 이유를 표준 오류에
-//!   적고 건너뜁니다.
+//!   (`<scenario>.<cache>.replay`)을 `--dir`에 씁니다. §38.1 게이트 시나리오 뒤에 판정 밖 측정(`property-edit`)도
+//!   씁니다. 엔진 경로가 이어지지 않은 시나리오는 이유를 표준 오류에 적고 건너뜁니다.
 //! - `run`은 파일마다 fixture를 다시 만들고 content hash를 확인한 뒤 core replay를 실행합니다. 결과 JSON
 //!   (`stellar.performance-result.v3`)을 표준 출력이나 `--out`에 씁니다. `--gate`면 release gate 위반 때 종료
 //!   코드 65입니다. release gate는 §38.1 시나리오 13개 각각의 warm·cold 결과가 모두 있어야 통과합니다. 실행에
-//!   없는 조합은 sample 0개 결과로 넣어 실패합니다(빼지 않음).
+//!   없는 조합은 sample 0개 결과로 넣어 실패합니다(빼지 않음). 판정 밖 측정은 gate에 들지 않습니다.
 //! - `run`은 scenario마다 T 구간 p99를 §6.2 단계 목표 합·상한 합과 비교해, 넘은 구간을 표준 오류(`단계 예산 경고`)와
 //!   결과 JSON `span_warnings`에 판정 밖 경고로 남깁니다(ADR-0158). 경고는 gate 결과를 바꾸지 않습니다.
 //! - 환경 값은 인자로 주거나, 없으면 `git rev-parse HEAD`·`sysctl`·`sw_vers`에서 읽습니다. 읽지 못하면 `unknown`입니다.
@@ -43,7 +46,9 @@ use stellar_diagnostics::result::{
 };
 
 use file::{FixtureSpec, ReplayFile, ReplayScenario};
-use runner::{load_fixture, run_replay, standard_replay, ReplayRun, DEFAULT_SAMPLES};
+use runner::{
+    default_fixture_size, load_fixture, run_replay, standard_replay, ReplayRun, DEFAULT_SAMPLES,
+};
 
 /// 기본 fixture: 가시 node 20,000(아키텍처 §5.3).
 pub const DEFAULT_FIXTURE: FixtureSpec = FixtureSpec {
@@ -230,9 +235,10 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
     let usage = || {
         (
             USAGE,
-            "사용법: cargo xtask replay record <scenario> --out <file> [--seed N] [--size N] [--samples N] \
-             [--cache warm|cold]\n\
-             \x20      cargo xtask replay record-suite --dir <dir> [--seed N] [--size N] [--samples N]\n\
+            "사용법: cargo xtask replay record <scenario> --out <file> [--fixture <name>] [--seed N] [--size N] \
+             [--samples N] [--cache warm|cold]\n\
+             \x20      cargo xtask replay record-suite --dir <dir> [--fixture <name>] [--seed N] [--size N] \
+             [--samples N]\n\
              \x20      cargo xtask replay run <file>... [--out <result.json>] [--gate] [--commit <hex>] \
              [--hardware-model <s>] [--hardware-cpu <s>] [--memory-gib <n>] [--os-build <s>] [--app-build <s>]"
                 .to_owned(),
@@ -251,6 +257,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 )
             };
             let mut spec = DEFAULT_FIXTURE;
+            let mut size = None;
             let mut out = None;
             let mut samples = DEFAULT_SAMPLES;
             let mut cache = CacheState::Warm;
@@ -270,11 +277,21 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                             "--seed",
                         )?
                     }
+                    "--fixture" => {
+                        let name = flag_value(args, &mut i, "--fixture").map_err(|e| (USAGE, e))?;
+                        spec.name = FixtureName::parse(name).ok_or_else(|| {
+                            (
+                                USAGE,
+                                "--fixture는 visible-nodes·large-document·deep-document입니다"
+                                    .to_owned(),
+                            )
+                        })?;
+                    }
                     "--size" => {
-                        spec.size = number(
+                        size = Some(number(
                             flag_value(args, &mut i, "--size").map_err(|e| (USAGE, e))?,
                             "--size",
-                        )?
+                        )?)
                     }
                     "--samples" => {
                         samples = number(
@@ -294,7 +311,8 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 i += 1;
             }
             let out = out.ok_or_else(usage)?;
-            let fixture = load_fixture(&spec).map_err(|e| (INTERNAL, e))?;
+            spec.size = size.unwrap_or(default_fixture_size(spec.name));
+            let fixture = load_fixture(&spec).map_err(|e| (USAGE, e))?;
             let write = |path: &Path, file: &ReplayFile| {
                 std::fs::write(path, file.to_text())
                     .map_err(|e| (INTERNAL, format!("{}: {e}", path.display())))
@@ -311,7 +329,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                     std::fs::create_dir_all(dir)
                         .map_err(|e| (INTERNAL, format!("{}: {e}", dir.display())))?;
                     let mut written = 0;
-                    for scenario in ReplayScenario::ALL {
+                    for scenario in ReplayScenario::every() {
                         if let CoreReplay::NotConnected { missing } = scenario.core_replay() {
                             eprintln!("{}: 건너뜀({missing})", scenario.name());
                             continue;
@@ -397,14 +415,19 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 content_hash: replays[0].fixture_hash,
             };
             for run in &runs {
-                // 구간 T3→T4 안의 scene build와 render graph 시간(진단용, 결과 schema 밖).
+                // 구간 T3→T4 안의 scene build·가시 후보 계산·render graph 시간과 마지막 frame 가시 후보 수(진단용, 결과
+                // schema 밖).
                 eprintln!(
-                    "{}.{}: scene build p99 {}ns, render graph p99 {}ns, scene build {}회",
+                    "{}.{}: scene build p99 {}ns, 가시 후보 계산 p99 {}ns, render graph p99 {}ns, scene build {}회, \
+                     가시 후보 {}/{}",
                     run.scenario.name(),
                     run.cache.name(),
                     run.scene_build_p99_nanos,
+                    run.cull_p99_nanos,
                     run.graph_compile_p99_nanos,
-                    run.scene_builds
+                    run.scene_builds,
+                    run.cull_visible,
+                    run.cull_candidates
                 );
             }
             let result = build_result(environment, identity, &runs, &budget);
