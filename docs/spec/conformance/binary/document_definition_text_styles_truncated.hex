@@ -1,0 +1,31 @@
+# document-definition-text-styles의 마지막 1 byte가 없음(variation 값 f32가 3 bytes)
+# 문서 정의(document-definition-minimal과 같은 95 bytes)
+018bcfe5 68017abc 81234567 89abcdee 03000000 446f6301 00000001 8bcfe568
+027abc81 23456789 abcded04 00000050 61676501 00000001 8bcfe568 037abc81
+23456789 abcdec04 00000048 6f6d6501 8bcfe568 0a7abc81 23456789 abcde5
+# Text style 표: magic "STTS", version 1
+53545453 01
+# default_typography: 있음, typography resource id
+01 018bcfe5 68107abc 81234567 89abcde0
+# default_fill: 있음, sRGB (0, 0, 0, 1)
+01 01 00000000 00000000 00000000 0000803f
+# typography 1개: resource id, 값 길이 21, 값(CSS initial Typography의 STTY v1 bytes, 이 단계에서 해석하지 않음)
+01000000
+018bcfe5 68107abc 81234567 89abcde0 15000000
+53545459 01000000 00000000 c8430000 00c84200 00
+# 글꼴 1개: file hash(synthetic 0x11 × 32), font record 길이 4 "font", asset record 길이 5 "asset"
+# (record bytes는 synthetic이며 이 단계에서 해석하지 않음)
+01000000
+11111111 11111111 11111111 11111111 11111111 11111111 11111111 11111111
+04000000 666f6e74 05000000 61737365 74
+# 문단 style 1개: index 0, typography 없음, alignment Center(1), wrapping NoWrap(1), line-height 배수 1.5
+01000000
+00000000 00 01 01 01 0000c03f
+# 문자 style 1개: index 0, typography resource, fill Display P3 (1, 0, 0, 0.5), letter-spacing 0.125em,
+# feature kern=0, variation wght=500
+01000000
+00000000 01 018bcfe5 68107abc 81234567 89abcde0
+01 02 0000803f 00000000 00000000 0000003f
+03 0000003e
+01000000 6b65726e 00000000
+01000000 77676874 0000fa

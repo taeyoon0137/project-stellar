@@ -2,8 +2,8 @@
 
 - 문서 종류: 규범(normative) 명세와 현재 구현 기록. 구현된 규칙을 코드에서 옮겨 적었습니다.
 - WBS: XXVIII.1.3
-- 기준 commit: `24728e3` 위의 구현. 이 문서의 모든 규칙은 근거로 적은 crate·module과 일치해야 합니다.
-  코드와 이 문서가 다르면 이 문서가 틀린 것이며, 문서를 고칩니다.
+- 기준 commit: `24728e3` 위의 구현(§2.5의 Text style 표는 `d966736` 구현에 맞춰 갱신). 이 문서의 모든 규칙은
+  근거로 적은 crate·module과 일치해야 합니다. 코드와 이 문서가 다르면 이 문서가 틀린 것이며, 문서를 고칩니다.
 - 공개 상태: 내부 명세입니다. 기술 아키텍처 §35의 공개 전 조건은 아직 충족되지 않았습니다.
 - 관련 문서: 저장 형식(chunk envelope·manifest·DocumentManifest·ViewTree 바깥 틀)은
   [`stellar-format.md`](stellar-format.md)(이하 "형식 명세"), 보안 한도는
@@ -162,21 +162,96 @@ View별 분할(`DocumentRecords::view_subtrees`):
 
 ### 2.5 DocumentDefinition
 
-DocumentManifest payload의 `definition` 필드(형식 명세 §9.2)입니다.
+근거: `document::definitions`, `document::text_styles`.
+
+DocumentManifest payload의 `definition` 필드(형식 명세 §9.2)입니다. 문서 정의 뒤에 선택 Text style 표
+(§2.5.1)가 올 수 있습니다.
 
 ```text
-document = id:raw16 ‖ name:string ‖ page_count:u32 LE ‖ page[page_count]
-page     = id:raw16 ‖ name:string ‖ view_count:u32 LE ‖ view[view_count]
-view     = id:raw16 ‖ name:string ‖ root_frame:raw16
-string   = len:u32 LE ‖ UTF-8
+definition = document ‖ text_styles?
+document   = id:raw16 ‖ name:string ‖ page_count:u32 LE ‖ page[page_count]
+page       = id:raw16 ‖ name:string ‖ view_count:u32 LE ‖ view[view_count]
+view       = id:raw16 ‖ name:string ‖ root_frame:raw16
+string     = len:u32 LE ‖ UTF-8
 ```
 
 - 페이지와 View의 순서는 의미가 있습니다(표시 순서).
-- decoder는 입력 부족, UTF-8 위반, 끝 잔여 bytes를 `DefinitionError::Malformed`로 거부해야 합니다.
+- decoder는 `document`를 읽는 중 입력이 모자라면 `Malformed { reason: "입력 부족" }`, 이름이 UTF-8이 아니면
+  `Malformed { reason: "UTF-8 아님" }`으로 거부해야 합니다.
+- `document` 뒤에 bytes가 남으면 남은 bytes **전체**가 `text_styles` 하나여야 합니다. 그렇지 않으면(표가
+  잘림, magic·version 불일치, 표 뒤 잔여 bytes, §2.5.1 값·canonical 규칙 위반) decoder는
+  `Malformed { reason: "Text style 표 형식" }`으로 거부해야 합니다. 끝 잔여 bytes는 Text style 표로 읽히지
+  않으면 이 오류로 거부됩니다.
+- 빈 표(§2.5.1)는 표가 없는 정의와 같은 뜻입니다. writer는 빈 표를 쓰지 않고 `text_styles`를 생략해야 하며,
+  decoder는 빈 표를 `Malformed { reason: "빈 Text style 표 중복 표현" }`으로 거부해야 합니다. 같은 정의의
+  bytes가 두 가지가 되지 않게 하는 규칙입니다.
 - **현재 구현**: `DocumentDefinition::decode`는 형식만 검사합니다. 페이지·View id 중복과 root frame 공유는
   decode 단계에서 거부하지 않고(재현했습니다), 문서 validator(§2.7)가 검사합니다.
 - `ProjectDocumentIndex` 인코딩(`count:u32 LE ‖ document*`)은 정의되어 있지만 기준 commit의 chunk model은
-  이 bytes를 저장하지 않습니다(project crate는 메모리 index로만 만듭니다).
+  이 bytes를 저장하지 않습니다(project crate는 메모리 index로만 만듭니다). index의 문서 항목에는 Text style
+  표가 없고, 끝 잔여 bytes는 `Malformed { reason: "trailing bytes" }`입니다.
+
+#### 2.5.1 Text style 표(`STTS` version 1)
+
+근거: `document::text_styles::DocumentTextStyles`(`encode`, `decode`).
+
+```text
+text_styles    = magic:"STTS" ‖ version:u8 = 01
+               ‖ default_typography:opt_id ‖ default_fill:opt_color
+               ‖ typography_count:u32 LE ‖ typography[typography_count]
+               ‖ font_count:u32 LE ‖ font[font_count]
+               ‖ paragraph_count:u32 LE ‖ paragraph[paragraph_count]
+               ‖ run_count:u32 LE ‖ run[run_count]
+typography     = id:raw16 ‖ len:u32 LE ‖ value[len]
+font           = file_hash:raw32 ‖ font_len:u32 LE ‖ font_record[font_len]
+               ‖ asset_len:u32 LE ‖ asset_record[asset_len]
+paragraph      = index:u32 LE ‖ typography:opt_id ‖ alignment:u8 ‖ wrapping:u8 ‖ line_height
+line_height    = 00 | 01 ‖ multiplier:f32 | 02 ‖ fixed_px:f32
+run            = index:u32 LE ‖ typography:opt_id ‖ fill:opt_color ‖ letter_spacing
+               ‖ feature_count:u32 LE ‖ (tag:raw4 ‖ value:u32 LE)[feature_count]
+               ‖ variation_count:u32 LE ‖ (tag:raw4 ‖ value:f32)[variation_count]
+letter_spacing = 00 | 01 | 02 ‖ px:f32 | 03 ‖ em:f32
+opt_id         = 00 | 01 ‖ id:raw16
+opt_color      = 00 | 01 ‖ color:raw17
+```
+
+| 필드 | 뜻 |
+|---|---|
+| `magic`, `version` | ASCII `53 54 54 53`, `01`. 다른 값은 거부합니다 |
+| `default_typography` | run·문단에 typography가 없을 때 상속하는 resource |
+| `default_fill` | 기본 글자색 |
+| `typography` | resource StableId → `TypedValue::Typography` 내부 bytes(`STTY`). decoder는 `value`를 해석하지 않고 보존합니다 |
+| `font` | 등록 project 글꼴. `file_hash`는 글꼴 파일 SHA-256 digest, `font_record`·`asset_record`는 프로젝트 계층의 글꼴·asset record bytes이며 이 decoder는 해석하지 않습니다 |
+| `paragraph` | Text payload 문단 `style` index → 문단 style |
+| `run` | Text payload style run `style` index → 문자 style |
+
+값 규칙. 위반하면 `Malformed { reason: "Text style 표 형식" }`입니다.
+
+- `opt_id`·`opt_color`의 표지는 `00`(없음)·`01`(있음)만 씁니다.
+- `color`는 §2.6의 Color 17 byte 규칙을 따릅니다.
+- `alignment`: `0` Start, `1` Center, `2` End, `3` Justify. `wrapping`: `0` Wrap, `1` NoWrap.
+- `line_height`: `00` normal, `01` 배수(`0 < 값 ≤ 10`), `02` 고정 논리 px(`0 < 값 ≤ 10000`).
+- `letter_spacing`: `00` 지정 없음(Typography 값 상속), `01` normal, `02` px, `03` em.
+- `tag`는 4 byte 모두 `0x20..=0x7E`입니다.
+- 모든 `f32`(색 채널 포함)는 유한하고 `-0.0`이 아니어야 합니다.
+
+canonical 규칙. decoder는 읽은 표를 다시 인코딩해 입력과 bytes가 다르면 같은 오류로 거부합니다. 그래서 다음이
+필요합니다.
+
+- `typography`는 `id`, `font`는 `file_hash`의 byte 사전순, `paragraph`·`run`은 `index`의 수 오름차순, 각 run의
+  feature·variation은 `tag`의 byte 사전순으로 **엄격히 증가**해야 합니다(중복 금지).
+- 빈 표는 `default_typography`·`default_fill`이 모두 `00`이고 count 넷이 모두 0인 표입니다(§2.5의 빈 표 규칙).
+
+decode 단계가 보지 않는 것:
+
+- id 값(NIL 포함)과 참조. 표에 없는 typography를 가리키는 `default_typography`·문단·run은 진단
+  `typography-missing`이고, 해석할 수 없는 `value`는 `typography-unrecognized`, 글꼴이 없는 family는
+  `missing-font`입니다(`DocumentTextStyles::diagnostics`). 모두 decode 오류가 아닙니다.
+- count 상한. 항목마다 입력을 소비하므로 입력 길이가 상한입니다.
+
+**현재 구현**: 이 표의 위치와 형식은 현행 구현 기록입니다(ADR-0067 §4, 결정 아님). 최종 위치는 텍스트 asset
+catalog이며(사용자 결정 D2), 위치나 형식이 바뀌면 이 절을 고칩니다. 표가 있는 정의를 담은 DocumentManifest의
+pointer schema는 2(context-set 절이 있으면 3)입니다(`project::document_io::manifest`).
 
 ### 2.6 ModifierStack
 

@@ -4,6 +4,7 @@
   아래 파일입니다.
 - WBS: XXVIII.2.1
 - 초기 기준 commit은 `24728e3`입니다. tag 7 ComponentInstance의 유효·오류 fixture는 현재 문서 codec으로 왕복·거부를 검사합니다.
+  문서 정의 뒤 Text style 표 항목을 더하고 기대 결과를 다시 확인한 기준은 `d966736`입니다(manifest `baseline_commit`).
 - 공개 상태: **공개 전**. 라이선스가 정해지지 않았습니다(§6).
 - 관련 명세: [`../stellar-format.md`](../stellar-format.md)(형식 명세),
   [`../stellar-semantic-model.md`](../stellar-semantic-model.md)(의미 레코드 §2),
@@ -26,8 +27,7 @@ reader·writer 구현이 Stellar 프로젝트 파일 형식을 같은 방식으�
 
 - Semantic Snapshot·diff·merge 교환 bytes(`SSNP`·`SDIF`·`SMIN`·`SMRS`). semantic conformance corpus
   (XXVIII.2.3) 범위입니다.
-- conformance runner와 기대 결과 schema의 공식 정의(XXVIII.2.2). 이 corpus는 저장소 밖 검증 도구로
-  확인했습니다(§7).
+- conformance runner와 기대 결과 schema(XXVIII.2.2). 저장소 도구 `cargo xtask conformance`가 맡습니다(§7).
 - node payload 종류별 내부 bytes만 다루는 입력(Frame·Shape·Path·Text·Image). subtree 입력 안에 Frame과
   Fragment payload가 들어 있습니다.
 
@@ -60,7 +60,8 @@ reader·writer 구현이 Stellar 프로젝트 파일 형식을 같은 방식으�
 
 ## 4. manifest 형식
 
-`manifest.yaml`은 제한 YAML(형식 명세 §14)이며 Stellar canonical writer로 기록했습니다.
+`manifest.yaml`은 제한 YAML(형식 명세 §14)이며 Stellar canonical writer로 기록했습니다. 아래 규칙의 기준은
+runner의 schema 검사이고, `cargo xtask conformance --schema`가 같은 규칙을 JSON Schema로 냅니다.
 
 | 키 | 뜻 |
 |---|---|
@@ -68,7 +69,7 @@ reader·writer 구현이 Stellar 프로젝트 파일 형식을 같은 방식으�
 | `name` | corpus 이름 |
 | `license.status`, `license.note` | 라이선스 상태(§6) |
 | `content` | 입력 내용 종류. `synthetic` |
-| `baseline_commit` | 기대 결과를 얻은 commit |
+| `baseline_commit` | 기대 결과를 얻은 commit. 기대 결과를 갱신(§7)한 작업이 그 기준 구현의 commit으로 함께 고칩니다 |
 | `entries[]` | 입력 항목(아래 표) |
 | `excluded[]` | 넣지 않은 seed(`source`, `reason`) |
 | `related_fixtures[]` | corpus 밖에서 같은 형식을 고정하는 fixture(`path`, `check`, `spec`) |
@@ -103,7 +104,7 @@ reader·writer 구현이 Stellar 프로젝트 파일 형식을 같은 방식으�
 | `manifest` | `.starmanifest` 파일 전체 | 형식 §10.1·§10.2 decode와 구조 검증 | 재인코딩 = 입력 | 형식 §10 |
 | `view-tree` | ViewTree payload | 형식 §9.1 | 재인코딩 = 입력 | 형식 §9.1 |
 | `current-pointer` | `design/current` 파일 내용 | 형식 §11 reader 규칙 | hash 문자열 ‖ LF = 입력 | 형식 §11 |
-| `document-definition` | `DocumentDefinition` bytes | 의미 명세 §2.5 | 재인코딩 = 입력 | 의미 §2.5 |
+| `document-definition` | `DocumentDefinition` bytes(문서 정의 ‖ 선택 Text style 표) | 의미 명세 §2.5, Text style 표 §2.5.1 | 재인코딩 = 입력 | 의미 §2.5 |
 | `document-manifest` | DocumentManifest payload | 형식 §9.2 | 재인코딩 = 입력 | 형식 §9.2 |
 | `subtree` | subtree payload | 의미 §2.4(node 레코드 §2.2, payload 분기 §2.3, stack §2.6) | 재인코딩 = 입력 | 의미 §2.4 |
 | `modifier-stack` | `ModifierStack` bytes | 의미 §2.6 | 재인코딩 = 입력 | 의미 §2.6 |
@@ -135,15 +136,22 @@ public-domain 계열 등)를 고르는 것은 product owner 결정입니다. 결
 
 ## 7. 검증
 
-기준 commit에서 저장소 밖 검증 도구(path 의존 scratch crate)로 다음을 확인했습니다. 저장소 안 runner는
-XXVIII.2.2 범위입니다.
+`cargo xtask conformance`(XXVIII.2.2, ADR-0144)가 다음을 검사합니다. 하나라도 어긋나면 종료 65입니다. 초기
+corpus는 기준 commit `24728e3`에서 저장소 밖 검증 도구(path 의존 scratch crate)로 같은 항목을 확인했습니다.
 
-1. manifest를 Stellar 제한 YAML loader로 읽을 수 있음.
-2. 모든 항목을 기준 구현으로 다시 실행해 `expect`·`canonical`이 같음.
+1. manifest를 Stellar 제한 YAML loader로 읽을 수 있고 기대 결과 schema(§4)를 지킴.
+2. 모든 항목을 기준 구현(저장소 제품 reader·writer)으로 실행해 `expect`·`canonical`이 같음. 기준 구현은 오류
+   이름까지 같아야 합니다.
 3. 모든 항목의 `sha256`이 파일 bytes와 같고, `copied` 항목은 `source` 원본과 bytes가 같음.
 4. `binary/`·`yaml/`의 모든 파일이 어떤 항목에 있고, 모든 항목의 파일이 있음.
 5. 원본 seed 디렉터리의 모든 파일이 복사되었거나 `excluded`에 있음.
 6. 복사한 storage seed의 `# expect:` 주석(`ok`·`err`)이 manifest `expect`와 맞음.
+
+기대 결과 갱신: 기준 구현의 동작이 바뀌어 2가 어긋나면, 먼저 바뀐 동작을 근거 명세 절이 적고 있는지 봅니다. 적고
+있지 않으면 명세와 그 동작을 보여 주는 corpus 항목을 함께 고칩니다. 그 뒤 `cargo xtask conformance --bless`가
+기준 구현 결과로 `validity`·`expect`·`canonical`만 다시 쓰고 바뀐 항목을 출력합니다. 바뀐 줄을 리뷰하고
+`baseline_commit`을 고칩니다. 새 항목의 기대 결과는 `--bless`로 만들지 않고 근거 명세 절에서 정해 적은 뒤 2로
+확인합니다.
 
 ## 8. 관찰한 현재 구현 동작
 

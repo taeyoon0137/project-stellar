@@ -2,8 +2,8 @@
 
 - WBS: XXVIII.2.2
 - 작업명: parser/writer conformance runner와 expected result schema 제공
-- 상태: 부분 완료 (`[~]`) — runner·schema·갱신 절차는 끝났습니다. 저장소 corpus의 기대 결과 한 항목이 기준 구현 변경 뒤 낡아 `cargo xtask conformance`가 지금은 1개 실패로 끝납니다(아래 "차이"). 따라서 검증 기준 "official implementation 통과"는 저장소 corpus에서 아직 충족하지 않았습니다. corpus(`docs/spec/conformance/`)는 이 작업의 소유 경로가 아니라 고치지 않았습니다. 선행 XXVIII.2.1도 `[~]`입니다.
-- 결정: [ADR-0144](../adr/ADR-0144-release-inventory-checklist-conformance-streaming-gate.md) 결정 1\~4
+- 상태: 처음 기록은 부분 완료 (`[~]`)였습니다. 저장소 corpus의 기대 결과 한 항목이 기준 구현 변경 뒤 낡아 `cargo xtask conformance`가 1개 실패로 끝났기 때문입니다(아래 "차이"). 2026-11-30 후속(아래 "후속")에서 의미 명세 §2.5와 corpus를 고쳐 그 어긋남을 닫았고, 검증 기준 "official implementation 통과"를 저장소 corpus에서 충족합니다(`cargo xtask conformance` 68개 항목 통과, 종료 0). 선행 XXVIII.2.1은 아직 `[~]`(corpus 라이선스, 제품 소유자 결정)입니다. 원장 marker는 이 보고서 작업에서 고치지 않았습니다.
+- 결정: [ADR-0144](../adr/ADR-0144-release-inventory-checklist-conformance-streaming-gate.md) 결정 1\~4와 개정(2026-11-30)
 - 선행: XXVIII.2.1
 
 ## 필수 실행 환경
@@ -56,11 +56,26 @@
 
 ## 차이(작업 지시와 다른 점)
 
-- **corpus 기대 결과 한 항목이 낡았습니다.** `document-definition-trailing`(문서 정의 뒤 1 byte)은 corpus 기준 commit `24728e3`에서 `Malformed[trailing bytes]`였지만, 지금은 문서 정의 뒤 bytes를 Text style 표로 읽으므로 `Malformed[Text style 표 형식]`으로 거부합니다. 거부 판정은 같고 오류 이유만 바뀌었습니다. 이 어긋남은 runner가 처음 잡은 것입니다(XXVIII.2.1 보고서 "오류 enum을 바꾸면 manifest를 다시 만들어야 하며, 이를 강제하는 저장소 검사는 없습니다"). corpus는 이 작업의 소유 경로가 아니어서 고치지 않았습니다. corpus 소유 작업이 `cargo xtask conformance --bless`를 실행하면 그 한 줄만 바뀌고 runner가 통과합니다(시험으로 확인). 다만 이 어긋남은 이름만의 문제가 아닙니다. 의미 명세 §2.5(`docs/spec/stellar-semantic-model.md`)는 decoder가 "끝 잔여 bytes"를 거부해야 한다고만 적고 있고, 기준 구현은 지금 문서 정의 뒤 유효한 Text style 표를 받아들입니다. 명세를 따른 독립 구현은 그 입력을 거부하므로, `--bless`만 하면 명세와 기준 구현의 차이가 가려집니다. §2.5 갱신과 Text style 표가 붙은 정의(받아들임·잘린 표 거부) corpus 항목 추가를 함께 해야 합니다(두 번째 검토에서 확인).
-- manifest 형식 문서(`docs/spec/conformance/README.md` §4·§5·§7)에 runner·schema·갱신 절차를 적는 일은 같은 이유로 하지 않았습니다. 규칙의 기준은 이 보고서, ADR-0144, `--schema` 출력입니다.
+- **corpus 기대 결과 한 항목이 낡았습니다.** `document-definition-trailing`(문서 정의 뒤 1 byte)은 corpus 기준 commit `24728e3`에서 `Malformed[trailing bytes]`였지만, 지금은 문서 정의 뒤 bytes를 Text style 표로 읽으므로 `Malformed[Text style 표 형식]`으로 거부합니다. 거부 판정은 같고 오류 이유만 바뀌었습니다. 이 어긋남은 runner가 처음 잡은 것입니다(XXVIII.2.1 보고서 "오류 enum을 바꾸면 manifest를 다시 만들어야 하며, 이를 강제하는 저장소 검사는 없습니다"). corpus는 이 작업의 소유 경로가 아니어서 고치지 않았습니다. corpus 소유 작업이 `cargo xtask conformance --bless`를 실행하면 그 한 줄만 바뀌고 runner가 통과합니다(시험으로 확인). 다만 이 어긋남은 이름만의 문제가 아닙니다. 의미 명세 §2.5(`docs/spec/stellar-semantic-model.md`)는 decoder가 "끝 잔여 bytes"를 거부해야 한다고만 적고 있고, 기준 구현은 지금 문서 정의 뒤 유효한 Text style 표를 받아들입니다. 명세를 따른 독립 구현은 그 입력을 거부하므로, `--bless`만 하면 명세와 기준 구현의 차이가 가려집니다. §2.5 갱신과 Text style 표가 붙은 정의(받아들임·잘린 표 거부) corpus 항목 추가를 함께 해야 합니다(두 번째 검토에서 확인). 2026-11-30 후속에서 닫았습니다(아래 "후속").
+- manifest 형식 문서(`docs/spec/conformance/README.md` §4·§5·§7)에 runner·schema·갱신 절차를 적는 일은 같은 이유로 하지 않았습니다. 규칙의 기준은 이 보고서, ADR-0144, `--schema` 출력입니다. 2026-11-30 후속에서 README §1·§4·§5.1·§7을 runner 기준으로 고쳤습니다.
 
 ## 남은 위험 / 한계
 
-- corpus 갱신(`--bless` 실행)과 README §7 문구 갱신, 의미 명세 §2.5의 Text style 표 반영과 그 corpus 항목 추가는 corpus·명세 소유 작업 몫입니다. 그 전까지 `cargo xtask conformance`는 종료 65입니다.
+- (2026-11-30 후속에서 닫음) corpus 갱신(`--bless` 실행)과 README §7 문구 갱신, 의미 명세 §2.5의 Text style 표 반영과 그 corpus 항목 추가.
 - 오류 이름은 `Debug` 표현에서 만듭니다. 오류 타입이 `Debug`를 손으로 구현해 variant 모양과 다르게 쓰면 이름이 달라지고 runner가 어긋남으로 보고합니다(조용히 통과하지는 않음).
 - 외부 구현 규약은 입력마다 프로세스를 하나 띄웁니다. corpus가 수천 항목으로 커지면 batch 규약이 필요합니다.
+
+## 후속(2026-11-30, spec-corpus)
+
+결정: ADR-0144 개정(2026-11-30).
+
+### 문서 정의 뒤 Text style 표(명세·corpus)
+
+- **판단: 의도한 형식이라 명세를 고쳤습니다. decoder는 바꾸지 않았습니다.** 894f2918(`Feat: 문서 기본 타이포그래피와 스타일 표의 저장 및 속성별 병합 연결`)이 encode(비어 있지 않은 표를 정의 뒤에 붙임), decode(남은 bytes를 표로 읽음), DocumentManifest pointer schema 2를 한 commit에서 함께 넣었고, ADR-0067 §4가 그 저장 상태를 현행 구현 기록으로 적습니다. 새 프로젝트 문서는 처음부터 표를 가지므로(`create::initial_document`), 명세 문구대로 decoder를 고치면 저장된 새 문서를 모두 읽지 못합니다. 의미 명세는 코드와 다르면 문서가 틀린 것이라고 정하고, 명세 기준 commit `24728e3`은 894f2918보다 앞입니다.
+- 변경 파일:
+  - `docs/spec/stellar-semantic-model.md` — §2.5에 `definition = document ‖ text_styles?`, 남은 bytes 전체가 표 하나여야 한다는 규칙과 두 오류(`Text style 표 형식`, `빈 Text style 표 중복 표현`), §2.5.1 `STTS` v1 byte 규칙(필드 표, 값 규칙, canonical 규칙, decode가 보지 않는 것)을 적었습니다. 머리의 기준 commit 줄에 §2.5 갱신 기준 `d966736`을 적었습니다.
+  - `docs/spec/conformance/binary/document_definition_text_styles*.hex`(신규 6개)와 `manifest.yaml` — 받아들임 1(`document-definition-text-styles`: 기본값 둘, typography 1, 글꼴 1, 문단 style 1, 문자 style 1), 거부 5(`-truncated` 마지막 1 byte 없음, `-trailing` 표 뒤 1 byte, `-bad-version` version 2, `-empty` 빈 표, `-unsorted` 문단 index 역순). 입력은 기준 encoder 출력과 bytes가 같고, 절마다 주석을 붙였습니다. 기대 결과는 명세 절에서 정해 적었습니다. `document-definition-trailing`은 `cargo xtask conformance --bless`로 `error:Malformed[Text style 표 형식]`이 되었습니다(바뀐 줄은 그 하나). `baseline_commit`을 `d966736`으로 고쳤습니다.
+  - `docs/spec/conformance/README.md` — §1(runner는 `cargo xtask conformance`), §4(schema 기준, `baseline_commit` 갱신 책임), §5.1(`document-definition` 판정 절에 §2.5.1), §7(runner가 하는 검사와 기대 결과 갱신 절차).
+  - `tools/xtask/src/conformance/tests.rs` — `KNOWN_DRIFT`를 비웠습니다. `bless_of_current_corpus_is_identity`(최신 corpus 갱신은 변화 없음)를 더하고, `bless_changes_only_drifted_lines`는 저장소 manifest에서 그 항목의 기대 결과만 옛 값으로 되돌린 사본을 갱신해 그 한 줄만 바뀌는지 봅니다.
+- 고치기 전 실패 확인: 기존 manifest로 되돌려 실행하면 `on_disk_corpus_drift_is_exactly_known`, `bless_result_passes_schema_and_is_judged_consistently`, `bless_of_current_corpus_is_identity`, `bless_changes_only_drifted_lines`, `lenient_names_pass_when_acceptance_matches`가 실패합니다(5 failed).
+- 별도 확인: §2.5·§2.5.1 규칙을 옮긴 저장소 밖 Python 판정기(scratch)로 `document-definition` 항목 9개를 판정해 기대 결과와 모두 같았습니다.
