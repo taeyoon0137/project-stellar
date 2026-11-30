@@ -120,3 +120,16 @@ library가 새로 생깁니다. frame은 같은 build 안에서만 쓰며 판 �
 ## Migration
 
 없음. 기존 호출은 그대로 in-process입니다.
+
+## 개정(2026-11-30, worker 실행 파일을 앱 bundle에 넣을 때의 출시 inventory)
+
+1. **bundle 후속은 출시 inventory와 함께 바꿉니다.** Consequences의 후속 "앱 bundle에 worker 실행 파일을 넣는 일"은 출시
+   inventory `release_build`(ADR-0144 결정 5)의 형식과 검사를 같은 변경에서 바꿔야 합니다. 지금 `release_build`는 Rust 코어
+   package 하나(`stellar-ffi`)와 번들 추가 실행 파일 없음을 전제로 합니다. 그래서 build phase에 worker 빌드만 더하면
+   inventory 검사가 실패하고, inventory에 실행 파일 이름만 더하면 worker package의 feature와 의존 도달이 검사 밖에
+   남습니다. 바꿀 형식(여러 package, 번들 실행 파일과 그것을 만드는 package)과 검사는 ADR-0144 개정(같은 날짜) 한 곳에
+   적습니다.
+2. worker crate는 `export`(inert 기능 crate)에 직접 의존하지만, `export`는 이미 `stellar-ffi`에 링크되어 있으므로 `export`의
+   링크 정책 판정은 바뀌지 않습니다.
+
+- 호환성: 이 개정은 후속 작업의 범위만 정합니다. 코드·저장 형식·FFI 변경은 없습니다.

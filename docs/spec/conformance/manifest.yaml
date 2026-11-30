@@ -4,7 +4,7 @@ license:
   status: undecided
   note: "저장소에 라이선스가 없고 corpus 라이선스는 정하지 않았습니다. 공개 전에 product owner 결정이 필요합니다."
 content: synthetic
-baseline_commit: d966736
+baseline_commit: ef0a622
 entries:
   -
     id: chunk-file-golden
@@ -505,6 +505,48 @@ entries:
     description: "View 1개 정의에 ViewTree 참조 0개"
     origin: generated
     sha256: "sha256:ba3a35661a3496d3285937f9479b4f982019a04acf35880f8b788cca8a93135b"
+  -
+    id: document-manifest-text-styles
+    file: "binary/document_manifest_text_styles.hex"
+    target: document-manifest
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "stellar-format.md §9.2"
+    description: "Text style 표가 붙은 정의(document-definition-text-styles) + View 1개의 ViewTree 참조. pointer schema 2에 해당하는 payload"
+    origin: generated
+    sha256: "sha256:622b01c87388839cd924b5c2176b9e7aecc134966910b846692e8d8abef8c618"
+  -
+    id: document-manifest-context
+    file: "binary/document_manifest_context.hex"
+    target: document-manifest
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "stellar-format.md §9.2"
+    description: "document-manifest-minimal 뒤 context-set 절(ChunkId 16 bytes, synthetic). pointer schema 3에 해당하는 payload"
+    origin: generated
+    sha256: "sha256:57e3e261b0c9268e2bbc2e67471796f6a3051a464ad8cf1beef09ddcb4d04a73"
+  -
+    id: document-manifest-context-truncated
+    file: "binary/document_manifest_context_truncated.hex"
+    target: document-manifest
+    validity: invalid
+    expect: "error:Decode/TrailingBytes"
+    spec: "stellar-format.md §9.2"
+    description: "document-manifest-context의 context-set ChunkId 마지막 1 byte를 지움(View 항목 뒤 15 bytes)"
+    origin: generated
+    sha256: "sha256:bd2f2abfffdf9b78aa1db2e6f7390c93a8890aea656b5e76440f33bdcb1475f3"
+  -
+    id: document-manifest-context-trailing
+    file: "binary/document_manifest_context_trailing.hex"
+    target: document-manifest
+    validity: invalid
+    expect: "error:Decode/TrailingBytes"
+    spec: "stellar-format.md §9.2"
+    description: "document-manifest-context 뒤 1 byte 추가(View 항목 뒤 17 bytes)"
+    origin: generated
+    sha256: "sha256:14b2c1aba8bca7b00749cb114a96d7f3082455f01dd72b959266148f87446acc"
   -
     id: subtree-minimal
     file: "binary/subtree_minimal.hex"

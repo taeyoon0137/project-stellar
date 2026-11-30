@@ -244,3 +244,24 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 - 한계: 강제 종료 뒤 남은 자손은 스스로 끝날 때까지 남습니다. runner는 그 자손을 기다리지 않고(표준 출력 읽기 스레드만 자손이
   pipe를 닫을 때 끝남) 다음 항목으로 넘어갑니다.
 - 호환성: 파일 형식·공개 API·FFI 변경 없음. 외부 구현 규약의 출력 형식은 그대로이고, 시간 제한과 출력 상한이 더해졌습니다.
+
+## 개정(2026-11-30, parser worker 실행 파일을 앱 bundle에 넣을 때의 release_build)
+
+1. **지금 전제.** 결정 5의 `release_build`는 앱이 Rust 코어 package 하나(`stellar-ffi`)만 빌드하고 번들 추가 실행 파일이
+   없다는 전제입니다. 검사도 그 전제를 따릅니다. build phase는 그 package만 빌드해야 하고, default feature는 그 package
+   manifest에서 읽고, `absent` 기능 crate 도달(결정 6)은 그 package에서 잽니다. `bundled_executables`는 꺼진 기능의
+   실행 파일이 아닌지만 봅니다.
+2. **결정.** ADR-0143의 parser worker 실행 파일(`stellar-parser-worker`)을 앱 bundle에 넣는 후속 작업은 inventory 형식과
+   검사를 같은 변경에서 바꿉니다(ADR-0143 개정, 같은 날짜).
+   - 형식: `release_build`가 여러 package를 받고, 번들 실행 파일마다 이름과 그것을 만드는 package를 적습니다. 형식이
+     바뀌므로 inventory `schema_version`을 `"2"`로 올리고, 검사는 `"1"`을 받지 않습니다. 두 형식을 함께 읽는 경로는
+     두지 않습니다.
+   - 검사: (a) build phase의 모든 `cargo build`가 선언한 package만 빌드하고, package마다
+     `-p <package> --release --target <target>` 명령이 있습니다. (b) package마다 default feature가 비어 있고 cargo
+     feature를 켜지 않습니다. (c) `absent` 기능 crate 도달은 모든 package에서 0입니다. (d) 번들 실행 파일 이름은 그것을
+     만드는 package의 bin target(결정 5의 Cargo target 규칙)에 있어야 합니다.
+3. **한쪽만 바꾸지 않는 이유.** build phase만 바꾸면 검사가 위반으로 실패하고, inventory에 실행 파일 이름만 더하면 새
+   package의 feature와 의존 도달이 검사 밖에 남아 앱이 싣는 것과 검사가 보는 것이 달라집니다.
+
+- 호환성: 이 개정은 형식·검사를 바꾸지 않습니다. worker를 bundle에 넣기 전까지 지금 `release_build`(package 하나,
+  `bundled_executables: []`)와 검사가 그대로 맞습니다.

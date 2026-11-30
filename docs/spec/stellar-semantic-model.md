@@ -251,7 +251,7 @@ decode 단계가 보지 않는 것:
 
 **현재 구현**: 이 표의 위치와 형식은 현행 구현 기록입니다(ADR-0067 §4, 결정 아님). 최종 위치는 텍스트 asset
 catalog이며(사용자 결정 D2), 위치나 형식이 바뀌면 이 절을 고칩니다. 표가 있는 정의를 담은 DocumentManifest의
-pointer schema는 2(context-set 절이 있으면 3)입니다(`project::document_io::manifest`).
+pointer schema는 2(context-set 절이 있으면 3)입니다(형식 명세 §9.2, `project::document_io::manifest`).
 
 ### 2.6 ModifierStack
 
