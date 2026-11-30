@@ -1891,8 +1891,9 @@ impl ProjectWindowSession {
         Ok(())
     }
 
-    /// 사용자 조작 표시를 끝냅니다(pointer up·취소). 표시가 없었으면 `false`입니다. 기다리던 에이전트 lease 요청은
-    /// 호출자가 이 뒤에 다시 시도합니다([`crate::agent_edit::AgentWindow::end_gesture`]).
+    /// 사용자 조작 표시를 끝냅니다(pointer up·취소). 표시가 없었으면 `false`입니다. 이 창의 에이전트가 기다리던 lease
+    /// 요청은 [`crate::agent_edit::AgentWindow::end_gesture`]가 바로 다시 시도하고, 다른 창·프로세스가 기다리던 요청은 그
+    /// 요청의 승인 대기 상태 조회가 조정자를 다시 봐 다시 시도합니다(ADR-0146 개정 2026-11-30).
     pub fn end_gesture(&mut self) -> bool {
         match self.gesture.take() {
             // 풀지 못한 항목 파일은 잠금이 풀려 다음 조회가 지웁니다(조정자 규칙).

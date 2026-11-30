@@ -10,6 +10,10 @@
 //!   5 s를 뺀 값입니다. 상한까지 사용자 응답이 없으면 그 대기 요청을 거부(`approval-expired`)로 닫습니다(lease 요청 해제, 제안
 //!   삭제). 닫기는 아직 대기 중인 요청에만 하므로 상한 직전의 승인은 승인 판정으로 돌아갑니다.
 //! - **세션 종료**: 기다리는 동안 세션이 끝나면 `session-ended`입니다. 종료 절차가 대기 요청을 모두 닫았습니다(ADR-0100).
+//! - **gesture 대기**: 사용자 조작(gesture) 때문에 기다리는 lease 요청은 상태 조회([`AgentWindow::poll_pending`])와 상한
+//!   닫기가 조정자를 다시 봐 다시 시도합니다. gesture는 프로젝트 조정자에 걸리므로 그 조작이 다른 창·다른 프로세스에서
+//!   끝나도 앞단의 다음 조회(판정 신호 또는 1 s 재확인)에서 획득하고, 25 s 상한 전에 승인 판정으로 돌아갑니다(ADR-0146 개정
+//!   2026-11-30). 다시 시도는 문서를 바꾸지 않습니다.
 //! - **거부 사유**: 판정은 [`Verdict`] 표 하나에서만 옵니다.
 
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -119,15 +123,36 @@ impl AgentWindow<'_> {
         }
     }
 
+    /// 승인 대기 상태 조회(앞단의 `Status` 요청). gesture 때문에 기다리는 lease 요청이면 먼저 조정자를 다시 봐 다시
+    /// 시도합니다([`AgentWindow::retry_waiting_leases`]). 그 조작이 어느 창·프로세스에서 끝났든 여기서 획득합니다(모듈 문서).
+    /// 문서는 바뀌지 않습니다.
+    pub fn poll_pending(
+        &mut self,
+        session: AgentSessionId,
+        target: PendingTarget,
+    ) -> PendingStatus {
+        if let PendingTarget::Lease(lease) = target {
+            let waiting = matches!(
+                self.agent.leases.as_ref().and_then(|l| l.state(lease)),
+                Some(LeaseState::WaitingForGesture(_))
+            );
+            if waiting && self.agent.sessions().is_active(session) {
+                self.retry_waiting_leases();
+            }
+        }
+        self.pending_status(session, target)
+    }
+
     /// 대기 상한까지 사용자 응답이 없는 요청을 거부(`approval-expired`)로 닫고 닫은 뒤 상태를 돌려줍니다. 이미 판정이 났으면
-    /// 그 판정입니다(상한 직전 승인).
+    /// 그 판정입니다(상한 직전 승인). gesture 대기는 닫기 전에 한 번 더 다시 시도합니다([`AgentWindow::poll_pending`]).
     pub fn expire_pending(
         &mut self,
         session: AgentSessionId,
         target: PendingTarget,
     ) -> PendingStatus {
-        if self.pending_status(session, target) != PendingStatus::Waiting {
-            return self.pending_status(session, target);
+        let status = self.poll_pending(session, target);
+        if status != PendingStatus::Waiting {
+            return status;
         }
         match target {
             PendingTarget::Lease(lease) => {
