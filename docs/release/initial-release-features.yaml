@@ -104,6 +104,7 @@ features:
       - stellar-plugin-host
     executables:
       - stellar-plugin-bindgen
+      - stellar-plugin-lint
     api_words:
       - plugin
       - wasm
