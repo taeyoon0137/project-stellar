@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # macOS Release 빌드와 코드 서명(XVI.9.3).
+# 자격 증명: 필요 — 서명 identity(Developer ID Application·Apple Development, 로그인 키체인 또는 STELLAR_CODESIGN_IDENTITY).
 #
 # 사용법:
 #   scripts/macos/sign_release.sh                # Developer ID Application으로 배포용 서명

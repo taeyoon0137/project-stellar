@@ -17,8 +17,13 @@
 //!
 //! 해석할 수 없는 소스·속성·`cfg`·manifest, `#[path]` module, inline module 안의 `mod 이름;` 선언은 증빙으로 세지
 //! 않습니다(fail closed).
+//!
+//! `경로` 링크(파일)는 자격 증명 없이 실행되는 script여야 자동 증빙입니다([`check_script_link`]). script는 머리
+//! 주석에 [`CREDENTIAL_MARKER`] 선언(`없음` 또는 `필요`)을 하나 두고, `없음`인 script가 부르는 `scripts/` 아래 script도
+//! 모두 `없음`이어야 합니다. 선언이 없거나 `필요`인 script(`sign_release.sh`·`notarize.sh`)는 자동 증빙이 아니고 수동
+//! 절차에 적습니다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -45,7 +50,14 @@ pub fn default_run_cfg(name: &str, value: Option<&str>) -> bool {
     )
 }
 
-/// 테스트 artifact 링크가 유효한지(`경로::함수`는 기본 시험 실행에서 도는 `#[test]` 함수, `경로`는 파일).
+/// script 머리 주석의 자격 증명 선언 줄 접두어. 뒤의 첫 낱말이 `없음`(자격 증명 없이 실행) 또는 `필요`입니다.
+pub const CREDENTIAL_MARKER: &str = "# 자격 증명:";
+
+/// script가 부르는 다른 script를 찾는 저장소 디렉터리.
+pub const SCRIPTS_DIR: &str = "scripts";
+
+/// 테스트 artifact 링크가 유효한지(`경로::함수`는 기본 시험 실행에서 도는 `#[test]` 함수, `경로`는 자격 증명 없이
+/// 도는 script).
 pub fn check_test_link(repo_root: &Path, link: &str) -> Result<(), String> {
     let (path, function) = match link.split_once("::") {
         Some((path, function)) => (path, Some(function)),
@@ -58,10 +70,124 @@ pub fn check_test_link(repo_root: &Path, link: &str) -> Result<(), String> {
     if !full.is_file() {
         return Err(format!("`{link}`: 파일이 없습니다"));
     }
-    let Some(function) = function else {
-        return Ok(());
+    let result = match function {
+        Some(function) => check_test_function(repo_root, &full, function),
+        None => check_script_link(repo_root, path),
     };
-    check_test_function(repo_root, &full, function).map_err(|e| format!("`{link}`: {e}"))
+    result.map_err(|e| format!("`{link}`: {e}"))
+}
+
+/// script의 자격 증명 선언.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Credentials {
+    NotNeeded,
+    Required,
+}
+
+/// script 머리 주석(`#!` 다음 `#` 줄들)의 자격 증명 선언을 읽습니다. 실행 script가 아니거나, 선언이 없거나 둘 이상이거나,
+/// 값이 `없음`·`필요`가 아니면 오류입니다.
+fn script_credentials(text: &str) -> Result<Credentials, String> {
+    let mut lines = text.lines();
+    if !lines.next().is_some_and(|line| line.starts_with("#!")) {
+        return Err(
+            "실행 script(`#!`로 시작)가 아닙니다. Rust 시험은 `경로::함수`로 적습니다".to_owned(),
+        );
+    }
+    let mut found = None;
+    for line in lines.take_while(|line| line.starts_with('#')) {
+        let Some(rest) = line.strip_prefix(CREDENTIAL_MARKER) else {
+            continue;
+        };
+        let credentials = match rest.split_whitespace().next() {
+            Some("없음") => Credentials::NotNeeded,
+            Some("필요") => Credentials::Required,
+            _ => {
+                return Err(format!(
+                    "자격 증명 선언 `{line}`의 값은 `없음`이나 `필요`여야 합니다"
+                ))
+            }
+        };
+        if found.replace(credentials).is_some() {
+            return Err("머리 주석에 자격 증명 선언이 두 번 있습니다".to_owned());
+        }
+    }
+    found.ok_or_else(|| {
+        format!("머리 주석에 `{CREDENTIAL_MARKER} 없음` 선언이 없어 자동 증빙으로 세지 않습니다")
+    })
+}
+
+/// `name`(script 파일 이름)이 `code`에 낱말로 나오는지(앞뒤가 파일 이름 문자가 아님).
+fn mentions(code: &str, name: &str) -> bool {
+    let part_of_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    code.match_indices(name).any(|(at, _)| {
+        !code[..at].chars().next_back().is_some_and(part_of_name)
+            && !code[at + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(part_of_name)
+    })
+}
+
+/// 저장소 `scripts/` 아래 파일(저장소 root 기준 `/` 경로, 정렬).
+fn repo_scripts(repo_root: &Path) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![repo_root.join(SCRIPTS_DIR)];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(relative) = path.strip_prefix(repo_root) {
+                out.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// 파일 링크가 자격 증명 없이 도는 script인지: 그 script와, 주석이 아닌 줄에서 파일 이름으로 부르는 `scripts/` 아래
+/// script(전이적으로)가 모두 `없음`을 선언합니다.
+pub fn check_script_link(repo_root: &Path, path: &str) -> Result<(), String> {
+    let scripts = repo_scripts(repo_root)?;
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![path.to_owned()];
+    while let Some(current) = stack.pop() {
+        if !visited.insert(current.clone()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(repo_root.join(&current))
+            .map_err(|e| format!("`{current}`: {e}"))?;
+        let via = if current == path {
+            String::new()
+        } else {
+            format!("부르는 script `{current}`: ")
+        };
+        match script_credentials(&text) {
+            Ok(Credentials::NotNeeded) => {}
+            Ok(Credentials::Required) => {
+                return Err(format!(
+                    "{via}자격 증명이 필요한 script는 자동 증빙이 아닙니다(수동 절차에 적습니다)"
+                ))
+            }
+            Err(e) => return Err(format!("{via}{e}")),
+        }
+        let code: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect();
+        let code = code.join("\n");
+        for script in &scripts {
+            let name = script.rsplit('/').next().unwrap_or(script);
+            if *script != current && mentions(&code, name) {
+                stack.push(script.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 속성 하나를 펼친 결과: (경로, 인자, 나온 속성 원문).

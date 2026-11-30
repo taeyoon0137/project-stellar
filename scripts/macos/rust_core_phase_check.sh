@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Xcode "Build Rust core (cargo)" build phase 회귀 검사(XVI.9.1 후속, 리뷰 MF-1).
+# 자격 증명: 없음 — Rust 코어 cargo 빌드만 합니다.
 #
 # Xcode는 build setting을 환경 변수로 script phase에 넘깁니다(MACOSX_DEPLOYMENT_TARGET=26.0 등). 이미 채워진 Rust
 # target에서는 host 산출물(build script·proc-macro)을 다시 링크하지 않으므로, 이 환경에서만 나는 실패가 가려집니다.

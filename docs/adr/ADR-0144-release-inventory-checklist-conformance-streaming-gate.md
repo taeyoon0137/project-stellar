@@ -9,7 +9,7 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 - 개정(2026-11-30): 결정 5의 manifest 읽기를 crate graph 검사의 제한 TOML 해석기 하나로 합칩니다. release inventory가
   따로 두던 줄 단위 manifest 읽기(`default` feature, `[[bin]]` 이름)는 지웁니다. 결정 8의 자동 증빙(`경로::함수`)을 기본
   시험 실행(macOS arm64, cargo feature 없는 `cargo test`)에서 실제로 도는 시험으로 좁히고, 소스는 xtask 공용 소스
-  lexer 하나로 읽습니다.
+  lexer 하나로 읽습니다. 파일 링크는 자격 증명 없이 도는 script(머리 주석 선언)만 자동 증빙으로 셉니다.
 
 ## Context
 
@@ -80,8 +80,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 7. **항목은 §41에서 읽습니다.** `cargo xtask release-checklist`가 아키텍처 §41 소제목·목록을 문서에서 직접 읽고,
    `docs/release/acceptance-evidence.yaml`(원본)의 연결로 `docs/release/initial-release-checklist.md`(생성 결과물)를 만듭니다.
    §41에 없는 항목·중복·연결 없는 항목은 위반입니다. `--check`는 결과물이 최신이고 위반 0일 때만 통과합니다.
-8. **증빙 종류와 미증빙.** 자동(테스트 artifact: `경로::함수`는 기본 시험 실행에서 실제로 도는 `#[test]` 함수, `경로`는 검사
-   script 등 파일), 수동(owner 역할·증거 파일·절차가 모두 필요), 보류(ADR 결정 파일과 이유). 링크가 하나라도 무효면 그 항목은
+8. **증빙 종류와 미증빙.** 자동(테스트 artifact: `경로::함수`는 기본 시험 실행에서 실제로 도는 `#[test]` 함수, `경로`는 자격
+   증명 없이 도는 검사 script), 수동(owner 역할·증거 파일·절차가 모두 필요), 보류(ADR 결정 파일과 이유). 링크가 하나라도 무효면 그 항목은
    미증빙입니다. 항목마다 구현 행 ID를 적고 원장에 있는지 확인하지만, 행 상태는 결과물에 넣지 않습니다(원장은 통합 때마다
    바뀌므로 다른 작업의 통합만으로 결과물이 낡지 않게). 체크리스트는 연결의 완전성을 판정하고, 테스트 통과와 기준 장비 실행은
    G8 release report(XVI.11.7)가 판정합니다.
@@ -98,6 +98,10 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
      `test-support`)도 세지 않습니다. 그 feature는 다른 crate의 선언에 따라 바뀌고 package 단독 실행(`cargo test -p`)에서는
      돌지 않습니다. `#[path]` module, inline module 안의 `mod` 선언, macro가 만든 시험, 해석할 수 없는 소스·속성·`cfg`·
      manifest는 증빙으로 세지 않습니다(닫힌 쪽 실패).
+   - 파일 링크(`경로`)는 `#!`로 시작하는 실행 script이고 머리 주석에 `# 자격 증명: 없음`과 `# 자격 증명: 필요` 가운데 하나를
+     선언합니다. `없음` script가 주석이 아닌 줄에서 파일 이름으로 부르는 `scripts/` 아래 script도 전이적으로 모두 `없음`이어야
+     합니다. 선언이 없거나 `필요`인 script(`sign_release.sh`: 서명 identity, `notarize.sh`: 공증 자격 증명)는 자동 증빙이
+     아니고 수동 절차에 적습니다. 자동 증빙은 자격 증명 없이 누구나 다시 돌릴 수 있어야 하기 때문입니다.
 
 ### 스트리밍 부하 성능 게이트 (XXIX.6.7)
 
@@ -135,6 +139,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
   인자를 판정하지 않습니다.
 - **함수 바로 위 줄만 보는 속성 검사**: 여러 줄 속성, 감싼 module·파일·`mod` 선언의 `cfg`, `impl` 안 함수, 어느 target에도
   컴파일되지 않는 파일, required-features 시험 target을 구분하지 못합니다. Rust 항목 구조를 소스 lexer 하나로 읽습니다.
+- **자격 증명 script 목록을 검사 코드에 둠**: script가 무엇을 요구하는지를 검사 코드가 따로 적으면 두 번째 기준이 되고, 목록에
+  없는 새 script는 자동 증빙으로 통과합니다(열린 쪽 실패). script가 머리 주석에 스스로 선언하고, 선언이 없으면 자동이 아닙니다.
 - **workspace 전체 실행의 feature 통합을 참으로 봄**: `cargo test --workspace`에서는 다른 crate의 dev 의존이 feature를 켜 주지만,
   그 값은 다른 crate 선언에 따라 바뀌고 package 단독 실행에서는 돌지 않아 증빙이 흔들립니다.
 - **체크리스트에 원장 상태 포함**: 통합 때마다 결과물이 낡아 다른 작업의 검사가 실패합니다.
@@ -171,6 +177,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 
 ## Security
 
+- 체크리스트는 서명 identity·공증 자격 증명이 필요한 script를 자동 증빙으로 세지 않습니다. 자격 증명은 저장소에 두지 않고
+  수동 절차의 owner가 다룹니다.
 - 대역 서명 확인 대용(`TestDoubleVerifier`)은 benchmark crate에만 있고 제품 경로에 없습니다. 게이트 결과 JSON은 개수·시간만 담고
   출력 내용·경로를 담지 않습니다. inventory는 MCP·에이전트 실행 파일이 앱 번들에 들어가지 않음을 검사합니다.
 

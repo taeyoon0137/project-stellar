@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Developer ID로 서명된 Stellar.app의 공증(notarization)과 ticket stapling, Gatekeeper 검사(XVI.9.4).
+# 자격 증명: 필요 — notarytool 키체인 profile(Apple ID·Team ID)과 Developer ID 서명본.
 #
 # 선행: scripts/macos/sign_release.sh (Developer ID 서명)
 #

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # macOS Release 빌드와 배포 구성 검사(XVI.9.1, XVI.9.2).
+# 자격 증명: 없음 — 서명하지 않은 Release 빌드와 ad-hoc 서명 임시 사본만 씁니다.
 #
 # 서명하지 않은 Release 앱을 빌드하고 다음을 확인합니다(하나라도 어긋나면 실패):
 #  - Xcode Release 설정: ARCHS=arm64, ONLY_ACTIVE_ARCH=NO, MACOSX_DEPLOYMENT_TARGET=26.0,

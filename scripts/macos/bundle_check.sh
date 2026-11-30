@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Stellar.app 번들 구조·링크·rpath·코드 서명 구조 검사와 재배치 실행 smoke(XVI.9.2, ADR-0017).
+# 자격 증명: 없음 — 받은 앱을 검사하고, --adhoc-sign은 ad-hoc identity("-")로만 서명합니다.
 #
 # 사용법:
 #   scripts/macos/bundle_check.sh --adhoc-sign APP   # 서명 안 된 앱: 임시 사본에 ad-hoc(Hardened Runtime) 서명 후 검사

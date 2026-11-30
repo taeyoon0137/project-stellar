@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Stellar.app을 안쪽 코드부터 서명합니다(XVI.9.2·XVI.9.3, ADR-0017).
+# 자격 증명: 없음 — 서명 identity는 호출자가 인자로 넘깁니다(ad-hoc "-" 가능).
 #
 # 사용법:
 #   scripts/macos/codesign_bundle.sh IDENTITY TIMESTAMP_FLAG APP [APP_ENTITLEMENTS]

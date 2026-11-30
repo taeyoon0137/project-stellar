@@ -16,7 +16,7 @@
 |---|---|---|---|---|
 | macOS 26 arm64 | 자동 | [`scripts/macos/release_build.sh`](../../scripts/macos/release_build.sh) · [`scripts/macos/rust_core_phase_check.sh`](../../scripts/macos/rust_core_phase_check.sh) | XVI.9.1 | DEV-MAC |
 | Windows 11 x64 | 보류 | 보류: [`docs/adr/ADR-0006-windows-support-deferred.md`](../../docs/adr/ADR-0006-windows-support-deferred.md) — 2026-11-14 사용자 결정으로 Windows 지원을 보류했습니다. 초기 릴리스는 macOS만 냅니다. | XVI.10.1 | DEV-MAC |
-| 네이티브 설치·서명·업데이트 | 자동 + 수동 | [`scripts/macos/bundle_check.sh`](../../scripts/macos/bundle_check.sh) · [`scripts/macos/sign_release.sh`](../../scripts/macos/sign_release.sh) · [`scripts/macos/release_build.sh`](../../scripts/macos/release_build.sh) · [`scripts/macos/smoke.sh`](../../scripts/macos/smoke.sh) · 수동: owner `product-owner`, 증거 [`docs/task-reports/XVI.9.4.md`](../../docs/task-reports/XVI.9.4.md), 절차: Developer ID 인증서와 notarization 자격 증명으로 scripts/macos/sign_release.sh, scripts/macos/notarize.sh를 실행하고 stapled ticket과 Gatekeeper 평가 결과를 릴리스 보고서에 기록합니다. 자격 증명은 저장소에 두지 않습니다. | XVI.9.2, XVI.9.3, XVI.9.4, XVI.9.5, XVI.9.6 | DEV-MAC |
+| 네이티브 설치·서명·업데이트 | 자동 + 수동 | [`scripts/macos/bundle_check.sh`](../../scripts/macos/bundle_check.sh) · [`scripts/macos/release_build.sh`](../../scripts/macos/release_build.sh) · [`scripts/macos/smoke.sh`](../../scripts/macos/smoke.sh) · 수동: owner `product-owner`, 증거 [`docs/task-reports/XVI.9.4.md`](../../docs/task-reports/XVI.9.4.md), 절차: Developer ID 인증서와 notarization 자격 증명으로 scripts/macos/sign_release.sh, scripts/macos/notarize.sh를 실행하고 stapled ticket과 Gatekeeper 평가 결과를 릴리스 보고서에 기록합니다. 자격 증명은 저장소에 두지 않습니다. | XVI.9.2, XVI.9.3, XVI.9.4, XVI.9.5, XVI.9.6 | DEV-MAC |
 
 ## 성능
 

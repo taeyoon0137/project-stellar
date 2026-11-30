@@ -10,7 +10,9 @@
 #   tests:    테스트 artifact. `경로::함수`는 기본 시험 실행(macOS arm64에서 cargo feature 없이 돌린 cargo test)에서
 #             실제로 도는 #[test] 함수여야 합니다(#[ignore]·cfg_attr(.., ignore), 그 환경에서 거짓인 cfg, required-features·
 #             test = false·harness = false target, 어느 target에도 컴파일되지 않는 파일의 시험은 증빙이 아님).
-#             `경로`만 쓰면 그 파일(검사 script 등)이 있어야 합니다.
+#             `경로`만 쓰면 자격 증명 없이 도는 실행 script여야 합니다. script 머리 주석에 `# 자격 증명: 없음`을
+#             선언하고, 그 script가 부르는 scripts/ 아래 script도 모두 `없음`이어야 합니다. 자격 증명이 필요한
+#             script(`# 자격 증명: 필요`, sign_release.sh·notarize.sh)는 manual 절차에 적습니다.
 #   manual:   자동 테스트로 확인할 수 없는 절차. owner(책임 역할), evidence(기록 위치, 저장소 경로), procedure(절차)가
 #             모두 있어야 합니다.
 #   deferred: 사용자·ADR 결정으로 초기 릴리스에서 보류한 항목. decision(ADR 경로)과 reason이 있어야 합니다.
@@ -49,7 +51,6 @@ items:
     environment: DEV-MAC
     tests:
       - "scripts/macos/bundle_check.sh"
-      - "scripts/macos/sign_release.sh"
       - "scripts/macos/release_build.sh"
       - "scripts/macos/smoke.sh"
     manual:

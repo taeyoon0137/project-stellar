@@ -211,6 +211,11 @@ fn test_links_require_a_test_function() {
     .is_err());
     assert!(check_test_link(&root, "../outside.rs").is_err());
     assert!(check_test_link(&root, "scripts/macos/release_build.sh").is_ok());
+    // 자격 증명이 필요한 release 절차 script는 자동 증빙이 아닙니다(수동 절차에 적음).
+    for script in ["scripts/macos/sign_release.sh", "scripts/macos/notarize.sh"] {
+        let err = check_test_link(&root, script).unwrap_err();
+        assert!(err.contains("자격 증명이 필요한"), "{script}: {err}");
+    }
     // 저장소의 required-features 시험 target(git-porcelain `fixture_harness`)은 cargo feature 없는 기본 실행에서
     // 빌드되지 않습니다.
     let err = check_test_link(
@@ -403,6 +408,111 @@ fn tests_outside_the_default_run_are_not_evidence() {
         let err = check(bad).unwrap_err();
         assert!(err.contains(reason), "{bad}: {err}");
     }
+}
+
+/// 파일 링크는 머리 주석에 `# 자격 증명: 없음`을 선언한 실행 script이고, 그 script가 부르는 `scripts/` 아래 script도
+/// 모두 `없음`이어야 자동 증빙입니다. 이전 검사는 파일이 있기만 하면 받아, Developer ID 인증서가 있어야 도는
+/// `sign_release.sh`가 "네이티브 설치·서명·업데이트"의 자동 증빙으로 세어졌습니다.
+#[test]
+fn script_links_must_run_without_credentials() {
+    let script = |marker: &str, body: &str| {
+        format!("#!/usr/bin/env bash\n# 설명\n{marker}#\nset -euo pipefail\n{body}")
+    };
+    let none = "# 자격 증명: 없음 — 검사만 합니다.\n";
+    let package = TempPackage::new(
+        "scripts",
+        "",
+        &[
+            (
+                "scripts/a/auto.sh",
+                &script(none, "\"$ROOT/scripts/a/helper.sh\" --check\n"),
+            ),
+            ("scripts/a/helper.sh", &script(none, "true\n")),
+            (
+                "scripts/a/sign.sh",
+                &script("# 자격 증명: 필요 — 서명 인증서.\n", "codesign\n"),
+            ),
+            ("scripts/b/wrapper.sh", &script(none, "scripts/a/sign.sh\n")),
+            (
+                "scripts/b/deep.sh",
+                &script(none, "./scripts/b/wrapper.sh\n"),
+            ),
+            (
+                "scripts/b/commented.sh",
+                &script(none, "# 다음 단계: scripts/a/sign.sh\ntrue\n"),
+            ),
+            ("scripts/b/resign.sh", &script(none, "true\n")),
+            (
+                "scripts/b/boundary.sh",
+                &script(none, "scripts/b/resign.sh\n"),
+            ),
+            ("scripts/b/unmarked.sh", &script("", "true\n")),
+            (
+                "scripts/b/unknown.sh",
+                &script("# 자격 증명: 아마도\n", "true\n"),
+            ),
+            (
+                "scripts/b/twice.sh",
+                &script("# 자격 증명: 없음\n# 자격 증명: 없음\n", "true\n"),
+            ),
+            (
+                "scripts/b/calls_unmarked.sh",
+                &script(none, "unmarked.sh\n"),
+            ),
+            ("docs/note.md", "# 자격 증명: 없음\n"),
+        ],
+    );
+    let check = |link: &str| check_test_link(&package.0, link);
+    for ok in [
+        "scripts/a/auto.sh",
+        "scripts/a/helper.sh",
+        "scripts/b/commented.sh",
+        "scripts/b/boundary.sh",
+    ] {
+        assert_eq!(check(ok), Ok(()), "{ok}");
+    }
+    for (bad, reason) in [
+        ("scripts/a/sign.sh", "자격 증명이 필요한"),
+        ("scripts/b/wrapper.sh", "부르는 script `scripts/a/sign.sh`"),
+        ("scripts/b/deep.sh", "부르는 script `scripts/a/sign.sh`"),
+        ("scripts/b/unmarked.sh", "선언이 없어"),
+        ("scripts/b/unknown.sh", "`없음`이나 `필요`"),
+        ("scripts/b/twice.sh", "두 번"),
+        (
+            "scripts/b/calls_unmarked.sh",
+            "부르는 script `scripts/b/unmarked.sh`",
+        ),
+        ("docs/note.md", "실행 script"),
+    ] {
+        let err = check(bad).unwrap_err();
+        assert!(err.contains(reason), "{bad}: {err}");
+    }
+    // 자격 증명이 필요한 script를 tests에 적은 항목은 링크 위반이고 미증빙입니다(수동 절차가 있어도).
+    let root = repo_root();
+    let criteria = vec![Criterion {
+        group: "G".into(),
+        item: "s".into(),
+    }];
+    let mut ledger = BTreeMap::new();
+    ledger.insert("I.1.1".to_owned(), "verified".to_owned());
+    let mut item = evidence(
+        "s",
+        &[
+            "scripts/macos/release_build.sh",
+            "scripts/macos/sign_release.sh",
+        ],
+    );
+    item.manual = Some(Manual {
+        owner: "product-owner".into(),
+        evidence: "docs/task-reports/XVI.9.4.md".into(),
+        procedure: "절차".into(),
+    });
+    let checklist = build_checklist(&root, &criteria, vec![item], &ledger);
+    assert_eq!(checklist.unproven(), 1);
+    assert!(checklist
+        .violations
+        .iter()
+        .any(|v| v.code == "broken-link" && v.message.contains("sign_release.sh")));
 }
 
 #[test]

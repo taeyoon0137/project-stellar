@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # macOS 셸 smoke/lifecycle/update test (II.5.2, II.5.3, XVI.9.5).
+# 자격 증명: 없음 — 서명하지 않은 Debug 빌드(CODE_SIGNING_ALLOWED=NO)와 loopback fixture만 씁니다.
 # UI는 재설계 전까지 빈 창 하나만 있는 껍데기입니다(ADR-0098). Stellar 앱을 Debug로 빌드한 뒤:
 #  - --smoke: FFI로 코어 버전을 읽고 종료 코드 0
 #  - --lifecycle-check: runtime create/destroy가 1:1인지 확인하고 종료 코드 0

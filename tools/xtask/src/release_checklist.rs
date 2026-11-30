@@ -7,8 +7,9 @@
 //! - 항목: 아키텍처 §41(`docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`)의 소제목과 목록을 그대로 읽습니다.
 //! - 증빙: `docs/release/acceptance-evidence.yaml`이 항목마다 테스트 artifact, 수동 절차(owner·증거·절차), 보류 결정을
 //!   연결합니다. 링크는 실제로 있어야 합니다(`경로::함수`는 기본 시험 실행 — macOS arm64, cargo feature 없는
-//!   `cargo test` — 에서 실제로 도는 `#[test]` 함수, [`test_link`]. `경로`는 파일). 테스트 링크·수동 증거·보류 결정
-//!   경로는 모두 저장소 root 기준 상대 경로이고, 보류 결정은 ADR(`docs/adr/ADR-*`) 파일입니다.
+//!   `cargo test` — 에서 실제로 도는 `#[test]` 함수, `경로`는 머리 주석에 `# 자격 증명: 없음`을 선언한 script,
+//!   [`test_link`]). 테스트 링크·수동 증거·보류 결정 경로는 모두 저장소 root 기준 상대 경로이고, 보류 결정은
+//!   ADR(`docs/adr/ADR-*`) 파일입니다.
 //! - 연결 행: 계획서 행 ID를 적고 원장(`planning/task-status.yaml`)에 있는지 확인합니다. 없는 행 ID는 위반입니다.
 //!   원장 상태는 통합 때마다 바뀌므로 결과물에 넣지 않고, verified가 아닌 행을 표준 출력에 씁니다.
 //! - 출력: `docs/release/initial-release-checklist.md`(생성 결과물). `--check`면 쓰지 않고 최신인지 확인합니다.
