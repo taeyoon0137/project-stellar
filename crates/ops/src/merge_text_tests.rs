@@ -237,3 +237,175 @@ fn views_added_on_both_sides_stay_a_conflict_for_the_session() {
         3
     );
 }
+
+// ── token set의 token 단위 병합(ADR-0153 결정 3) ──
+
+use crate::core_types::typed_value::TypedValue;
+use crate::core_types::value::Length;
+use stellar_project::document_io::source_v4::token::{TokenSetSource, TokenSource};
+
+fn token(id: u64, name: &str, px: f32) -> TokenSource {
+    TokenSource {
+        id: sid(id),
+        name: name.into(),
+        expression: sid(id + 1000),
+        value: TypedValue::Length(Length::new(px).unwrap()),
+    }
+}
+
+fn token_set(name: &str, tokens: Vec<TokenSource>) -> TokenSetSource {
+    TokenSetSource {
+        id: sid(700),
+        name: name.into(),
+        tokens,
+        computed: Vec::new(),
+    }
+}
+
+fn token_files(sets: Vec<TokenSetSource>) -> Files {
+    let document = SceneBuilder::new(sid(1), sid(2), sid(3), sid(10))
+        .frame(sid(11), sid(10))
+        .build();
+    encode(&TextProject {
+        document,
+        components: ComponentLibrary::new(),
+        token_sets: sets,
+        images: Default::default(),
+    })
+    .unwrap()
+    .files
+}
+
+fn token_path(files: &Files) -> String {
+    files
+        .keys()
+        .find(|path| path.starts_with("tokens/"))
+        .cloned()
+        .unwrap()
+}
+
+#[test]
+fn tokens_added_to_one_set_on_both_sides_are_both_kept() {
+    let base = token_files(vec![token_set("Brand", vec![token(710, "space/4", 4.0)])]);
+    let ours = token_files(vec![token_set(
+        "Brand",
+        vec![token(710, "space/4", 4.0), token(720, "space/8", 8.0)],
+    )]);
+    let theirs = token_files(vec![token_set(
+        "Brand",
+        vec![token(710, "space/4", 4.0), token(730, "space/16", 16.0)],
+    )]);
+    let sides = TextSides {
+        base: base.clone(),
+        ours: ours.clone(),
+        theirs: theirs.clone(),
+    };
+    let TextMerge::Merged(result) = merge_text(&sides).unwrap() else {
+        panic!("병합되지 않음");
+    };
+    let merged = decode(&result).unwrap();
+    assert_eq!(
+        merged.token_sets,
+        vec![token_set(
+            "Brand",
+            vec![
+                token(710, "space/4", 4.0),
+                token(720, "space/8", 8.0),
+                token(730, "space/16", 16.0)
+            ]
+        )]
+    );
+    // driver 한 경로(token 파일)도 같은 결과입니다. 두 쪽 모두 목록 끝에 더해 줄 병합은 충돌입니다.
+    let path = token_path(&base);
+    assert_eq!(
+        merge_lines(
+            base[&path].as_bytes(),
+            ours[&path].as_bytes(),
+            theirs[&path].as_bytes()
+        ),
+        LineMerge::Conflict
+    );
+    let outcome = merge_text_file(
+        &ours,
+        &path,
+        base[&path].as_bytes(),
+        ours[&path].as_bytes(),
+        theirs[&path].as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        outcome,
+        FileMergeOutcome::Merged(result[&path].clone().into_bytes())
+    );
+}
+
+#[test]
+fn token_level_conflicts_are_still_refused() {
+    let base = token_files(vec![token_set("Brand", vec![token(710, "space/4", 4.0)])]);
+    let merge = |ours: Vec<TokenSetSource>, theirs: Vec<TokenSetSource>| {
+        merge_text(&TextSides {
+            base: base.clone(),
+            ours: token_files(ours),
+            theirs: token_files(theirs),
+        })
+    };
+    // 같은 token 값을 다르게.
+    assert_eq!(
+        merge(
+            vec![token_set("Brand", vec![token(710, "space/4", 5.0)])],
+            vec![token_set("Brand", vec![token(710, "space/4", 6.0)])],
+        ),
+        Err(TextMergeError::Library { unit: "token" })
+    );
+    // 다른 token에 같은 이름(set 안 이름 유일).
+    assert_eq!(
+        merge(
+            vec![token_set(
+                "Brand",
+                vec![token(710, "space/4", 4.0), token(720, "gap", 8.0)]
+            )],
+            vec![token_set(
+                "Brand",
+                vec![token(710, "space/4", 4.0), token(730, "gap", 9.0)]
+            )],
+        ),
+        Err(TextMergeError::Library { unit: "token" })
+    );
+    // set 이름을 다르게.
+    assert_eq!(
+        merge(
+            vec![token_set("Brand A", vec![token(710, "space/4", 4.0)])],
+            vec![token_set("Brand B", vec![token(710, "space/4", 4.0)])],
+        ),
+        Err(TextMergeError::Library { unit: "token-set" })
+    );
+    // 한쪽이 지운 set에 다른 쪽이 token을 더함.
+    assert_eq!(
+        merge(
+            Vec::new(),
+            vec![token_set(
+                "Brand",
+                vec![token(710, "space/4", 4.0), token(720, "gap", 8.0)]
+            )],
+        ),
+        Err(TextMergeError::Library { unit: "token-set" })
+    );
+    // 한쪽은 set 이름, 다른 쪽은 token 추가: 둘 다 받습니다.
+    let TextMerge::Merged(result) = merge(
+        vec![token_set("Brand 2", vec![token(710, "space/4", 4.0)])],
+        vec![token_set(
+            "Brand",
+            vec![token(710, "space/4", 4.0), token(720, "gap", 8.0)],
+        )],
+    )
+    .unwrap() else {
+        panic!("병합되지 않음");
+    };
+    assert_eq!(
+        decode(&result).unwrap().token_sets,
+        vec![token_set(
+            "Brand 2",
+            vec![token(710, "space/4", 4.0), token(720, "gap", 8.0)]
+        )]
+    );
+}
