@@ -404,4 +404,41 @@ mod tests {
         assert!(decode(&text.replacen("value_type:", "kind:", 1)).is_err());
         assert!(decode(&text.replacen("formula: \"", "formula: \"zz ", 1)).is_err());
     }
+
+    /// 검증 기준(ADR-0161 개정): 식 문장 한 줄이 아무리 길어도 token 파일 읽기는 stack을 넘치지 않고 오류입니다. 예전에는
+    /// 왼쪽 결합 연산 줄(`1px + 1px + …`) 3,000항이 2 MiB thread에서 process를 멈췄습니다. 64항(깊이 상한)은 읽힙니다.
+    #[test]
+    fn long_formula_lines_are_errors_not_stack_overflows() {
+        let file = |terms: usize| {
+            let mut formula = "1px".to_owned();
+            for _ in 1..terms {
+                formula.push_str(" + 1px");
+            }
+            format!(
+                "format: stellar-tokens\nschema_version: \"5\"\nset:\n  id: \"{}\"\n  name: Brand\ntokens:\n  -\n    id: \"{}\"\n    name: \"space/sum\"\n    value_type: length\n    expression: \"{}\"\n    formula: \"{formula}\"\n",
+                sid(1),
+                sid(2),
+                sid(3)
+            )
+        };
+        let read = |source: String| {
+            std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || decode(&source).map(|set| set.computed.len()))
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        assert_eq!(
+            read(file(stellar_document::expressions::text::MAX_DEPTH)).unwrap(),
+            1
+        );
+        for terms in [
+            stellar_document::expressions::text::MAX_DEPTH + 1,
+            3_000,
+            100_000,
+        ] {
+            assert!(read(file(terms)).is_err(), "{terms}");
+        }
+    }
 }

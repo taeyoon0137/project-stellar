@@ -140,10 +140,16 @@ const fn level(op: BinaryOp) -> u8 {
     }
 }
 
-/// 식의 최대 중첩 깊이(괄호·단항·호출 인자·AST 깊이). 재귀 하강 parser와 writer의 stack을 묶습니다. debug 빌드 시험
-/// thread의 기본 stack(2 MiB)에서 128단계 왕복이 넘치지 않음을 확인했고(192단계는 넘침), 그 절반을 상한으로 둡니다
+/// 식 AST의 최대 깊이(root에서 잎까지 node 수, 공유 node 참조 `^`는 세지 않음). writer와 parser가 같은 기준으로 셉니다:
+/// 이 깊이 안의 AST는 언제나 문장으로 쓰고 다시 읽으며, 넘는 AST·문장은 둘 다 오류입니다. 왼쪽 결합 연산 줄도 항 수만큼
+/// 깊어지므로 같은 상한에 걸립니다. 재귀(writer, parser, id 배정, 읽은 tree 해제)의 stack을 묶는 상한입니다
 /// (ADR-0161 결정 1).
 pub const MAX_DEPTH: usize = 64;
+
+/// parser의 문법 중첩 상한(괄호·단항 접두·호출 인자·`if`·`match` 자리). AST node가 아닌 괄호도 재귀이므로 따로 묶습니다.
+/// 정규 문장은 AST 한 단계에 문법 중첩을 두 단계까지 씁니다(부호 반전 `-(…)`, id 표기가 붙은 `(…)@<id>`). 그래서
+/// [`MAX_DEPTH`] 깊이의 AST를 쓴 문장이 이 상한 안에 듭니다.
+pub const MAX_NESTING: usize = 2 * MAX_DEPTH;
 
 const COMPARISON: u8 = 3;
 const UNARY: u8 = 6;
@@ -436,7 +442,53 @@ pub fn format(ast: &ExpressionAst, syntax: &dyn LiteralSyntax) -> Result<String,
 struct Parsed {
     at: usize,
     explicit: Option<ExprNodeId>,
+    /// AST 깊이([`MAX_DEPTH`]와 같은 셈: 공유 node 참조는 0).
+    height: usize,
     kind: ParsedKind,
+}
+
+impl Parsed {
+    /// node 하나를 만듭니다. AST 깊이가 [`MAX_DEPTH`]를 넘으면 오류입니다. 만들 때마다 확인하므로 읽는 tree는 상한보다
+    /// 깊어지지 않고, 왼쪽 결합 연산 줄(반복으로 읽음)도 항 수가 상한을 넘는 순간 멈춥니다.
+    fn new(at: usize, kind: ParsedKind) -> Result<Parsed, TextError> {
+        let below = match &kind {
+            ParsedKind::Literal(_) | ParsedKind::Reference(_) => 0,
+            ParsedKind::Shared(_) => {
+                return Ok(Parsed {
+                    at,
+                    explicit: None,
+                    height: 0,
+                    kind,
+                })
+            }
+            ParsedKind::Unary(_, operand) => operand.height,
+            ParsedKind::Binary(_, lhs, rhs) => lhs.height.max(rhs.height),
+            ParsedKind::Call(_, args) => args.iter().map(|arg| arg.height).max().unwrap_or(0),
+            ParsedKind::If(condition, then_branch, else_branch) => condition
+                .height
+                .max(then_branch.height)
+                .max(else_branch.height),
+            ParsedKind::Match(scrutinee, arms, default) => arms
+                .iter()
+                .map(|(_, arm)| arm.height)
+                .chain([scrutinee.height, default.height])
+                .max()
+                .unwrap_or(0),
+        };
+        let height = below + 1;
+        if height > MAX_DEPTH {
+            return Err(TextError::new(
+                at,
+                format!("식이 {MAX_DEPTH}단계보다 깊습니다"),
+            ));
+        }
+        Ok(Parsed {
+            at,
+            explicit: None,
+            height,
+            kind,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -460,7 +512,11 @@ struct Parser<'a> {
     text: &'a str,
     at: usize,
     syntax: &'a dyn LiteralSyntax,
-    depth: usize,
+    /// 지금 문법 중첩([`MAX_NESTING`]).
+    nesting: usize,
+    /// 지금 읽는 자리 위에 생길 것이 확정된 AST node 수(단항·이항·호출·`if`·`match`). 실제 조상 수 이하라서, 이 값으로
+    /// [`MAX_DEPTH`]를 넘는 자리는 재귀가 더 깊어지기 전에 거부해도 받을 식을 거부하지 않습니다.
+    ancestors: usize,
 }
 
 fn is_word_char(c: char) -> bool {
@@ -638,6 +694,7 @@ impl Parser<'_> {
     }
 
     /// 리터럴 하나(match pattern 자리이거나 primary의 리터럴). 리터럴이 아니면 `None`.
+    #[inline(never)]
     fn literal(&mut self) -> Result<Option<Literal>, TextError> {
         self.skip_space();
         let start = self.at;
@@ -720,6 +777,7 @@ impl Parser<'_> {
         }
     }
 
+    #[inline(never)]
     fn reference(&mut self) -> Result<ReferenceTarget, TextError> {
         self.expect("{")?;
         let start = self.at;
@@ -803,107 +861,124 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Result<Parsed, TextError> {
         self.skip_space();
-        let at = self.at;
-        let make = |kind| Parsed {
-            at,
-            explicit: None,
-            kind,
-        };
         match self.peek() {
-            None => return self.error("식이 끝났습니다"),
+            None => self.error("식이 끝났습니다"),
             Some('(') => {
                 self.bump();
                 let inner = self.expression()?;
                 self.expect(")")?;
-                return Ok(inner);
+                Ok(inner)
             }
-            Some('{') => return Ok(make(ParsedKind::Reference(self.reference()?))),
+            _ => self.atom(),
+        }
+    }
+
+    /// 괄호 묶음이 아닌 primary(참조·공유 node·리터럴·`if`·`match`·함수 호출). 지역 변수가 많은 이 갈래를 따로 두어(inline
+    /// 하지 않음) 괄호·단항 재귀 경로의 stack frame을 작게 유지합니다([`MAX_NESTING`]).
+    #[inline(never)]
+    fn atom(&mut self) -> Result<Parsed, TextError> {
+        let at = self.at;
+        let make = |kind| Parsed::new(at, kind);
+        match self.peek() {
+            Some('{') => return make(ParsedKind::Reference(self.reference()?)),
             Some('^') => {
                 self.bump();
-                return Ok(make(ParsedKind::Shared(ExprNodeId::new(self.uuid()?))));
+                return make(ParsedKind::Shared(ExprNodeId::new(self.uuid()?)));
             }
             _ => {}
         }
         if let Some(literal) = self.literal()? {
-            return Ok(make(ParsedKind::Literal(literal)));
+            return make(ParsedKind::Literal(literal));
         }
         let Some(name) = self.peek_name().map(str::to_owned) else {
             return self.error("식이 와야 합니다");
         };
         self.at += name.len();
         match name.as_str() {
-            "if" => {
-                self.expect("(")?;
-                let condition = self.expression()?;
-                self.expect(",")?;
-                let then_branch = self.expression()?;
-                self.expect(",")?;
-                let else_branch = self.expression()?;
+            "if" => self.if_expression(at),
+            "match" => self.match_expression(at),
+            other => match FunctionId::from_name(other) {
+                Ok(function) => self.call(at, function),
+                Err(_) => Err(TextError::new(at, format!("모르는 이름 {other}"))),
+            },
+        }
+    }
+
+    /// `if(c, a, b)`의 `(` 뒤부터.
+    #[inline(never)]
+    fn if_expression(&mut self, at: usize) -> Result<Parsed, TextError> {
+        self.expect("(")?;
+        let condition = self.child(Self::expression)?;
+        self.expect(",")?;
+        let then_branch = self.child(Self::expression)?;
+        self.expect(",")?;
+        let else_branch = self.child(Self::expression)?;
+        self.expect(")")?;
+        Parsed::new(
+            at,
+            ParsedKind::If(
+                Box::new(condition),
+                Box::new(then_branch),
+                Box::new(else_branch),
+            ),
+        )
+    }
+
+    /// `match(x, <리터럴> => a, …, else => b)`의 `(` 뒤부터.
+    #[inline(never)]
+    fn match_expression(&mut self, at: usize) -> Result<Parsed, TextError> {
+        self.expect("(")?;
+        let scrutinee = self.child(Self::expression)?;
+        let mut arms = Vec::new();
+        loop {
+            self.expect(",")?;
+            if self.keyword("else") {
+                self.expect("=>")?;
+                let default = self.child(Self::expression)?;
                 self.expect(")")?;
-                Ok(make(ParsedKind::If(
-                    Box::new(condition),
-                    Box::new(then_branch),
-                    Box::new(else_branch),
-                )))
-            }
-            "match" => {
-                self.expect("(")?;
-                let scrutinee = self.expression()?;
-                let mut arms = Vec::new();
-                loop {
-                    self.expect(",")?;
-                    if self.keyword("else") {
-                        self.expect("=>")?;
-                        let default = self.expression()?;
-                        self.expect(")")?;
-                        if arms.is_empty() {
-                            return self.error("match에는 arm이 하나 이상 있어야 합니다");
-                        }
-                        return Ok(make(ParsedKind::Match(
-                            Box::new(scrutinee),
-                            arms,
-                            Box::new(default),
-                        )));
-                    }
-                    let pattern = match self.literal()? {
-                        Some(Literal::Value(value)) => value,
-                        _ => return self.error("match pattern은 값 리터럴입니다"),
-                    };
-                    self.expect("=>")?;
-                    arms.push((pattern, self.expression()?));
+                if arms.is_empty() {
+                    return self.error("match에는 arm이 하나 이상 있어야 합니다");
                 }
+                return Parsed::new(
+                    at,
+                    ParsedKind::Match(Box::new(scrutinee), arms, Box::new(default)),
+                );
             }
-            other => {
-                let Ok(function) = FunctionId::from_name(other) else {
-                    return Err(TextError::new(at, format!("모르는 이름 {other}")));
-                };
-                self.expect("(")?;
-                let mut args = Vec::new();
+            let pattern = match self.literal()? {
+                Some(Literal::Value(value)) => value,
+                _ => return self.error("match pattern은 값 리터럴입니다"),
+            };
+            self.expect("=>")?;
+            arms.push((pattern, self.child(Self::expression)?));
+        }
+    }
+
+    /// 함수 호출 `name(a, …)`의 `(` 뒤부터.
+    #[inline(never)]
+    fn call(&mut self, at: usize, function: FunctionId) -> Result<Parsed, TextError> {
+        self.expect("(")?;
+        let mut args = Vec::new();
+        self.skip_space();
+        if self.peek() != Some(')') {
+            loop {
+                args.push(self.child(Self::expression)?);
                 self.skip_space();
-                if self.peek() != Some(')') {
-                    loop {
-                        args.push(self.expression()?);
-                        self.skip_space();
-                        if self.peek() == Some(',') {
-                            self.bump();
-                        } else {
-                            break;
-                        }
-                    }
+                if self.peek() == Some(',') {
+                    self.bump();
+                } else {
+                    break;
                 }
-                self.expect(")")?;
-                if args.len() != function.signature().arity() {
-                    return Err(TextError::new(
-                        at,
-                        format!(
-                            "{other}에는 인자 {}개가 필요합니다",
-                            function.signature().arity()
-                        ),
-                    ));
-                }
-                Ok(make(ParsedKind::Call(function, args)))
             }
         }
+        self.expect(")")?;
+        let arity = function.signature().arity();
+        if args.len() != arity {
+            return Err(TextError::new(
+                at,
+                format!("{}에는 인자 {arity}개가 필요합니다", function.name()),
+            ));
+        }
+        Parsed::new(at, ParsedKind::Call(function, args))
     }
 
     fn postfix(&mut self) -> Result<Parsed, TextError> {
@@ -927,20 +1002,12 @@ impl Parser<'_> {
                 .is_some_and(|c| c.is_ascii_digit() || c == '.')
         {
             self.bump();
-            let operand = self.nested(Self::unary)?;
-            return Ok(Parsed {
-                at,
-                explicit: None,
-                kind: ParsedKind::Unary(UnaryOp::Negate, Box::new(operand)),
-            });
+            let operand = self.child(|parser| parser.nested(Self::unary))?;
+            return Parsed::new(at, ParsedKind::Unary(UnaryOp::Negate, Box::new(operand)));
         }
         if self.keyword("not") {
-            let operand = self.nested(Self::unary)?;
-            return Ok(Parsed {
-                at,
-                explicit: None,
-                kind: ParsedKind::Unary(UnaryOp::Not, Box::new(operand)),
-            });
+            let operand = self.child(|parser| parser.nested(Self::unary))?;
+            return Parsed::new(at, ParsedKind::Unary(UnaryOp::Not, Box::new(operand)));
         }
         self.at = at;
         self.postfix()
@@ -985,8 +1052,9 @@ impl Parser<'_> {
         Some(found)
     }
 
-    /// 결합 수준 `min` 이상의 이항 연산을 읽습니다(precedence climbing). 왼쪽 결합 연산 줄은 반복으로 읽어 재귀가
-    /// 깊어지지 않습니다. 비교는 이어 쓰지 않습니다.
+    /// 결합 수준 `min` 이상의 이항 연산을 읽습니다(precedence climbing). 왼쪽 결합 연산 줄은 반복으로 읽어 parser 재귀가
+    /// 깊어지지 않고, 감쌀 때마다 AST 깊이를 확인해([`Parsed::new`]) 항 수가 [`MAX_DEPTH`]를 넘으면 멈춥니다. 비교는
+    /// 이어 쓰지 않습니다.
     fn binary(&mut self, min: u8) -> Result<Parsed, TextError> {
         let mut lhs = self.unary()?;
         let mut compared = false;
@@ -1000,38 +1068,47 @@ impl Parser<'_> {
             }
             let at = self.at;
             self.at += len;
-            let rhs = self.binary(own + 1)?;
+            let rhs = self.child(|parser| parser.binary(own + 1))?;
             compared = own == COMPARISON;
-            lhs = Parsed {
-                at,
-                explicit: None,
-                kind: ParsedKind::Binary(op, Box::new(lhs), Box::new(rhs)),
-            };
+            lhs = Parsed::new(at, ParsedKind::Binary(op, Box::new(lhs), Box::new(rhs)))?;
         }
         Ok(lhs)
     }
 
     fn expression(&mut self) -> Result<Parsed, TextError> {
-        if self.depth >= MAX_DEPTH {
+        self.nested(|parser| parser.binary(1))
+    }
+
+    /// AST node 하나 아래 자리(단항 피연산자·이항 오른쪽·호출 인자·`if`·`match` 자리)를 읽습니다. 그 자리를 가진 node가
+    /// 이미 [`MAX_DEPTH`]보다 깊은 것이 확정이면(위에 확정된 node가 [`MAX_DEPTH`]개) 재귀하지 않고 오류입니다. 깊이
+    /// [`MAX_DEPTH`]의 node 아래에는 깊이를 세지 않는 공유 node 참조(`^`)가 올 수 있으므로 그 자리는 읽습니다. 정확한 깊이는
+    /// [`Parsed::new`]가 다시 셉니다.
+    fn child(
+        &mut self,
+        inner: impl FnOnce(&mut Self) -> Result<Parsed, TextError>,
+    ) -> Result<Parsed, TextError> {
+        if self.ancestors >= MAX_DEPTH {
             return self.error(format!("식이 {MAX_DEPTH}단계보다 깊습니다"));
         }
-        self.depth += 1;
-        let result = self.binary(1);
-        self.depth -= 1;
+        self.ancestors += 1;
+        let result = inner(self);
+        self.ancestors -= 1;
         result
     }
 
-    /// 중첩 한 단계를 셉니다([`MAX_DEPTH`]).
+    /// 문법 중첩 한 단계를 셉니다([`MAX_NESTING`]).
     fn nested(
         &mut self,
         inner: impl FnOnce(&mut Self) -> Result<Parsed, TextError>,
     ) -> Result<Parsed, TextError> {
-        if self.depth >= MAX_DEPTH {
-            return self.error(format!("식이 {MAX_DEPTH}단계보다 깊습니다"));
+        if self.nesting >= MAX_NESTING {
+            return self.error(format!(
+                "식의 괄호·단항 중첩이 {MAX_NESTING}단계보다 깊습니다"
+            ));
         }
-        self.depth += 1;
+        self.nesting += 1;
         let result = inner(self);
-        self.depth -= 1;
+        self.nesting -= 1;
         result
     }
 }
@@ -1120,7 +1197,8 @@ pub fn parse(
         text,
         at: 0,
         syntax,
-        depth: 0,
+        nesting: 0,
+        ancestors: 0,
     };
     let parsed = parser.expression()?;
     parser.skip_space();
@@ -1147,7 +1225,8 @@ pub fn parse_value_literal(
         text,
         at: 0,
         syntax,
-        depth: 0,
+        nesting: 0,
+        ancestors: 0,
     };
     let value = match parser.literal()? {
         Some(Literal::Value(value)) if parser.at == text.len() => value,
@@ -1178,7 +1257,8 @@ pub fn parse_path_text(text: &str) -> Result<PropertyPath, TextError> {
         text,
         at: 0,
         syntax: &NoLiterals,
-        depth: 0,
+        nesting: 0,
+        ancestors: 0,
     };
     let path = parser.path()?;
     if parser.at != text.len() || path_text(&path) != text {

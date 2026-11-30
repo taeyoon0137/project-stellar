@@ -524,37 +524,153 @@ fn type_source_names_round_trip() {
     assert_eq!(ExpressionType::from_source_name("Length"), None);
 }
 
-/// 깊이 상한(`MAX_DEPTH`) 안의 식은 왕복하고, 넘는 문장은 stack을 넘치기 전에 오류입니다(시험 thread 기본 stack 안).
-#[test]
-fn deep_formulas_are_bounded() {
-    let deep = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
-    // 괄호는 AST node가 아니므로 정규형은 `1`이고, 깊이만 셉니다.
-    assert!(parse(&deep(MAX_DEPTH - 2), node_id(1), &TestSyntax).is_ok());
-    assert!(parse(&deep(MAX_DEPTH + 10), node_id(1), &TestSyntax).is_err());
-    assert!(parse(&deep(100_000), node_id(1), &TestSyntax).is_err());
-    let negations = |n: usize| format!("{}x", "not ".repeat(n));
-    assert!(parse(
-        &negations(100_000).replace('x', "true"),
-        node_id(1),
-        &TestSyntax
-    )
-    .is_err());
-    let chain = format!("{}true", "not ".repeat(MAX_DEPTH - 2));
-    let ast = parse(&chain, node_id(1), &TestSyntax).unwrap();
-    assert_eq!(format(&ast, &TestSyntax).unwrap(), chain);
-    // AST가 상한보다 깊으면 쓰기도 오류입니다(stack 보호).
-    let mut nodes = vec![ExprNode::literal(
-        node_id(10_000),
-        TypedValue::Boolean(true),
-    )];
-    for n in 0..(MAX_DEPTH as u64 + 5) {
-        nodes.push(ExprNode::unary(
-            node_id(10_001 + n),
-            UnaryOp::Not,
-            node_id(10_000 + n),
-        ));
+/// 깊이가 정확히 `depth`인 부호 반전 사슬(Negate `depth - 1`개 + 수 리터럴 잎). `fresh`면 child id가 유도 id와 달라 모든
+/// child에 id 표기가 붙습니다(정규 문장의 문법 중첩이 가장 깊은 모양: `(-(…))@<id>`).
+fn negate_chain(depth: usize, fresh: bool) -> ExpressionAst {
+    let mut ids = vec![node_id(1)];
+    for k in 1..depth {
+        ids.push(if fresh {
+            node_id(1_000 + k as u64)
+        } else {
+            derived_child_id(ids[k - 1], ChildSlot::Operand)
+        });
     }
-    let root = node_id(10_000 + MAX_DEPTH as u64 + 5);
-    let ast = ExpressionAst::new(root, nodes).unwrap();
-    assert!(format(&ast, &TestSyntax).is_err());
+    let mut nodes: Vec<ExprNode> = ids
+        .windows(2)
+        .map(|pair| ExprNode::unary(pair[0], UnaryOp::Negate, pair[1]))
+        .collect();
+    nodes.push(ExprNode::literal(
+        ids[depth - 1],
+        TypedValue::Number(FiniteF32::new(1.0).unwrap()),
+    ));
+    ExpressionAst::new(ids[0], nodes).unwrap()
+}
+
+/// 같은 연산자로 이은 왼쪽 결합 줄(`terms`항).
+fn chain(op: &str, terms: usize) -> String {
+    let leaf = if matches!(op, "and" | "or") {
+        "true"
+    } else {
+        "1"
+    };
+    let mut text = leaf.to_owned();
+    for _ in 1..terms {
+        text.push_str(&format!(" {op} {leaf}"));
+    }
+    text
+}
+
+/// 검증 기준(ADR-0161 결정 1): writer와 parser는 같은 AST 깊이(`MAX_DEPTH`)를 셉니다. 상한 안의 AST는 모양(부호 반전
+/// 괄호, id 표기, 왼쪽 결합 줄)과 관계없이 쓰고 다시 읽으며, 상한을 넘으면 쓰기와 읽기가 모두 오류입니다.
+#[test]
+fn writer_and_parser_count_the_same_depth() {
+    for fresh in [false, true] {
+        let ast = negate_chain(MAX_DEPTH, fresh);
+        let text = format(&ast, &TestSyntax).unwrap();
+        assert_eq!(parse(&text, ast.root(), &TestSyntax).unwrap(), ast);
+        assert!(format(&negate_chain(MAX_DEPTH + 1, fresh), &TestSyntax).is_err());
+    }
+    let negations = |n: usize| format!("{}1{}", "-(".repeat(n), ")".repeat(n));
+    let inside = negations(MAX_DEPTH - 1);
+    let ast = parse(&inside, node_id(1), &TestSyntax).unwrap();
+    assert_eq!(format(&ast, &TestSyntax).unwrap(), inside);
+    assert!(parse(&negations(MAX_DEPTH), node_id(1), &TestSyntax).is_err());
+    // 왼쪽 결합 줄의 AST 깊이는 항 수입니다.
+    for op in ["+", "-", "*", "/", "%", "and", "or"] {
+        let inside = chain(op, MAX_DEPTH);
+        let ast = parse(&inside, node_id(1), &TestSyntax).unwrap();
+        assert_eq!(format(&ast, &TestSyntax).unwrap(), inside, "{op}");
+        let error = parse(&chain(op, MAX_DEPTH + 1), node_id(1), &TestSyntax).unwrap_err();
+        assert!(error.message.contains("단계보다 깊습니다"), "{op}: {error}");
+    }
+    // 괄호는 AST node가 아니므로 정규형은 `1`이고 문법 중첩만 셉니다.
+    let parens = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
+    assert!(parse(&parens(MAX_NESTING - 1), node_id(1), &TestSyntax).is_ok());
+    assert!(parse(&parens(MAX_NESTING), node_id(1), &TestSyntax).is_err());
+    let nots = format!("{}true", "not ".repeat(MAX_DEPTH - 1));
+    let ast = parse(&nots, node_id(1), &TestSyntax).unwrap();
+    assert_eq!(format(&ast, &TestSyntax).unwrap(), nots);
+    // 깊이를 세지 않는 공유 node 참조(`^`)는 깊이 `MAX_DEPTH`의 node 아래에도 옵니다: `1 + -(-(…(-^<lhs>)…))`.
+    for chain in [MAX_DEPTH - 1, MAX_DEPTH] {
+        let root = node_id(1);
+        let lhs = derived_child_id(root, ChildSlot::Lhs);
+        let mut ids = vec![derived_child_id(root, ChildSlot::Rhs)];
+        for k in 1..chain {
+            ids.push(derived_child_id(ids[k - 1], ChildSlot::Operand));
+        }
+        let mut nodes = vec![
+            ExprNode::binary(root, BinaryOp::Add, lhs, ids[0]),
+            ExprNode::literal(lhs, TypedValue::Number(FiniteF32::new(1.0).unwrap())),
+        ];
+        for (k, id) in ids.iter().enumerate() {
+            let operand = ids.get(k + 1).copied().unwrap_or(lhs);
+            nodes.push(ExprNode::unary(*id, UnaryOp::Negate, operand));
+        }
+        let ast = ExpressionAst::new(root, nodes).unwrap();
+        if chain < MAX_DEPTH {
+            let text = format(&ast, &TestSyntax).unwrap();
+            assert!(text.contains(&format!("(-^{lhs})")), "{text}");
+            assert_eq!(parse(&text, root, &TestSyntax).unwrap(), ast);
+        } else {
+            assert!(format(&ast, &TestSyntax).is_err());
+        }
+    }
+}
+
+/// 문장 하나를 `stack` bytes stack의 thread에서 읽고(읽히면 다시 씁니다) 읽혔는지 돌려줍니다. stack이 넘치면 process가
+/// 멈추므로 이 함수가 돌아온 것 자체가 stack 안에서 끝났다는 확인입니다.
+fn parse_on_stack(stack: usize, text: String) -> bool {
+    std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || match parse(&text, node_id(1), &TestSyntax) {
+            Ok(ast) => {
+                format(&ast, &TestSyntax).unwrap();
+                true
+            }
+            Err(_) => false,
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// 검증 기준(ADR-0161 Security): 깊은 문장은 stack이 넘치기 전에 오류입니다. 왼쪽 결합 연산 10만 항 줄은 반복으로 읽고
+/// 항마다 깊이를 확인하므로 512 KiB·2 MiB stack에서 오류로 끝납니다. 괄호·단항 중첩은 `MAX_NESTING`에서 멈추고, 상한 안의
+/// 가장 깊은 문장들도 작은 stack에서 읽고 씁니다(측정한 최대 필요량: release 192 KiB, debug 768 KiB. 아래 크기는 그보다
+/// 한 단계 큼).
+#[test]
+fn deep_formulas_are_bounded_on_small_stacks() {
+    const KIB: usize = 1024;
+    for stack in [512 * KIB, 2048 * KIB] {
+        for op in ["+", "-", "*", "and", "or"] {
+            assert!(!parse_on_stack(stack, chain(op, 100_000)), "{op}");
+        }
+    }
+    let nesting_stack = if cfg!(debug_assertions) {
+        1024 * KIB
+    } else {
+        256 * KIB
+    };
+    let wrap =
+        |n: usize, open: &str, close: &str| format!("{}1{}", open.repeat(n), close.repeat(n));
+    for rejected in [
+        wrap(100_000, "(", ")"),
+        wrap(100_000, "-(", ")"),
+        wrap(100_000, "abs(", ")"),
+        format!("{}true", "not ".repeat(100_000)),
+        format!("{}true", "- ".repeat(100_000)),
+    ] {
+        assert!(!parse_on_stack(nesting_stack, rejected));
+    }
+    let fresh = format(&negate_chain(MAX_DEPTH, true), &TestSyntax).unwrap();
+    for accepted in [
+        wrap(MAX_NESTING - 1, "(", ")"),
+        wrap(MAX_DEPTH - 1, "-(", ")"),
+        wrap(MAX_DEPTH - 1, "abs(", ")"),
+        wrap(MAX_DEPTH - 1, "1 + (", ")"),
+        wrap(MAX_DEPTH / 2, "(-(", "))"),
+        fresh,
+    ] {
+        assert!(parse_on_stack(nesting_stack, accepted));
+    }
 }
