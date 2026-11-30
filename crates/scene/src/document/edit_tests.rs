@@ -271,6 +271,24 @@ fn random_command(
         .copied()
         .filter(|id| matches!(model.payload(*id), Some(NodePayload::Shape(_))))
         .collect();
+    let fragments: Vec<StableId> = containers
+        .iter()
+        .copied()
+        .filter(|id| matches!(model.payload(*id), Some(NodePayload::Fragment(_))))
+        .collect();
+    if nodes.is_empty() {
+        // root 밖 node를 모두 지웠으면 하나를 다시 넣습니다.
+        *next_id += 1;
+        return Some(
+            Command::InsertNode(InsertNode::single(record(
+                *next_id,
+                0,
+                0x40,
+                rectangle(5., 5.),
+            )))
+            .with_parent(sid(10)),
+        );
+    }
     let node = rng.pick(&nodes);
     let x = rng.below(60) as f32;
     let layout = |name: &str, value: &str, node: StableId| {
@@ -281,7 +299,7 @@ fn random_command(
             value: longhand.parse(value).unwrap(),
         })
     };
-    Some(match rng.below(16) {
+    Some(match rng.below(17) {
         0 => Command::SetProperty(SetProperty {
             node: rng.pick(&frames),
             key: stellar_document::frame::keys::TRANSFORM,
@@ -332,21 +350,14 @@ fn random_command(
             .with_parent(rng.pick(&containers))
         }
         9 => Command::DeleteSubtree(DeleteSubtree { root: node }),
-        10 if shapes.len() >= 2 => {
+        10 if !shapes.is_empty() => {
+            // operand는 아무 node나 고릅니다. 여러 host가 한 operand를 함께 읽거나, geometry가 없는 operand(Frame 등)라
+            // host마다 skip 기록을 쓰는 경우도 나옵니다.
             let host = rng.pick(&shapes);
-            let operand = rng.pick(&shapes);
+            let operand = rng.pick(&nodes);
             Command::InsertModifier(InsertModifier {
                 node: host,
-                entry: ModifierEntry {
-                    id: ModifierId::new(sid(host_modifier(host))),
-                    order: OrderKey::from_bytes(vec![0x60]).unwrap(),
-                    kind: ModifierKind::Boolean,
-                    enabled: true,
-                    payload: ModifierPayload::Boolean {
-                        op: BooleanOp::Subtract,
-                        operands: vec![NodeRef::new(operand)],
-                    },
-                },
+                entry: boolean_modifier(host, &[target_number(operand)]),
             })
         }
         11 if !shapes.is_empty() => {
@@ -388,6 +399,12 @@ fn random_command(
                 variant.set_property(path, TypedValue::Boolean(rng.below(2) == 0));
             }
             return None;
+        }
+        // Fragment → Frame 변환은 경로 없는 구조 기록만 남기고 자식의 배치 문맥을 바꿉니다.
+        15 if !fragments.is_empty() => {
+            Command::ConvertFragmentToFrame(stellar_commands::convert::ConvertFragmentToFrame {
+                node: rng.pick(&fragments),
+            })
         }
         _ => layout("width", &format!("{}px", 10 + rng.below(80)), node),
     })
@@ -477,7 +494,7 @@ fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
     // 증분 layout(문서 → layout 갱신)이 전체 계산과 달라진 첫 지점. scene 변환 시험은 같은 layout 결과로 비교하므로
     // 실패로 보지 않고 알립니다.
     let mut layout_divergence: Option<(u64, u64, Vec<StableId>)> = None;
-    for seed in 0..12u64 {
+    for seed in 0..48u64 {
         let mut rng = Rng(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x1234);
         let mut state = DocumentState::new(world(component));
         let mut variant = VariantOverrideSet::new();
