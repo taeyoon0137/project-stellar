@@ -18,3 +18,6 @@ pub mod conformance;
 
 /// 병합 결과 적용 판정: 창 외부 변경 반영·Merge Composer 결과 적용 공용 (XIII.3.4, XXIII.3, ADR-0110).
 pub mod apply;
+
+/// 줄 단위 3-way 병합(diff3): merge driver가 의미 병합 전에 시도하는 일반 텍스트 병합 (ADR-0153 결정 1).
+pub mod line_merge;
