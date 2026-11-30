@@ -85,10 +85,14 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 10. **측정과 판정.** `cargo xtask release-streaming-gate`가 부하를 시나리오·보기 모드마다 새로 시작하고, 그동안 core replay
     (XVI.2.2)를 실행합니다. 판정: (a) 재생 결과가 release gate(p50·p95·p99·통제 가능 상한·sample 수)를 통과하고 Hover·Select는
     §6.4 상한(`hover_limit_us`) 이하, (b) 120 Hz UI 스레드의 frame 일(새 채팅 item·신호·원문 통계 가져오기) 한 번이
-    `thread_occupancy_max_us` 이하, (c) 모든 poll에서 원문 버퍼 길이 ≤ 상한, (d) 출력이 끝나지 않았는데 받은 byte가 100 ms 넘게
-    늘지 않은 구간 0, 측정 끝까지 출력 지속, 디코더 실패 0. 보기 모드는 채팅(`chat`)과 원문 보기 열림(`raw`: worker가 100 ms마다
-    표시 텍스트 준비, ADR-0005 §6)입니다. 기준값은 모두 `config/performance-budgets.yaml`에서 읽습니다. release 근거는 기준 장비
-    (`REF-MAC`) release build 결과뿐이고, 다른 환경의 결과는 관찰입니다.
+    `thread_occupancy_max_us` 이하, (c) 모든 poll에서 원문 버퍼 길이 ≤ 상한, (d) 재생하는 동안 reader가 출력 조각을 처리하지 못한
+    구간(연속한 두 조각의 수신처 처리 끝 사이)이 100 ms를 넘은 적 0, 측정 끝까지 출력 지속, 디코더 실패 0. 수신 정지는 수신처 앞
+    sink(`ReceptionClock`)에서 잽니다. UI poll은 수신처와 같은 lock을 기다리므로, UI 쪽에서 받은 byte 증가를 보면 lock 때문에
+    수신이 막힌 동안 관찰자도 막혀 정지를 놓칩니다. 보기 모드는 채팅(`chat`)과 원문 보기 열림(`raw`: worker가 100 ms마다
+    표시 텍스트 준비, ADR-0005 §6)입니다. 기준값은 모두 `config/performance-budgets.yaml`에서 읽습니다. 결과 JSON
+    (`stellar.streaming-gate-result.v1`)은 보기 모드마다 부하 중 인터랙션 결과를 core replay와 같은 표준 성능 결과
+    (`stellar.performance-result.v2`, 환경·fixture hash·profile 포함, 같은 writer)로 담고, UI poll·원문 버퍼·수신 값과 게이트
+    위반을 따로 담습니다. release 근거는 기준 장비(`REF-MAC`) release build 결과뿐이고, 다른 환경의 결과는 관찰입니다.
 
 ## Alternatives
 
@@ -111,11 +115,14 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
   경계 검사로 고정됩니다. §41 항목마다 증빙 연결이 생깁니다. 스트리밍 중 인터랙션 계약을 headless로 잴 수 있습니다.
 - 부정: `cargo xtask conformance`는 corpus가 갱신될 때까지 1개 실패(종료 65)입니다. 연결된 테스트 이름을 바꾸면 체크리스트
   검사가 실패합니다(의도). 셸 경계 판정은 이름 조각 기반이라 다른 이름의 진입점은 `api_words`에 더해야 잡힙니다.
-- 측정 관찰(DEV-MAC release build, 작업 보고서 XXIX.6.7): 다른 작업 7개가 함께 도는 부하(load average 약 83) 아래에서 측정 20개
-  모두 위반이었습니다(UI poll 최대 45\~242 ms, 인터랙션 p99 3\~270 ms, `raw` 모드 수신 정지 최대 159 ms). 원문 버퍼 상한은 모든
-  poll에서 지켰습니다. 시스템 부하와 코드 원인을 분리하지 않았으므로 판정 근거가 아닙니다. 코드에서 확인한 사실: 원문 보기 표시
-  텍스트 준비(`SessionOutput::raw_display_text`)와 수신 처리(원문 push + 디코드)가 `SessionOutput`의 같은 lock을 잡으므로, 준비하는
-  동안(관찰 91\~233 ms) UI poll과 수신이 기다립니다. lock 밖 준비 같은 수정은 agent-host 작업 몫입니다.
+- 측정 관찰(DEV-MAC release build, 작업 보고서 XXIX.6.7, 수신 정지를 reader 쪽에서 재도록 고친 뒤): 다른 작업이 함께 도는 부하
+  (load average 약 33\~49) 아래에서 측정 20개 모두 UI poll 단일 점유가 2 ms를 넘었습니다(6.9 ms\~1.17 s). 인터랙션은
+  variant-change만 gate를 넘었고, 부하 없는 core replay 기준선도 넘으므로(p50 25.9 ms) 스트리밍과 무관합니다. 원문 버퍼 상한은
+  모든 poll에서 지켰고 무수신 구간은 최대 80 ms로 100 ms를 넘지 않았습니다. 시스템 부하와 코드 원인을 분리하지 않았으므로 판정
+  근거가 아닙니다. 코드에서 확인한 사실: 원문 보기 표시 텍스트 준비(`SessionOutput::raw_display_text`)는 수신 처리(원문 push +
+  디코드)와 같은 `SessionOutput` lock 안에서 하므로 그동안 수신과 UI poll이 기다립니다(`raw` 모드 무수신 최대 21\~80 ms). UI poll이
+  오래 걸린 시간 대부분은 lock 보유가 아니라 lock 획득 대기 또는 스케줄링 지연입니다(원문 보기를 열지 않은 `chat` 모드에서도 최대
+  563 ms, 그동안 무수신 11 ms 이하). lock 밖 준비, UI가 lock을 기다리지 않는 증분 전달 같은 수정은 agent-host 작업 몫입니다.
 
 ## Compatibility
 
