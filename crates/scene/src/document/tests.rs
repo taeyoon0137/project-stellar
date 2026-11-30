@@ -25,6 +25,7 @@ use stellar_document::component::instance::ComponentInstancePayload;
 use stellar_document::frame::{keys as frame_keys, FramePayload};
 use stellar_document::modifier::{ModifierEntry, ModifierId, ModifierStack};
 use stellar_document::node_kind::NodeKind;
+use stellar_document::record_codec::encode_payload;
 use stellar_document::records::NodeRecord;
 use stellar_document::shape::{RectangleParams, ShapeGeometry};
 
@@ -539,7 +540,7 @@ fn ix9_component_fixture_expands_structurally() {
     let root = stellar_document::test_support::component_fixtures::sid(
         stellar_document::test_support::component_fixtures::SCENE_ROOT,
     );
-    for instance in index.children(root) {
+    for instance in index.children(root).iter() {
         let expansion = InstanceExpansion::new(&fixture.library, &index, *instance).unwrap();
         let walk = expansion.walk().unwrap();
         assert!(!walk.is_empty());

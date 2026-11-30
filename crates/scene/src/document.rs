@@ -45,9 +45,7 @@ use stellar_core_types::ids::StableId;
 use stellar_core_types::typed_value::TypedValue;
 use stellar_core_types::value::{Rect, Size2, Transform2D, Vec2};
 use stellar_document::component::definition::ComponentLibrary;
-use stellar_document::component::expansion::{
-    ExpandedNodeId, InstanceExpansion, SceneIndex, ScenePayloads,
-};
+use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
 use stellar_document::component::instance::{frame_instance_transform, placed_free_frame};
 use stellar_document::component::variant_override::VariantOverrideSet;
 use stellar_document::frame::Clipping;
@@ -55,7 +53,6 @@ use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{BooleanOp, ModifierKind, ModifierPayload, ModifierStack};
 use stellar_document::modifier_metadata::{InvalidationClass, InvalidationSet};
 use stellar_document::path::WindingRule;
-use stellar_document::record_codec::{decode_payload, encode_payload};
 use stellar_document::records::NodePayload;
 use stellar_document::shape::ShapeModifierStyle;
 use stellar_document::text::TextPayload;
@@ -317,8 +314,8 @@ struct Converter<'a, 'o> {
     preorder: HashMap<StableId, usize>,
     /// variant 표시 여부 patch.
     visibility: HashMap<StableId, bool>,
-    /// instance expansion용 payload 색인(필요할 때만 만듦).
-    payloads: Option<ScenePayloads>,
+    /// instance expansion이 읽는 문서 색인(문서 모델을 그대로 읽어 만드는 비용이 없음, ADR-0155 결정 1).
+    index: SceneIndex<'a>,
     skipped: BTreeMap<SceneKey, SkipReason>,
     /// instance 펼침 skip 기록의 instance.
     skip_owner: BTreeMap<SceneKey, StableId>,
@@ -493,7 +490,7 @@ impl<'a, 'o> Converter<'a, 'o> {
             operand_hosts,
             preorder,
             visibility,
-            payloads: None,
+            index: SceneIndex::from_model(model),
             skipped: BTreeMap::new(),
             skip_owner: BTreeMap::new(),
         }
@@ -787,10 +784,7 @@ impl<'a, 'o> Converter<'a, 'o> {
             self.skip(key, SkipReason::UnsupportedModifiers);
             return None;
         };
-        let model = self.model;
-        let payloads: &ScenePayloads = self.payloads.get_or_insert_with(|| scene_payloads(model));
-        let index = SceneIndex::build(model.columns(), payloads);
-        let Ok(expansion) = InstanceExpansion::new(library, &index, id) else {
+        let Ok(expansion) = InstanceExpansion::new(library, &self.index, id) else {
             self.skip(key, SkipReason::Instance);
             return None;
         };
@@ -861,14 +855,11 @@ fn expand_node(
         ExpandedNodeId::Virtual { .. } => instance,
         ExpandedNodeId::Owned(node) => *node,
     };
-    let payload = node
-        .payload()
-        .and_then(|bytes| decode_payload(node.kind(), bytes).ok());
-    let Some(payload) = payload else {
+    let Some(payload) = node.payload_value() else {
         skipped.push((key, SkipReason::Payload));
         return None;
     };
-    let kind = match &payload {
+    let kind = match payload.as_ref() {
         NodePayload::Frame(frame) => {
             // 정의 root는 정의의 캔버스 원점을 인스턴스 배치로 바꿉니다(캔버스 행과 같은 규칙).
             let frame = match node.definition_node() {
@@ -957,19 +948,6 @@ fn expand_node(
         .collect();
     out.push((key, SourceNode::with_children(kind, children)));
     Some(key)
-}
-
-/// expansion이 소유 node payload를 읽을 수 있게 모든 node payload를 색인합니다.
-fn scene_payloads(model: &DocumentModel) -> ScenePayloads {
-    let mut payloads = ScenePayloads::new();
-    for handle in model.columns().iter_live() {
-        if let Some(fields) = model.columns().get(handle) {
-            if let Some(payload) = model.payload(fields.stable_id) {
-                payloads.insert(fields.stable_id, encode_payload(payload));
-            }
-        }
-    }
-    payloads
 }
 
 /// 활성 Boolean modifier(연산, operand) 목록.
