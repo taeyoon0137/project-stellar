@@ -86,14 +86,19 @@
   끝났든 상한 전에 획득합니다.
 - 속성 패널 scrub이 사용자 조작을 표시합니다. preview를 여는 첫 단계에서 선택 node로 `begin_gesture`를 부르고, preview가 닫히면
   `AgentWindow::end_gesture`로 표시를 풀고 기다리던 요청을 다시 시도합니다. 캔버스 pointer 연결은 UI 재설계 때입니다.
+- 선택이 활성 lease와 겹쳐 표시를 쓸 수 없으면(lease 안 node 또는 lease root의 조상, `GestureBlocked`) 표시 없이 진행하고
+  확정 입력과 같은 history 판정이 정합니다(ADR-0146 개정 5). 처음 수정은 이때 scrub 시작을 거부해, 확정 입력으로는 바꿀 수
+  있는 lease root 조상의 크기를 scrub으로는 바꿀 수 없었고 lease 안 node의 실패 코드도 확정 입력(`HistoryUnavailable`)과
+  달랐습니다(`UnknownView`).
 
 | 명령 | 결과 |
 |---|---|
 | `cargo test -p stellar-runtime --lib agent_wait` | 8 passed |
-| `cargo test -p stellar-runtime --lib inspector` | 7 passed |
+| `cargo test -p stellar-runtime --lib inspector` | 8 passed |
 
 | 검사 | 결과 |
 |---|---|
 | 다른 창에서 끝난 gesture 때문에 기다리던 요청이 상한(4 s) 전에 `lease-granted`(`a_gesture_ending_in_another_window_grants_the_waiting_request_before_the_limit`) | 통과. 조회 다시 시도를 빼면 `approval-expired`로 실패 |
 | 다음 `begin_gesture`가 앞 표시를 끝낸 뒤 상한 닫기가 거부 대신 승인(`a_gesture_replaced_by_the_next_one_does_not_expire_the_waiting_request`) | 통과. 다시 시도를 빼면 실패 |
 | scrub 중 선택 node lease 승인은 `WaitingForGesture`, scrub 끝에서 표시가 풀리고 `lease-granted`(`a_scrub_marks_the_selection_as_a_user_gesture_until_it_ends`) | 통과. scrub 표시를 빼면 실패 |
+| lease root 조상의 크기 scrub은 확정 입력처럼 반영되고, lease 안 node의 scrub은 확정 입력과 같은 `HistoryUnavailable`(`a_scrub_over_a_leased_subtree_is_judged_like_a_commit`) | 통과. 겹침에서 scrub 시작을 거부하던 처음 수정에서는 실패 |

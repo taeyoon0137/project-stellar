@@ -162,7 +162,13 @@ lease 목록으로 같은 판정을 하는 일")와 IX.11.12 보고서 차이 �
    시도합니다(`retry_waiting_leases`). 앞단은 판정 신호 또는 1 s 재확인마다 조회하므로 조작이 끝난 뒤 1 s 안에 획득합니다.
    `AgentWindow::end_gesture`의 이 창 즉시 재시도는 그대로입니다. 다시 시도는 문서를 바꾸지 않습니다(ADR-0139 결정 5).
 5. **속성 연속 조작(scrub)을 사용자 조작으로 표시합니다(결정 4 연결).** 속성 패널 scrub(`edit_selection_property`의
-   연속·끝 단계)은 preview를 여는 첫 단계에서 선택 node로 `begin_gesture`를 부릅니다. lease 안이면 시작하지 않습니다.
+   연속·끝 단계)은 preview를 여는 첫 단계에서 선택 node로 `begin_gesture`를 부릅니다. 선택이 활성 lease와 겹쳐 표시를
+   쓸 수 없으면(`GestureBlocked`: lease 안 node 또는 lease root의 조상) 표시 없이 진행하고, 바꿀 수 있는지는 확정 입력과
+   같은 history 판정(결정 1)이 정합니다. 그래서 lease root 조상의 크기처럼 확정 입력이 바꿀 수 있는 속성은 scrub도 바꾸고,
+   lease 안 node의 scrub은 확정 입력과 같은 `HistoryUnavailable`로 거부합니다. 표시가 없는 동안 겹치지 않는 다른 lease
+   요청은 기다리지 않고 승인될 수 있습니다. 그 lease가 선택의 다른 node를 덮으면 다음 단계 판정이 scrub을 거부하고(확정
+   입력과 같은 결과), 선택 가운데 겹치지 않는 node만 따로 표시하지는 않습니다. 조정자를 읽거나 쓰지 못하면(`Leases`)
+   이전처럼 거부합니다.
    preview가 닫히면(끝, 취소, 거부된 요청, 다른 단계) `AgentWindow::end_gesture`로 표시를 풀고 이 창의 기다리던 요청을
    다시 시도하며, 다시 시도한 요청이 있으면 판정 신호를 깨웁니다. 캔버스 pointer 조작 연결은 그대로 UI 재설계 때입니다.
 

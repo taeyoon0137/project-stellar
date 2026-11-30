@@ -9,7 +9,8 @@
 //! - scrub은 사용자 조작이라 preview를 여는 첫 단계에서 선택 node를 lease 조정자에 조작으로 표시하고
 //!   (`ProjectWindowSession::begin_gesture`, XIX.4.7), preview가 닫히면(끝·취소·거부·다른 단계) 표시를 풀고 이 창의
 //!   에이전트가 기다리던 lease 요청을 다시 시도합니다(`AgentWindow::end_gesture`, ADR-0146 결정 4·개정 2026-11-30). 표시가
-//!   남아 있는 동안 겹치는 에이전트 lease 요청은 기다리고, lease 안 node에서는 scrub을 시작할 수 없습니다.
+//!   남아 있는 동안 겹치는 에이전트 lease 요청은 기다립니다. 선택이 활성 lease와 겹치면(lease 안 node 또는 lease root의
+//!   조상) 표시 없이 진행하고, 바꿀 수 있는지는 확정 입력과 같은 history 판정이 정합니다(lease 안 node는 거부).
 //! - 화살표 반복·색 견본·색 패널 변경은 preview를 열지 않고 요청마다 바로 기록하되, 같은 속성의 연속 입력을
 //!   history grouping(VII.4.4 키보드 반복 정책)으로 한 항목에 합칩니다. 그 사이 Undo·선택·다른 편집은 막히지
 //!   않습니다.
@@ -262,11 +263,14 @@ fn edit_property(
                 .fold(0u64, |h, b| h.rotate_left(5) ^ u64::from(b));
             // 연속 조작도 commit과 같은 lease 판정을 거칩니다(XIX.4.3, ADR-0146 결정 2).
             window.refresh_leases().map_err(view_failure)?;
-            // preview를 여는 첫 단계에서 선택 node를 사용자 조작으로 표시합니다(XIX.4.7). lease 안이면 시작하지 않습니다.
+            // preview를 여는 첫 단계에서 선택 node를 사용자 조작으로 표시합니다(XIX.4.7). 선택이 활성 lease와 겹치면(lease
+            // 안 node 또는 lease root의 조상) 표시는 쓸 수 없고 기다리게 할 새 요청도 그 lease와 겹치므로 표시 없이
+            // 진행합니다. 바꿀 수 있는지는 확정 입력과 같은 history 판정이 정합니다(ADR-0146 결정 1·개정 2026-11-30).
             if !previewing {
-                window
-                    .begin_gesture(crate::agent_session::fresh_id(), &selection)
-                    .map_err(view_failure)?;
+                match window.begin_gesture(crate::agent_session::fresh_id(), &selection) {
+                    Ok(()) | Err(WindowSessionEditError::GestureBlocked(_)) => {}
+                    Err(error) => return Err(view_failure(error)),
+                }
             }
             window
                 .history
@@ -650,6 +654,83 @@ mod tests {
         assert!(!active, "scrub이 끝나면 표시를 풂");
         assert_eq!(status, PendingStatus::Decided(Verdict::LeaseGranted));
         app.shutdown().unwrap();
+    }
+
+    #[test]
+    fn a_scrub_over_a_leased_subtree_is_judged_like_a_commit() {
+        // ADR-0146 개정(2026-11-30) 5: 조작 표시는 lease와 겹치는 선택(lease 안 node 또는 lease root의 조상)에 쓸 수
+        // 없지만, scrub을 할 수 있는지는 확정 입력과 같은 history 판정이 정합니다. lease root 조상의 크기는 확정 입력처럼
+        // scrub도 바꿀 수 있고, lease 안 node의 scrub은 확정 입력과 같은 실패 코드로 거부합니다.
+        use crate::window_session::test_fixtures::project_id;
+        use stellar_commands::lock::lease::{Lease, LeaseId, SubtreeLock};
+
+        let project = saved_project("inspector-scrub-lease");
+        let locks = TempDir::new("inspector-scrub-lease-locks");
+        let mut session = open_with_locks(&project, &locks, 1);
+        let lease = Lease {
+            id: LeaseId(sid(900)),
+            subtrees: vec![
+                SubtreeLock::capture(session.document().unwrap().model(), sid(11)).unwrap(),
+            ],
+            externals: Vec::new(),
+        };
+        let held = stellar_ops::lock::lease_coordinator(locks.path(), project_id(), project.path())
+            .unwrap()
+            .try_acquire(lease)
+            .unwrap();
+        let code = |result: Result<(), Failure>| match result {
+            Err(failure) => failure.failure,
+            Ok(()) => panic!("lease 안 편집이 거부되지 않음"),
+        };
+
+        // lease root(11)의 조상(10): 확정 입력과 같이 scrub도 됩니다.
+        session.select(Selection::new([sid(10)], None)).unwrap();
+        let start = width(&session);
+        let depth = session.history().history().len();
+        let t = target(&session);
+        for (request, phase) in [
+            (950, PropertyEditPhase::Continuous),
+            (951, PropertyEditPhase::Ended),
+        ] {
+            edit_property(
+                &mut session,
+                RequestId(request),
+                t,
+                InspectorProperty::Width,
+                &InspectorInput::Adjust(8.),
+                phase,
+            )
+            .ok()
+            .unwrap();
+        }
+        assert_ne!(width(&session), start, "조상 크기 scrub 반영");
+        assert_eq!(session.history().history().len(), depth + 1);
+
+        // lease 안(11): 확정 입력과 scrub이 같은 실패 코드이고 preview를 남기지 않습니다.
+        session.select(Selection::new([sid(11)], None)).unwrap();
+        let t = target(&session);
+        let commit = code(edit_property(
+            &mut session,
+            RequestId(952),
+            t,
+            InspectorProperty::Width,
+            &InspectorInput::Set(CssValue::Length(320.0)),
+            PropertyEditPhase::Commit,
+        ));
+        let t = target(&session);
+        let scrub = code(edit_property(
+            &mut session,
+            RequestId(953),
+            t,
+            InspectorProperty::Width,
+            &InspectorInput::Adjust(8.),
+            PropertyEditPhase::Continuous,
+        ));
+        assert_eq!(scrub, commit);
+        assert_eq!(commit, RequestFailure::HistoryUnavailable);
+        assert!(!session.history().history().preview_active());
+        assert!(!session.gesture_active(), "겹치는 선택은 표시하지 않음");
+        held.release().unwrap();
     }
 
     #[test]
