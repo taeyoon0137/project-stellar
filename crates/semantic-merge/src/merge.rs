@@ -1057,6 +1057,25 @@ fn violation_units(
             ],
             (path.root(), ConflictTarget::Property(path.clone())),
         ),
+        SnapshotViolation::DuplicateBindingTarget { target, bindings } => {
+            // 같은 속성에 binding을 둔 변경(binding 경로 하나씩)이 관련 단위입니다(ADR-0162 결정 5 개정).
+            let node = target.root();
+            let paths: Vec<PropertyPath> = bindings
+                .iter()
+                .map(|binding| {
+                    PropertyPath::with_keys(
+                        node,
+                        vec![stellar_semantic_diff::bindings::NODE_BINDING],
+                    )
+                    .with_key_segment(&binding.to_string())
+                })
+                .collect();
+            let primary = paths.first().cloned().unwrap_or_else(|| target.clone());
+            (
+                paths.into_iter().map(Unit::Property).collect(),
+                (node, ConflictTarget::Property(primary)),
+            )
+        }
     }
 }
 

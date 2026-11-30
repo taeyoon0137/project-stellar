@@ -12,6 +12,7 @@
 //! | Page·View·Slot이 소속 목록에 있음 | [`SnapshotViolation::UnlistedMember`] |
 //! | 부모 없는 node는 View root·컴포넌트 root | [`SnapshotViolation::OrphanRoot`] |
 //! | instance override의 Property·Slot이 컴포넌트 interface에 있음 | [`SnapshotViolation::UnknownInterfaceMember`] |
+//! | node 속성 하나에 Binding 하나(ADR-0162) | [`SnapshotViolation::DuplicateBindingTarget`] |
 //!
 //! 결과는 정렬된 집합이라 결정론적입니다. 입력 snapshot에 이미 있던 위반(예: snapshot에 담지 않은 asset을
 //! 가리키는 image)은 호출자가 [`introduced_violations`]로 걸러 **변경 적용이 새로 만든 위반**만 봅니다. parent
@@ -22,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
 use stellar_core_types::property::{PathSegment, PropertyKey, PropertyPath};
+use stellar_document::binding_record::BindingRecord;
 
 use crate::dependency::sibling_class;
 use crate::keys;
@@ -81,6 +83,14 @@ pub enum SnapshotViolation {
         path: PropertyPath,
         /// interface에 없는 member id.
         member: StableId,
+    },
+    /// 같은 node 속성에 Binding이 둘 이상(ADR-0162). 서로 다른 binding id는 snapshot 경로가 달라 3-way 병합이 둘 다
+    /// 받아들일 수 있으므로 결과 검증이 봅니다.
+    DuplicateBindingTarget {
+        /// 값을 받는 속성(root = binding이 붙은 node).
+        target: PropertyPath,
+        /// 그 속성의 binding(오름차순).
+        bindings: Vec<StableId>,
     },
 }
 
@@ -240,6 +250,26 @@ pub fn validate_snapshot(snapshot: &SemanticSnapshot) -> BTreeSet<SnapshotViolat
             && !roots.contains(&object.id())
         {
             out.insert(SnapshotViolation::OrphanRoot { node: object.id() });
+        }
+        // node 속성 하나에 Binding 하나. 해석할 수 없는 값은 문서 역투영이 거부하므로 여기서는 건너뜁니다.
+        if matches!(object.kind(), ObjectKind::Node(_)) {
+            let mut targets: BTreeMap<PropertyPath, Vec<StableId>> = BTreeMap::new();
+            for (path, value) in object.properties() {
+                if path.keys() != [crate::bindings::NODE_BINDING] {
+                    continue;
+                }
+                if let SemanticValue::Bytes(bytes) = value {
+                    if let Ok(binding) = BindingRecord::decode(bytes) {
+                        targets.entry(binding.target).or_default().push(binding.id);
+                    }
+                }
+            }
+            for (target, mut bindings) in targets {
+                if bindings.len() > 1 {
+                    bindings.sort();
+                    out.insert(SnapshotViolation::DuplicateBindingTarget { target, bindings });
+                }
+            }
         }
         // instance override member.
         if object.kind() == ObjectKind::Node(NodeKind::ComponentInstance) {

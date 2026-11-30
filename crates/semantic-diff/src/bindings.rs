@@ -3,6 +3,8 @@
 //! Binding 하나 = target root node 객체의 `[0xED20] + binding id` 속성 하나이고, 값은 binding canonical bytes
 //! (`BindingRecord::encode`, ADR-0026 배치)입니다. 그래서 서로 다른 binding의 동시 편집은 다른 경로라 충돌하지 않고,
 //! 같은 binding을 양쪽이 다르게 바꾸거나 한쪽이 바꾸고 한쪽이 지우면 그 경로의 충돌입니다(속성 단위 3-way 규칙 그대로).
+//! 두 쪽이 같은 속성에 서로 다른 binding을 두면 경로는 달라도 결과가 "속성 하나에 binding 하나"를 어기므로, snapshot
+//! validator(`SnapshotViolation::DuplicateBindingTarget`)가 결과 검증에서 잡아 invalid-result conflict가 됩니다.
 //! binding이 없는 node 객체에는 속성이 없으므로 binding이 없는 문서의 snapshot은 그대로입니다. [`restore`]가 같은
 //! 속성에서 record를 다시 만듭니다(merge 결과 반영).
 
@@ -204,5 +206,23 @@ mod tests {
             .unwrap();
         broken.insert(object).unwrap();
         assert!(document_records(&broken, sid(1)).is_err());
+    }
+
+    /// 검증 기준(ADR-0162 결정 5 개정): 같은 속성에 binding이 둘이면 snapshot validator가 그 속성과 binding들을 알립니다.
+    #[test]
+    fn two_bindings_on_one_property_are_a_snapshot_violation() {
+        use crate::validate::{validate_snapshot, SnapshotViolation};
+        let mut working = records();
+        working.bindings = vec![binding(500, 0x0104, true), binding(501, 0x0105, true)];
+        assert!(validate_snapshot(&snapshot(&working)).is_empty());
+        working.bindings[1] = binding(501, 0x0104, false);
+        assert_eq!(
+            validate_snapshot(&snapshot(&working)),
+            [SnapshotViolation::DuplicateBindingTarget {
+                target: PropertyPath::with_keys(sid(10), vec![PropertyKey(0x0104)]),
+                bindings: vec![sid(500), sid(501)],
+            }]
+            .into()
+        );
     }
 }

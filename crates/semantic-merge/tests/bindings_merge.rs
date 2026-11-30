@@ -2,8 +2,10 @@
 //!
 //! snapshot 투영은 Binding 하나를 target node 객체의 `[0xED20] + binding id` 속성 하나로 둡니다(값 = binding canonical
 //! bytes). 그래서 서로 다른 binding의 동시 편집은 conflict 없이 합쳐지고, 같은 binding을 양쪽이 다르게 바꾸거나 한쪽이
-//! 바꾸고 다른 쪽이 지우면 그 binding 경로 하나만 conflict입니다. 값 bytes의 해석과 문서 역투영은 semantic-diff가
-//! 합니다(`stellar_semantic_diff::bindings`).
+//! 바꾸고 다른 쪽이 지우면 그 binding 경로 하나만 conflict입니다. 여기서는 경로 단위 3-way만 보므로 값은 해석하지 않는
+//! 자리 bytes입니다. 값 bytes의 해석과 문서 역투영은 semantic-diff가 하고(`stellar_semantic_diff::bindings`), 실제
+//! binding bytes로 같은 속성의 두 binding이 invalid-result conflict가 되는지는 통합 시험(`binding_semantic_merge`)이
+//! 봅니다.
 
 mod common;
 
