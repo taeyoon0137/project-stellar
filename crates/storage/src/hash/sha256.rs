@@ -1,7 +1,13 @@
-//! SHA-256 내부 구현 (FIPS 180-4, ADR-0004).
+//! SHA-256 내부 구현 (FIPS 180-4, ADR-0004, ADR-0157).
 //!
-//! 외부 의존성 없이 content hash(V.1.5)에 필요한 최소 구현만 제공합니다.
-//! 공식 test vector로 고정합니다(모듈 테스트).
+//! 외부 의존성 없이 content hash(V.1.5)에 필요한 최소 구현만 제공합니다. 512bit block 압축은 두 가지입니다.
+//!
+//! - **aarch64 SHA2 명령**(`sha256h`·`sha256h2`·`sha256su0`·`sha256su1`): 실행 중인 CPU가 지원한다고 확인될 때만
+//!   씁니다([`Engine::detect`]).
+//! - **일반 정수 연산 구현**: 그 밖의 CPU에서 씁니다.
+//!
+//! 패딩과 길이 처리는 한 벌이고 압축만 다르므로 두 경로는 같은 digest를 냅니다. 공식 test vector와 무작위 길이 교차
+//! 시험으로 두 경로를 함께 고정합니다(모듈 테스트).
 
 /// SHA-256 초기 hash 값(H0~H7, FIPS 180-4 §5.3.3).
 const H0: [u32; 8] = [
@@ -20,8 +26,101 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// 512bit block 하나를 압축합니다(FIPS 180-4 §6.2.2).
-fn compress(state: &mut [u32; 8], block: &[u8]) {
+/// 압축 구현.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    /// 일반 정수 연산 구현.
+    Portable,
+    /// aarch64 SHA2 명령. [`Engine::detect`]가 CPU 지원을 확인했을 때만 만듭니다.
+    #[cfg(target_arch = "aarch64")]
+    Aarch64Sha2,
+}
+
+impl Engine {
+    /// 이 CPU에서 쓸 구현. SHA2 명령을 지원하는 aarch64면 그 경로, 아니면 일반 구현입니다.
+    fn detect() -> Engine {
+        #[cfg(target_arch = "aarch64")]
+        if std::arch::is_aarch64_feature_detected!("sha2") {
+            return Engine::Aarch64Sha2;
+        }
+        Engine::Portable
+    }
+
+    /// 64 bytes 배수 길이 `blocks`를 차례로 압축합니다.
+    fn compress(self, state: &mut [u32; 8], blocks: &[u8]) {
+        debug_assert_eq!(blocks.len() % 64, 0);
+        match self {
+            Engine::Portable => {
+                for block in blocks.chunks_exact(64) {
+                    compress_portable(state, block);
+                }
+            }
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: `Aarch64Sha2`는 `detect`가 이 CPU의 sha2 지원을 확인했을 때만 만듭니다.
+            Engine::Aarch64Sha2 => unsafe { aarch64::compress(state, blocks) },
+        }
+    }
+}
+
+/// aarch64 SHA2 명령 압축(Arm ARM의 SHA256H·SHA256H2·SHA256SU0·SHA256SU1).
+#[cfg(target_arch = "aarch64")]
+mod aarch64 {
+    use core::arch::aarch64::{
+        uint32x4_t, vaddq_u32, vld1q_u32, vld1q_u8, vreinterpretq_u32_u8, vrev32q_u8,
+        vsha256h2q_u32, vsha256hq_u32, vsha256su0q_u32, vsha256su1q_u32, vst1q_u32,
+    };
+
+    use super::K;
+
+    /// 64 bytes 배수 길이 `blocks`를 차례로 압축합니다. 일반 구현과 같은 결과입니다.
+    ///
+    /// 한 block은 4 라운드씩 16번 처리합니다. 메시지 schedule 레지스터 `w[i % 4]`는 i번째 묶음에서
+    /// `W[4i..4i+4]`를 담고, 쓰고 난 뒤 `W[4i+16..4i+20]`으로 바꿉니다(마지막 4묶음은 더 필요 없음).
+    #[target_feature(enable = "sha2")]
+    pub(super) fn compress(state: &mut [u32; 8], blocks: &[u8]) {
+        // SAFETY: state는 u32 8개라 0번과 4번에서 시작하는 4개 load가 범위 안입니다.
+        let (mut abcd, mut efgh) =
+            unsafe { (vld1q_u32(state.as_ptr()), vld1q_u32(state.as_ptr().add(4))) };
+        for block in blocks.chunks_exact(64) {
+            let (abcd0, efgh0) = (abcd, efgh);
+            // SAFETY: block은 64 bytes라 0·16·32·48에서 시작하는 16 bytes load가 범위 안입니다.
+            let mut w: [uint32x4_t; 4] = unsafe {
+                [
+                    vld1q_u8(block.as_ptr()),
+                    vld1q_u8(block.as_ptr().add(16)),
+                    vld1q_u8(block.as_ptr().add(32)),
+                    vld1q_u8(block.as_ptr().add(48)),
+                ]
+            }
+            .map(|bytes| vreinterpretq_u32_u8(vrev32q_u8(bytes)));
+            for i in 0..16 {
+                // SAFETY: K는 64개이고 i < 16이라 4i에서 시작하는 4개 load가 범위 안입니다.
+                let k = unsafe { vld1q_u32(K.as_ptr().add(4 * i)) };
+                let wk = vaddq_u32(w[i % 4], k);
+                let previous = abcd;
+                abcd = vsha256hq_u32(previous, efgh, wk);
+                efgh = vsha256h2q_u32(efgh, previous, wk);
+                if i < 12 {
+                    w[i % 4] = vsha256su1q_u32(
+                        vsha256su0q_u32(w[i % 4], w[(i + 1) % 4]),
+                        w[(i + 2) % 4],
+                        w[(i + 3) % 4],
+                    );
+                }
+            }
+            abcd = vaddq_u32(abcd, abcd0);
+            efgh = vaddq_u32(efgh, efgh0);
+        }
+        // SAFETY: load와 같은 범위입니다.
+        unsafe {
+            vst1q_u32(state.as_mut_ptr(), abcd);
+            vst1q_u32(state.as_mut_ptr().add(4), efgh);
+        }
+    }
+}
+
+/// 512bit block 하나를 일반 정수 연산으로 압축합니다(FIPS 180-4 §6.2.2).
+fn compress_portable(state: &mut [u32; 8], block: &[u8]) {
     debug_assert_eq!(block.len(), 64);
     let mut w = [0u32; 64];
     for (i, chunk) in block.chunks_exact(4).enumerate() {
@@ -70,26 +169,24 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
 
 /// 입력 전체의 SHA-256 digest를 계산합니다.
 pub fn sha256(input: &[u8]) -> [u8; 32] {
+    sha256_with(Engine::detect(), input)
+}
+
+/// `engine`으로 압축하는 SHA-256.
+fn sha256_with(engine: Engine, input: &[u8]) -> [u8; 32] {
     let mut state = H0;
-    let mut blocks = input.chunks_exact(64);
-    for block in blocks.by_ref() {
-        compress(&mut state, block);
-    }
+    let full = input.len() - input.len() % 64;
+    engine.compress(&mut state, &input[..full]);
 
     // 패딩: 0x80 + 0x00... + 64bit BE 비트 길이(FIPS 180-4 §5.1.1).
-    let remainder = blocks.remainder();
+    let remainder = &input[full..];
     let bit_len = (input.len() as u64).wrapping_mul(8);
     let mut last = [0u8; 128];
     last[..remainder.len()].copy_from_slice(remainder);
     last[remainder.len()] = 0x80;
-    if remainder.len() < 56 {
-        last[56..64].copy_from_slice(&bit_len.to_be_bytes());
-        compress(&mut state, &last[..64]);
-    } else {
-        last[120..128].copy_from_slice(&bit_len.to_be_bytes());
-        compress(&mut state, &last[..64]);
-        compress(&mut state, &last[64..128]);
-    }
+    let tail = if remainder.len() < 56 { 64 } else { 128 };
+    last[tail - 8..tail].copy_from_slice(&bit_len.to_be_bytes());
+    engine.compress(&mut state, &last[..tail]);
 
     let mut digest = [0u8; 32];
     for (i, word) in state.iter().enumerate() {
@@ -106,30 +203,50 @@ mod tests {
         digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    /// 이 CPU에서 쓸 수 있는 모든 압축 구현(일반 구현과, 지원하면 aarch64 SHA2 명령).
+    fn engines() -> Vec<Engine> {
+        let mut out = vec![Engine::Portable];
+        if Engine::detect() != Engine::Portable {
+            out.push(Engine::detect());
+        }
+        out
+    }
+
+    /// 모든 구현과 공개 함수가 `expected`를 내는지 확인합니다.
+    fn assert_digest(input: &[u8], expected: &str) {
+        assert_eq!(hex(&sha256(input)), expected, "길이 {}", input.len());
+        for engine in engines() {
+            assert_eq!(
+                hex(&sha256_with(engine, input)),
+                expected,
+                "{engine:?} 길이 {}",
+                input.len()
+            );
+        }
+    }
+
     // FIPS 180-4 / NIST CAVP 공식 test vector.
     #[test]
     fn nist_empty_string() {
-        assert_eq!(
-            hex(&sha256(b"")),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert_digest(
+            b"",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         );
     }
 
     #[test]
     fn nist_abc() {
-        assert_eq!(
-            hex(&sha256(b"abc")),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert_digest(
+            b"abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         );
     }
 
     #[test]
     fn nist_448bit_message() {
-        assert_eq!(
-            hex(&sha256(
-                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
-            )),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        assert_digest(
+            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
         );
     }
 
@@ -137,18 +254,18 @@ mod tests {
     fn nist_896bit_message() {
         let input = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmn\
 hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
-        assert_eq!(
-            hex(&sha256(input)),
-            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
+        assert_digest(
+            input,
+            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
         );
     }
 
     #[test]
     fn nist_one_million_a() {
         let input = vec![b'a'; 1_000_000];
-        assert_eq!(
-            hex(&sha256(&input)),
-            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        assert_digest(
+            &input,
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
         );
     }
 
@@ -175,8 +292,55 @@ hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
             ),
         ];
         for (len, expected) in cases {
-            let input = vec![b'a'; len];
-            assert_eq!(hex(&sha256(&input)), expected, "길이 {len} 불일치");
+            assert_digest(&vec![b'a'; len], expected);
         }
+    }
+
+    /// 결정적 의사 난수(SplitMix64).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+    }
+
+    #[test]
+    fn engines_agree_on_every_short_length_and_random_long_inputs() {
+        // 두 압축 구현의 교차 시험(ADR-0157): 0~300 bytes 모든 길이(패딩 1·2 block과 여러 block 경계)와 무작위 길이
+        // 1 MiB 이하 입력 40개. 내용도 무작위입니다.
+        let mut rng = Rng(0x5EED_0157);
+        let mut data = vec![0u8; 1 << 20];
+        for byte in data.iter_mut() {
+            *byte = rng.next() as u8;
+        }
+        let mut lengths: Vec<usize> = (0..=300).collect();
+        lengths.extend((0..40).map(|_| (rng.next() % (1 << 20)) as usize));
+        let engines = engines();
+        for len in lengths {
+            let input = &data[..len];
+            let expected = sha256_with(Engine::Portable, input);
+            for engine in &engines {
+                assert_eq!(
+                    sha256_with(*engine, input),
+                    expected,
+                    "{engine:?} 길이 {len}"
+                );
+            }
+            assert_eq!(sha256(input), expected, "길이 {len}");
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "sha2"))]
+    #[test]
+    fn sha2_capable_aarch64_uses_the_instruction_path() {
+        // SHA2 명령이 있는 aarch64 build(Apple silicon)는 명령 경로를 씁니다. 위 교차 시험이 실제로 두 구현을 비교한다는
+        // 확인이기도 합니다.
+        assert_eq!(Engine::detect(), Engine::Aarch64Sha2);
+        assert_eq!(engines().len(), 2);
     }
 }
