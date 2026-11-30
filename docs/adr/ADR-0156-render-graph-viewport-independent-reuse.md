@@ -84,8 +84,13 @@ viewport가 바뀌므로 매 frame 전체 compile이었습니다. ADR-0090은 �
 
 - **ADR-0090 대안 1(draw를 world 좌표로 두고 viewport는 GPU uniform으로만 적용):** opaque 분류, scissor 결정, layer 접기의
   pixel 영역 판정이 device 좌표에서 정해지므로 plan의 의미와 backend 계약이 바뀝니다. golden·적합성 fixture를 다시
-  판정해야 하고 Metal 경로를 다시 설계해야 합니다. compiler 안에서 viewport 값만 다시 정해도 단계 상한 안에 들어오므로
-  탈락했습니다.
+  판정해야 하고 Metal 경로를 다시 설계해야 합니다. 이번 결정은 backend 계약과 그리는 결과를 바꾸지 않는 범위로 정했으므로,
+  대안 1은 이 비용 때문에 계속 미룹니다. 단계 상한을 맞춰서 필요 없어진 것이 아닙니다. compiler 안 재사용으로는 viewport가
+  바뀐 frame마다 draw 수와 mask pass 수에 비례하는 일이 남고, 복합 clip이 많은 scene에서는 p50도 상한을 넘는 경우가
+  있습니다(Performance). Pan·Zoom 상한을 맞추려면 이 대안을 다시 판단해야 합니다.
+- **구간마다 world bounds를 남기고 viewport와 겹치지 않으면 건너뜀(검토 제안):** 가시 후보 목록이 없으면 compile은 화면
+  밖 draw도 clip으로 잘리지 않는 한 plan에 넣습니다(GPU가 자름). bounds만으로 건너뛰면 한 번짜리 compile과 결과가 달라지므로,
+  결과가 같음을 보일 수 있는 가시 후보 목록의 z 범위만 씁니다.
 - **정수 pixel 이동이면 이전 결과를 평행 이동:** f32 계산이 평행 이동에 대해 bit 단위로 같지 않아 탈락했습니다(ADR-0090과
   같음).
 - **frame draw 버퍼를 `Arc`로 공유하고 구간은 (버퍼, 범위)만 저장(점검 제안 1):** 재사용한 구간이 이전 frame 버퍼를 붙잡으므로
@@ -102,7 +107,12 @@ viewport가 바뀌므로 매 frame 전체 compile이었습니다. ADR-0090은 �
   개의 clip·분류와 clip stack 약 3,900개의 분석을 frame마다 다시 합니다.
 - Drag·Undo frame은 바뀐 경로의 구간만 새로 만들고, root 구간이 draw를 복사하지 않습니다.
 - Hover·선택처럼 scene과 입력이 같은 frame은 plan과 batch를 다시 쓰고 compile하지 않습니다.
-- 남은 O(draw 수) 비용: viewport가 바뀐 frame의 viewport 값 다시 정하기, 출력 draw 만들기, 효과 항목, batching, 직전 plan 해제.
+- viewport가 바뀐 frame은 plan을 새로 만듭니다. 그래서 draw 수에 비례하는 일(draw 후보의 viewport 값 다시 정하기, 출력 draw
+  만들기, 효과 항목, batching, 직전 plan 해제)과 mask pass 수에 비례하는 일(복합 clip의 mask pass와 render graph compile)이
+  frame마다 남습니다. 복합 clip이 많은 scene에서는 이 일이 비용을 정하므로, 증분 Pan이 같은 입력의 한 번짜리 compile보다
+  빠르지 않았습니다(Performance의 card scene).
+- Pan·Zoom이 §6.2 Render Graph 상한을 넘는 문제는 이 결정으로 다 풀리지 않았습니다. 재생 고정 입력에서 p50은 목표 안이지만
+  p99는 판정하지 못했고, 복합 clip이 많은 scene은 p50도 상한을 넘는 경우가 있습니다.
 - 구간은 지금 그리지 않는 draw 후보(가시 후보 밖, clip `Culled`)도 담습니다. 상태는 숨김이 아닌 내용 node 수에 비례합니다.
   viewport가 바뀐 frame은 가시 후보와 z 범위가 겹치는 구간의 후보를 모두 다시 정하고, 겹치지 않는 구간은 건너뜁니다. 겹치는
   구간 안의 화면 밖 후보는 하나씩 봅니다. 가시 후보 목록이 없으면 겹침을 알 수 없으므로 재사용한 구간의 후보 전체를 다시
@@ -155,12 +165,73 @@ CPU 시간, frame당):
 
 - Pan은 frame마다 19,501 node를 방문하고 1,002 frame 중 1,000 frame이 전체 compile이었습니다. 이후에는 root 구간 하나를
   재사용합니다(방문 1, 문맥 변경 1/1,002).
-- §6.2 Render Graph 목표(0.75ms)·상한(1.25ms)과 비교하면 Pan·Zoom의 p50은 목표 안입니다. p95·p99는 thread CPU 시간으로도
-  p50의 2\~3배로 넓게 퍼졌고 이전·이후가 같은 모양이라 부하 때문으로 보지만, 이 장비·부하에서는 상한 판정을 할 수
-  없습니다. 조용한 장비와 기준 장비에서 다시 재야 합니다.
+- §6.2 Render Graph 목표(0.75ms)·상한(1.25ms)과 비교하면, 이 재생 고정 입력(2만 가시 node, 가시 후보 목록 없음, clip
+  capability X4·stencil)에서 Pan·Zoom의 p50만 목표 안입니다. p99는 위 표의 이후 값도 1.44\~2.22ms로 상한을 넘었고, 아래
+  다시 잰 값에서도 회차마다 크게 흔들렸습니다. thread CPU 시간으로도 p50의 2\~3배로 퍼져 부하 영향이 크다고 보지만, 이
+  장비·부하에서는 p99 상한 판정을 하지 못했습니다. 조용한 장비와 기준 장비에서 다시 재야 합니다.
+- 이 입력의 결과를 다른 scene으로 넓히지 않습니다. 복합 clip이 많은 scene은 아래처럼 p50도 상한을 넘는 경우가 있습니다.
 - 이후 Pan frame의 표본 분포(`sample`): clip 계획·분류 다시 정하기 약 40%, 출력 draw 만들기와 graph 약 25%, 효과 항목 약 12%,
   batching 약 10%, 직전 plan 해제 약 5%입니다.
 - 구간 저장: 깊이 24 group 사슬(draw 후보 25개)에서 이전 구조는 구간에 draw 324개를 복사해 두었고, 이번 구조는 25개입니다.
+
+### 검토 뒤 다시 잰 값(2026-12-01)
+
+같은 장비에서 다른 작업이 동시에 build하는 중에 쟀습니다(1분 load average 10\~16). '이전'은 가시 후보 밖 구간 건너뛰기를 넣기 전
+build(0b07ebc9), '이후'는 이 ADR의 최종 build입니다. 모두 release이고 이전·이후를 번갈아 3회씩 쟀습니다.
+
+**재생 고정 입력.** `cargo xtask replay run`으로 점검에서 만든 재생 파일(2만 가시 node fixture, scenario마다 1,000 event
+이상)을 재생했습니다. replay runner는 가시 후보 목록을 넘기지 않으므로(clip capability X4·stencil) 가시 후보 밖 건너뛰기가
+쓰이지 않습니다. p50은 결과 JSON(T0 → T5), render graph p99는 실행 출력 값이고, 회차 순서(1 · 2 · 3)입니다.
+
+| scenario | 이전 p50 | 이후 p50 | 이전 render graph p99 | 이후 render graph p99 |
+|---|---:|---:|---:|---:|
+| Pan warm | 0.59 · 0.62 · 0.58ms | 0.59 · 0.59 · 0.59ms | 1.35 · 2.70 · 1.35ms | 1.76 · 2.32 · 1.27ms |
+| Zoom warm | 0.53 · 0.54 · 0.53ms | 0.54 · 0.54 · 0.56ms | 1.16 · 1.17 · 1.25ms | 1.88 · 2.28 · 3.45ms |
+| Drag warm | 0.45 · 0.59 · 0.49ms | 0.59 · 0.58 · 0.59ms | 0.92 · 1.28 · 1.13ms | 2.53 · 5.52 · 1.70ms |
+| Undo warm | 0.75 · 0.77 · 0.68ms | 0.75 · 0.83 · 0.74ms | 0.79 · 0.81 · 1.09ms | 1.53 · 1.77 · 1.23ms |
+| Hover warm | 2.1 · 2.6 · 1.8µs | 2.3 · 2.0 · 1.9µs | 0.1µs 이하 | 0.1µs 이하 |
+
+- 마지막 scene semantic hash는 이전·이후 모두 같습니다(Drag `9e5843cf…`, 나머지 `987bdd63…`).
+- Pan·Zoom render graph p99는 이전 6회 중 3회, 이후 6회 중 6회가 상한(1.25ms)을 넘었습니다. 이후 회차가 높은 것은 이번 변경이
+  닿지 않는 값도 함께 높았기 때문에 부하로 봅니다. 목록이 없는 이 입력에서 바뀐 코드는 다시 정할 구간마다 목록이 있는지 한 번
+  보는 것뿐이고, render graph 밖인 Drag의 scene build p99도 이전 0.54 · 0.86 · 0.79ms, 이후 1.78 · 3.23 · 1.17ms였습니다.
+  어느 쪽이든 이 장비·부하에서 p99 상한을 판정할 수 없습니다.
+
+**card scene(복합 clip이 많음).** render stage benchmark(`benchmarks/fixtures/tests/render_stage_benchmark.rs`)와 같은 card
+구성입니다. 모서리 둥근 Frame card 2,000개가 자식을 자르고, 2만 node가 모두 보입니다(숨김·화면 밖 card 100개씩은 뺌). 저장소
+밖 점검 시험으로 한 번짜리 `compile_frame`(25회)과 `FrameCompiler` Pan(0.5px씩 40 frame 이동한 뒤 처음 자리로 돌아가기를
+되풀이, 120 frame, 처음 3 frame 제외)의 p50을 쟀습니다. compile만 재고 batching은 뺐습니다. 한 번짜리 compile 시간에는 plan
+해제가 들어가지 않고, 증분 Pan 시간에는 직전 plan 해제가 들어갑니다.
+
+| clip capability | 가시 후보 목록 | 한 번짜리 이전 | 한 번짜리 이후 | 증분 Pan 이전 | 증분 Pan 이후 |
+|---|---|---:|---:|---:|---:|
+| X1(그 benchmark와 같음, 복합 clip은 Mask) | 있음 | 4.25\~4.36ms | 4.33\~4.53ms | 4.50\~5.00ms | 4.85\~5.02ms |
+| X1 | 없음 | 3.99\~4.34ms | 4.17\~4.24ms | 4.62\~4.75ms | 4.65\~4.84ms |
+| X4·stencil | 있음 | 1.09\~1.17ms | 1.08\~1.23ms | 1.33\~1.47ms | 1.30\~1.48ms |
+| X4·stencil | 없음 | 0.92\~1.01ms | 0.87\~0.92ms | 1.19\~1.20ms | 1.13\~1.19ms |
+
+- 그 benchmark와 같은 X1에서는 증분 Pan의 p50부터 상한(1.25ms)을 넘습니다. X4·stencil에서도 목록이 있으면 넘고, 목록이
+  없으면 상한 안이지만 목표(0.75ms)보다 느립니다. 어느 경우든 증분 Pan이 같은 입력의 한 번짜리 compile보다 빠르지 않습니다.
+- 모든 card가 보이므로 가시 후보 밖 건너뛰기는 쓰이지 않습니다(다시 정한 draw 후보 2만 개로 이전과 같음). 이전·이후 차이는
+  회차 사이 흔들림 안입니다.
+- 건너뛰기를 넣은 build(범위 조회를 앞 위치부터 이어 찾게 하기 전)의 Pan frame 표본(`sample`, 가시 후보 목록 있음): X1은
+  render graph compile(`RenderGraph::compile`) 약 49%(그중 liveness 약 38%), 효과 항목(`EffectBuilder::draws`) 약 20%, draw
+  후보 다시 정하기(`resolve_slot`) 약 9%입니다. X4는 `resolve_slot` 약 22%, 직전 plan 해제 약 9%, 효과 항목 약 9%입니다.
+  frame마다 하는 draw 수·mask pass 수 비례 일이 비용을 정합니다.
+
+**화면 밖 node가 많은 문서.** 위 card 2,000개(화면 안)에 화면 밖 card 2만 개(20만 node)를 더한 scene, X1입니다. Pan은
+frame마다 가시 후보 목록을 다시 계산해 넘깁니다(계산 시간은 측정 밖).
+
+| 경우 | 이전 p50 | 이후 p50 |
+|---|---:|---:|
+| 증분 Pan, 가시 후보 목록 있음 | 10.33\~10.86ms | 6.22\~6.46ms |
+| 증분 Pan, 목록 없음 | 13.95\~14.77ms | 14.39\~14.89ms |
+| 한 번짜리 compile, 목록 있음 | 8.95\~10.43ms | 9.19\~9.50ms |
+| 한 번짜리 compile, 목록 없음 | 12.33\~13.29ms | 12.06\~12.59ms |
+
+- 목록이 있는 Pan frame에서 다시 정한 draw 후보가 22만 개에서 2만 개로 줄었습니다(방문 node는 둘 다 최상위 card 22,000개).
+  남은 시간에는 화면 안 card의 일(위 card scene의 X1 Pan)과 최상위 card 방문이 들어 있어 상한 밖입니다.
+- 목록이 없는 Pan은 바뀌지 않습니다. 화면 밖 draw도 clip으로 잘리지 않으면 plan에 넣으므로 건너뛸 수 없습니다.
 
 ## Security
 

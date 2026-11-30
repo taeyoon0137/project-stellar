@@ -138,9 +138,12 @@ render graph compile·batching CPU 시간(처음 2 frame 제외, frame당):
 
 ## 개정(2026-12-01, ADR-0156: viewport 독립 재사용과 plan 재사용)
 
-Pan·Zoom이 §6.2 Render Graph 상한(1.25ms)을 넘고(점검 재현: pan warm render p99 1.69\~1.93ms), 기록 frame이 subtree마다
-draw를 복사하고, scene과 문맥이 같은 frame도 다시 compile하던 문제를 ADR-0156으로 고쳤습니다. 이 ADR에서 바뀐 부분은
-다음과 같습니다. 자세한 결정과 측정은 ADR-0156입니다.
+점검에서 세 문제를 확인했습니다. Pan·Zoom이 §6.2 Render Graph 상한(1.25ms)을 넘었고(점검 재현: pan warm render p99
+1.69\~1.93ms), 기록 frame이 subtree마다 draw를 복사했고, scene과 문맥이 같은 frame도 다시 compile했습니다. ADR-0156은 뒤의
+두 문제를 고쳤고, Pan·Zoom은 node를 다시 걷지 않게 했습니다. 다만 viewport가 바뀐 frame은 여전히 draw 수와 mask pass 수에
+비례하는 일을 하므로, Pan·Zoom이 단계 상한을 넘는 문제는 다 풀리지 않았습니다. 재생 고정 입력에서는 p50만 목표 안이고 p99는
+판정하지 못했으며, 복합 clip이 많은 scene은 p50도 상한을 넘는 경우가 있습니다(ADR-0156 Performance). 이 ADR에서 바뀐
+부분은 다음과 같습니다. 자세한 결정과 측정은 ADR-0156입니다.
 
 - **결정 2(재사용 단위):** 구간은 draw를 복사해 담지 않습니다. subtree가 끝나면 그 항목을 구간으로 옮기고, 바깥 구간은
   안쪽 구간을 index로 가리킵니다. 구간은 viewport와 무관한 draw 후보와 마지막으로 정한 device 값(clip 계획, opaque 분류)을
@@ -155,4 +158,6 @@ draw를 복사하고, scene과 문맥이 같은 frame도 다시 compile하던 �
 - **새 결정(plan 재사용):** scene 최상위 node(같은 `Arc`)와 모든 입력이 직전 compile과 같으면 직전 plan을 그대로 돌려줍니다.
   `FrameCompiler::compile`은 `Arc<FramePlan>`을 돌려줍니다.
 - **Consequences(Pan·Zoom):** viewport에 독립인 표현을 backend 계약(대안 1)이 아니라 compiler 안에 두어, Metal 경로를 바꾸지
-  않고 Pan·Zoom도 node를 다시 걷지 않습니다. 결과 plan은 한 번짜리 compile과 같습니다.
+  않고 Pan·Zoom도 node를 다시 걷지 않습니다. 결과 plan은 한 번짜리 compile과 같습니다. 대안 1은 backend 계약과 golden·적합성
+  fixture 재판정 비용 때문에 계속 미룹니다. compiler 안 재사용으로 단계 상한을 맞춘 것은 아니므로, Pan·Zoom 상한을 맞추려면
+  대안 1을 다시 판단해야 합니다.
