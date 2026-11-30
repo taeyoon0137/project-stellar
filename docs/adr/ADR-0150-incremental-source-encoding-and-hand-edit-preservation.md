@@ -1,0 +1,179 @@
+# ADR-0150: 원본 저장을 증분 인코딩하고 의미가 바뀐 파일만 쓴다
+
+## Status
+
+Accepted (2026-12-01). 작업 묶음 "저장 경로 증분화와 손 편집 보존"의 결정입니다. ADR-0088 Performance가 뒤로 미룬
+증분 인코딩을 하고, 텍스트 원본 v4(ADR-0077) 쓰기에 "의미가 바뀐 파일만 쓴다"는 저장 규칙을 더합니다. 원본 → cache →
+stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형식은 그대로입니다.
+
+## Context
+
+- 이름 하나를 바꾼 저장도 프로젝트 전체를 다시 인코딩했습니다. 그 안에서 node를 크기 추정용과 파일 본문용으로 두 번
+  직렬화했고, 파일마다 checked writer가 출력을 다시 해석했고, 끝에서 전체 파일 집합을 다시 decode해 의미를 비교했습니다.
+  같은 텍스트를 두 번 해석한 셈입니다. 원본 파일 집합 hash도 저장 한 번에 다섯 번 계산했습니다. 점검 측정(DEV-MAC)은
+  5만 node 이름 하나 저장 약 3.3초(CLI), runtime 50,201 node encode 약 4.7초(decode 약 1.0초)였습니다.
+- cache로 연 창의 첫 저장은 컴포넌트·token·이미지만 얻으려고 디스크 원본 전체를 decode했습니다.
+- 저장은 인코딩 결과가 디스크 bytes와 다른 파일을 모두 썼습니다. reader는 주석과 비정규 표기(따옴표 유무, 들여쓰기)를
+  받으므로, 사용자가 손으로 주석을 단 다른 View·catalog·컴포넌트 파일이 관계없는 저장에서 정규형으로 다시 쓰이고 주석이
+  사라졌습니다. 원본에서 연 창의 맞춤 쓰기도 손 편집 파일을 다시 썼습니다. ADR-0088 결정 5의 "창 저장은
+  `components/`·`tokens/` 파일을 바꾸지 않음"과 ADR-0061 결정 4의 "무변경 요청은 기존 bytes를 보존"이 손 편집된 파일에서
+  깨졌습니다.
+- 분할 계획 함수(`ViewLayout::splits` 등)와 파일 한도 검사는 다른 작업 묶음(분할 규칙과 쓰기 한도) 몫입니다. 이 ADR은
+  인코딩 진행 순서·확인·저장 판정만 정합니다.
+
+## Decision
+
+### 1. 인코딩은 파일 단위이고, 기준이 있으면 증분이다
+
+`source_v4::incremental::encode_files`가 인코딩 본체입니다. `source_v4::project::encode`는 기준 없이 이 함수를 부르는 형태로
+남습니다(출력 bytes 같음).
+
+- 기준(`EncodeBase`)은 직전 인코딩의 문서 레코드와 그 인코딩의 기록(`LayoutRecord`: View마다 하위 파일로 나눈 Frame,
+  node마다 크기 추정값)입니다. 두 값은 같은 인코딩에서 나온 짝이어야 합니다.
+- node 입력(레코드·modifier stack·layout·가이드)이 기준과 같으면 그대로인 node입니다. 크기 추정은 기준 값을 씁니다.
+- View 머리(이름·root·변수·Variant·파일 경로)가 같고 그 View tree 안에 바뀌거나 지운 node가 없으면 View 전체가
+  그대로입니다. 분할 계획을 다시 세우지 않고 그 파일들은 렌더링하지 않습니다(`FileOutput::Unchanged`).
+- 바뀐 View는 분할 계획을 새로 세운 뒤 파일마다 기준 계획과 비교합니다. 경로·담은 node 집합·`$ref` 목록·머리가 같고
+  담은 node가 모두 그대로이면 그 파일은 렌더링하지 않습니다.
+- 문서 파일·catalog·Context 파일은 작아서 매번 렌더링합니다.
+- 렌더링한 파일의 bytes는 기준 없는 전체 인코딩과 같고, 렌더링하지 않은 파일은 기준 인코딩의 bytes와 같습니다(같은 입력의
+  같은 함수). 그래서 증분 결과는 언제나 전체 인코딩과 byte 단위로 같습니다. 무작위 편집을 이어 가며 증분 결과와 전체
+  결과를 비교하는 시험(`incremental_tests`)이 이를 확인합니다.
+
+### 2. 손실 확인은 렌더링한 파일마다 한 번 한다
+
+- node는 한 번만 렌더링합니다. 크기 추정은 `nodes:` 아래 항목 하나짜리 문서의 길이이고, 같은 항목 텍스트를 파일 본문에
+  이어 붙입니다(`yaml::writer::write_canonical_pairs`·`write_canonical_item`, 이어 붙인 결과가 `write_canonical`과 같음을
+  시험이 확인).
+- 파일별 checked writer의 다시 읽기와 끝의 전체 decode를 없애고, 렌더링한 파일마다 제한 loader로 한 번 읽어 그 파일이 담은
+  의미(머리, node마다 레코드·stack·layout·가이드, `$ref` 목록)가 입력과 같은지 비교합니다. 문서 파일·catalog·Context·
+  컴포넌트·token 파일도 decode와 같은 함수로 읽어 비교합니다. 다르면 지금과 같이 "다중 파일 원본으로 정확히 복원할 수 없는
+  의미"로 거부합니다. 해석 오류는 그대로 돌려줍니다(checked writer의 `NotReloadable`·`RoundTripMismatch` 대신 loader 오류나
+  위 문장).
+- 같은 파일 안 부모 규칙과 모든 node가 어느 파일엔가 들어가는 것은 분할 계획의 구성(`members`)과 `validate_document`가
+  보장합니다(부모 없는 node는 View root뿐).
+
+### 3. 인코딩 기록을 원본 상태 하나에 묶어 로컬에 남긴다
+
+- 원본을 쓴 writer는 저장 뒤 원본을 설명하는 기록(`session::SourceLayout`)을 `.stellar/cache/text-source.layout`에 남깁니다.
+  내용은 설명하는 원본 파일 집합 digest, 디스크 bytes가 정규 텍스트와 다르지만 의미가 같은 파일의 정규 hash(결정 4),
+  `LayoutRecord`입니다. 첫 줄 `stellar-text-source-layout 1`, 끝에 앞 bytes 전체의 SHA-256을 둡니다.
+- 기록은 digest가 지금 원본과 같을 때만 씁니다. 없거나 깨졌거나 다른 원본의 기록이면 기준 없이(전체) 인코딩하고 새 기록을
+  남깁니다. 기록은 지워져도 되는 cache라 fsync하지 않습니다(잘린 파일은 끝 hash로 걸러짐). temp 파일은 `create_new`로
+  만들어 이미 있는 이름·symlink를 열지 않습니다.
+- 기준 레코드는 그 원본과 같은 의미로 읽은 문서여야 합니다. 앱 창은 원본·cache가 짝인 열기(Cache)나 원본에서 읽은 열기
+  (FromText), 저장, 외부 변경 반영 때의 문서 레코드를 기준으로 쥡니다(`ProjectWindowSession::saved_source`). 문서 밖 의미
+  파일만 바뀐 반영은 기록의 digest만 고칩니다(`SourceLayout::rebased`). CLI·MCP 쓰기는 바꾼 문서와 그 문서를 연 때의
+  레코드를 받습니다(`snapshot::save::save_edited_document`, `stellar apply`가 씀). cache가 원본보다 앞선 snapshot(Forward)은
+  기준을 쓰지 않습니다.
+
+### 4. 의미가 바뀐 파일만 쓴다
+
+`session::plan_source_save`가 앱 창·CLI·MCP·엔진 session(`session::commit`)의 공통 판정입니다.
+
+- 렌더링한 텍스트가 디스크 bytes와 같으면 쓰지 않습니다.
+- 다르면 디스크 파일을 제한 loader로 읽은 값이 새 텍스트의 값과 같은지 봅니다(주석·따옴표·들여쓰기·흐름 표기만 다른
+  경우). 같으면 쓰지 않고 디스크 bytes를 둡니다. 컴포넌트 원본은 디스크 파일을 읽어 다시 쓴 정규 텍스트가 같아도 같은
+  의미입니다(읽기 전용 v1\~v3 문법 포함). 이 판정은 기록에 남겨 다음 저장이 다시 읽지 않습니다. 디스크 bytes가 base
+  hash와 다르면 같은 의미로 보지 않고 정규 텍스트로 씁니다(저장 journal의 기대 hash가 외부 변경을 거부함).
+- 컴포넌트·interface·token set 파일은 원본이 처음 생길 때(문서 파일이 아직 없을 때)만 렌더링합니다. 원본이 있으면 디스크
+  것을 그대로 둡니다. 앱 창·CLI·MCP 저장은 문서 밖 의미를 바꾸지 않기 때문입니다. 그래서 cache로 연 창의 writer는 원본
+  전체를 decode하지 않고 catalog(이미지 record)만 읽습니다. 엔진 session의 저장(`session::commit`)은 문서 밖 의미까지
+  다루므로 그 파일도 렌더링하되 같은 판정을 받습니다.
+- 지울 파일은 이 저장이 다루는 경로(문서 파일, catalog, Context, `pages/`, 렌더링했으면 문서 밖 의미 파일) 가운데 결과에
+  없는 것입니다.
+- 한계: 의미가 바뀐 파일은 정규 텍스트로 쓰므로 그 파일의 주석은 사라집니다. 키 순서를 바꾼 파일은 값이 달라 다시 씁니다.
+  손으로 바꾼 파일 이름은 그 경로를 참조하는 파일이 다시 쓰일 때 정규 이름으로 돌아갑니다(경로는 분할·이름 규칙이 정함).
+
+### 5. 창 writer는 원본 전체를 읽지 않는다
+
+캡처 뒤 다른 writer가 문서 밖 의미 파일만 바꿨어도 창 저장은 그 파일을 건드리지 않으므로 그대로 성공합니다. 창의 원본 base는
+그 파일의 옛 hash를 가진 채로 남고, 감시가 보내는 외부 변경 반영(ADR-0088 결정 5·6)이 그 변화를 받아 base와 기록을
+맞춥니다. 저장 뒤 base·stamp는 "저장 전 base + 이번 변경"이므로(ADR-0151 결정 1) 그 사이 다른 파일이 바뀌었으면 다음 열기가
+원본에서 cache를 다시 만듭니다(데이터 손실 없음).
+
+## Alternatives
+
+- **CLI는 매번 전체 인코딩, 앱만 메모리 기준으로 증분**: CLI·MCP가 같은 원본을 편집하는 것이 핵심 사용 방식이라 CLI 저장이
+  문서 크기에 비례하면 목표에 맞지 않습니다. 기록을 로컬에 남겨 CLI도 증분합니다.
+- **transaction ChangeSet으로 바뀐 node를 추적**: undo·redo·외부 변경 반영·reconciliation이 얽혀 누락 위험이 큽니다. 기준
+  레코드와 node 입력을 비교하는 것은 O(문서)이지만 직렬화보다 훨씬 싸고 어떤 경로의 변경이든 잡습니다.
+- **View 단위로만 증분**: 점검의 대표 사례(5만 node 한 View)는 하나도 줄지 않습니다. 파일 단위까지 비교합니다.
+- **정규 텍스트 전체를 기록에 보관**: 원본 크기만큼 메모리·디스크를 더 씁니다. 크기 추정·분할 집합만 두고, 그대로인 파일은
+  "기준과 같은 bytes"로 표시합니다.
+- **reader가 주석·비정규 표기를 거부**: 사람이 원본을 손으로 고치고 Git 도구로 병합하는 사용을 막습니다.
+- **손으로 정한 파일 이름을 StableId로 짝지어 보존**: 파일 경로를 정하는 분할·이름 규칙(다른 작업 묶음)과 함께 정할
+  형식 결정이라 이번에 하지 않았습니다(한계로 적음).
+- **기록 파일을 fsync**: 저장마다 fsync가 하나 늘어납니다. 기록은 없거나 깨져도 전체 인코딩으로 돌아가는 cache입니다.
+
+## Consequences
+
+- 이름 하나 바꾼 저장에서 렌더링·해석하는 파일은 그 node가 든 파일과 문서 파일·catalog(·Context)입니다. 남는 O(문서)
+  작업은 레코드 비교·`validate_document`·cache chunk 직렬화·(바뀐 View의) 분할 계획 계산입니다. 분할 계획의 선형화는
+  분할 규칙 묶음 몫입니다.
+- 관계없는 저장과 원본에서 연 창의 맞춤 쓰기가 손 편집 파일(주석·표기)을 다시 쓰지 않습니다. 컴포넌트·token 파일은 앱
+  창·CLI·MCP 저장이 쓰지 않습니다.
+- `.stellar/cache/`에 로컬 파일 하나가 더 생깁니다(5만 node 약 1 MiB).
+
+## Compatibility
+
+- Git이 담는 원본 형식과 인코딩 bytes는 그대로입니다(golden·freeze 시험과 무작위 비교 시험 통과). 원본 형식 버전은 바꾸지
+  않습니다.
+- 새 로컬 cache 파일 `.stellar/cache/text-source.layout`(버전 1). 없거나 깨졌으면 기록 없음으로 봅니다(오류 아님).
+- 공개 Rust API 추가: `document_io::source_v4::incremental`(`encode_files`·`ProjectInput`·`LibraryInput`·`EncodeBase`·
+  `LayoutRecord`·`ViewSplits`·`EncodedFiles`·`FileOutput`·`is_library_file`), `document_io::session`(`SourceLayout`·
+  `read_layout`·`write_layout`·`LAYOUT_PATH`·`DocumentSave`·`SourceTexts`·`SourcePlan`·`plan_source_save`·
+  `commit_source_plan`·`source_primary`·`source_images`·`SourceBase::applied`), `yaml::writer::{write_canonical_pairs,
+  write_canonical_item}`, `ops::snapshot::save::save_edited_document`.
+- 인코딩 거부 문장: 파일별 checked writer 오류 대신 loader 오류 또는 "정확히 복원할 수 없는 의미" 문장입니다. 오류 종류
+  (`Invalid`·`Unsupported`)는 같습니다.
+
+## Performance
+
+DEV-MAC(Apple Silicon, release). 다른 작업 묶음이 동시에 빌드·시험해 load average가 10\~38이었으므로 고치기 전·후
+바이너리를 같은 시간대에 번갈아 실행했고(앱 경로 세 번, CLI 두 번) 범위를 적습니다. 저장 전체 시간은 fsync 대기가 부하에
+따라 크게 흔들려, CPU 구간(writer의 직렬화·원본 인코딩)과 CLI의 user+sys CPU 시간을 함께 적습니다.
+
+앱 창 저장(`cargo test -p stellar-runtime --release --lib window_session::source_bench -- --ignored --nocapture
+--test-threads=1`, `measure_multi_view_save_and_sync`, 저장마다 다른 View의 이름 하나):
+
+| 문서 | 항목 | 고치기 전 | 고친 뒤 |
+|---|---|---:|---:|
+| View 20개·10,220 node | writer 직렬화+인코딩 p50 | 623\~726 ms | 57\~64 ms |
+| View 50개·51,050 node | writer 직렬화+인코딩 p50 | 3,278\~5,020 ms | 210\~258 ms |
+| View 50개·51,050 node | cache로 연 뒤 첫 저장의 직렬화+인코딩 | 4,710\~5,638 ms | 204\~472 ms |
+| View 50개·51,050 node | 저장 전체 p50 | 4,313\~6,767 ms | 503\~1,997 ms |
+| View 20개·10,220 node | 자기 저장 뒤 반영(Unchanged) p50 | 61\~87 ms | 32\~36 ms, event 목록 8\~13 ms |
+| View 50개·51,050 node | 자기 저장 뒤 반영(Unchanged) p50 | 295\~575 ms | 167\~235 ms, event 목록 16\~20 ms |
+
+"event 목록"은 감시가 자기 저장이 쓴 파일만 알린 반영입니다(ADR-0151 결정 4). 고친 뒤 저장 전체는 journal·cache·stamp의
+fsync가 대부분입니다(표본 수집에서 writer CPU 구간은 저장 전체의 약 1/10).
+
+한 View에 50,201 node(`measure_text_source_open_and_save`): 저장의 직렬화+인코딩 p50이 5,508\~5,922 ms에서 2,785\~3,586 ms가
+되었습니다. 남은 시간은 바뀐 View의 분할 계획 계산(`ViewLayout::splits`, 분할 규칙 묶음 몫)이 대부분입니다. 기준 없는 전체
+인코딩(`measure_encode_parts`, 세 번의 중앙값)은 10,101 node 945 → 634 ms, 50,201 node 6,685 → 4,657 ms입니다.
+
+CLI(`/usr/bin/time -p stellar apply <프로젝트> <입력>`, 이름 하나, 같은 사본에 세 번):
+
+| 프로젝트 | 고치기 전 CPU(real) | 고친 뒤 첫 쓰기(기록 없음) | 고친 뒤 다음 쓰기 |
+|---|---:|---:|---:|
+| 50,000 node 한 View(분할 파일 96개) | 3.37\~3.46 s(3.5\~4.2 s) | 1.97\~2.02 s | 1.24\~1.29 s(1.8\~2.0 s) |
+| 50,000 node 여러 View(파일 102개) | 4.49\~4.76 s(4.7\~6.4 s) | 2.21\~2.31 s | 0.80\~1.00 s(0.9\~1.9 s) |
+
+두 경우 모두 바뀐 원본 파일은 하나입니다. 결과 bytes는 고치기 전과 같습니다(golden·freeze 시험, 무작위 증분·전체 비교 시험).
+
+성능 예산(`config/performance-budgets.yaml`)은 바꾸지 않았습니다. 열기·저장 예산은 기준 장비(REF-MAC) 실측과 분할 계획
+선형화 뒤에 정합니다. 그 전까지 한 node 이름 변경이 렌더링하는 파일 수를 세는 시험(`a_rename_inside_one_split_file_renders_only_that_file`,
+`a_cli_write_over_a_recorded_source_renders_only_the_changed_files`)이 증분 성질의 회귀를 막습니다.
+
+## Security
+
+- 기록 파일은 프로젝트 안 로컬 cache입니다. 읽기는 64 MiB 상한과 끝 hash로 검사하고, 그 안의 경로 문자열은 비교 key로만
+  쓰고 파일 경로로 합치지 않습니다. 쓰기는 `create_new` temp(symlink·기존 이름을 열지 않음) → rename입니다.
+- 손 편집 판정은 base에 있는 경로만 `design/` 아래에서 읽고(읽은 bytes가 base hash와 같을 때만 씀), 1 MiB 읽기 상한과
+  제한 loader를 그대로 씁니다.
+
+## Migration
+
+없습니다. 이 버전으로 처음 저장할 때 기록이 없으므로 한 번 전체 인코딩하고 기록을 남깁니다. 손 편집 파일이 있는 프로젝트는
+그 파일이 그대로 남습니다.

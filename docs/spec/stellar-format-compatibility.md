@@ -31,6 +31,7 @@
 | `stellar.lock.yaml` 스키마 버전 | `schema_version` | 1 | `project::lock::CURRENT_LOCK_SCHEMA_VERSION`(= `dependencies::lock::LOCK_SCHEMA_VERSION`) | 정확히 1. 엄격 정수가 아니면 `InvalidValue`(`InvalidInteger`), 다른 값이면 `InvalidValue`(`UnsupportedVersion`)(ADR-0021) |
 | 복구 스냅샷 버전(앱 로컬) | 첫 `u32` | 1 | `project::recovery_payload::RECOVERY_PAYLOAD_VERSION` | 정확히 일치 |
 | 신뢰 목록 스키마 버전(앱 로컬) | YAML `schema_version` | 1 | `project::trust_store::TRUST_STORE_SCHEMA_VERSION` | 정확히 일치. 아니면 `Schema` 오류 |
+| 텍스트 원본 저장 기록 버전(프로젝트 로컬 cache) | `.stellar/cache/text-source.layout` 첫 줄 | 1 | `project::document_io::session::SourceLayout` | 첫 줄과 끝 hash가 맞지 않으면 기록 없음으로 봄(오류 아님, ADR-0150) |
 
 형식 계약인 numeric registry(버전 번호는 아니지만 바꾸면 호환성이 깨짐):
 
@@ -156,6 +157,9 @@ ADR-0009).
 
 복구 스냅샷은 버전이 정확히 같아야 하며 다르면 `UnsupportedVersion`입니다. 신뢰 목록도 `schema_version`이
 정확히 1이어야 합니다. 앱 로컬 데이터는 프로젝트와 함께 이동하지 않습니다.
+
+프로젝트 안 `.stellar/cache/`의 텍스트 원본 저장 기록(ADR-0150)은 Git 밖 cache입니다. 다른 버전이거나 깨졌으면
+읽기 쪽이 기록 없음으로 보고 다음 저장이 새 버전으로 다시 씁니다. 원본·cache 의미에는 영향이 없습니다.
 
 ## 5. 변경 종류별 호환성
 

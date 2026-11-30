@@ -77,7 +77,7 @@ use crate::diff::{diff_documents, DiffReport, DocumentInput};
 use crate::error::{DocumentReadError, OpenError};
 use crate::lock::{LockError, LockPolicy, SaveLock};
 use crate::revision::ProjectRevision;
-use crate::snapshot::save::{root_order, save_documents_selecting, SaveError, SourceWrite};
+use crate::snapshot::save::{root_order, save_edited_document, SaveError, SourceWrite};
 use crate::snapshot::{open_snapshot, probe, ProjectSnapshot};
 use crate::text_source::TextSourceOperationError;
 use stellar_commands::lock::lease::{execute_leased, LeaseTable, LeasedExecutionError};
@@ -1313,18 +1313,25 @@ pub fn apply(
             document: request.document,
         }));
     }
-    let saved =
-        save_documents_selecting(&snapshot, roots, models, &selected).map_err(|e| match e {
-            SaveError::ConcurrentWrite => ApplyError::ConcurrentWrite,
-            SaveError::Encode(e) => {
-                ApplyError::InvalidResult(format!("텍스트 원본으로 쓸 수 없습니다: {e}"))
-            }
-            SaveError::Source(e) => ApplyError::Document(DocumentReadError::Records(format!(
-                "텍스트 원본을 읽을 수 없습니다: {e}"
-            ))),
-            SaveError::Invalid(e) => ApplyError::InvalidResult(e),
-            SaveError::Write(e) => ApplyError::Save(e),
-        })?;
+    let saved = save_edited_document(
+        &snapshot,
+        roots,
+        models,
+        &selected,
+        request.document,
+        &before,
+    )
+    .map_err(|e| match e {
+        SaveError::ConcurrentWrite => ApplyError::ConcurrentWrite,
+        SaveError::Encode(e) => {
+            ApplyError::InvalidResult(format!("텍스트 원본으로 쓸 수 없습니다: {e}"))
+        }
+        SaveError::Source(e) => ApplyError::Document(DocumentReadError::Records(format!(
+            "텍스트 원본을 읽을 수 없습니다: {e}"
+        ))),
+        SaveError::Invalid(e) => ApplyError::InvalidResult(e),
+        SaveError::Write(e) => ApplyError::Save(e),
+    })?;
     let revision = saved.revision;
     let written_chunks = saved.written_chunks;
     commit_selection(selection, "generation은 저장했지만 ")?;

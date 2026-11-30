@@ -255,6 +255,16 @@ nodes: [...]
 - 문서는 Text style 표를 담지 않고 catalog 항목을 참조합니다. root 문서는 하나입니다.
 - export는 generation의 chunk 전체(문서 chunk, component library, asset metadata)를 소비하고, 다시 읽은 의미가 같을 때만 씁니다. 프로젝트 루트 안으로는 내보내지 않습니다(기본 저장 전환 V.10.7 전 이중 원본 방지).
 
+### 저장
+
+앱 창·CLI·MCP 저장은 원본 파일 집합을 다시 만들 때 의미가 바뀐 파일만 씁니다([ADR-0150](../adr/ADR-0150-incremental-source-encoding-and-hand-edit-preservation.md)).
+
+- 인코딩 결과가 디스크 bytes와 같으면 쓰지 않습니다. 다르더라도 디스크 파일을 제한 loader로 읽은 값이 새 텍스트의 값과 같으면(주석, 따옴표 유무, 들여쓰기, 흐름 표기만 다름) 쓰지 않고 디스크 bytes를 그대로 둡니다. 컴포넌트 원본은 읽어서 다시 쓴 정규 텍스트가 같아도 그대로 둡니다(v1\~v3 포함).
+- 의미가 바뀐 파일은 이 절의 정규 텍스트로 씁니다. 그 파일의 주석은 남지 않습니다. 키 순서를 바꾼 파일은 값이 달라 다시 씁니다. 손으로 바꾼 파일 이름은 그 경로를 참조하는 파일을 다시 쓸 때 정규 이름으로 돌아갑니다.
+- 원본이 이미 있으면 앱 창·CLI·MCP 저장은 `components/`·`interfaces/`·`tokens/` 파일을 쓰지 않습니다.
+- 첫 문서만 바꾼 저장은 추가 root 문서 파일(`documents.stellar.yaml`·`documents/`)을 쓰지 않습니다. CLI·MCP가 추가 root 문서를 바꾸면 `documents/`의 바뀐 파일을 씁니다([ADR-0151](../adr/ADR-0151-multi-root-source-writes-and-own-save-sync.md)).
+- 저장 속도를 위한 기록(`.stellar/cache/text-source.layout`)은 Git 밖 로컬 cache이고 원본 형식이 아닙니다. 없거나 깨졌으면 저장이 모든 파일을 다시 만들어 판정합니다.
+
 ### token set
 
 ```yaml

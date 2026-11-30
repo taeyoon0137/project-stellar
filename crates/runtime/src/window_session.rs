@@ -98,9 +98,11 @@ use stellar_project::document_io::serialize::{
     serialize_records_with_context, SerializeError, SerializedDocument,
 };
 use stellar_project::document_io::session::{
-    commit_files, decode_source, plan_changes, read_source, read_stamp, write_stamp, OpenPlan,
-    SourceBase, SourceCommitError, SourceLibrary, Stamp,
+    commit_source_plan, decode_extra_documents, decode_source, plan_source_save, read_layout,
+    read_stamp, write_stamp, DocumentSave, OpenPlan, SourceBase, SourceCommitError, SourceFiles,
+    SourceLayout, SourceLibrary, SourcePlan, SourceTexts, Stamp,
 };
+use stellar_project::document_io::source_v4::incremental::LibraryInput;
 use stellar_project::external_change::source::SourceDiagnostic;
 use stellar_project::identity::ProjectIdentity;
 use stellar_project::manifest::CURRENT_SCHEMA_VERSION;
@@ -110,7 +112,8 @@ use stellar_project::window_session::{
 };
 mod source;
 use source::{
-    document_source_moved, library_moved, read_disk_state, DiskState, SourceMark, SourceMode,
+    document_moved_in, document_source_moved, hinted_unchanged, library_moved_in, observe_source,
+    read_disk_state, DiskState, SourceMark, SourceMode, SourceObservation,
 };
 
 use stellar_scene::overlay::{
@@ -314,7 +317,8 @@ impl SaveOutcome {
 pub(crate) struct SharedSnapshot {
     document_id: StableId,
     revision: DocumentRevision,
-    records: DocumentRecords,
+    /// 문서 레코드. 저장한 snapshot의 레코드는 다음 증분 인코딩의 기준으로 창이 이어 씁니다(ADR-0150).
+    records: std::sync::Arc<DocumentRecords>,
     /// 영속할 Context 요소(XXX.7, ADR-0099). 레코드 밖에 있어 따로 담지 않으면 저장이 context-set chunk와 텍스트
     /// 원본 `design/context.stellar.yaml`을 잃습니다.
     context: stellar_document::context::set::ContextSet,
@@ -368,8 +372,20 @@ pub(crate) struct SaveTimings {
 pub(crate) struct TextCapture {
     /// 캡처할 때의 원본 base(journal 기대 hash).
     base: SourceBase,
-    /// 문서 밖 의미. `None`이면 writer가 base와 같은 디스크 원본에서 읽습니다.
+    /// 문서 밖 의미. `None`이면 컴포넌트·token 파일은 디스크 것을 그대로 두고 catalog 이미지만 디스크에서 읽습니다.
     library: Option<std::sync::Arc<SourceLibrary>>,
+    /// base 원본과 같은 의미의 문서 레코드와 그 원본을 설명하는 기록(증분 인코딩, ADR-0150).
+    saved: Option<SavedSource>,
+    /// cache를 원본의 모든 root 문서로 새로 만들어야 하는지(원본에서 연 뒤 첫 맞춤 쓰기, ADR-0151 결정 3).
+    rebuild_cache: bool,
+}
+
+/// 디스크 원본과 같은 의미인 직전 문서 레코드와, 그 원본을 설명하는 저장 기록(ADR-0150). 기록이 없으면 writer가
+/// `.stellar/cache/text-source.layout`을 읽습니다.
+#[derive(Debug, Clone)]
+pub(crate) struct SavedSource {
+    records: std::sync::Arc<DocumentRecords>,
+    layout: Option<std::sync::Arc<SourceLayout>>,
 }
 
 /// 저장 snapshot([`ProjectWindowSession::capture_save`]). document thread에서 문서 레코드와 기준 generation만
@@ -396,7 +412,9 @@ pub(crate) struct TextWritten {
     before: SourceBase,
     /// 저장 뒤 base.
     after: SourceBase,
-    library: std::sync::Arc<SourceLibrary>,
+    library: Option<std::sync::Arc<SourceLibrary>>,
+    /// 저장 뒤 원본과 같은 의미의 레코드와 그 원본을 설명하는 기록.
+    saved: SavedSource,
     /// 쓰거나 지운 파일 수.
     files: usize,
 }
@@ -428,12 +446,13 @@ impl SaveWritten {
 
 /// writer가 인코딩한 원본.
 struct EncodedSource {
-    /// 쓰기 기대 hash로 삼는 base. 캡처한 base이거나, 문서 밖 의미 파일만 다른 디스크 base입니다.
+    /// 캡처한 원본 부분(쓰기 기대 hash = 그 base).
     capture: TextCapture,
-    /// 캡처할 때의 session base(반영 때 session base와 비교).
-    captured: SourceBase,
-    library: std::sync::Arc<SourceLibrary>,
-    files: BTreeMap<String, String>,
+    library: Option<std::sync::Arc<SourceLibrary>>,
+    /// catalog 이미지 record(cache asset chunk에도 씀).
+    images: BTreeMap<StableId, stellar_assets::record::AssetRecord>,
+    /// 원본 저장 계획(바뀐 파일만, 저장 뒤 base·기록).
+    plan: SourcePlan,
 }
 
 fn source_error(error: impl fmt::Display) -> WindowSessionSaveError {
@@ -502,64 +521,87 @@ impl SaveCapture {
         result
     }
 
-    /// 문서 레코드와 문서 밖 의미로 원본 파일 집합을 만듭니다. 문서 밖 의미를 아직 모르면 디스크 원본을 읽고, 그
-    /// 원본이 캡처한 base와 다르면 [`WindowSessionSaveError::SourceStale`]입니다.
+    /// 문서 레코드와 문서 밖 의미로 원본 저장 계획을 세웁니다(`session::plan_source_save`, ADR-0150). 원본이 이미
+    /// 있으면 컴포넌트·token 파일은 디스크 것을 그대로 두고, 문서 밖 의미를 모르면 catalog 이미지만 디스크에서 읽습니다.
+    /// 그 catalog가 캡처한 base와 다르면 [`WindowSessionSaveError::SourceStale`]입니다.
     fn encode_source(
         &self,
         root: &std::path::Path,
-        mut capture: TextCapture,
+        capture: TextCapture,
     ) -> Result<EncodedSource, WindowSessionSaveError> {
-        let captured = capture.base.clone();
-        let mut library = match &capture.library {
-            Some(library) => std::sync::Arc::clone(library),
+        use stellar_project::document_io::source_v4::catalog::{self, CATALOG_PATH};
+        use stellar_project::document_io::source_v4::project::DOCUMENT_PATH;
+        let first_write = !capture.base.files().contains_key(DOCUMENT_PATH);
+        let mut images = match &capture.library {
+            Some(library) => library.images.clone(),
+            None if first_write => BTreeMap::new(),
             None => {
-                let disk = read_source(root).map_err(source_error)?;
-                let now = disk
-                    .as_ref()
-                    .map(|disk| disk.base.clone())
-                    .unwrap_or_default();
-                // 문서 밖 의미 파일만 바뀌었으면 디스크 것을 씁니다(그 파일은 이 저장이 바꾸지 않음).
-                if now != capture.base && !capture.base.differs_only_in_library(&now) {
+                let expected = capture.base.files().get(CATALOG_PATH);
+                let path = root
+                    .join(stellar_project::document_io::session::DESIGN_DIR)
+                    .join(CATALOG_PATH);
+                let bytes = stellar_storage::source_file::read(
+                    &path,
+                    stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
+                )
+                .map_err(source_error)?;
+                if Some(&ContentHash::compute(&bytes)) != expected {
                     return Err(WindowSessionSaveError::SourceStale {
-                        paths: capture.base.changed_paths(&now).into_iter().collect(),
+                        paths: vec![CATALOG_PATH.to_owned()],
                     });
                 }
-                capture.base = now;
-                let library = match disk {
-                    Some(disk) => {
-                        SourceLibrary::split(decode_source(&disk).map_err(source_error)?).1
-                    }
-                    None => SourceLibrary::default(),
-                };
-                std::sync::Arc::new(library)
+                let text = String::from_utf8(bytes).map_err(source_error)?;
+                catalog::decode(&text).map_err(source_error)?.images
             }
         };
         let records = self.snapshot.records();
         let referenced = referenced_images(records);
-        let added: Vec<_> = self
-            .image_records
-            .iter()
-            .filter(|(id, record)| {
-                referenced.contains(*id) && library.images.get(*id) != Some(*record)
-            })
-            .collect();
-        if !added.is_empty() {
-            let mut next = (*library).clone();
-            for (id, record) in added {
-                next.images.insert(*id, record.clone());
+        let mut library = capture.library.clone();
+        let mut added = false;
+        for (id, record) in self.image_records.iter() {
+            if referenced.contains(id) && images.get(id) != Some(record) {
+                images.insert(*id, record.clone());
+                added = true;
             }
-            library = std::sync::Arc::new(next);
         }
-        let (mut model, _) = DocumentModel::from_records(records.clone()).map_err(source_error)?;
-        model.replace_context(self.snapshot.context.clone());
-        let files = stellar_project::document_io::source_v4::project::encode(&library.join(model))
-            .map_err(source_error)?
-            .files;
+        if added {
+            if let Some(known) = &library {
+                let mut next = (**known).clone();
+                next.images = images.clone();
+                library = Some(std::sync::Arc::new(next));
+            }
+        }
+        let layout = capture
+            .saved
+            .as_ref()
+            .and_then(|saved| saved.layout.clone())
+            .or_else(|| read_layout(root).map(std::sync::Arc::new));
+        let plan = plan_source_save(
+            &capture.base,
+            layout.as_deref(),
+            Some(&DocumentSave {
+                records,
+                context: &self.snapshot.context,
+                // 컴포넌트·token 파일은 원본이 처음 생길 때만 씁니다(ADR-0150 결정 4).
+                library: library
+                    .as_ref()
+                    .filter(|_| first_write)
+                    .map(|library| LibraryInput {
+                        components: &library.components,
+                        token_sets: &library.token_sets,
+                    }),
+                images: &images,
+                before: capture.saved.as_ref().map(|saved| &*saved.records),
+            }),
+            None,
+            SourceTexts::Disk(root),
+        )
+        .map_err(source_error)?;
         Ok(EncodedSource {
             capture,
-            captured,
             library,
-            files,
+            images,
+            plan,
         })
     }
 
@@ -584,23 +626,54 @@ impl SaveCapture {
         let referenced = referenced_images(self.snapshot.records());
         let mut images: BTreeMap<StableId, &stellar_assets::record::AssetRecord> = BTreeMap::new();
         if let Some(source) = &source {
-            images.extend(
-                source
-                    .library
-                    .images
-                    .iter()
-                    .map(|(id, record)| (*id, record)),
-            );
+            images.extend(source.images.iter().map(|(id, record)| (*id, record)));
         }
         images.extend(self.image_records.iter().map(|(id, record)| (*id, record)));
+        // 원본에서 연 뒤 첫 맞춤 쓰기는 cache를 원본의 모든 root 문서로 새로 만듭니다(`cache rebuild`와 같음, ADR-0151
+        // 결정 3). 옛 cache의 다른 root 문서는 원본보다 뒤처졌을 수 있어 잇지 않습니다.
+        let rebuild = source
+            .as_ref()
+            .is_some_and(|source| source.capture.rebuild_cache);
+        let mut extra_roots = Vec::new();
+        if rebuild {
+            let source = source.as_ref().expect("rebuild는 원본이 있을 때만");
+            let mut extra_referenced = BTreeSet::new();
+            for model in read_extra_documents(root, &source.plan.next, document_id)? {
+                let extra = model.to_records().map_err(|error| {
+                    WindowSessionSaveError::Serialize(SerializeError::Model(error))
+                })?;
+                extra_referenced.extend(referenced_images(&extra));
+                states.extend(
+                    stellar_project::document_io::serialize::serialize_document(&model)
+                        .map_err(WindowSessionSaveError::Serialize)?
+                        .to_dirty_states(),
+                );
+                extra_roots.push(model.document_id());
+            }
+            for (id, record) in images
+                .iter()
+                .filter(|(id, _)| extra_referenced.contains(*id) && !referenced.contains(*id))
+            {
+                states.push(LogicalChunkState::Dirty {
+                    chunk_id: ChunkId::from_stable_id(*id),
+                    kind: stellar_storage::chunk::kinds::KIND_ASSET_METADATA,
+                    schema_version: 1,
+                    payload: record
+                        .encode()
+                        .map_err(|_| WindowSessionSaveError::ImageMetadata)?,
+                });
+            }
+        }
         for (id, record) in images.iter().filter(|(id, _)| referenced.contains(*id)) {
             let chunk_id = ChunkId::from_stable_id(*id);
-            if base.is_some_and(|g| {
-                g.manifest
-                    .chunk_pointers
-                    .iter()
-                    .any(|p| p.chunk_id == chunk_id)
-            }) {
+            if !rebuild
+                && base.is_some_and(|g| {
+                    g.manifest
+                        .chunk_pointers
+                        .iter()
+                        .any(|p| p.chunk_id == chunk_id)
+                })
+            {
                 continue;
             }
             states.push(LogicalChunkState::Dirty {
@@ -612,8 +685,13 @@ impl SaveCapture {
                     .map_err(|_| WindowSessionSaveError::ImageMetadata)?,
             });
         }
-        let mut roots = base.map_or_else(Vec::new, |base| base.manifest.root_document_ids.clone());
-        if let Some(base) = base {
+        let mut roots = if rebuild {
+            vec![document_id]
+        } else {
+            base.map_or_else(Vec::new, |base| base.manifest.root_document_ids.clone())
+        };
+        roots.extend(extra_roots);
+        if let Some(base) = base.filter(|_| !rebuild) {
             // 작업 문서가 차지하지 않은 base chunk(다른 문서·에셋 등)는 그대로 이어 씁니다. 작업 문서가 로드할 때
             // 차지했지만 이번에 만들지 않은 chunk(지운 subtree 등)는 새 generation에서 빠집니다.
             states.extend(
@@ -649,11 +727,11 @@ impl SaveCapture {
         });
         let source_unchanged = source
             .as_ref()
-            .is_none_or(|source| plan_changes(&source.capture.base, &source.files).is_empty());
+            .is_none_or(|source| source.plan.changes.is_empty());
         let (style_now, style_base) = &self.style_defaults;
         let style_unchanged = style_now == style_base;
         let base_hash = base.map(|base| base.manifest_hash);
-        let next_source = source.as_ref().map(|source| SourceBase::of(&source.files));
+        let next_source = source.as_ref().map(|source| source.plan.next.clone());
         let finish =
             |saved, source: Option<EncodedSource>, files: usize, cache_stale: bool| SaveWritten {
                 base: base_hash,
@@ -661,9 +739,13 @@ impl SaveCapture {
                 revision: self.revision,
                 saved,
                 text: source.map(|source| TextWritten {
-                    after: SourceBase::of(&source.files),
-                    before: source.captured,
+                    after: source.plan.next,
+                    before: source.capture.base,
                     library: source.library,
+                    saved: SavedSource {
+                        records: std::sync::Arc::clone(&self.snapshot.records),
+                        layout: Some(std::sync::Arc::new(source.plan.layout)),
+                    },
                     files,
                 }),
                 style_defaults: style_now.clone(),
@@ -671,6 +753,12 @@ impl SaveCapture {
             };
         if generation_unchanged && source_unchanged && style_unchanged {
             check_base_generation(root, &plan).map_err(WindowSessionSaveError::Stale)?;
+            // 쓸 원본이 없어도 기록이 새로 생겼으면 남깁니다(다음 저장과 CLI가 증분 인코딩).
+            if let Some(source) = &source {
+                if source.plan.layout_changed {
+                    let _ = commit_source_plan(root, &source.plan);
+                }
+            }
             // 원본과 cache가 이미 짝인데 stamp가 다르면(옛 stamp) 맞춥니다. 실패해도 다음 열기가 다시 맞춥니다.
             let mut cache_stale = false;
             if let (Some(next), Some(manifest)) = (&next_source, base_hash) {
@@ -709,7 +797,7 @@ impl SaveCapture {
         if let (Some(source), Some(next)) = (&source, &next_source) {
             // 앱 창이 쓰는 원본임을 쓰기 **전에** 기록합니다(다른 창 감시가 이 저장을 외부 writer로 오판하지 않게).
             record_app_window_save(root, next.digest());
-            let commit = match commit_files(root, &source.capture.base, &source.files) {
+            let commit = match commit_source_plan(root, &source.plan) {
                 Ok(commit) => commit,
                 Err(SourceCommitError::Stale { paths }) => {
                     return fail(WindowSessionSaveError::SourceStale { paths })
@@ -788,6 +876,21 @@ impl SaveCapture {
     }
 }
 
+/// 디스크 읽기 결과의 증분 인코딩 기준: 원본과 같은 의미로 읽은 문서(Cache·FromText)의 레코드. 다른 계획(cache가
+/// 원본보다 앞섬·원본 없음)이나 문서가 없으면 `None`입니다. 기록은 writer가 디스크에서 읽습니다.
+fn saved_source_of(disk: &DiskState) -> Option<SavedSource> {
+    if !matches!(disk.source, SourceMode::Text { .. })
+        || !matches!(disk.plan, OpenPlan::Cache | OpenPlan::FromText)
+    {
+        return None;
+    }
+    let records = disk.model.as_ref()?.to_records().ok()?;
+    Some(SavedSource {
+        records: std::sync::Arc::new(records),
+        layout: None,
+    })
+}
+
 /// 열기 전에 중단된 원본 저장 거래를 앞 세대 또는 새 세대로 맞춥니다(ADR-0078 복구, ADR-0088 결정 3). 원본을
 /// 읽기 전에 해야 반쯤 쓴 파일 집합을 원본으로 읽지 않습니다. journal 폴더가 없으면(원본 저장 전) 아무것도 만들지
 /// 않습니다. 다른 저장이 journal을 잡고 있거나(Busy) 복구가 실패해도 열기는 계속합니다. 남은 거래는 다음 저장
@@ -801,6 +904,49 @@ fn recover_source_journal(identity: &ProjectIdentity) {
         Ok(_) | Err(stellar_storage::journal::JournalError::Busy) => {}
         Err(error) => eprintln!("Stellar text source journal recovery: {error}"),
     }
+}
+
+/// `base` 원본의 추가 root 문서(ADR-0131 결정 3)를 디스크에서 읽습니다. 그 파일(`documents.stellar.yaml`·`documents/`)만
+/// 읽고, bytes가 base와 다르면 [`WindowSessionSaveError::SourceStale`]입니다. 추가 문서가 없으면 빈 목록입니다.
+fn read_extra_documents(
+    root: &std::path::Path,
+    base: &SourceBase,
+    primary: StableId,
+) -> Result<Vec<DocumentModel>, WindowSessionSaveError> {
+    use stellar_project::document_io::source_v4::documents::is_documents_path;
+    let design = root.join(stellar_project::document_io::session::DESIGN_DIR);
+    let mut files = BTreeMap::new();
+    for (path, hash) in base
+        .files()
+        .iter()
+        .filter(|(path, _)| is_documents_path(path))
+    {
+        let bytes = stellar_storage::source_file::read(
+            &design.join(path),
+            stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
+        )
+        .map_err(source_error)?;
+        if ContentHash::compute(&bytes) != *hash {
+            return Err(WindowSessionSaveError::SourceStale {
+                paths: vec![path.clone()],
+            });
+        }
+        files.insert(
+            path.clone(),
+            String::from_utf8(bytes).map_err(source_error)?,
+        );
+    }
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    decode_extra_documents(
+        &SourceFiles {
+            base: SourceBase::of(&files),
+            files,
+        },
+        primary,
+    )
+    .map_err(source_error)
 }
 
 /// 문서가 참조하는 이미지 asset StableId.
@@ -983,6 +1129,12 @@ pub struct ProjectWindowSession {
     snapshot_cache: std::sync::Mutex<Option<std::sync::Arc<SharedSnapshot>>>,
     /// 원본 상태(텍스트 원본 또는 chunk 전용, ADR-0088).
     pub(crate) source: SourceMode,
+    /// 원본 base와 같은 의미의 문서 레코드와 그 원본을 설명하는 기록(증분 인코딩의 기준, ADR-0150). 모르면 `None`이고
+    /// 다음 저장은 모든 문서 파일을 렌더링합니다.
+    saved_source: Option<SavedSource>,
+    /// 마지막으로 확인한 디스크 원본·current pointer가 이 창 base와 같았는지(열기·반영·전체 판정이 `Unchanged`). 참이면
+    /// 외부 변경 반영은 감시 event가 알린 파일만 확인합니다(ADR-0151 결정 4). 저장은 이 값을 바꾸지 않습니다.
+    disk_matches_base: bool,
     /// 마지막으로 디스크를 읽은 계획.
     open_plan: OpenPlan,
     /// 열 때·마지막 저장 때 `stellar.yaml`의 활성 기본값 세트 이름.
@@ -1235,6 +1387,8 @@ impl ProjectWindowSession {
     /// 디스크 상태를 이 session의 작업 문서·base로 삼습니다(history는 새로 시작). `revision`이 0이 아니면 그
     /// revision으로 문서를 만들고(다시 불러오기), `tabs`가 있으면 남은 View 탭을 다시 엽니다.
     fn adopt(&mut self, disk: DiskState, revision: DocumentRevision, tabs: Option<&ViewTabs>) {
+        self.saved_source = saved_source_of(&disk);
+        self.disk_matches_base = true;
         let mut history = WindowHistory::new(self.window);
         self.document = disk.model.map(|mut model| {
             model.set_style_defaults(disk.style_defaults.clone());
@@ -1290,6 +1444,8 @@ impl ProjectWindowSession {
                 base: SourceBase::default(),
                 library: Some(Default::default()),
             },
+            saved_source: None,
+            disk_matches_base: false,
             open_plan: OpenPlan::Empty,
             style_defaults_base: stellar_document::css::style_defaults::DEFAULT_SET.to_owned(),
             lock_dir: LockDir::default(),
@@ -1387,7 +1543,7 @@ impl ProjectWindowSession {
         let snapshot = std::sync::Arc::new(SharedSnapshot {
             document_id,
             revision,
-            records: document.state.model().to_records()?,
+            records: std::sync::Arc::new(document.state.model().to_records()?),
             context: document
                 .state
                 .model()
@@ -2113,7 +2269,7 @@ impl ProjectWindowSession {
             snapshot,
             owned_chunks: document.owned_chunks.clone(),
             image_records: std::sync::Arc::clone(&self.image_records),
-            text: self.text_capture(),
+            text: self.text_capture(forced),
             style_defaults: (
                 document.state.model().style_defaults().to_owned(),
                 self.style_defaults_base.clone(),
@@ -2121,11 +2277,16 @@ impl ProjectWindowSession {
         }))
     }
 
-    fn text_capture(&self) -> Option<TextCapture> {
+    /// 저장 snapshot의 원본 부분. `forced`(열기의 맞춤 쓰기)나 남은 맞춤 쓰기가 원본에서 읽은 상태를 맞추면 cache를
+    /// 원본의 모든 root 문서로 새로 만듭니다.
+    fn text_capture(&self, forced: bool) -> Option<TextCapture> {
         match &self.source {
             SourceMode::Text { base, library } => Some(TextCapture {
                 base: base.clone(),
                 library: library.clone(),
+                saved: self.saved_source.clone(),
+                rebuild_cache: (forced || self.reconcile_pending)
+                    && self.open_plan == OpenPlan::FromText,
             }),
             SourceMode::ChunkOnly { .. } => None,
         }
@@ -2166,8 +2327,9 @@ impl ProjectWindowSession {
         if let Some(text) = written.text {
             self.source = SourceMode::Text {
                 base: text.after,
-                library: Some(text.library),
+                library: text.library,
             };
+            self.saved_source = Some(text.saved);
         }
         self.style_defaults_base = written.style_defaults;
         self.reconcile_pending = false;
@@ -2195,6 +2357,14 @@ impl ProjectWindowSession {
     fn stale_judgement(
         &self,
     ) -> Result<Option<(DiskMark, WriterProvenance, StaleResolution)>, CurrentPointerError> {
+        self.stale_judgement_observed(None)
+    }
+
+    /// [`ProjectWindowSession::stale_judgement`]을 이미 읽은 원본(`observed`)으로 합니다. `None`이면 원본을 읽습니다.
+    fn stale_judgement_observed(
+        &self,
+        observed: Option<&SourceObservation>,
+    ) -> Result<Option<(DiskMark, WriterProvenance, StaleResolution)>, CurrentPointerError> {
         let root = self.identity.canonical_target();
         let current = match read_current_pointer(root) {
             Ok(current) => Some(current),
@@ -2205,7 +2375,10 @@ impl ProjectWindowSession {
         let source = self
             .source
             .base()
-            .and_then(|base| document_source_moved(&self.identity, base))
+            .and_then(|base| match observed {
+                Some(observed) => document_moved_in(observed, base),
+                None => document_source_moved(&self.identity, base),
+            })
             .map(|(mark, _)| mark);
         if !generation_moved && source.is_none() {
             return Ok(None);
@@ -2385,10 +2558,14 @@ impl ProjectWindowSession {
                     Some((_, now)) => TextCapture {
                         base: now,
                         library: None,
+                        saved: None,
+                        rebuild_cache: false,
                     },
                     None => TextCapture {
                         base: base.clone(),
-                        library: self.text_capture().and_then(|text| text.library),
+                        library: self.text_capture(false).and_then(|text| text.library),
+                        saved: None,
+                        rebuild_cache: false,
                     },
                 })
             }
@@ -2442,8 +2619,9 @@ impl ProjectWindowSession {
         if let Some(text) = written.text {
             self.source = SourceMode::Text {
                 base: text.after,
-                library: Some(text.library),
+                library: text.library,
             };
+            self.saved_source = Some(text.saved);
         }
         self.style_defaults_base = written.style_defaults;
         if let Some(document) = self.document.as_mut() {
@@ -2496,15 +2674,45 @@ impl ProjectWindowSession {
     ///
     /// `command`는 반영 transaction의 id입니다(창 id와 generation hash에서 만든 값을 권장).
     pub fn sync_external(&mut self, command: CommandId) -> ExternalSync {
+        self.sync_external_hinted(command, None)
+    }
+
+    /// [`ProjectWindowSession::sync_external`]과 같고, 감시 event가 알린 원본 파일 목록(`hint`, `design/` 기준, 모르면
+    /// `None`)을 받습니다. 마지막 판정 때 디스크가 이 창 base와 같았고 current pointer가 그대로이며 알린 파일이 모두
+    /// base와 같으면 원본 전체를 읽지 않고 [`ExternalSync::Unchanged`]입니다(자기 저장 뒤 반영, ADR-0151 결정 4). 아니면
+    /// 원본을 한 번만 읽어 문서 밖 의미 변화와 문서 변화를 함께 판정합니다.
+    pub(crate) fn sync_external_hinted(
+        &mut self,
+        command: CommandId,
+        hint: Option<&BTreeSet<String>>,
+    ) -> ExternalSync {
+        if let (Some(paths), true) = (hint, self.disk_matches_base) {
+            if self.unchanged_by_hint(paths) {
+                return ExternalSync::Unchanged;
+            }
+        }
+        let observed = self.source.base().map(|_| observe_source(&self.identity));
         // 문서 밖 의미 파일(컴포넌트·token)만 바뀌었으면 편집 여부와 관계없이 받습니다. 창 history 밖이고(ADR-0079
         // 결정 2) 이 창의 저장은 그 파일을 바꾸지 않습니다.
-        if let Some(applied) = self.adopt_library_change() {
+        if let Some(applied) = observed
+            .as_ref()
+            .and_then(|observed| self.adopt_library_change(observed))
+        {
             return applied;
         }
-        let current = match self.stale_judgement() {
-            Ok(None) => return ExternalSync::Unchanged,
-            Ok(Some(state)) => state,
-            Err(error) => return ExternalSync::Rejected(ExternalRejection::Pointer(error)),
+        let current = match self.stale_judgement_observed(observed.as_ref()) {
+            Ok(None) => {
+                self.disk_matches_base = true;
+                return ExternalSync::Unchanged;
+            }
+            Ok(Some(state)) => {
+                self.disk_matches_base = false;
+                state
+            }
+            Err(error) => {
+                self.disk_matches_base = false;
+                return ExternalSync::Rejected(ExternalRejection::Pointer(error));
+            }
         };
         if self.history.history().preview_active() {
             return ExternalSync::Deferred;
@@ -2577,6 +2785,7 @@ impl ProjectWindowSession {
         command: CommandId,
         clean: bool,
     ) -> ExternalSync {
+        let saved_source = saved_source_of(&disk);
         let document = self
             .document
             .as_mut()
@@ -2649,6 +2858,8 @@ impl ProjectWindowSession {
         );
         self.loaded = disk.loaded;
         self.source = disk.source;
+        self.saved_source = saved_source;
+        self.disk_matches_base = true;
         self.open_plan = disk.plan;
         // 맞춤 쓰기는 document thread가 아니라 다음 저장(자동 저장 writer)이 합니다(기술 아키텍처 §6.4).
         self.reconcile_pending = reconcile;
@@ -2765,14 +2976,29 @@ impl ProjectWindowSession {
         }
     }
 
-    /// 원본이 문서 밖 의미 파일에서만 바뀌었으면 그 의미와 base를 받습니다. 해당 없으면 `None`입니다.
-    fn adopt_library_change(&mut self) -> Option<ExternalSync> {
+    /// current pointer가 이 창 base와 같고 감시 event가 알린 원본 파일이 모두 base와 같은지(원본 전체는 읽지 않음).
+    fn unchanged_by_hint(&self, paths: &BTreeSet<String>) -> bool {
+        let Some(base) = self.source.base() else {
+            return false;
+        };
+        let current = match read_current_pointer(self.identity.canonical_target()) {
+            Ok(current) => Some(current),
+            Err(CurrentPointerError::Missing { .. }) => None,
+            Err(_) => return false,
+        };
+        current == self.loaded.as_ref().map(|loaded| loaded.manifest_hash)
+            && hinted_unchanged(&self.identity, base, paths)
+    }
+
+    /// 원본(`observed`, 한 번 읽은 것)이 문서 밖 의미 파일에서만 바뀌었으면 그 의미와 base를 받습니다. 해당 없으면
+    /// `None`입니다.
+    fn adopt_library_change(&mut self, observed: &SourceObservation) -> Option<ExternalSync> {
         let base = self.source.base()?;
         let current = read_current_pointer(self.identity.canonical_target()).ok();
         if current != self.loaded.as_ref().map(|loaded| loaded.manifest_hash) {
             return None;
         }
-        let files = library_moved(&self.identity, base)?;
+        let files = library_moved_in(observed, base)?;
         let project = match decode_source(&files) {
             Ok(project) => project,
             Err(error) => {
@@ -2794,10 +3020,19 @@ impl ProjectWindowSession {
             self.identity.canonical_target(),
             &files.base.digest(),
         ));
+        // 문서 파일은 그대로라 직전 레코드는 그대로 기준이고, 기록은 바뀐 문서 밖 의미 파일만 고칩니다.
+        if let Some(saved) = self.saved_source.as_mut() {
+            saved.layout = saved
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.rebased(base, &files.base))
+                .map(std::sync::Arc::new);
+        }
         self.source = SourceMode::Text {
             base: files.base,
             library: Some(std::sync::Arc::new(library)),
         };
+        self.disk_matches_base = true;
         // stamp 짝을 맞추는 일만 남습니다(cache에는 컴포넌트·token이 없음).
         self.reconcile_pending = true;
         Some(ExternalSync::Applied {
