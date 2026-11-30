@@ -1,9 +1,10 @@
-//! 문서 → 증분 scene source 변환 (XI.2.1, XI.2.4, XI.2.5, XII.10.30, ADR-0084 결정 2·3·5·7).
+//! 문서 → 증분 scene source 변환 (XI.2.1, XI.2.4, XI.2.5, XII.10.30, ADR-0084 결정 2·3·5·7, ADR-0155).
 //!
 //! [`document_scene_source`]는 View root 아래 문서 node를 `crate::source::SceneSource`로 바꿉니다. node 종류별
 //! 입력은 캔버스 행과 같은 함수([`super::frame_input`], [`super::shape::shape_source`], [`super::image::image_input`])로
 //! 만듭니다. [`scene_edits`]·[`scene_invalidations`]는 command change set(VII.1.4)을 source 편집과 scene 무효화로
-//! 바꿉니다.
+//! 바꿉니다. [`scene_edits`]는 입력이 바뀔 수 있는 node 하나씩만 다시 변환하므로 비용이 편집 범위에 비례합니다(문서
+//! 크기·자손 수와 무관, ADR-0155 결정 2).
 //!
 //! # 규칙
 //!
@@ -42,13 +43,14 @@ use crate::source::{
 use crate::stack::Paint;
 use stellar_commands::change::{node_keys, ChangeSet};
 use stellar_core_types::ids::StableId;
+use stellar_core_types::order_key::OrderKey;
 use stellar_core_types::typed_value::TypedValue;
 use stellar_core_types::value::{Rect, Size2, Transform2D, Vec2};
 use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
 use stellar_document::component::instance::{frame_instance_transform, placed_free_frame};
 use stellar_document::component::variant_override::VariantOverrideSet;
-use stellar_document::frame::Clipping;
+use stellar_document::frame::{keys as frame_keys, Clipping};
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{BooleanOp, ModifierKind, ModifierPayload, ModifierStack};
 use stellar_document::modifier_metadata::{InvalidationClass, InvalidationSet};
@@ -133,22 +135,45 @@ pub struct DocumentSceneSource {
     pub source: SceneSource,
     /// 넣지 않은 node와 이유(StableId 순).
     pub skipped: BTreeMap<SceneKey, SkipReason>,
-    /// Boolean operand → host 목록.
+    /// Boolean operand → host 목록(host StableId 순, 중복 없음).
     pub operand_hosts: BTreeMap<StableId, Vec<StableId>>,
     /// 적용하지 않은 View Variant patch 수.
     pub unapplied_variant_patches: usize,
     /// View root.
     root: StableId,
-    /// root subtree pre-order 위치(Boolean operand 순서). 구조 변경 때만 다시 계산합니다.
-    preorder: HashMap<StableId, usize>,
+    /// View root subtree의 문서 node(root 포함). Boolean operand가 View 안인지 판정하고, 옮긴 node가 View에 들어오거나
+    /// 나갔는지 알아내는 데 씁니다. 삽입·삭제·이동 때 그 node만 고칩니다.
+    members: HashSet<StableId>,
     /// Boolean operand의 조상 → 그 operand를 읽는 host(정렬·중복 없음). 조상 이동이 host를 dirty로 만드는 데
     /// 씁니다. dirty node마다 operand 전체를 훑지 않도록 조상 쪽으로 뒤집어 둡니다.
     ancestor_hosts: HashMap<StableId, Vec<StableId>>,
-    /// instance 펼침에서 나온 skip 기록 → 그 instance. 가상 key는 문서 node id가 아니라서, 인스턴스를 다시 변환할 때
-    /// 이 표로 이전 기록을 지웁니다.
-    skip_owner: BTreeMap<SceneKey, StableId>,
+    /// skip 기록 → 그 기록을 만든 변환의 node(자신, 펼친 instance, operand를 읽은 host). 그 node를 다시 변환하거나
+    /// source에서 뺄 때 이 표로 이전 기록만 지웁니다(skip 기록 전체를 훑지 않음, ADR-0155 결정 4).
+    skip_owner: HashMap<SceneKey, StableId>,
+    /// [`Self::skip_owner`]의 역색인(node → 그 node가 만든 기록 key).
+    owned_skips: HashMap<StableId, Vec<SceneKey>>,
+    /// 마지막 변환에서 layout 상자를 읽지 않은 source node(배치 규칙이 Layout이 아님). layout 결과 상자만 바뀐 node 중
+    /// 이 집합에 있는 node는 다시 변환하지 않습니다(ADR-0155 결정 3).
+    layout_free: HashSet<StableId>,
+    /// 마지막으로 반영한 View Variant 표시 patch.
+    variant_visible: HashMap<StableId, bool>,
     /// View root subtree의 layout 결과(ADR-0125).
     layout: DocumentLayout,
+    /// 마지막 [`scene_edits`]의 작업량.
+    last: SceneEditStats,
+}
+
+/// [`scene_edits`] 한 번의 작업량(진단·시험용, ADR-0155 결정 2·3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SceneEditStats {
+    /// 자기 입력을 다시 평가한 문서 node 수(skip된 node 포함, 인스턴스 가상 node 제외).
+    pub converted: u64,
+    /// 자기 입력은 그대로 두고 자식 목록만 다시 만든 node 수.
+    pub relisted: u64,
+    /// layout 결과 상자는 바뀌었지만 상자를 읽지 않아 다시 변환하지 않은 node 수.
+    pub layout_free: u64,
+    /// 전체를 다시 변환했는지(layout 전체 재계산 뒤).
+    pub full: bool,
 }
 
 impl SceneDependents for DocumentSceneSource {
@@ -170,6 +195,11 @@ impl DocumentSceneSource {
     /// layout 결과.
     pub const fn layout(&self) -> &DocumentLayout {
         &self.layout
+    }
+
+    /// 마지막 [`scene_edits`]의 작업량.
+    pub const fn last_edit_stats(&self) -> SceneEditStats {
+        self.last
     }
 
     /// layout을 처음부터 다시 계산합니다(cache를 버린 측정). 결과 상자는 증분 결과와 같으므로 source는 바꾸지
@@ -258,13 +288,13 @@ impl DocumentSceneSource {
             .reorder_preview(container, order, options.text_measure)?;
         let changed = self.layout.changed_boxes(&layout);
         let visibility = variant_visibility(options.variant);
-        let mut converter = Converter::with_index(
+        let mut converter = Converter::new(
             model,
             &mut options,
             &layout,
-            self.preorder.clone(),
-            self.operand_hosts.clone(),
-            visibility,
+            &self.operand_hosts,
+            &self.members,
+            &visibility,
             HashMap::new(),
         );
         let mut preview = ScenePreview::new();
@@ -273,12 +303,13 @@ impl DocumentSceneSource {
             let Some(current) = self.source.get(key) else {
                 continue;
             };
-            let mut nodes = Vec::new();
-            converter.subtree(*id, &mut nodes);
-            if let Some((_, node)) = nodes.into_iter().find(|(k, _)| *k == key) {
-                if node.kind != current.kind {
-                    preview.set(key, node.kind);
-                }
+            let kind = match converter.node(*id) {
+                Some(Converted::Leaf(node)) => node.kind,
+                Some(Converted::Container(kind)) => kind,
+                Some(Converted::Instance(_)) | None => continue,
+            };
+            if kind != current.kind {
+                preview.set(key, kind);
             }
         }
         Ok(FlowPreview {
@@ -286,6 +317,43 @@ impl DocumentSceneSource {
             preview,
             layout,
         })
+    }
+
+    /// `owner` 변환이 만든 skip 기록을 지웁니다(다른 node가 덮어쓴 기록은 그대로).
+    fn drop_owned(&mut self, owner: StableId) {
+        let Some(keys) = self.owned_skips.remove(&owner) else {
+            return;
+        };
+        for key in keys {
+            if self.skip_owner.get(&key) == Some(&owner) {
+                self.skip_owner.remove(&key);
+                self.skipped.remove(&key);
+            }
+        }
+    }
+
+    /// 변환이 만든 skip 기록을 순서대로 넣습니다(같은 key는 나중 기록이 이김, 전체 변환과 같은 규칙).
+    fn absorb_records(&mut self, records: Vec<(SceneKey, SkipReason, StableId)>) {
+        for (key, reason, owner) in records {
+            self.skipped.insert(key, reason);
+            if let Some(previous) = self.skip_owner.insert(key, owner) {
+                if previous == owner {
+                    continue;
+                }
+            }
+            self.owned_skips.entry(owner).or_default().push(key);
+        }
+    }
+
+    /// 변환한 node의 layout 상자 의존 여부를 반영합니다(나중 값이 이김).
+    fn absorb_free(&mut self, flags: Vec<(StableId, bool)>) {
+        for (id, free) in flags {
+            if free {
+                self.layout_free.insert(id);
+            } else {
+                self.layout_free.remove(&id);
+            }
+        }
     }
 }
 
@@ -300,6 +368,16 @@ pub struct FlowPreview {
     pub layout: DocumentLayout,
 }
 
+/// node 하나의 변환 결과(자식 목록은 호출자가 만듭니다).
+enum Converted {
+    /// 자식이 없는 node(Shape·Path·Text·Image).
+    Leaf(SourceNode),
+    /// 자식을 가질 수 있는 node(Frame·Fragment)의 자기 입력.
+    Container(SourceKind),
+    /// ComponentInstance: 인스턴스 key(Fragment)와 가상 subtree 전체(마지막이 인스턴스 key).
+    Instance(Vec<(SceneKey, SourceNode)>),
+}
+
 /// 변환 상태.
 struct Converter<'a, 'o> {
     model: &'a DocumentModel,
@@ -309,16 +387,19 @@ struct Converter<'a, 'o> {
     /// layout 측정에서 만든 줄바꿈 없는 Text 입력(같은 너비로 그리면 다시 씀).
     measured: HashMap<StableId, TextInput>,
     /// Boolean operand → host.
-    operand_hosts: BTreeMap<StableId, Vec<StableId>>,
-    /// root subtree pre-order 위치.
-    preorder: HashMap<StableId, usize>,
+    operand_hosts: &'o BTreeMap<StableId, Vec<StableId>>,
+    /// View root subtree의 문서 node.
+    members: &'o HashSet<StableId>,
     /// variant 표시 여부 patch.
-    visibility: HashMap<StableId, bool>,
+    visibility: &'o HashMap<StableId, bool>,
     /// instance expansion이 읽는 문서 색인(문서 모델을 그대로 읽어 만드는 비용이 없음, ADR-0155 결정 1).
     index: SceneIndex<'a>,
-    skipped: BTreeMap<SceneKey, SkipReason>,
-    /// instance 펼침 skip 기록의 instance.
-    skip_owner: BTreeMap<SceneKey, StableId>,
+    /// 만든 skip 기록(key, 이유, 기록을 만든 변환의 node).
+    skipped: Vec<(SceneKey, SkipReason, StableId)>,
+    /// 변환한 문서 node가 layout 상자를 읽지 않는지(나중 값이 이김).
+    free: Vec<(StableId, bool)>,
+    /// 자기 입력을 평가한 문서 node 수.
+    converted: u64,
 }
 
 /// 문서 View root subtree를 scene source로 바꿉니다.
@@ -327,7 +408,7 @@ pub fn document_scene_source<'a>(
     root: StableId,
     mut options: SceneSourceOptions<'a>,
 ) -> Result<DocumentSceneSource, SourceError> {
-    let (preorder, operand_hosts) = tree_index(model, root);
+    let (members, operand_hosts) = tree_index(model, root);
     let visibility = variant_visibility(options.variant);
     let operands: HashSet<StableId> = operand_hosts.keys().copied().collect();
     let mut measured = HashMap::new();
@@ -341,35 +422,60 @@ pub fn document_scene_source<'a>(
         let mut texts = |id| measure_text(model, &mut options, id, &mut measured);
         DocumentLayout::build(model, root, &inputs, &mut texts)
     };
-    let mut converter = Converter::with_index(
+    convert_with_layout(
+        model,
+        root,
+        options,
+        layout,
+        (members, operand_hosts),
+        visibility,
+        measured,
+    )
+}
+
+/// 이미 계산한 layout 결과로 View root subtree 전체를 변환합니다([`document_scene_source`]의 변환 단계).
+fn convert_with_layout<'a>(
+    model: &'a DocumentModel,
+    root: StableId,
+    mut options: SceneSourceOptions<'a>,
+    layout: DocumentLayout,
+    (members, operand_hosts): (HashSet<StableId>, BTreeMap<StableId, Vec<StableId>>),
+    visibility: HashMap<StableId, bool>,
+    measured: HashMap<StableId, TextInput>,
+) -> Result<DocumentSceneSource, SourceError> {
+    let mut converter = Converter::new(
         model,
         &mut options,
         &layout,
-        preorder,
-        operand_hosts,
-        visibility,
+        &operand_hosts,
+        &members,
+        &visibility,
         measured,
     );
     let unapplied = converter.unapplied_variant_patches();
     let mut nodes = Vec::new();
     let roots: Vec<SceneKey> = converter.subtree(root, &mut nodes).into_iter().collect();
     let source = SceneSource::from_nodes(roots, nodes)?;
-    let skipped = converter.skipped;
-    let operand_hosts = converter.operand_hosts;
-    let preorder = converter.preorder;
-    let skip_owner = converter.skip_owner;
+    let records = std::mem::take(&mut converter.skipped);
+    let free = std::mem::take(&mut converter.free);
     let mut built = DocumentSceneSource {
         source,
-        skipped,
+        skipped: BTreeMap::new(),
         operand_hosts,
         unapplied_variant_patches: unapplied,
         root,
-        preorder,
+        members,
         ancestor_hosts: HashMap::new(),
-        skip_owner,
+        skip_owner: HashMap::new(),
+        owned_skips: HashMap::new(),
+        layout_free: HashSet::new(),
+        variant_visible: visibility,
         layout,
+        last: SceneEditStats::default(),
     };
-    refresh_operands(model, &mut built);
+    built.absorb_records(records);
+    built.absorb_free(free);
+    refresh_operands(model, &mut built, &BTreeSet::new(), true);
     Ok(built)
 }
 
@@ -377,26 +483,39 @@ pub fn document_scene_source<'a>(
 ///
 /// host가 scene에 Boolean 결과를 남기지 못하면(host 자신이나 조상이 skip됨) operand는 흡수된 채 아무것도 그리지
 /// 않습니다. 그 operand를 [`SkipReason::BooleanHostSkipped`]로 기록해 빠진 이유가 드러나게 합니다(ADR-0084 결정 7).
-fn refresh_operands(model: &DocumentModel, current: &mut DocumentSceneSource) {
-    let mut ancestor_hosts: HashMap<StableId, Vec<StableId>> = HashMap::new();
-    for (operand, hosts) in &current.operand_hosts {
-        let mut parent = parent_of(model, *operand);
-        while let Some(id) = parent {
-            ancestor_hosts
-                .entry(id)
-                .or_default()
-                .extend(hosts.iter().copied());
-            parent = parent_of(model, id);
+///
+/// `BooleanHostSkipped`는 operand에만 붙으므로 이전 operand(`previous`)와 현재 operand의 기록만 봅니다. 조상 표는
+/// operand 표나 tree 구조가 바뀐 편집(`structural`)에서만 다시 만듭니다(ADR-0155 결정 4).
+fn refresh_operands(
+    model: &DocumentModel,
+    current: &mut DocumentSceneSource,
+    previous: &BTreeSet<StableId>,
+    structural: bool,
+) {
+    if structural {
+        let mut ancestor_hosts: HashMap<StableId, Vec<StableId>> = HashMap::new();
+        for (operand, hosts) in &current.operand_hosts {
+            let mut parent = parent_of(model, *operand);
+            while let Some(id) = parent {
+                ancestor_hosts
+                    .entry(id)
+                    .or_default()
+                    .extend(hosts.iter().copied());
+                parent = parent_of(model, id);
+            }
+        }
+        for hosts in ancestor_hosts.values_mut() {
+            hosts.sort_unstable();
+            hosts.dedup();
+        }
+        current.ancestor_hosts = ancestor_hosts;
+    }
+    for operand in previous.iter().chain(current.operand_hosts.keys()) {
+        let key = SceneKey::node(*operand);
+        if current.skipped.get(&key) == Some(&SkipReason::BooleanHostSkipped) {
+            current.skipped.remove(&key);
         }
     }
-    for hosts in ancestor_hosts.values_mut() {
-        hosts.sort_unstable();
-        hosts.dedup();
-    }
-    current.ancestor_hosts = ancestor_hosts;
-    current
-        .skipped
-        .retain(|_, reason| *reason != SkipReason::BooleanHostSkipped);
     for (operand, hosts) in &current.operand_hosts {
         let drawn = hosts.iter().any(|host| {
             current
@@ -413,24 +532,33 @@ fn refresh_operands(model: &DocumentModel, current: &mut DocumentSceneSource) {
     }
 }
 
-/// root subtree pre-order 위치와 Boolean operand → host 색인.
+/// root subtree의 문서 node와 Boolean operand → host 색인(host StableId 순, 중복 없음).
 fn tree_index(
     model: &DocumentModel,
     root: StableId,
-) -> (HashMap<StableId, usize>, BTreeMap<StableId, Vec<StableId>>) {
-    let mut preorder = HashMap::new();
+) -> (HashSet<StableId>, BTreeMap<StableId, Vec<StableId>>) {
+    let mut members = HashSet::new();
     let mut operand_hosts: BTreeMap<StableId, Vec<StableId>> = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
-        preorder.insert(id, preorder.len());
-        for (_, operands) in boolean_modifiers(model.modifier_stack(id)) {
-            for operand in operands {
-                operand_hosts.entry(operand).or_default().push(id);
-            }
-        }
-        stack.extend(model.children_in_order(id).into_iter().rev());
+        members.insert(id);
+        add_host(model, id, &mut operand_hosts);
+        stack.extend(model.children_in_order(id));
     }
-    (preorder, operand_hosts)
+    for hosts in operand_hosts.values_mut() {
+        hosts.sort_unstable();
+        hosts.dedup();
+    }
+    (members, operand_hosts)
+}
+
+/// `host`의 활성 Boolean modifier operand를 색인에 더합니다(정렬은 호출자가 함).
+fn add_host(model: &DocumentModel, host: StableId, table: &mut BTreeMap<StableId, Vec<StableId>>) {
+    for (_, operands) in boolean_modifiers(model.modifier_stack(host)) {
+        for operand in operands {
+            table.entry(operand).or_default().push(host);
+        }
+    }
 }
 
 /// View Variant 표시 여부 patch(IX.7.6).
@@ -458,10 +586,9 @@ fn measure_text(
     let Some(NodePayload::Text(text)) = model.payload(id) else {
         return None;
     };
-    let locked = model
+    let (_, locked) = model
         .runtime_id(id)
-        .and_then(|r| model.columns().get(r))?
-        .locked;
+        .and_then(|r| model.columns().flags(r))?;
     let hook = options.text.as_mut()?;
     let filtered = content_stack(id, model.modifier_stack(id));
     let input = hook(id, text, filtered.as_ref(), locked, None)?;
@@ -471,15 +598,14 @@ fn measure_text(
 }
 
 impl<'a, 'o> Converter<'a, 'o> {
-    /// 이미 계산한 pre-order·operand 색인과 layout 결과로 만듭니다.
-    #[allow(clippy::too_many_arguments)]
-    fn with_index(
+    /// layout 결과와 색인으로 만듭니다.
+    fn new(
         model: &'a DocumentModel,
         options: &'o mut SceneSourceOptions<'a>,
         layout: &'o DocumentLayout,
-        preorder: HashMap<StableId, usize>,
-        operand_hosts: BTreeMap<StableId, Vec<StableId>>,
-        visibility: HashMap<StableId, bool>,
+        operand_hosts: &'o BTreeMap<StableId, Vec<StableId>>,
+        members: &'o HashSet<StableId>,
+        visibility: &'o HashMap<StableId, bool>,
         measured: HashMap<StableId, TextInput>,
     ) -> Converter<'a, 'o> {
         Converter {
@@ -488,88 +614,124 @@ impl<'a, 'o> Converter<'a, 'o> {
             layout,
             measured,
             operand_hosts,
-            preorder,
+            members,
             visibility,
             index: SceneIndex::from_model(model),
-            skipped: BTreeMap::new(),
-            skip_owner: BTreeMap::new(),
+            skipped: Vec::new(),
+            free: Vec::new(),
+            converted: 0,
         }
     }
 
-    /// Layout 규칙 node의 배치. `Ok(None)`이면 저장 값으로 그립니다.
-    fn place(&self, id: StableId, stored: &Transform2D) -> Result<Option<Placed>, SkipReason> {
-        self.layout
+    /// Layout 규칙 node의 배치. `Ok(None)`이면 저장 값으로 그립니다. 결과가 layout 상자에 기대는지도 기록합니다
+    /// (Layout 규칙이 아니면 상자와 무관, ADR-0155 결정 3).
+    fn place(&mut self, id: StableId, stored: &Transform2D) -> Result<Option<Placed>, SkipReason> {
+        let placed = self
+            .layout
             .placement(self.model, id, stored)
-            .map_err(|()| SkipReason::LayoutNotEvaluated)
+            .map_err(|()| SkipReason::LayoutNotEvaluated);
+        let free = match &placed {
+            Ok(Some(_)) | Err(_) => false,
+            // 상자가 있는데 `None`이면 Layout 규칙이 아닙니다. 상자가 없으면(숨김) 규칙을 따로 봅니다.
+            Ok(None) => {
+                self.layout.layout_box(id).is_some()
+                    || self.layout.rule(self.model, id) != layout::PlacementRule::Layout
+            }
+        };
+        self.free.push((id, free));
+        placed
     }
 
     fn unapplied_variant_patches(&self) -> usize {
-        self.options.variant.map_or(0, |variant| {
-            let properties = variant
-                .property_patches()
-                .filter(|(path, value)| {
-                    !(path.keys() == [node_keys::VISIBLE]
-                        && matches!(value, TypedValue::Boolean(_)))
-                })
-                .count();
-            properties + variant.structure_patches().count() + variant.slot_changes().count()
-        })
+        unapplied_patches(self.options.variant)
     }
 
-    fn skip(&mut self, key: SceneKey, reason: SkipReason) {
-        self.skipped.insert(key, reason);
+    fn skip(&mut self, key: SceneKey, reason: SkipReason, owner: StableId) {
+        self.skipped.push((key, reason, owner));
     }
 
     /// `id` subtree를 `out`에 쌓고 넣었으면 key를 돌려줍니다.
     fn subtree(&mut self, id: StableId, out: &mut Vec<(SceneKey, SourceNode)>) -> Option<SceneKey> {
         let key = SceneKey::node(id);
+        match self.node(id)? {
+            Converted::Leaf(node) => out.push((key, node)),
+            Converted::Instance(nodes) => out.extend(nodes),
+            Converted::Container(kind) => {
+                let children = self
+                    .model
+                    .children_in_order(id)
+                    .into_iter()
+                    .filter_map(|child| self.subtree(child, out))
+                    .collect();
+                out.push((key, SourceNode::with_children(kind, children)));
+            }
+        }
+        Some(key)
+    }
+
+    /// node 하나를 변환합니다. 자식은 변환하지 않습니다(인스턴스는 가상 subtree 전체). source에 넣지 않으면 `None`이고
+    /// 이유를 기록합니다(Boolean operand는 기록하지 않음).
+    fn node(&mut self, id: StableId) -> Option<Converted> {
+        let result = self.node_inner(id);
+        if result.is_none() {
+            self.free.push((id, false));
+        }
+        result
+    }
+
+    fn node_inner(&mut self, id: StableId) -> Option<Converted> {
+        let key = SceneKey::node(id);
         if self.operand_hosts.contains_key(&id) {
             // operand는 결과에 흡수되어 단독 표시하지 않습니다.
             return None;
         }
+        self.converted += 1;
         let model = self.model;
-        let fields = model.runtime_id(id).and_then(|r| model.columns().get(r))?;
-        let visible = self.visibility.get(&id).copied().unwrap_or(fields.visible);
-        let locked = fields.locked;
+        let (doc_visible, locked) = model
+            .runtime_id(id)
+            .and_then(|r| model.columns().flags(r))?;
+        let visible = self.visibility.get(&id).copied().unwrap_or(doc_visible);
         let stack = model.modifier_stack(id);
         let Some(payload) = model.payload(id) else {
-            self.skip(key, SkipReason::Payload);
+            self.skip(key, SkipReason::Payload, id);
             return None;
         };
         let kind = match payload {
-            NodePayload::ComponentInstance(instance) => {
+            NodePayload::ComponentInstance(_) => {
                 // Layout 규칙 인스턴스는 layout 결과 위치와 크기로 정의 root를 그립니다(Frame과 같은 규칙, ADR-0134 결정 2).
                 let (placement, size) = match frame_instance_transform(stack) {
                     Some(stored) => match self.place(id, &stored) {
                         Ok(Some(placed)) => (Some(placed.transform), Some(placed.size)),
                         Ok(None) => (Some(stored), None),
                         Err(reason) => {
-                            self.skip(key, reason);
+                            self.skip(key, reason, id);
                             return None;
                         }
                     },
                     None => (None, None),
                 };
-                return self.instance(id, visible, locked, placement, size, instance, out);
+                let mut out = Vec::new();
+                self.instance(id, visible, locked, placement, size, &mut out)?;
+                return Some(Converted::Instance(out));
             }
             NodePayload::Frame(frame) => {
                 if frame.layout_mode.is_some() {
-                    self.skip(key, SkipReason::LayoutNotEvaluated);
+                    self.skip(key, SkipReason::LayoutNotEvaluated, id);
                     return None;
                 }
                 if matches!(frame.clipping, Clipping::Path(_)) {
-                    self.skip(key, SkipReason::PathClip);
+                    self.skip(key, SkipReason::PathClip, id);
                     return None;
                 }
                 // Frame은 합성 효과 modifier만 평가합니다(ADR-0116 결정 2). 그 밖의 종류는 비활성이어도 skip합니다.
                 if stack.is_some_and(|s| s.entries().iter().any(|e| !effects::is_effect(e.kind))) {
-                    self.skip(key, SkipReason::UnsupportedModifiers);
+                    self.skip(key, SkipReason::UnsupportedModifiers, id);
                     return None;
                 }
                 let node_effects = match effects::evaluate_effects(stack, true) {
                     Ok(node_effects) => node_effects,
                     Err(error) => {
-                        self.skip(key, effect_skip(error));
+                        self.skip(key, effect_skip(error), id);
                         return None;
                     }
                 };
@@ -584,41 +746,38 @@ impl<'a, 'o> Converter<'a, 'o> {
                     }
                     Ok(None) => frame,
                     Err(reason) => {
-                        self.skip(key, reason);
+                        self.skip(key, reason, id);
                         return None;
                     }
                 };
                 let Some(mut input) = frame_input(id, frame, locked) else {
-                    self.skip(key, SkipReason::InvalidValue);
+                    self.skip(key, SkipReason::InvalidValue, id);
                     return None;
                 };
                 input.node.visible = visible;
                 node_effects.apply(&mut input.node.paint);
                 SourceKind::Frame(input)
             }
-            NodePayload::Fragment(_) => SourceKind::Fragment(FragmentInput {
-                source: id,
-                visible,
-                locked,
-            }),
-            other => match self.leaf(id, other, stack, visible, locked) {
-                Ok(node) => {
-                    out.push((key, node));
-                    return Some(key);
-                }
-                Err(reason) => {
-                    self.skip(key, reason);
-                    return None;
-                }
-            },
+            NodePayload::Fragment(_) => {
+                // Fragment 입력은 layout 상자를 읽지 않습니다.
+                self.free.push((id, true));
+                SourceKind::Fragment(FragmentInput {
+                    source: id,
+                    visible,
+                    locked,
+                })
+            }
+            other => {
+                return match self.leaf(id, other, stack, visible, locked) {
+                    Ok(node) => Some(Converted::Leaf(node)),
+                    Err(reason) => {
+                        self.skip(key, reason, id);
+                        None
+                    }
+                };
+            }
         };
-        let children = model
-            .children_in_order(id)
-            .into_iter()
-            .filter_map(|child| self.subtree(child, out))
-            .collect();
-        out.push((key, SourceNode::with_children(kind, children)));
-        Some(key)
+        Some(Converted::Container(kind))
     }
 
     /// Shape·Path·Text·Image leaf.
@@ -729,25 +888,32 @@ impl<'a, 'o> Converter<'a, 'o> {
         operands: Vec<StableId>,
     ) -> BooleanSource {
         let model = self.model;
-        let mut ordered: Vec<StableId> = operands
+        // operand는 문서 pre-order(OrderKey 순) 순서로 둡니다. root까지의 (OrderKey, StableId) 경로를 사전식으로 비교하면
+        // pre-order와 같습니다(조상 경로가 앞, 형제는 자식 순서 규칙). 전체 tree 색인을 두지 않습니다(ADR-0155 결정 4).
+        let mut ordered: Vec<(Vec<(&OrderKey, StableId)>, StableId)> = operands
             .into_iter()
-            .filter(|id| self.preorder.contains_key(id))
+            .filter(|id| self.members.contains(id))
+            .map(|id| (document_path(model, id), id))
             .collect();
-        ordered.sort_by_key(|id| self.preorder[id]);
-        ordered.dedup();
+        ordered.sort();
+        ordered.dedup_by_key(|(_, id)| *id);
         let host_world = world_transform(model, self.layout, host);
         let to_host = host_world.and_then(|world| world.inverse());
         let mut out = Vec::new();
-        for operand in ordered {
+        for (_, operand) in ordered {
             let Some((geometry, fill_rule, local)) = operand_geometry(model, operand) else {
-                self.skip(SceneKey::node(operand), SkipReason::UnsupportedModifiers);
+                self.skip(
+                    SceneKey::node(operand),
+                    SkipReason::UnsupportedModifiers,
+                    host,
+                );
                 continue;
             };
             let transform = world_transform_with(model, self.layout, operand, local)
                 .zip(to_host)
                 .and_then(|(world, inverse)| world.then(&inverse).ok());
             let Some(transform) = transform else {
-                self.skip(SceneKey::node(operand), SkipReason::InvalidValue);
+                self.skip(SceneKey::node(operand), SkipReason::InvalidValue, host);
                 continue;
             };
             out.push(BooleanOperand {
@@ -772,21 +938,23 @@ impl<'a, 'o> Converter<'a, 'o> {
         locked: bool,
         placement: Option<Transform2D>,
         size: Option<Size2>,
-        _payload: &stellar_document::component::instance::ComponentInstancePayload,
         out: &mut Vec<(SceneKey, SourceNode)>,
     ) -> Option<SceneKey> {
         let key = SceneKey::node(id);
         let Some(library) = self.options.library else {
-            self.skip(key, SkipReason::Instance);
+            self.skip(key, SkipReason::Instance, id);
             return None;
         };
         let Some(placement) = placement else {
-            self.skip(key, SkipReason::UnsupportedModifiers);
+            self.skip(key, SkipReason::UnsupportedModifiers, id);
             return None;
         };
-        let Ok(expansion) = InstanceExpansion::new(library, &self.index, id) else {
-            self.skip(key, SkipReason::Instance);
-            return None;
+        let expansion = match InstanceExpansion::new(library, &self.index, id) {
+            Ok(expansion) => expansion,
+            Err(_) => {
+                self.skip(key, SkipReason::Instance, id);
+                return None;
+            }
         };
         let mut virtual_nodes = Vec::new();
         let mut skipped = Vec::new();
@@ -800,8 +968,8 @@ impl<'a, 'o> Converter<'a, 'o> {
             &mut skipped,
         );
         for (k, reason) in skipped {
-            self.skip(k, reason);
-            self.skip_owner.insert(k, id);
+            // 가상 key 기록은 바깥 인스턴스가 만든 기록입니다.
+            self.skip(k, reason, id);
         }
         out.extend(virtual_nodes);
         let children = root.into_iter().collect();
@@ -1147,10 +1315,11 @@ fn resized_shape(
     })
 }
 
+/// 문서 부모(이름·순서 키를 복제하지 않음).
 fn parent_of(model: &DocumentModel, id: StableId) -> Option<StableId> {
-    let fields = model.runtime_id(id).and_then(|r| model.columns().get(r))?;
-    let parent = fields.parent?;
-    model.columns().get(parent).map(|p| p.stable_id)
+    let handle = model.runtime_id(id)?;
+    let parent = model.columns().parent(handle)?;
+    model.stable_id(parent)
 }
 
 /// document 무효화 class를 scene 값으로 옮깁니다.
@@ -1191,15 +1360,25 @@ pub fn scene_invalidations(model: &DocumentModel, changes: &ChangeSet) -> Vec<Sc
     out
 }
 
-/// change set을 source 편집으로 바꿉니다(XI.2.5).
+/// change set을 source 편집으로 바꿉니다(XI.2.5, ADR-0155 결정 2·3·4).
 ///
-/// 바뀐 node, 삽입·삭제된 node의 부모, 바뀐 operand의 Boolean host를 subtree 단위로 다시 변환하고, 이전 source와
-/// 다른 node만 Upsert, 사라진 node는 Remove합니다. 편집은 `current.source`에도 적용해 다음 change set의 비교 기준을
-/// 맞추고, operand·skip 정보도 갱신합니다. 같은 편집을 `IncrementalScene::update`에 넘깁니다.
+/// 입력이 바뀔 수 있는 node만 **그 node 하나씩** 다시 변환하고, 이전 source와 다른 node만 Upsert, 사라진 node는
+/// Remove합니다. 자손 입력은 조상 입력을 읽지 않으므로(위치·크기는 자기 layout 결과와 배치 규칙, 숨김·잠금·world
+/// 값은 scene builder가 scope로 전파) 컨테이너의 속성 하나를 바꿔도 자손을 다시 변환하지 않습니다. 다시 변환하는
+/// node는 다음입니다.
 ///
-/// layout은 같은 change set으로 증분 갱신하고([`DocumentLayout::update`]), 결과 상자가 바뀐 node(형제 이동 등)도 다시
-/// 변환합니다. 그래서 흐름 자식 하나의 크기 변경이 비켜난 형제의 Upsert까지 이어지고, `IncrementalScene::update`는
-/// 그 Upsert를 geometry dirty로 봅니다(ADR-0125).
+/// - 바뀐 node(삽입 포함), View Variant 표시 patch가 바뀐 node, Boolean 참조가 바뀐 operand와 결과를 다시 계산할 host.
+/// - 배치 규칙이 바뀔 수 있는 자식: 컨테이너 longhand·옛 `layout_mode`·구조가 바뀐 node의 자식(Fragment는 투명하므로
+///   그 아래까지), 부모가 바뀐 Fragment의 자식.
+/// - layout 결과 상자가 바뀐 node 중 마지막 변환에서 상자를 읽은 node([`DocumentSceneSource::layout_free`]에 없는 node).
+/// - 인스턴스 소유 node(slot 투영)가 바뀌면 가장 바깥 인스턴스의 가상 subtree 전체.
+///
+/// source에 새로 들어가는 node는 subtree 전체를 변환하고, 빠지는 node는 이전 source subtree를 지웁니다. 자식 목록은
+/// 자식 구성·순서·포함 여부가 바뀐 node만 다시 만들고, 나머지는 이전 목록을 그대로 씁니다. layout이 전체를 다시
+/// 계산했으면(기본값 세트·측정 hook 변경, 증분 실패 복구) source 전체를 다시 변환해 비교합니다.
+///
+/// layout은 같은 change set으로 증분 갱신하고([`DocumentLayout::update`]), 편집은 `current.source`에도 적용해 다음
+/// change set의 비교 기준을 맞춥니다. 같은 편집을 `IncrementalScene::update`에 넘깁니다.
 pub fn scene_edits<'a>(
     model: &'a DocumentModel,
     current: &mut DocumentSceneSource,
@@ -1207,57 +1386,112 @@ pub fn scene_edits<'a>(
     mut options: SceneSourceOptions<'a>,
 ) -> Result<Vec<SourceEdit>, SourceError> {
     let root = current.root;
-    let mut affected: BTreeSet<StableId> = changes.changed_nodes().into_iter().collect();
-    for node in changes.inserted_nodes() {
-        if let Some(parent) = parent_of(model, node) {
-            affected.insert(parent);
-        }
-    }
     let removed: BTreeSet<StableId> = changes.removed_nodes().into_iter().collect();
-    for node in &removed {
-        if let Some(parent) = current.source.parent(SceneKey::node(*node)) {
-            affected.insert(parent.id());
+    let inserted: BTreeSet<StableId> = changes.inserted_nodes().into_iter().collect();
+    let changed: Vec<StableId> = changes
+        .changed_nodes()
+        .into_iter()
+        .filter(|id| model.contains(*id))
+        .collect();
+    let mut keys_of: HashMap<StableId, Vec<u32>> = HashMap::new();
+    for path in changes.changed_properties() {
+        if let [key] = path.keys() {
+            keys_of.entry(path.root()).or_default().push(key.0);
         }
     }
-    // operand나 host 자신·조상이 바뀌면(조상 transform 포함) host local 좌표의 operand 값이 달라질 수 있습니다.
-    // 지운 operand도 host 결과에서 빠져야 합니다.
-    let mut hosts_to_refresh = Vec::new();
-    for (operand, hosts) in &current.operand_hosts {
-        let touched = removed.contains(operand)
-            || std::iter::once(*operand)
-                .chain(hosts.iter().copied())
-                .any(|node| self_or_ancestor_in(model, node, &affected));
-        if touched {
-            hosts_to_refresh.extend(hosts.iter().copied());
+    let reparented = |id: &StableId| {
+        keys_of
+            .get(id)
+            .is_some_and(|keys| keys.contains(&node_keys::PARENT.0))
+    };
+
+    // 1. View 소속. 삽입·삭제·부모 변경 node만 고칩니다. View에 들어오거나 나간 subtree는 Boolean host 후보입니다.
+    let mut structural = !removed.is_empty() || !inserted.is_empty();
+    let mut entered: Vec<StableId> = Vec::new();
+    let mut left: Vec<StableId> = Vec::new();
+    for id in &removed {
+        current.members.remove(id);
+    }
+    for id in &changed {
+        let moved = inserted.contains(id) || reparented(id);
+        if !moved {
+            continue;
+        }
+        structural = true;
+        let now = locate(model, root, *id).is_some();
+        let was = current.members.contains(id);
+        if now == was {
+            continue;
+        }
+        if inserted.contains(id) {
+            // 삽입한 subtree의 node는 하나씩 삽입 기록이 있습니다.
+            current.members.insert(*id);
+            entered.push(*id);
+            continue;
+        }
+        let mut stack = vec![*id];
+        while let Some(node) = stack.pop() {
+            if now {
+                current.members.insert(node);
+                entered.push(node);
+            } else {
+                current.members.remove(&node);
+                left.push(node);
+            }
+            stack.extend(model.children_in_order(node));
         }
     }
-    affected.extend(hosts_to_refresh);
+
+    // 2. Boolean operand → host 색인: host가 될 수 있는 node(바뀐 node, 지운 node, View를 드나든 node)만 고칩니다.
     let old_operands: BTreeSet<StableId> = current.operand_hosts.keys().copied().collect();
-    // 구조가 바뀌면 pre-order·operand 색인을 다시 만들고, 아니면 바뀐 node의 Boolean operand만 다시 읽습니다
-    // (전체 tree를 걷지 않음).
-    let structural = !changes.inserted_nodes().is_empty() || !removed.is_empty();
-    let (preorder, operand_hosts) = if structural {
-        tree_index(model, root)
-    } else {
-        let mut operand_hosts = std::mem::take(&mut current.operand_hosts);
-        for hosts in operand_hosts.values_mut() {
-            hosts.retain(|host| !affected.contains(host));
+    let candidates: BTreeSet<StableId> = changed
+        .iter()
+        .chain(&removed)
+        .chain(&entered)
+        .chain(&left)
+        .copied()
+        .collect();
+    let candidate_hosts = candidates
+        .iter()
+        .any(|id| !boolean_modifiers(model.modifier_stack(*id)).is_empty());
+    let mut operands_changed = false;
+    if !current.operand_hosts.is_empty() || candidate_hosts {
+        let before = current.operand_hosts.clone();
+        for hosts in current.operand_hosts.values_mut() {
+            hosts.retain(|host| !candidates.contains(host));
         }
-        for host in &affected {
-            for (_, operands) in boolean_modifiers(model.modifier_stack(*host)) {
-                for operand in operands {
-                    operand_hosts.entry(operand).or_default().push(*host);
-                }
+        for host in &candidates {
+            if current.members.contains(host) && !removed.contains(host) {
+                add_host(model, *host, &mut current.operand_hosts);
             }
         }
-        operand_hosts.retain(|_, hosts| !hosts.is_empty());
-        (std::mem::take(&mut current.preorder), operand_hosts)
-    };
-    // layout 증분 갱신: 결과 상자가 바뀐 node도 다시 변환합니다.
+        current.operand_hosts.retain(|_, hosts| !hosts.is_empty());
+        for hosts in current.operand_hosts.values_mut() {
+            hosts.sort_unstable();
+            hosts.dedup();
+        }
+        operands_changed = before != current.operand_hosts;
+    }
+
+    // 3. View Variant 표시 patch 변경(호출자가 change set에 넣지 않아도 잡습니다).
     let visibility = variant_visibility(options.variant);
-    let operands: HashSet<StableId> = operand_hosts.keys().copied().collect();
+    let mut variant_changed: Vec<StableId> = Vec::new();
+    for (id, visible) in &visibility {
+        if current.variant_visible.get(id) != Some(visible) {
+            variant_changed.push(*id);
+        }
+    }
+    for id in current.variant_visible.keys() {
+        if !visibility.contains_key(id) {
+            variant_changed.push(*id);
+        }
+    }
+
+    // 4. layout 증분 갱신.
+    let operands: HashSet<StableId> = current.operand_hosts.keys().copied().collect();
     let mut measured = HashMap::new();
     let mut layout = std::mem::take(&mut current.layout);
+    let rebuilds = layout.full_rebuilds();
     let moved = {
         let inputs = LayoutInputs {
             visibility: &visibility,
@@ -1268,141 +1502,474 @@ pub fn scene_edits<'a>(
         let mut texts = |id| measure_text(model, &mut options, id, &mut measured);
         layout.update(model, changes, &inputs, &mut texts)
     };
-    let moved: BTreeSet<StableId> = moved
-        .into_iter()
-        .filter(|id| preorder.contains_key(id) && model.payload(*id).is_some())
-        .collect();
-    if !moved.is_empty() {
-        affected.extend(moved.iter().copied());
-        // layout으로 움직인 host·operand(또는 조상)의 Boolean 결과도 다시 계산합니다.
-        let mut hosts_to_refresh = Vec::new();
-        for (operand, hosts) in &operand_hosts {
-            let touched = std::iter::once(*operand)
-                .chain(hosts.iter().copied())
-                .any(|node| self_or_ancestor_in(model, node, &moved));
-            if touched {
-                hosts_to_refresh.extend(hosts.iter().copied());
+    let full = layout.full_rebuilds() != rebuilds;
+    current.unapplied_variant_patches = unapplied_patches(options.variant);
+    current.variant_visible = visibility;
+    if full {
+        // 배치 입력 전체(기본값 세트 등)가 바뀌었을 수 있어 배치 규칙도 모두 다시 판정합니다.
+        current.layout = layout;
+        return rebuild_all(model, current, options, measured, &old_operands);
+    }
+
+    // 5. 다시 변환할 node(`own`)와 자식 목록만 다시 만들 node(`relist`).
+    let mut stats = SceneEditStats::default();
+    let mut own: BTreeSet<StableId> = changed.iter().copied().collect();
+    own.extend(variant_changed.iter().copied());
+    let mut relist: BTreeSet<StableId> = BTreeSet::new();
+    for id in &inserted {
+        if let Some(parent) = parent_of(model, *id) {
+            relist.insert(parent);
+        }
+    }
+    for id in &removed {
+        if let Some(parent) = current.source.parent(SceneKey::node(*id)) {
+            relist.insert(parent.id());
+        }
+    }
+    for id in &changed {
+        let keys = keys_of.get(id);
+        let moved_here = keys.is_some_and(|keys| {
+            keys.iter()
+                .any(|k| *k == node_keys::PARENT.0 || *k == node_keys::ORDER_KEY.0)
+        });
+        if moved_here {
+            if let Some(parent) = parent_of(model, *id) {
+                relist.insert(parent);
+            }
+            if let Some(parent) = current.source.parent(SceneKey::node(*id)) {
+                relist.insert(parent.id());
             }
         }
-        affected.extend(hosts_to_refresh);
+        // 경로 없는 구조 기록(자식 구성·종류 변경)은 자식 목록이 바뀌었을 수 있습니다.
+        if keys.is_none() {
+            relist.insert(*id);
+        }
+        if rule_affecting(model, *id, keys) {
+            push_rule_children(model, *id, &mut own);
+        }
     }
-    let mut converter = Converter::with_index(
+    // Boolean operand 여부가 바뀐 node는 source에서 빠지거나 다시 들어갑니다.
+    let new_operands: BTreeSet<StableId> = current.operand_hosts.keys().copied().collect();
+    for operand in old_operands.symmetric_difference(&new_operands) {
+        if model.contains(*operand) {
+            own.insert(*operand);
+        }
+    }
+    // operand나 host 자신·조상이 움직이면(조상 transform·layout 이동 포함) host local 좌표의 operand 값이 달라질 수
+    // 있습니다. 지운 operand도 host 결과에서 빠져야 합니다.
+    if !current.operand_hosts.is_empty() {
+        let mut touched: BTreeSet<StableId> = changed.iter().copied().collect();
+        touched.extend(moved.iter().copied());
+        touched.extend(variant_changed.iter().copied());
+        for (operand, hosts) in &current.operand_hosts {
+            let hit = removed.contains(operand)
+                || std::iter::once(*operand)
+                    .chain(hosts.iter().copied())
+                    .any(|node| self_or_ancestor_in(model, node, &touched));
+            if hit {
+                own.extend(hosts.iter().copied());
+            }
+        }
+    }
+    for id in &moved {
+        if own.contains(id) {
+            continue;
+        }
+        if current.layout_free.contains(id) {
+            stats.layout_free += 1;
+        } else {
+            own.insert(*id);
+        }
+    }
+
+    // 6. 처리 대상: View 안 node를 깊이 순으로. 인스턴스 소유 node는 가장 바깥 인스턴스 전체로 바꿉니다.
+    let mut work: BTreeMap<(usize, StableId), (bool, bool)> = BTreeMap::new();
+    for (id, is_own) in own
+        .iter()
+        .map(|id| (*id, true))
+        .chain(relist.iter().map(|id| (*id, false)))
+    {
+        if removed.contains(&id) || !model.contains(id) {
+            continue;
+        }
+        let Some(place) = locate(model, root, id) else {
+            continue;
+        };
+        let (target, depth, is_own) = match place.instance {
+            Some((instance, depth)) => (instance, depth, true),
+            None => (id, place.depth, is_own),
+        };
+        let entry = work.entry((depth, target)).or_insert((false, false));
+        if is_own {
+            entry.0 = true;
+        } else {
+            entry.1 = true;
+        }
+    }
+
+    let mut converter = Converter::new(
         model,
         &mut options,
         &layout,
-        preorder,
-        operand_hosts,
-        visibility,
+        &current.operand_hosts,
+        &current.members,
+        &current.variant_visible,
         measured,
     );
-    // operand 여부가 바뀐 node(Boolean 참조 추가·삭제)는 부모 목록에서 빠지거나 다시 들어갑니다.
-    for operand in
-        old_operands.symmetric_difference(&converter.operand_hosts.keys().copied().collect())
-    {
-        if let Some(parent) = parent_of(model, *operand) {
-            affected.insert(parent);
-        }
-    }
-    // source에 들어가는지가 바뀐 subtree root(지원하지 않는 modifier 추가 등)는 부모 목록도 바뀌므로 부모를 다시
-    // 변환합니다. 부모를 더하면 처음부터 다시 셉니다(깊이만큼 반복).
-    let (tops, edits_and_keys) = loop {
-        let tops = subtree_tops(model, &affected, &converter.preorder);
-        let mut edits = Vec::new();
-        let mut keep: HashSet<SceneKey> = HashSet::new();
-        let mut old_keys: Vec<SceneKey> = Vec::new();
-        let mut parents_to_add = Vec::new();
-        for top in &tops {
-            collect_keys(&current.source, SceneKey::node(*top), &mut old_keys);
-            let mut nodes = Vec::new();
-            let key = converter.subtree(*top, &mut nodes);
-            let was_present = current.source.get(SceneKey::node(*top)).is_some();
-            if key.is_some() != was_present && *top != root {
-                if let Some(parent) = parent_of(model, *top) {
-                    parents_to_add.push(parent);
-                }
-            }
-            if key.is_none() && *top == root {
-                continue;
-            }
-            for (key, node) in nodes {
-                keep.insert(key);
-                if current.source.get(key) != Some(&node) {
-                    edits.push(SourceEdit::upsert(key, node));
-                }
-            }
-        }
-        let before = affected.len();
-        affected.extend(parents_to_add);
-        if affected.len() == before {
-            break (tops, (edits, keep, old_keys));
-        }
+    // 새 source에서의 포함 여부(처리한 node만). 처리하지 않은 node는 이전 source와 같습니다.
+    let mut present: HashMap<StableId, bool> = HashMap::new();
+    // subtree 전체를 새로 정한 node(새로 들어온 subtree, 빠진 subtree, 인스턴스).
+    let mut covered: HashSet<StableId> = HashSet::new();
+    let mut upserts: BTreeMap<SceneKey, SourceNode> = BTreeMap::new();
+    let mut containers: BTreeMap<StableId, SourceKind> = BTreeMap::new();
+    let mut gone: Vec<SceneKey> = Vec::new();
+    // 이전 기록을 지울 변환 owner, 빠진 source subtree의 문서 node.
+    let mut reconverted: Vec<StableId> = Vec::new();
+    let mut dropped: Vec<StableId> = Vec::new();
+    let source = &current.source;
+    let was_present = |id: StableId| source.get(SceneKey::node(id)).is_some();
+    let now_present = |present: &HashMap<StableId, bool>, id: StableId| {
+        present.get(&id).copied().unwrap_or_else(|| was_present(id))
     };
-    let (mut edits, keep, old_keys) = edits_and_keys;
-    for key in old_keys {
-        if !keep.contains(&key) {
-            edits.push(SourceEdit::Remove(key));
+    for ((_, id), (is_own, needs_list)) in work {
+        if !covered.is_empty() && self_or_ancestor_covered(model, id, &covered) {
+            continue;
+        }
+        let parent = parent_of(model, id);
+        let key = SceneKey::node(id);
+        let was = was_present(id);
+        if id != root && !parent.is_some_and(|p| now_present(&present, p)) {
+            // 부모가 source에 없으면 이 node도 들어갈 수 없습니다. 이전에 있었으면(source에 없는 부모 아래로 옮김)
+            // 이전 subtree를 지웁니다.
+            present.insert(id, false);
+            if was {
+                covered.insert(id);
+                collect_keys(source, key, &mut gone);
+            }
+            continue;
+        }
+        if !is_own {
+            if was && needs_list {
+                if let Some(previous) = source.get(key) {
+                    containers
+                        .entry(id)
+                        .or_insert_with(|| previous.kind.clone());
+                }
+            }
+            continue;
+        }
+        reconverted.push(id);
+        match converter.node(id) {
+            None => {
+                present.insert(id, false);
+                if was {
+                    covered.insert(id);
+                    collect_keys(source, key, &mut gone);
+                    if let Some(parent) = parent {
+                        relist.insert(parent);
+                    }
+                }
+            }
+            Some(converted) => {
+                present.insert(id, true);
+                if !was {
+                    // 새로 들어온 node: subtree 전체를 변환합니다.
+                    covered.insert(id);
+                    let mut nodes = Vec::new();
+                    match converted {
+                        Converted::Leaf(node) => nodes.push((key, node)),
+                        Converted::Instance(virtual_nodes) => nodes.extend(virtual_nodes),
+                        Converted::Container(kind) => {
+                            let children = model
+                                .children_in_order(id)
+                                .into_iter()
+                                .filter_map(|child| converter.subtree(child, &mut nodes))
+                                .collect();
+                            nodes.push((key, SourceNode::with_children(kind, children)));
+                        }
+                    }
+                    // 새로 들어온 subtree node의 이전 기록(있다면)은 이번 결과로 바꿉니다.
+                    reconverted.extend(nodes.iter().map(|(k, _)| k.id()));
+                    upserts.extend(nodes);
+                    if let Some(parent) = parent {
+                        relist.insert(parent);
+                    }
+                    continue;
+                }
+                match converted {
+                    Converted::Leaf(node) => {
+                        upserts.insert(key, node);
+                    }
+                    Converted::Instance(virtual_nodes) => {
+                        covered.insert(id);
+                        collect_keys(source, key, &mut gone);
+                        upserts.extend(virtual_nodes);
+                    }
+                    Converted::Container(kind) => {
+                        containers.insert(id, kind);
+                    }
+                }
+            }
         }
     }
-    for node in removed.iter().copied() {
-        let key = SceneKey::node(node);
-        if current.source.get(key).is_some()
-            && !keep.contains(&key)
-            && !edits.contains(&SourceEdit::Remove(key))
+    let converted_records = std::mem::take(&mut converter.skipped);
+    let free = std::mem::take(&mut converter.free);
+    stats.converted = converter.converted;
+    // 처리 중 자식 포함 여부가 바뀐 부모도 자식 목록을 다시 만듭니다.
+    for id in &relist {
+        // 다시 변환한 node는 위에서 정했습니다(Leaf는 목록이 없음).
+        if containers.contains_key(id)
+            || present.contains_key(id)
+            || !current.members.contains(id)
+            || self_or_ancestor_covered(model, *id, &covered)
         {
+            continue;
+        }
+        if let Some(previous) = source.get(SceneKey::node(*id)) {
+            if previous.kind.allows_children() {
+                containers.insert(*id, previous.kind.clone());
+            }
+        }
+    }
+    // 7. 자식 목록: 구성이 바뀐 node만 다시 만들고 나머지는 이전 목록을 씁니다.
+    for (id, kind) in containers {
+        if covered.contains(&id) || !now_present(&present, id) {
+            continue;
+        }
+        let key = SceneKey::node(id);
+        let previous = source.get(key);
+        let rebuild = relist.contains(&id)
+            || previous.is_none_or(|node| !node.kind.allows_children() && kind.allows_children());
+        let children = if rebuild {
+            stats.relisted += 1;
+            model
+                .children_in_order(id)
+                .into_iter()
+                .filter(|child| now_present(&present, *child))
+                .map(SceneKey::node)
+                .collect()
+        } else {
+            previous
+                .map(|node| node.children.clone())
+                .unwrap_or_default()
+        };
+        upserts.insert(key, SourceNode::with_children(kind, children));
+    }
+    // 8. 편집: 이전과 다른 node만 Upsert. 새 목록에서 빠진 자식(지운 node·빠진 node·다른 부모로 간 node 제외)도
+    //    source에서 지웁니다.
+    let listed: HashSet<SceneKey> = upserts
+        .values()
+        .flat_map(|node| node.children.iter().copied())
+        .collect();
+    for id in &removed {
+        collect_keys(source, SceneKey::node(*id), &mut gone);
+        dropped.push(*id);
+    }
+    for id in &left {
+        collect_keys(source, SceneKey::node(*id), &mut gone);
+    }
+    for (key, node) in &upserts {
+        if let Some(previous) = source.get(*key) {
+            for child in &previous.children {
+                if !node.children.contains(child)
+                    && !upserts.contains_key(child)
+                    && !listed.contains(child)
+                {
+                    collect_keys(source, *child, &mut gone);
+                }
+            }
+        }
+    }
+    let mut edits = Vec::new();
+    for (key, node) in &upserts {
+        if source.get(*key) != Some(node) {
+            edits.push(SourceEdit::upsert(*key, node.clone()));
+        }
+    }
+    // View root가 빠지거나 다시 들어오면 root 목록도 바꿉니다(전체 변환과 같은 결과).
+    let root_now = now_present(&present, root);
+    if root_now != was_present(root) {
+        let roots = if root_now {
+            vec![SceneKey::node(root)]
+        } else {
+            Vec::new()
+        };
+        edits.push(SourceEdit::SetRoots(roots));
+    }
+    let mut gone_set: BTreeSet<SceneKey> = BTreeSet::new();
+    for key in gone {
+        if upserts.contains_key(&key) || listed.contains(&key) || !gone_set.insert(key) {
+            continue;
+        }
+        if source.get(key).is_some() {
             edits.push(SourceEdit::Remove(key));
         }
     }
-    current.operand_hosts = converter.operand_hosts;
-    current.preorder = converter.preorder;
-    // 다시 변환한 subtree의 이전 skip 기록은 이번 결과로 바꿉니다(다시 들어간 node가 skip으로 남지 않게).
-    let mut reconverted: HashSet<StableId> = HashSet::new();
-    for top in &tops {
-        let mut stack = vec![*top];
-        while let Some(id) = stack.pop() {
-            reconverted.insert(id);
-            stack.extend(model.children_in_order(id));
+    // 9. skip 기록: 다시 변환한 node와 빠진 node(와 그 자식)의 이전 기록을 지우고 이번 기록을 넣습니다.
+    for key in &gone_set {
+        if source.get(*key).is_some() && !upserts.contains_key(key) {
+            dropped.push(key.id());
         }
     }
-    // instance 펼침에서 나온 기록(가상 key)은 그 instance를 다시 변환하거나 지웠을 때 지웁니다.
-    let stale = |key: &SceneKey, owner: &BTreeMap<SceneKey, StableId>| {
-        let gone = |id: &StableId| reconverted.contains(id) || removed.contains(id);
-        gone(&key.id()) || owner.get(key).is_some_and(gone)
-    };
-    let owner = std::mem::take(&mut current.skip_owner);
-    current.skipped.retain(|key, _| !stale(key, &owner));
-    current.skip_owner = owner
-        .iter()
-        .filter(|(key, _)| !stale(key, &owner))
-        .map(|(key, id)| (*key, *id))
-        .collect();
-    current.skipped.extend(converter.skipped);
-    current.skip_owner.extend(converter.skip_owner);
     current.layout = layout;
+    for id in reconverted {
+        current.drop_owned(id);
+    }
+    for id in dropped {
+        current.drop_owned(id);
+        current.layout_free.remove(&id);
+        if model.contains(id) {
+            for child in model.children_in_order(id) {
+                if !present.get(&child).copied().unwrap_or(false) {
+                    current.drop_owned(child);
+                }
+            }
+        }
+    }
+    current.absorb_records(converted_records);
+    current.absorb_free(free);
     current.source.apply(&edits)?;
-    refresh_operands(model, current);
+    refresh_operands(
+        model,
+        current,
+        &old_operands,
+        structural || operands_changed,
+    );
+    current.last = stats;
     Ok(edits)
 }
 
-/// 조상이 `affected`에 없는 `affected` node(View root subtree 안). 조상이 함께 바뀐 node는 조상 subtree 변환에 들어갑니다.
-fn subtree_tops(
-    model: &DocumentModel,
-    affected: &BTreeSet<StableId>,
-    preorder: &HashMap<StableId, usize>,
-) -> Vec<StableId> {
-    affected
+/// layout이 전체를 다시 계산한 뒤: source 전체를 다시 변환해 이전 source와 비교합니다.
+fn rebuild_all<'a>(
+    model: &'a DocumentModel,
+    current: &mut DocumentSceneSource,
+    mut options: SceneSourceOptions<'a>,
+    measured: HashMap<StableId, TextInput>,
+    old_operands: &BTreeSet<StableId>,
+) -> Result<Vec<SourceEdit>, SourceError> {
+    let root = current.root;
+    let (members, operand_hosts) = tree_index(model, root);
+    current.members = members;
+    current.operand_hosts = operand_hosts;
+    let visibility = current.variant_visible.clone();
+    let mut converter = Converter::new(
+        model,
+        &mut options,
+        &current.layout,
+        &current.operand_hosts,
+        &current.members,
+        &visibility,
+        measured,
+    );
+    let mut nodes = Vec::new();
+    let top = converter.subtree(root, &mut nodes);
+    let records = std::mem::take(&mut converter.skipped);
+    let free = std::mem::take(&mut converter.free);
+    let converted = converter.converted;
+    let fresh: BTreeMap<SceneKey, SourceNode> = nodes.into_iter().collect();
+    let mut edits = Vec::new();
+    for (key, node) in &fresh {
+        if current.source.get(*key) != Some(node) {
+            edits.push(SourceEdit::upsert(*key, node.clone()));
+        }
+    }
+    let mut old = Vec::new();
+    collect_keys(&current.source, SceneKey::node(root), &mut old);
+    for key in old {
+        if !fresh.contains_key(&key) {
+            edits.push(SourceEdit::Remove(key));
+        }
+    }
+    let roots: Vec<SceneKey> = top.into_iter().collect();
+    if current.source.roots() != roots.as_slice() {
+        edits.push(SourceEdit::SetRoots(roots));
+    }
+    current.skipped.clear();
+    current.skip_owner.clear();
+    current.owned_skips.clear();
+    current.layout_free.clear();
+    current.absorb_records(records);
+    current.absorb_free(free);
+    current.source.apply(&edits)?;
+    refresh_operands(model, current, old_operands, true);
+    current.last = SceneEditStats {
+        converted,
+        relisted: 0,
+        layout_free: 0,
+        full: true,
+    };
+    Ok(edits)
+}
+
+/// View root 아래 위치: root부터 깊이와, 문서 조상 중 가장 바깥 ComponentInstance(자신 제외)와 그 깊이.
+struct Located {
+    depth: usize,
+    instance: Option<(StableId, usize)>,
+}
+
+/// `id`가 View root subtree에 있으면 위치를 돌려줍니다.
+fn locate(model: &DocumentModel, root: StableId, id: StableId) -> Option<Located> {
+    let mut chain = Vec::new();
+    let mut current = id;
+    while current != root {
+        current = parent_of(model, current)?;
+        chain.push(current);
+    }
+    let depth = chain.len();
+    // chain: 부모부터 root까지. 가장 바깥(root에 가까운) 인스턴스를 고릅니다.
+    let instance = chain
         .iter()
-        .copied()
-        .filter(|id| {
-            let mut current = parent_of(model, *id);
-            while let Some(parent) = current {
-                if affected.contains(&parent) {
-                    return false;
-                }
-                current = parent_of(model, parent);
-            }
-            preorder.contains_key(id)
+        .enumerate()
+        .rev()
+        .find(|(_, node)| {
+            matches!(
+                model.payload(**node),
+                Some(NodePayload::ComponentInstance(_))
+            )
         })
-        .collect()
+        .map(|(at, node)| (*node, depth - at - 1));
+    Some(Located { depth, instance })
+}
+
+/// 이 변경이 자식의 배치 규칙(흐름 컨테이너 여부)을 바꿀 수 있는지: 경로 없는 구조 기록, 컨테이너 longhand, 옛
+/// `layout_mode`, Fragment의 부모 변경(Fragment 아래 자식의 컨테이너가 바뀜).
+fn rule_affecting(model: &DocumentModel, id: StableId, keys: Option<&Vec<u32>>) -> bool {
+    let Some(keys) = keys else {
+        return true;
+    };
+    let fragment = matches!(model.payload(id), Some(NodePayload::Fragment(_)));
+    keys.iter().any(|key| {
+        (0x0110..=0x0121).contains(key)
+            || *key == frame_keys::LAYOUT_MODE.0
+            || (fragment && *key == node_keys::PARENT.0)
+    })
+}
+
+/// `id`의 자식(Fragment 자식은 그 아래까지)을 `out`에 더합니다.
+fn push_rule_children(model: &DocumentModel, id: StableId, out: &mut BTreeSet<StableId>) {
+    let mut stack = model.children_in_order(id);
+    while let Some(child) = stack.pop() {
+        out.insert(child);
+        if matches!(model.payload(child), Some(NodePayload::Fragment(_))) {
+            stack.extend(model.children_in_order(child));
+        }
+    }
+}
+
+/// `node`나 조상이 `covered`에 있는지.
+fn self_or_ancestor_covered(
+    model: &DocumentModel,
+    node: StableId,
+    covered: &HashSet<StableId>,
+) -> bool {
+    let mut current = Some(node);
+    while let Some(id) = current {
+        if covered.contains(&id) {
+            return true;
+        }
+        current = parent_of(model, id);
+    }
+    false
 }
 
 /// `node` 자신이나 조상이 `set`에 있는지.
@@ -1427,5 +1994,41 @@ fn collect_keys(source: &SceneSource, key: SceneKey, out: &mut Vec<SceneKey>) {
     }
 }
 
+/// 적용하지 않은 View Variant patch 수(표시 여부 patch 밖의 property·구조·slot patch).
+fn unapplied_patches(variant: Option<&VariantOverrideSet>) -> usize {
+    variant.map_or(0, |variant| {
+        let properties = variant
+            .property_patches()
+            .filter(|(path, value)| {
+                !(path.keys() == [node_keys::VISIBLE] && matches!(value, TypedValue::Boolean(_)))
+            })
+            .count();
+        properties + variant.structure_patches().count() + variant.slot_changes().count()
+    })
+}
+
+/// root까지의 (OrderKey, StableId) 경로(root 쪽부터). 사전식 순서가 문서 pre-order입니다.
+fn document_path(model: &DocumentModel, id: StableId) -> Vec<(&OrderKey, StableId)> {
+    let mut path = Vec::new();
+    let mut current = Some(id);
+    while let Some(node) = current {
+        let Some(handle) = model.runtime_id(node) else {
+            break;
+        };
+        if let Some(key) = model.columns().order_key(handle) {
+            path.push((key, node));
+        }
+        current = model
+            .columns()
+            .parent(handle)
+            .and_then(|parent| model.stable_id(parent));
+    }
+    path.reverse();
+    path
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod edit_tests;

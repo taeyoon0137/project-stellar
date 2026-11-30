@@ -1,0 +1,678 @@
+//! scene_edits 증분 결과가 전체 변환과 같고, 작업량이 바뀐 범위에 비례하는지 (ADR-0155 결정 2·3·4).
+
+use super::*;
+use crate::dirty::SceneDirtySet;
+use crate::incremental::IncrementalScene;
+use stellar_commands::change::ChangeRecorder;
+use stellar_commands::command::Command;
+use stellar_commands::id::{CommandId, CommandOrigin};
+use stellar_commands::modifier_ops::{InsertModifier, RemoveModifier, SetModifierProperty};
+use stellar_commands::node_ops::{DeleteSubtree, InsertNode, MoveNode};
+use stellar_commands::property::{PropertyValue, SetProperty};
+use stellar_commands::request::CommandRequest;
+use stellar_commands::state::DocumentState;
+use stellar_commands::style_defaults::SetLayoutProperty;
+use stellar_commands::transaction::CommandTransaction;
+use stellar_core_types::clock::ManualClock;
+use stellar_core_types::color::{Color, ColorSpace};
+use stellar_core_types::property::PropertyPath;
+use stellar_core_types::reference::{ComponentRef, NodeRef};
+use stellar_core_types::value::FiniteF32;
+use stellar_document::component::definition::{
+    ComponentDefinition, DefinitionNode, DefinitionTree,
+};
+use stellar_document::component::instance::ComponentInstancePayload;
+use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
+use stellar_document::fragment::FragmentPayload;
+use stellar_document::frame::FramePayload;
+use stellar_document::layout_record::LayoutLonghand;
+use stellar_document::modifier::{ModifierEntry, ModifierId};
+use stellar_document::modifier_metadata::{keys as modifier_keys, InvalidationSet};
+use stellar_document::node_kind::NodeKind;
+use stellar_document::record_codec::encode_payload;
+use stellar_document::records::NodeRecord;
+use stellar_document::shape::{RectangleParams, ShapeGeometry};
+
+fn sid(n: u64) -> StableId {
+    StableId::new_v7(n, 0, n)
+}
+
+/// SplitMix64(시험 결정적 난수).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len())]
+    }
+}
+
+fn translate(x: f32, y: f32) -> Transform2D {
+    Transform2D::new(1., 0., 0., 1., x, y).unwrap()
+}
+
+fn frame(w: f32, h: f32, x: f32, y: f32) -> NodePayload {
+    NodePayload::Frame(FramePayload {
+        size: Size2::new(w, h).unwrap(),
+        transform: translate(x, y),
+        background: Some(Color::new(ColorSpace::Srgb, 1.0, 1.0, 1.0, 1.0).unwrap()),
+        ..FramePayload::default()
+    })
+}
+
+fn rectangle(w: f32, h: f32) -> NodePayload {
+    NodePayload::Shape(ShapeGeometry::Rectangle(RectangleParams {
+        size: Size2::new(w, h).unwrap(),
+        corner_radius: Default::default(),
+    }))
+}
+
+fn record(n: u64, parent: u64, key: u8, payload: NodePayload) -> NodeRecord {
+    NodeRecord {
+        id: sid(n),
+        parent: Some(sid(parent)),
+        order_key: OrderKey::from_bytes(vec![key, 1]).unwrap(),
+        visible: true,
+        locked: false,
+        display_name: format!("n{n}"),
+        payload,
+    }
+}
+
+fn library() -> (ComponentLibrary, ComponentRef) {
+    let component = ComponentRef::new(sid(500));
+    let mut tree = DefinitionTree::new(component);
+    let node = |id: u64, kind, parent: Option<u64>, key: u8, payload: NodePayload| DefinitionNode {
+        id: sid(id),
+        kind,
+        parent: parent.map(sid),
+        order_key: OrderKey::from_bytes(vec![key]).unwrap(),
+        visible: true,
+        locked: false,
+        display_name: format!("d{id}"),
+        payload: encode_payload(&payload),
+    };
+    tree.insert(node(
+        501,
+        NodeKind::Frame,
+        None,
+        0x40,
+        frame(60., 30., 0., 0.),
+    ))
+    .unwrap();
+    tree.insert(node(
+        502,
+        NodeKind::Shape,
+        Some(501),
+        0x40,
+        rectangle(8., 8.),
+    ))
+    .unwrap();
+    tree.insert(node(
+        503,
+        NodeKind::Frame,
+        Some(501),
+        0x50,
+        frame(20., 10., 30., 10.),
+    ))
+    .unwrap();
+    let mut library = ComponentLibrary::new();
+    library
+        .insert(
+            ComponentDefinition::new(sid(500), "버튼".to_string(), NodeRef::new(sid(501))),
+            tree,
+        )
+        .unwrap();
+    (library, component)
+}
+
+fn transform_modifier(owner: u64, x: f32) -> ModifierEntry {
+    ModifierEntry {
+        id: ModifierId::new(sid(owner + 10_000)),
+        order: OrderKey::from_bytes(vec![0x40]).unwrap(),
+        kind: ModifierKind::Transform,
+        enabled: true,
+        payload: ModifierPayload::Transform(translate(x, 7.)),
+    }
+}
+
+/// View 3(root 10)·View 4(root 20) 문서. root 10 아래 자유 배치 Frame 11, 가로 flex Frame 12(Fragment 13 포함),
+/// 숨김 Frame 14, 인스턴스 15·16. root 20 아래 Frame 21.
+fn world(component: ComponentRef) -> DocumentModel {
+    let mut definition = DocumentDefinition::new(sid(1), "문서".to_string());
+    let mut page = PageDefinition::new(sid(2), "페이지".to_string());
+    page.add_view(ViewDefinition::new(sid(3), "첫 화면".to_string(), sid(10)))
+        .unwrap();
+    page.add_view(ViewDefinition::new(
+        sid(4),
+        "둘째 화면".to_string(),
+        sid(20),
+    ))
+    .unwrap();
+    definition.add_page(page).unwrap();
+    let mut model = DocumentModel::new(definition);
+    for (n, key) in [(10u64, 0x10u8), (20, 0x20)] {
+        model
+            .insert_node(NodeRecord {
+                id: sid(n),
+                parent: None,
+                order_key: OrderKey::from_bytes(vec![key]).unwrap(),
+                visible: true,
+                locked: false,
+                display_name: format!("root{n}"),
+                payload: frame(800., 600., 0., 0.),
+            })
+            .unwrap();
+    }
+    let instance = || NodePayload::ComponentInstance(ComponentInstancePayload::new(component));
+    for record in [
+        record(11, 10, 0x10, frame(200., 150., 10., 10.)),
+        record(12, 10, 0x20, frame(300., 100., 10., 200.)),
+        record(13, 12, 0x30, NodePayload::Fragment(FragmentPayload)),
+        record(14, 10, 0x30, frame(100., 100., 400., 10.)),
+        record(15, 10, 0x40, instance()),
+        record(16, 12, 0x40, instance()),
+        record(21, 20, 0x10, frame(50., 50., 0., 0.)),
+        record(30, 11, 0x10, rectangle(10., 10.)),
+        record(31, 11, 0x20, rectangle(20., 20.)),
+        record(32, 11, 0x30, frame(40., 40., 50., 50.)),
+        record(33, 12, 0x10, frame(30., 20., 0., 0.)),
+        record(34, 12, 0x20, rectangle(25., 15.)),
+        record(35, 13, 0x10, frame(15., 15., 0., 0.)),
+        record(36, 13, 0x20, rectangle(5., 5.)),
+        record(37, 14, 0x10, rectangle(30., 30.)),
+        record(38, 32, 0x10, rectangle(8., 8.)),
+        record(39, 21, 0x10, rectangle(9., 9.)),
+    ] {
+        model.insert_node(record).unwrap();
+    }
+    model.replace_flags(sid(14), false, false).unwrap();
+    for n in [15u64, 16] {
+        let mut stack = ModifierStack::new(sid(n));
+        stack.insert(transform_modifier(n, n as f32)).unwrap();
+        model.set_modifier_stack(stack).unwrap();
+    }
+    let mut record = stellar_document::layout_record::LayoutRecord::new(sid(12));
+    let display = LayoutLonghand::from_name("display").unwrap();
+    record.set(display, display.parse("flex").unwrap()).unwrap();
+    model.set_layout_record(record).unwrap();
+    model
+}
+
+fn options<'a>(
+    library: &'a ComponentLibrary,
+    variant: &'a VariantOverrideSet,
+) -> SceneSourceOptions<'a> {
+    SceneSourceOptions {
+        library: Some(library),
+        variant: Some(variant),
+        ..SceneSourceOptions::default()
+    }
+}
+
+fn clock() -> ManualClock {
+    ManualClock::new(0)
+}
+
+fn run(state: &mut DocumentState, command: Command, n: u64) -> Option<ChangeSet> {
+    let tx = CommandTransaction::new(
+        CommandId::from_stable_id(sid(90_000 + n)),
+        CommandOrigin::User,
+    )
+    .with_request(CommandRequest::new(state.revision(), command));
+    state
+        .execute_transaction(&tx)
+        .ok()
+        .map(|outcome| outcome.changes)
+}
+
+/// 무작위 command 하나(실패할 수 있음). Variant 전환이면 `None`과 함께 `variant`를 바꿉니다.
+fn random_command(
+    rng: &mut Rng,
+    model: &DocumentModel,
+    next_id: &mut u64,
+    variant: &mut VariantOverrideSet,
+) -> Option<Command> {
+    let nodes: Vec<StableId> = model
+        .columns()
+        .iter_live()
+        .filter_map(|h| model.stable_id(h))
+        .filter(|id| *id != sid(10) && *id != sid(20))
+        .collect();
+    let containers: Vec<StableId> = model
+        .columns()
+        .iter_live()
+        .filter_map(|h| model.stable_id(h))
+        .filter(|id| {
+            matches!(
+                model.payload(*id),
+                Some(NodePayload::Frame(_) | NodePayload::Fragment(_))
+            )
+        })
+        .collect();
+    let frames: Vec<StableId> = containers
+        .iter()
+        .copied()
+        .filter(|id| matches!(model.payload(*id), Some(NodePayload::Frame(_))))
+        .collect();
+    let shapes: Vec<StableId> = nodes
+        .iter()
+        .copied()
+        .filter(|id| matches!(model.payload(*id), Some(NodePayload::Shape(_))))
+        .collect();
+    let node = rng.pick(&nodes);
+    let x = rng.below(60) as f32;
+    let layout = |name: &str, value: &str, node: StableId| {
+        let longhand = LayoutLonghand::from_name(name).unwrap();
+        Command::SetLayoutProperty(SetLayoutProperty {
+            node,
+            longhand,
+            value: longhand.parse(value).unwrap(),
+        })
+    };
+    Some(match rng.below(16) {
+        0 => Command::SetProperty(SetProperty {
+            node: rng.pick(&frames),
+            key: stellar_document::frame::keys::TRANSFORM,
+            value: PropertyValue::Transform(translate(x, x / 2.)),
+        }),
+        1 => Command::SetProperty(SetProperty {
+            node: rng.pick(&frames),
+            key: stellar_document::frame::keys::WIDTH,
+            value: PropertyValue::NonNegative(FiniteF32::new(10. + x).unwrap()),
+        }),
+        2 => {
+            let visible = model
+                .runtime_id(node)
+                .and_then(|r| model.columns().flags(r))
+                .is_some_and(|(v, _)| v);
+            Command::SetProperty(SetProperty::visibility(node, !visible))
+        }
+        3 => Command::SetProperty(SetProperty::locked(node, rng.below(2) == 0)),
+        4 => layout(
+            "display",
+            ["flex", "block", "grid"][rng.below(3)],
+            rng.pick(&frames),
+        ),
+        5 => layout(
+            "flex-direction",
+            ["row", "column"][rng.below(2)],
+            rng.pick(&frames),
+        ),
+        6 => layout("position", "absolute", node),
+        7 => Command::MoveNode(MoveNode {
+            node,
+            new_parent: rng.pick(&containers),
+            order_key: OrderKey::from_bytes(vec![rng.below(250) as u8 + 1, 7]).unwrap(),
+        }),
+        8 => {
+            *next_id += 1;
+            let payload = match rng.below(3) {
+                0 => frame(20. + x, 20., x, x),
+                1 => NodePayload::Fragment(FragmentPayload),
+                _ => rectangle(5. + x, 5.),
+            };
+            Command::InsertNode(InsertNode::single(record(
+                *next_id,
+                0,
+                rng.below(250) as u8 + 1,
+                payload,
+            )))
+            .with_parent(rng.pick(&containers))
+        }
+        9 => Command::DeleteSubtree(DeleteSubtree { root: node }),
+        10 if shapes.len() >= 2 => {
+            let host = rng.pick(&shapes);
+            let operand = rng.pick(&shapes);
+            Command::InsertModifier(InsertModifier {
+                node: host,
+                entry: ModifierEntry {
+                    id: ModifierId::new(sid(host_modifier(host))),
+                    order: OrderKey::from_bytes(vec![0x60]).unwrap(),
+                    kind: ModifierKind::Boolean,
+                    enabled: true,
+                    payload: ModifierPayload::Boolean {
+                        op: BooleanOp::Subtract,
+                        operands: vec![NodeRef::new(operand)],
+                    },
+                },
+            })
+        }
+        11 if !shapes.is_empty() => {
+            let host = rng.pick(&shapes);
+            Command::RemoveModifier(RemoveModifier {
+                node: host,
+                modifier: ModifierId::new(sid(host_modifier(host))),
+            })
+        }
+        12 => {
+            let target = rng.pick(&frames);
+            if rng.below(2) == 0 {
+                Command::InsertModifier(InsertModifier {
+                    node: target,
+                    entry: transform_modifier(target_number(target), 1.),
+                })
+            } else {
+                Command::RemoveModifier(RemoveModifier {
+                    node: target,
+                    modifier: transform_modifier(target_number(target), 1.).id,
+                })
+            }
+        }
+        13 => {
+            let instance = sid([15u64, 16][rng.below(2)]);
+            Command::SetModifierProperty(SetModifierProperty {
+                node: instance,
+                modifier: transform_modifier(target_number(instance), 0.).id,
+                key: modifier_keys::TRANSFORM_MATRIX,
+                value: PropertyValue::Transform(translate(x, 9.)),
+            })
+        }
+        14 => {
+            // View Variant 전환: 무작위 node 하나의 표시 patch를 넣거나 뺍니다.
+            let path = PropertyPath::with_keys(node, vec![node_keys::VISIBLE]);
+            if variant.property_patches().any(|(p, _)| *p == path) {
+                *variant = VariantOverrideSet::new();
+            } else {
+                variant.set_property(path, TypedValue::Boolean(rng.below(2) == 0));
+            }
+            return None;
+        }
+        _ => layout("width", &format!("{}px", 10 + rng.below(80)), node),
+    })
+}
+
+/// node StableId에 쓴 시험 번호(`sid(n)`의 n).
+fn target_number(id: StableId) -> u64 {
+    let bytes = id.to_bytes();
+    u64::from_be_bytes(bytes[8..16].try_into().unwrap()) & 0x0000_ffff_ffff_ffff
+}
+
+fn host_modifier(host: StableId) -> u64 {
+    20_000 + target_number(host)
+}
+
+trait WithParent {
+    fn with_parent(self, parent: StableId) -> Command;
+}
+
+impl WithParent for Command {
+    fn with_parent(self, parent: StableId) -> Command {
+        match self {
+            Command::InsertNode(mut insert) => {
+                insert.nodes[0].parent = Some(parent);
+                Command::InsertNode(insert)
+            }
+            other => other,
+        }
+    }
+}
+
+/// 증분 결과가 같은 layout 결과로 처음부터 변환·build한 결과와 같은지 확인합니다. layout 결과 자체가 전체 계산과
+/// 다르면(증분 layout은 이 시험 대상이 아님) 그 node를 돌려줍니다.
+fn assert_same(
+    state: &DocumentState,
+    built: &DocumentSceneSource,
+    scene: &IncrementalScene,
+    library: &ComponentLibrary,
+    variant: &VariantOverrideSet,
+    context: &str,
+) -> Vec<StableId> {
+    let model = state.model();
+    let expected = convert_with_layout(
+        model,
+        sid(10),
+        options(library, variant),
+        built.layout.clone(),
+        tree_index(model, sid(10)),
+        variant_visibility(Some(variant)),
+        HashMap::new(),
+    )
+    .unwrap();
+    assert_eq!(built.source, expected.source, "{context}: source");
+    assert_eq!(built.skipped, expected.skipped, "{context}: skipped");
+    assert_eq!(
+        built.operand_hosts, expected.operand_hosts,
+        "{context}: operand"
+    );
+    assert_eq!(
+        built.ancestor_hosts, expected.ancestor_hosts,
+        "{context}: ancestor hosts"
+    );
+    assert_eq!(built.members, expected.members, "{context}: members");
+    assert_eq!(
+        built.unapplied_variant_patches, expected.unapplied_variant_patches,
+        "{context}: variant"
+    );
+    let (full, _) =
+        IncrementalScene::build(expected.source.clone(), state.revision(), &clock()).unwrap();
+    assert_eq!(
+        scene.snapshot().semantic_hash(),
+        full.snapshot().semantic_hash(),
+        "{context}: semantic hash"
+    );
+    let fresh = document_scene_source(model, sid(10), options(library, variant)).unwrap();
+    fresh
+        .members
+        .iter()
+        .copied()
+        .filter(|id| built.layout.layout_box(*id) != fresh.layout.layout_box(*id))
+        .collect()
+}
+
+#[test]
+fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
+    let (library, component) = library();
+    // 증분 layout(문서 → layout 갱신)이 전체 계산과 달라진 첫 지점. scene 변환 시험은 같은 layout 결과로 비교하므로
+    // 실패로 보지 않고 알립니다.
+    let mut layout_divergence: Option<(u64, u64, Vec<StableId>)> = None;
+    for seed in 0..12u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x1234);
+        let mut state = DocumentState::new(world(component));
+        let mut variant = VariantOverrideSet::new();
+        let mut built =
+            document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+        let (mut scene, _) =
+            IncrementalScene::build(built.source.clone(), state.revision(), &clock()).unwrap();
+        let mut next_id = 1_000u64;
+        let mut applied = 0;
+        for step in 0..160u64 {
+            let command = random_command(&mut rng, state.model(), &mut next_id, &mut variant);
+            if std::env::var("SCENE_EDIT_TRACE").is_ok() {
+                eprintln!("seed {seed} step {step}: {command:?}");
+            }
+            let (changes, extra) = match command {
+                Some(command) => match run(&mut state, command.clone(), step) {
+                    Some(changes) => (changes, Vec::new()),
+                    None => continue,
+                },
+                None => {
+                    // Variant 전환(replay runner와 같은 기록): 표시 patch가 바뀐 node의 subtree 무효화.
+                    let mut recorder = ChangeRecorder::new();
+                    let mut extra = Vec::new();
+                    for (path, _) in variant.property_patches() {
+                        recorder.node_property(
+                            path.root(),
+                            node_keys::VISIBLE,
+                            InvalidationSet::GEOMETRY_AND_PAINT,
+                        );
+                        extra.push(SceneInvalidation::Subtree { node: path.root() });
+                    }
+                    (recorder.finish(state.revision()), extra)
+                }
+            };
+            let mut invalidations = scene_invalidations(state.model(), &changes);
+            invalidations.extend(extra);
+            let edits = scene_edits(
+                state.model(),
+                &mut built,
+                &changes,
+                options(&library, &variant),
+            )
+            .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
+            invalidations.extend(built.layout().rect_invalidations());
+            let dirty = SceneDirtySet::from_invalidations(&invalidations, &built);
+            scene
+                .update(state.revision(), &edits, &dirty, &clock())
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
+            let stale = assert_same(
+                &state,
+                &built,
+                &scene,
+                &library,
+                &variant,
+                &format!("seed {seed} step {step}"),
+            );
+            if !stale.is_empty() && layout_divergence.is_none() {
+                layout_divergence = Some((seed, step, stale));
+            }
+            applied += 1;
+        }
+        assert!(
+            applied > 60,
+            "seed {seed}: 적용한 편집이 너무 적습니다({applied})"
+        );
+    }
+    if let Some((seed, step, nodes)) = layout_divergence {
+        eprintln!("증분 layout 상자가 전체 계산과 다름: seed {seed} step {step} node {nodes:?}");
+    }
+}
+
+/// 자식 `children`개를 가진 자유 배치 Frame 11과 flex Frame 12(자식 `children`개).
+fn wide_document(children: u64) -> DocumentModel {
+    let (_, component) = library();
+    let mut model = world(component);
+    for i in 0..children {
+        let key = OrderKey::from_bytes(vec![0x80, (i >> 8) as u8, i as u8, 1]).unwrap();
+        for (parent, base) in [(11u64, 100_000u64), (12, 200_000)] {
+            model
+                .insert_node(NodeRecord {
+                    id: sid(base + i),
+                    parent: Some(sid(parent)),
+                    order_key: key.clone(),
+                    visible: true,
+                    locked: false,
+                    display_name: String::new(),
+                    payload: rectangle(4., 4.),
+                })
+                .unwrap();
+        }
+    }
+    model
+}
+
+#[test]
+fn a_container_property_edit_reevaluates_only_the_container() {
+    // P08: 자손이 많은 컨테이너의 transform 변경은 그 node 하나만 다시 평가합니다(자손 입력은 조상 transform을 읽지
+    // 않음, world 값은 scene builder가 scope로 전파).
+    let (library, _) = library();
+    let variant = VariantOverrideSet::new();
+    let mut state = DocumentState::new(wide_document(300));
+    let mut built =
+        document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+    let (mut scene, _) =
+        IncrementalScene::build(built.source.clone(), state.revision(), &clock()).unwrap();
+    for (step, node) in [11u64, 12, 10].into_iter().enumerate() {
+        let changes = run(
+            &mut state,
+            Command::SetProperty(SetProperty {
+                node: sid(node),
+                key: stellar_document::frame::keys::TRANSFORM,
+                value: PropertyValue::Transform(translate(33., 44.)),
+            }),
+            step as u64,
+        )
+        .unwrap();
+        let edits = scene_edits(
+            state.model(),
+            &mut built,
+            &changes,
+            options(&library, &variant),
+        )
+        .unwrap();
+        assert_eq!(edits.len(), 1, "node {node}");
+        assert_eq!(built.last_edit_stats().converted, 1, "node {node}");
+        let dirty = SceneDirtySet::from_invalidations(
+            &scene_invalidations(state.model(), &changes),
+            &built,
+        );
+        scene
+            .update(state.revision(), &edits, &dirty, &clock())
+            .unwrap();
+        let stale = assert_same(
+            &state,
+            &built,
+            &scene,
+            &library,
+            &variant,
+            &format!("node {node}"),
+        );
+        assert!(stale.is_empty());
+    }
+}
+
+#[test]
+fn hiding_a_container_by_variant_does_not_reevaluate_free_descendants() {
+    // P06: View Variant로 자유 배치 컨테이너를 숨기면 자손 layout 상자는 사라지지만 자손은 상자를 읽지 않으므로 다시
+    // 평가하지 않습니다. flex 컨테이너 자식은 상자를 읽으므로 다시 평가합니다.
+    let (library, _) = library();
+    let state = DocumentState::new(wide_document(200));
+    let mut variant = VariantOverrideSet::new();
+    let mut built =
+        document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+    for node in [11u64, 12] {
+        for hidden in [true, false] {
+            variant = VariantOverrideSet::new();
+            if hidden {
+                variant.set_property(
+                    PropertyPath::with_keys(sid(node), vec![node_keys::VISIBLE]),
+                    TypedValue::Boolean(false),
+                );
+            }
+            let mut recorder = ChangeRecorder::new();
+            recorder.node_property(
+                sid(node),
+                node_keys::VISIBLE,
+                InvalidationSet::GEOMETRY_AND_PAINT,
+            );
+            let changes = recorder.finish(state.revision());
+            scene_edits(
+                state.model(),
+                &mut built,
+                &changes,
+                options(&library, &variant),
+            )
+            .unwrap();
+            let stats = built.last_edit_stats();
+            if node == 11 {
+                assert_eq!(stats.converted, 1, "{node} hidden={hidden}");
+                assert!(stats.layout_free >= 200, "{stats:?}");
+            } else {
+                // flex 자식 200개(와 Fragment 아래 자식)는 상자를 읽으므로 다시 평가합니다.
+                assert!(stats.converted > 200, "{stats:?}");
+            }
+            let (scene, _) =
+                IncrementalScene::build(built.source.clone(), state.revision(), &clock()).unwrap();
+            let stale = assert_same(
+                &state,
+                &built,
+                &scene,
+                &library,
+                &variant,
+                &format!("node {node} hidden={hidden}"),
+            );
+            assert!(stale.is_empty());
+        }
+    }
+}

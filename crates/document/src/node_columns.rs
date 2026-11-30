@@ -146,6 +146,11 @@ impl NodeColumns {
         Some(self.kind[self.alloc.live_slot(id)?])
     }
 
+    /// 형제 순서 키를 복제하지 않고 빌려 읽습니다.
+    pub fn order_key(&self, id: RuntimeEntityId) -> Option<&OrderKey> {
+        Some(&self.order_key[self.alloc.live_slot(id)?])
+    }
+
     /// 이름·순서 키를 복제하지 않고 (표시, 잠금)을 읽습니다.
     pub fn flags(&self, id: RuntimeEntityId) -> Option<(bool, bool)> {
         let slot = self.alloc.live_slot(id)?;
