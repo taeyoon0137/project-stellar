@@ -1,8 +1,14 @@
-//! PNG decode job (ADR-0143 결정 6).
+//! PNG decode·검사 job (ADR-0143 결정 6, ADR-0160 결정 5).
 //!
 //! parser는 `stellar_export::png::decode::decode_png` 하나입니다. in-process 정책은 이 함수를 바로 부르고, worker는 같은
 //! 함수를 부른 결과를 frame으로 돌려줍니다. 거부 값은 두 경로가 같은 값이 되도록 소유 문자열로 옮긴
 //! [`PngRejection`]입니다.
+//!
+//! - [`PngDecodeJob`]은 pixel까지 돌려줍니다.
+//! - [`PngCheckJob`]은 decode를 끝까지 실행하고 pixel 없이 크기·형식([`PngSummary`])만 돌려줍니다. 호출 지점(내보내기
+//!   이미지 asset)은 worker 검사를 통과한 같은 bytes를 같은 상한으로 앱 안에서 다시 decode합니다. decoder는
+//!   결정론적이라 같은 bytes는 같은 경로를 같은 결과로 지나므로, pixel을 pipe로 옮기는 비용(최대 256 MiB)을 쓰지
+//!   않습니다.
 
 use std::fmt;
 
@@ -103,6 +109,140 @@ pub fn decode_png_isolated(
     run_isolated(policy, &PngDecodeJob { bytes, limits })
 }
 
+/// PNG 검사 요청(모듈 문서).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PngCheckJob {
+    /// PNG file bytes.
+    pub bytes: Vec<u8>,
+    /// decoder 상한. 앱 안에서 다시 decode할 때와 같은 값이어야 합니다.
+    pub limits: DecodeLimits,
+}
+
+/// PNG 검사 결과: decode에 성공한 이미지의 크기·형식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PngSummary {
+    /// 너비.
+    pub width: u32,
+    /// 높이.
+    pub height: u32,
+    /// 원본 bit 깊이.
+    pub bit_depth: u8,
+    /// 원본 color type.
+    pub color_type: u8,
+}
+
+/// 정책에 따라 PNG를 검사합니다.
+pub fn check_png_isolated(
+    policy: &ParserIsolation,
+    job: &PngCheckJob,
+) -> Result<JobOutcome<PngCheckJob>, WorkerDiagnostic> {
+    run_isolated(policy, job)
+}
+
+fn encode_png_request(bytes: &[u8], limits: DecodeLimits) -> Vec<u8> {
+    let mut w = PayloadWriter::new();
+    w.u64(limits.max_pixels)
+        .u64(limits.max_inflated as u64)
+        .bytes(bytes);
+    w.finish()
+}
+
+fn decode_png_request(payload: &[u8]) -> Result<(Vec<u8>, DecodeLimits), FrameError> {
+    let mut r = PayloadReader::new(payload);
+    let max_pixels = r.u64()?;
+    let max_inflated = usize_from(r.u64()?)?;
+    let bytes = r.bytes()?.to_vec();
+    r.finish()?;
+    Ok((
+        bytes,
+        DecodeLimits {
+            max_pixels,
+            max_inflated,
+        },
+    ))
+}
+
+fn encode_png_rejection(rejection: &PngRejection) -> Vec<u8> {
+    let mut w = PayloadWriter::new();
+    w.u8(rejection.kind.code());
+    if let PngRejectionKind::Crc { chunk } = rejection.kind {
+        w.raw(&chunk);
+    }
+    w.str(&rejection.message);
+    w.finish()
+}
+
+fn decode_png_rejection(payload: &[u8]) -> Result<PngRejection, FrameError> {
+    let mut r = PayloadReader::new(payload);
+    let kind = match r.u8()? {
+        1 => PngRejectionKind::NotPng,
+        2 => PngRejectionKind::Truncated,
+        3 => PngRejectionKind::Crc { chunk: r.raw()? },
+        4 => PngRejectionKind::Malformed,
+        5 => PngRejectionKind::Unsupported,
+        6 => PngRejectionKind::TooLarge,
+        7 => PngRejectionKind::Inflate,
+        _ => return Err(FrameError::Invalid("모르는 PNG 거부 종류")),
+    };
+    let message = r.str()?.to_string();
+    r.finish()?;
+    Ok(PngRejection { kind, message })
+}
+
+impl IsolatedJob for PngCheckJob {
+    const KIND: ParserKind = ParserKind::PngCheck;
+    type Output = PngSummary;
+    type Rejection = PngRejection;
+
+    fn run(&self) -> Result<PngSummary, PngRejection> {
+        let png = decode_png(&self.bytes, self.limits).map_err(PngRejection::from)?;
+        Ok(PngSummary {
+            width: png.width,
+            height: png.height,
+            bit_depth: png.bit_depth,
+            color_type: png.color_type,
+        })
+    }
+
+    fn encode_request(&self) -> Vec<u8> {
+        encode_png_request(&self.bytes, self.limits)
+    }
+
+    fn decode_request(payload: &[u8]) -> Result<PngCheckJob, FrameError> {
+        let (bytes, limits) = decode_png_request(payload)?;
+        Ok(PngCheckJob { bytes, limits })
+    }
+
+    fn encode_output(summary: &PngSummary) -> Vec<u8> {
+        let mut w = PayloadWriter::new();
+        w.u32(summary.width)
+            .u32(summary.height)
+            .u8(summary.bit_depth)
+            .u8(summary.color_type);
+        w.finish()
+    }
+
+    fn decode_output(payload: &[u8]) -> Result<PngSummary, FrameError> {
+        let mut r = PayloadReader::new(payload);
+        let summary = PngSummary {
+            width: r.u32()?,
+            height: r.u32()?,
+            bit_depth: r.u8()?,
+            color_type: r.u8()?,
+        };
+        r.finish()?;
+        Ok(summary)
+    }
+
+    fn encode_rejection(rejection: &PngRejection) -> Vec<u8> {
+        encode_png_rejection(rejection)
+    }
+
+    fn decode_rejection(payload: &[u8]) -> Result<PngRejection, FrameError> {
+        decode_png_rejection(payload)
+    }
+}
+
 fn usize_from(value: u64) -> Result<usize, FrameError> {
     usize::try_from(value).map_err(|_| FrameError::Invalid("usize 범위 밖"))
 }
@@ -117,26 +257,12 @@ impl IsolatedJob for PngDecodeJob {
     }
 
     fn encode_request(&self) -> Vec<u8> {
-        let mut w = PayloadWriter::new();
-        w.u64(self.limits.max_pixels)
-            .u64(self.limits.max_inflated as u64)
-            .bytes(&self.bytes);
-        w.finish()
+        encode_png_request(&self.bytes, self.limits)
     }
 
     fn decode_request(payload: &[u8]) -> Result<PngDecodeJob, FrameError> {
-        let mut r = PayloadReader::new(payload);
-        let max_pixels = r.u64()?;
-        let max_inflated = usize_from(r.u64()?)?;
-        let bytes = r.bytes()?.to_vec();
-        r.finish()?;
-        Ok(PngDecodeJob {
-            bytes,
-            limits: DecodeLimits {
-                max_pixels,
-                max_inflated,
-            },
-        })
+        let (bytes, limits) = decode_png_request(payload)?;
+        Ok(PngDecodeJob { bytes, limits })
     }
 
     fn encode_output(png: &DecodedPng) -> Vec<u8> {
@@ -235,30 +361,11 @@ impl IsolatedJob for PngDecodeJob {
     }
 
     fn encode_rejection(rejection: &PngRejection) -> Vec<u8> {
-        let mut w = PayloadWriter::new();
-        w.u8(rejection.kind.code());
-        if let PngRejectionKind::Crc { chunk } = rejection.kind {
-            w.raw(&chunk);
-        }
-        w.str(&rejection.message);
-        w.finish()
+        encode_png_rejection(rejection)
     }
 
     fn decode_rejection(payload: &[u8]) -> Result<PngRejection, FrameError> {
-        let mut r = PayloadReader::new(payload);
-        let kind = match r.u8()? {
-            1 => PngRejectionKind::NotPng,
-            2 => PngRejectionKind::Truncated,
-            3 => PngRejectionKind::Crc { chunk: r.raw()? },
-            4 => PngRejectionKind::Malformed,
-            5 => PngRejectionKind::Unsupported,
-            6 => PngRejectionKind::TooLarge,
-            7 => PngRejectionKind::Inflate,
-            _ => return Err(FrameError::Invalid("모르는 PNG 거부 종류")),
-        };
-        let message = r.str()?.to_string();
-        r.finish()?;
-        Ok(PngRejection { kind, message })
+        decode_png_rejection(payload)
     }
 }
 
@@ -331,6 +438,45 @@ mod tests {
             let bytes = PngDecodeJob::encode_rejection(&rejection);
             assert_eq!(PngDecodeJob::decode_rejection(&bytes).unwrap(), rejection);
         }
+    }
+
+    #[test]
+    fn check_request_summary_and_rejection_round_trip() {
+        let job = PngCheckJob {
+            bytes: b"\x89PNG...".to_vec(),
+            limits: DecodeLimits {
+                max_pixels: 99,
+                max_inflated: 1234,
+            },
+        };
+        assert_eq!(
+            PngCheckJob::decode_request(&job.encode_request()).unwrap(),
+            job
+        );
+        let summary = PngSummary {
+            width: 640,
+            height: 480,
+            bit_depth: 16,
+            color_type: 6,
+        };
+        let bytes = PngCheckJob::encode_output(&summary);
+        assert_eq!(PngCheckJob::decode_output(&bytes).unwrap(), summary);
+        for len in 0..bytes.len() {
+            assert!(PngCheckJob::decode_output(&bytes[..len]).is_err());
+        }
+        let rejection = PngRejection::from(PngDecodeError::Crc { chunk: *b"IDAT" });
+        let bytes = PngCheckJob::encode_rejection(&rejection);
+        assert_eq!(PngCheckJob::decode_rejection(&bytes).unwrap(), rejection);
+        // 검사 결과는 같은 bytes의 decode 결과와 같은 크기·형식입니다.
+        let png = PngDecodeJob {
+            bytes: b"not a png".to_vec(),
+            limits: DecodeLimits::default(),
+        };
+        let check = PngCheckJob {
+            bytes: png.bytes.clone(),
+            limits: png.limits,
+        };
+        assert_eq!(check.run().unwrap_err(), png.run().unwrap_err());
     }
 
     #[test]

@@ -4,7 +4,9 @@
 //! worker process([`ParserIsolation::Worker`])에서 실행합니다. 어느 쪽이든 같은 parser 함수([`IsolatedJob::run`])가 같은
 //! 결과를 냅니다. worker 쪽은 요청을 frame([`frame`])으로 보내고 응답 frame을 같은 codec으로 되읽습니다.
 //!
-//! - **정책**: 기본은 in-process입니다. worker는 정책 값([`ParserIsolation::from_flag`])으로 켭니다(ADR-0143 결정 1).
+//! - **정책**: 정책 값의 기본은 in-process입니다. worker는 정책 값([`ParserIsolation::from_flag`])으로 켭니다(ADR-0143
+//!   결정 1). 앱·CLI·MCP의 호출 지점은 사용자 설정과 프로젝트 신뢰로 정책을 정합니다([`setting`], ADR-0160): 설정이
+//!   없으면 신뢰하지 않은 프로젝트는 worker입니다.
 //! - **상한**: 시간(host가 강제 종료), 메모리(worker allocator가 스스로 종료), 요청·응답 크기([`WorkerLimits`]).
 //! - **진단**: worker가 signal·abort·메모리 상한·잘못된 응답으로 끝나도 host는 [`WorkerDiagnostic`]을 받고 계속
 //!   실행됩니다.
@@ -20,9 +22,13 @@ pub mod frame;
 /// worker process 실행·감시와 실패 진단.
 pub mod supervisor;
 
+/// 사용자 설정과 프로젝트 신뢰로 정책을 정하는 규칙(ADR-0160).
+pub mod setting;
+
 pub use frame::{
     FrameError, ParserKind, PayloadReader, PayloadWriter, ReplyStatus, RequestFrame, ResponseFrame,
 };
+pub use setting::{IsolationSetting, FLAG_AUTO, SETTING_ENV, WORKER_PATH_ENV};
 pub use supervisor::{
     run_worker, WorkerDiagnostic, WorkerExit, WorkerFailure, WorkerLimits, WorkerProcess,
     MEMORY_LIMIT_EXIT_CODE, WORKER_PROGRAM_NAME,
@@ -51,7 +57,7 @@ impl fmt::Display for UnknownIsolationFlag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "parser 격리 정책 `{}`을(를) 모릅니다({FLAG_IN_PROCESS} 또는 {FLAG_WORKER})",
+            "parser 격리 값 `{}`을(를) 모릅니다({FLAG_IN_PROCESS}·{FLAG_WORKER}, 설정은 {FLAG_AUTO}도 받음)",
             self.0
         )
     }

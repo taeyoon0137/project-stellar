@@ -7,7 +7,7 @@ use stellar_assets::isolate::frame::{read_payload, read_request_header};
 use stellar_assets::isolate::{respond, FrameError, ParserKind, ResponseFrame};
 
 use crate::font::FontProbeJob;
-use crate::png::PngDecodeJob;
+use crate::png::{PngCheckJob, PngDecodeJob};
 
 /// 요청 payload 상한(byte). host 기본 요청 상한과 같은 크기입니다. 실제 할당은 요청의 메모리 상한이 다시 막습니다.
 pub const MAX_REQUEST_PAYLOAD: u64 = 512 << 20;
@@ -43,6 +43,7 @@ pub fn dispatch(kind: ParserKind, payload: Vec<u8>) -> ResponseFrame {
     match kind {
         ParserKind::PngDecode => respond::<PngDecodeJob>(payload),
         ParserKind::FontProbe => respond::<FontProbeJob>(payload),
+        ParserKind::PngCheck => respond::<PngCheckJob>(payload),
     }
 }
 

@@ -15,9 +15,9 @@ use stellar_assets::isolate::{
 use stellar_export::png::decode::DecodeLimits;
 use stellar_export::png::zlib::{compress, crc32};
 use stellar_parser_worker::font::probe_font_isolated;
-use stellar_parser_worker::png::decode_png_isolated;
+use stellar_parser_worker::png::{check_png_isolated, decode_png_isolated};
 use stellar_parser_worker::serve::{SERVE_FAILURE_EXIT_CODE, USAGE_EXIT_CODE};
-use stellar_parser_worker::PngRejectionKind;
+use stellar_parser_worker::{PngCheckJob, PngRejectionKind, PngSummary};
 use stellar_text::isolate::FontProbeRequest;
 use stellar_text::test_support::outline_test_font;
 
@@ -194,6 +194,125 @@ fn slow_parse_is_killed_at_the_time_limit() {
     });
     let diag = decode_png_isolated(&hurried, bomb, DecodeLimits::default()).unwrap_err();
     assert_eq!(diag.failure, WorkerFailure::TimedOut);
+}
+
+fn check_job(bytes: Vec<u8>) -> PngCheckJob {
+    PngCheckJob {
+        bytes,
+        limits: DecodeLimits::default(),
+    }
+}
+
+/// PNG 검사(ADR-0160 결정 5)는 같은 bytes의 decode와 같은 크기·형식 또는 같은 typed 거부를 두 정책에서 같은 값으로
+/// 돌려줍니다.
+#[test]
+fn png_check_matches_decode_in_process_and_in_the_worker() {
+    let bytes = valid_png();
+    let mut inputs = vec![bytes.clone(), b"not a png".to_vec(), Vec::new()];
+    inputs.extend([7, 20, 33, bytes.len() - 13].map(|len| bytes[..len].to_vec()));
+    for input in inputs {
+        let job = check_job(input.clone());
+        let local = check_png_isolated(&ParserIsolation::InProcess, &job).unwrap();
+        let remote = check_png_isolated(&default_worker(), &job).unwrap();
+        assert_eq!(remote, local, "길이 {}", input.len());
+        let decoded =
+            decode_png_isolated(&ParserIsolation::InProcess, input, DecodeLimits::default())
+                .unwrap();
+        match (local, decoded) {
+            (Ok(summary), Ok(png)) => assert_eq!(
+                summary,
+                PngSummary {
+                    width: png.width,
+                    height: png.height,
+                    bit_depth: png.bit_depth,
+                    color_type: png.color_type,
+                }
+            ),
+            (Err(check), Err(decode)) => assert_eq!(check, decode),
+            other => panic!("검사와 decode가 다릅니다: {other:?}"),
+        }
+    }
+}
+
+/// 압축 폭탄은 PNG 검사에서도 worker 메모리 상한 진단이고 host는 다음 요청을 이어 처리합니다.
+#[test]
+fn png_check_bomb_hits_the_worker_memory_limit() {
+    let tight = worker(WorkerLimits {
+        memory_bytes: 8 << 20,
+        ..WorkerLimits::default()
+    });
+    let diag =
+        check_png_isolated(&tight, &check_job(compression_bomb_png(2048, 2048))).unwrap_err();
+    assert_eq!(diag.failure, WorkerFailure::MemoryLimitExceeded);
+    assert_eq!(diag.kind, ParserKind::PngCheck);
+    let next = check_png_isolated(&tight, &check_job(valid_png())).unwrap();
+    assert_eq!(next.map(|s| (s.width, s.height)), Ok((3, 2)));
+}
+
+/// 요청 하나당 추가 시간을 잽니다(`cargo test -p stellar-parser-worker --release --test isolation -- --ignored
+/// --nocapture`). 판정하지 않고 값만 출력합니다(ADR-0160 Performance).
+#[test]
+#[ignore = "측정 전용"]
+fn measure_per_request_overhead() {
+    use std::time::Instant;
+    const RUNS: u32 = 50;
+    let median = |mut samples: Vec<Duration>| {
+        samples.sort();
+        samples[samples.len() / 2]
+    };
+    let time = |f: &mut dyn FnMut()| {
+        let samples: Vec<Duration> = (0..RUNS)
+            .map(|_| {
+                let start = Instant::now();
+                f();
+                start.elapsed()
+            })
+            .collect();
+        median(samples)
+    };
+    let worker = default_worker();
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("png 3x2", valid_png()),
+        (
+            "png 2048x2048 (16 MiB RGBA)",
+            compression_bomb_png(2048, 2048),
+        ),
+    ];
+    for (name, bytes) in cases {
+        let job = check_job(bytes);
+        let local = time(&mut || {
+            check_png_isolated(&ParserIsolation::InProcess, &job)
+                .unwrap()
+                .unwrap();
+        });
+        let remote = time(&mut || {
+            check_png_isolated(&worker, &job).unwrap().unwrap();
+        });
+        println!("{name}: in-process {local:?}, worker {remote:?}");
+    }
+    // `STELLAR_MEASURE_FONT`가 있으면 그 글꼴 파일(face 0)도 잽니다.
+    let mut fonts = vec![("test font".to_string(), outline_test_font())];
+    if let Some(path) = std::env::var_os("STELLAR_MEASURE_FONT") {
+        let path = std::path::PathBuf::from(path);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        fonts.push((name, std::fs::read(&path).unwrap()));
+    }
+    for (name, font) in fonts {
+        let local = time(&mut || {
+            probe_font_isolated(&ParserIsolation::InProcess, font_request(font.clone()))
+                .unwrap()
+                .unwrap();
+        });
+        let remote = time(&mut || {
+            probe_font_isolated(&worker, font_request(font.clone()))
+                .unwrap()
+                .unwrap();
+        });
+        println!(
+            "font probe {name} ({} byte): in-process {local:?}, worker {remote:?}",
+            font.len()
+        );
+    }
 }
 
 #[test]

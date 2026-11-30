@@ -6,8 +6,9 @@ use stellar_assets::isolate::{
     run_isolated, FrameError, IsolatedJob, JobOutcome, ParserIsolation, ParserKind, PayloadReader,
     PayloadWriter, WorkerDiagnostic,
 };
-use stellar_text::isolate::{probe_font, FontProbeError, FontProbeReport, FontProbeRequest};
-use stellar_text::shaping::{FontLoadError, LineMetrics};
+use stellar_text::isolate::probe_font;
+pub use stellar_text::isolate::{FontProbeError, FontProbeReport, FontProbeRequest};
+pub use stellar_text::shaping::{FontLoadError, LineMetrics};
 
 /// font face 검사 job.
 #[derive(Debug, Clone, PartialEq, Eq)]
