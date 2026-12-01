@@ -68,8 +68,10 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
      그려지기 때문입니다. 전에는 문서 node로 따로 변환해 전체 변환과 결과가 달랐습니다.
 
    처리는 깊이 순입니다. source에 새로 들어가는 node는 subtree 전체를 변환합니다. 빠지는 node는 이전 source
-   subtree를 지웁니다. View root가 빠지거나 다시 들어오면 root 목록도 바꿉니다. 자식 목록은 다음 경우에만 다시
-   만들고, 나머지는 이전 목록을 그대로 씁니다.
+   subtree를 지웁니다. 지울 key는 새 source가 다 정해진 뒤 고릅니다. 같은 change set에서 그 subtree 밖으로 옮겨
+   source에 남는 node(다시 넣은 node, 다시 만든 목록의 자식)와 그 자손은 지우지 않습니다. 옮긴 컨테이너는 이전 자식
+   목록을 그대로 쓰기 때문입니다. View root가 빠지거나 다시 들어오면 root 목록도 바꿉니다. 자식 목록은 다음 경우에만
+   다시 만들고, 나머지는 이전 목록을 그대로 씁니다.
    - 자식이 삽입·삭제·이동됨. 부모·순서 경로가 있거나, 경로 없는 구조 기록인데 이전 source의 부모·이웃과 문서
      자리가 다른 경우입니다. 외부 변경 반영은 옮긴 node를 떼었다 다시 넣으며 경로 없이 기록합니다. 이웃만 비교하므로
      자리가 그대로인 기록(modifier 변경 등)은 형제 수와 무관합니다.
@@ -93,6 +95,10 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
    - View 밖으로 나간 node는 source에 없던 node(skip된 node)도 기록을 뺍니다. 그 node가 Boolean host면 operand에
      쓴 기록도 빠집니다. 외부 변경 반영은 node를 떼었다 다시 넣으며 경로 없는 구조 기록만 남기므로 이 경로로 View
      밖에 나갈 수 있습니다.
+   - 같은 change set에서 source를 빠지거나 새로 들어오는 subtree 안으로 옮겨 온 바뀐 node는 그 subtree의 처리가
+     결과를 정합니다. 그 node도 이전 기록과 배치 기록(layout 상자 의존 여부, 자식 배치 문맥)을 뺍니다. 새 subtree
+     변환이 그 node를 평가하면 새 기록이 들어갑니다. 평가하지 않으면(빠진 subtree, skip된 node 아래) 기록이 남지
+     않습니다. 전체 변환이 그 node를 보지 않는 것과 같습니다.
    - `BooleanHostSkipped`는 operand에만 붙으므로 이전·현재 operand의 기록만 봅니다.
    - operand 조상 표는 operand 표나 tree 구조가 바뀐 편집에서만 다시 만듭니다.
    - operand → host 목록은 host StableId 순입니다. 증분과 전체 변환이 같은 순서를 냅니다.
@@ -141,14 +147,18 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
 ## Consequences
 
 - 컨테이너의 속성 하나 변경은 그 node 하나만 다시 변환합니다(자손 수와 무관). modifier 편집(opacity·shadow·blur·
-  blend 등)도 같습니다. 자식 하나 삽입·삭제·이동은 그 node와 부모만 다시 변환합니다. 자식 목록은 다시 만들므로
-  목록 길이에 비례하는 비용이 남습니다. 자식 배치 문맥(`display`·`flex-direction`·`flex-wrap`·옛 `layout_mode`·
-  종류)이 바뀌면 자식을 모두 다시 변환합니다. 이 경우는 자식의 배치 규칙이 실제로 바뀔 수 있습니다. 인스턴스 편집은
+  blend 등)도 같습니다. 자유 배치 부모에서 자식 하나 삽입·삭제·이동은 그 node와 부모만 다시 변환합니다. 흐름 부모
+  (flex·grid·옛 `layout_mode`)에서는 형제의 layout 상자가 움직일 수 있습니다. 상자가 움직인 형제는 상자를 읽으므로
+  함께 다시 변환합니다(결정 3). 자식 목록은 다시 만들므로 목록 길이에 비례하는 비용이 남습니다. 자식 배치
+  문맥(`display`·`flex-direction`·`flex-wrap`·옛 `layout_mode`·종류)이 바뀌면 자식을 모두 다시 변환합니다. 이 경우는 자식의 배치 규칙이 실제로 바뀔 수 있습니다. 인스턴스 편집은
   문서 크기에 비례하는 색인·encode를 하지 않습니다.
-- 증분 결과는 전체 변환과 같습니다. 무작위 편집 시험이 이를 확인합니다. 시험은 48개 seed마다 160단계를 돌립니다.
-  - 편집 종류는 transform·크기·표시·잠금·layout longhand·이동·삽입·삭제·Boolean·modifier·인스턴스·Variant·
-    Fragment → Frame 변환입니다. Boolean operand는 아무 node나 고르므로 여러 host가 한 operand를 읽거나 geometry가
-    없는 operand(Frame 등)도 나옵니다.
+- 증분 결과는 전체 변환과 같습니다. 무작위 시험 두 개가 이를 확인합니다. seed마다 160단계를 돌립니다.
+  - command 하나짜리 change set 시험은 seed 48개를 돌립니다. 편집 종류는 transform·크기·표시·잠금·layout
+    longhand·이동·삽입·삭제·Boolean·modifier·인스턴스·Variant·Fragment → Frame 변환입니다. Boolean operand는 아무
+    node나 고르므로 여러 host가 한 operand를 읽거나 geometry가 없는 operand(Frame 등)도 나옵니다.
+  - 여러 command change set 시험은 한 transaction에 command 1\~3개를 넣습니다. 넷 중 한 번 꼴로 직전 transaction을
+    되돌립니다. 흐름 줄바꿈(`flex-wrap`)과 역방향(`row-reverse`·`column-reverse`)도 넣습니다. 기본 seed는 29개입니다
+    (0\~23과 아래 실패 seed 5개). `SCENE_EDIT_SEEDS=lo..hi`로 범위를 바꿀 수 있습니다.
   - 비교 기준은 같은 layout 결과로 변환한 source·skip·operand·소속·semantic hash입니다.
   - seed 12개였던 첫 판을 `f678705f` 코드에 맞춰 돌리면 operand skip 기록이 전체 변환과 달라 실패합니다. slot node
     편집 시험과 경로 없는 구조 기록 이동 시험도 실패합니다.
@@ -158,18 +168,34 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
     - 자식 300개 컨테이너의 modifier 편집과 자식 하나 삽입·이동·삭제. 다시 변환한 node가 1\~2개여야 합니다.
 
     넓힌 무작위 시험도 그 코드에서 seed 42로 실패합니다(공유 operand 기록). 그래서 seed를 48개로 늘렸습니다.
+  - 두 번째 반박 검토가 찾은 두 결함도 시험으로 고정했습니다. 둘 다 옮김과 부모 이탈이 한 change set에 함께 있을
+    때만 납니다. command 하나짜리 시험으로는 만들 수 없습니다. 고치기 전 코드(`95b4f9a4`)의 결과는 다음과 같습니다.
+    - 자식 있는 컨테이너를 source에서 빠지는 부모 밖으로 옮김(Frame 자식·Fragment 자식·이전 부모가 operand가 됨 등
+      5경우): 모두 `MissingNode`로 실패합니다. 빠지는 부모의 이전 subtree를 지울 때 옮긴 컨테이너의 자손까지
+      지웠습니다.
+    - skip된 node를 같은 change set에서 source를 드나드는 subtree 아래로 옮김(3경우): 조상이 operand가 되어 빠지는
+      경우와 조상이 다시 들어오는 경우가 실패합니다. 그 node의 skip 기록이 남았습니다. source에 있던 새 부모가 함께
+      빠지는 경우는 대조로 두었고, 고치기 전에도 맞습니다.
+    - 여러 command 시험의 seed 481·780·1367·1396·1467: 모두 실패합니다(`MissingNode` 4, skip 기록 1).
+  - 고친 코드로 여러 command 시험을 seed 0\~5999에서 돌렸습니다. scene 결과가 전체 변환과 다른 경우는 없었습니다.
+    seed 0\~1999는 검토용 사본(같은 command 순서)으로 돌렸습니다. 아래 layout 대체로 멈춘 seed 7개는 멈춘 단계
+    앞까지만 확인했습니다.
 - 남는 비용과 다른 작업의 몫은 다음과 같습니다.
   - 문서 → layout 갱신(`scene/document/layout.rs`)이 Variant 전환과 인스턴스 편집 비용의 대부분입니다.
     - 배치 규칙 함수의 할당, layout 입력 hash의 u128 나머지 연산, box 입력 재해석이 원인입니다.
     - 경로 key가 없는 modifier 변경(인스턴스 Transform 등)은 부모 자식 전체를 다시 펼칩니다.
   - 그래서 Variant 전환 p50은 이 결정만으로 10 ms 안에 들지 않습니다.
   - 재생 시나리오가 숨김 section까지 바꾸는 문제는 재생 측정 범위 작업의 몫입니다.
-- 무작위 시험에서 증분 layout이 전체 계산과 다른 경우를 찾았습니다. 둘 다 문서 → layout 갱신 작업에 넘깁니다. scene
+- 무작위 시험에서 증분 layout이 전체 계산과 다른 경우를 찾았습니다. 모두 문서 → layout 갱신 작업에 넘깁니다. scene
   시험은 같은 layout 결과로 비교하므로 이 차이와 무관하게 scene 변환을 검증합니다.
   - 숨긴 부모 아래로 node를 옮기면 그 node의 이전 상자가 `DocumentLayout`에 남습니다.
   - Fragment를 Frame으로 바꾸면(경로 없는 구조 기록) 증분 layout이 그 자식의 layout 입력을 다시 만들지 않습니다.
     `world` fixture의 Fragment 13을 바꾸면 자식 36이 증분 결과에서 y 15 px(흐름 배치), 전체 계산에서 y 0 px(자유
     배치)입니다. 전에는 Fragment였던 node라 layout session에 그 node의 자식 목록이 없어서입니다.
+  - 여러 command 시험을 넓은 seed로 돌리면 증분 layout이 relayout root를 찾지 못해 전체 layout으로 대신하는 경우가
+    있습니다(seed 2683·3692·3793·3805·4301·5074·5314). debug 빌드는 이 대체를 panic으로 알립니다(X.7.6). release는
+    전체 layout을 다시 계산합니다. layout crate를 `f678705f` 것으로 바꿔도 같은 seed에서 같은 panic이 납니다.
+    그래서 이 결정이 만든 문제가 아닙니다. 원인은 확인하지 않았습니다. 기본 seed에는 넣지 않았습니다.
 - `operand_hosts`의 host 순서가 StableId 순으로 바뀝니다. 순서를 의미로 쓰는 곳은 없습니다.
 
 ## Compatibility
@@ -257,6 +283,27 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
     193.6 / 201.7 → 196.3 / 212.4입니다. 다만 이 fixture는 컨테이너가 적습니다. 컨테이너마다 자식 배치 문맥을 남기는
     비용은 컨테이너가 많은 문서에서 따로 재지 않았습니다. 그 비용은 컨테이너마다 payload·layout record 조회와 값 3개
     복제입니다.
+- 두 번째 반박 검토 뒤 바꾼 부분(지울 key를 마지막에 고름, 덮인 subtree로 옮겨 온 node의 기록 정리)을 따로
+  쟀습니다. 고치기 전은 `95b4f9a4`, 고친 뒤는 이 결정의 최종 코드입니다. release로 번갈아 2회 쟀습니다. 기계 부하
+  평균은 15\~20이었습니다.
+  - `cargo xtask replay run`(20개 재생 파일): 모든 시나리오의 scene hash가 4회 모두 같고, 위 재생 측정의 고친 뒤
+    결과와도 같습니다. p50은 흔들림 안입니다(ms).
+    - Drag warm 0.636 / 0.578 → 0.596 / 0.580
+    - Undo warm 0.655 / 0.668 → 0.582 / 0.614
+    - Variant 전환 warm 22.3 / 23.3 → 21.1 / 20.7
+    - Pan warm 1.76 / 1.71 → 1.72 / 1.70
+  - 흐름 Frame 12(자식 n개)를 빼고 다시 넣는 `scene_edits` p50(µs, 20회)입니다. 측정 시험은 `edit_tests`에 잠시
+    더했고 커밋하지 않았습니다. 다시 변환한 node 수는 고치기 전과 같습니다. 빠질 때 1개, 다시 들어올 때는
+    subtree 전체라 자식 수보다 7개(Transform)·8개(operand, host 포함) 많습니다.
+
+    | 경우 | 고치기 전 | 고친 뒤 |
+    |---|---:|---:|
+    | 자식 4천 개, Boolean operand가 됨 | 3,272 / 2,870 | 2,798 / 2,958 |
+    | 자식 4천 개, operand에서 돌아옴 | 28,058 / 26,367 | 26,588 / 27,240 |
+    | 자식 2만 개, Boolean operand가 됨 | 17,912 / 17,376 | 17,475 / 17,226 |
+    | 자식 2만 개, operand에서 돌아옴 | 146,638 / 137,265 | 139,265 / 134,579 |
+    | 자식 2만 개, Transform modifier로 빠짐 | 148,267 / 142,661 | 146,611 / 148,137 |
+    | 자식 2만 개, Transform modifier를 뺌 | 272,959 / 264,588 | 266,224 / 271,701 |
 
 ## Security
 
