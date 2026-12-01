@@ -1665,20 +1665,34 @@ pub fn check_write(
     files: &BTreeMap<String, String>,
     removed: &BTreeSet<String>,
 ) -> Result<SourceSize, TextSourceError> {
+    let written = files
+        .iter()
+        .map(|(path, text)| (path.clone(), text.len() as u64))
+        .collect();
+    check_write_sizes(design, &written, removed)
+}
+
+/// [`check_write`]와 같고 쓸 파일을 크기(`design/` 기준 경로 → bytes 수)로 받습니다. 저장 journal 변경 목록으로
+/// 검사하는 원본 저장(`session::commit_source_plan`)이 씁니다. 디스크 목록을 읽지 못한 오류는 위치 있는
+/// [`TextSourceError::Io`]이고, 한도 초과는 Invalid입니다.
+pub fn check_write_sizes(
+    design: &Path,
+    written: &BTreeMap<String, u64>,
+    removed: &BTreeSet<String>,
+) -> Result<SourceSize, TextSourceError> {
     let mut size = SourceSize::default();
-    for (path, text) in files {
-        let len = text.len() as u64;
-        if len > MAX_INPUT_BYTES as u64 {
-            return Err(file_too_large(path, len));
+    for (path, len) in written {
+        if *len > MAX_INPUT_BYTES as u64 {
+            return Err(file_too_large(path, *len));
         }
-        size.add(path, len);
+        size.add(path, *len);
     }
     match fs::symlink_metadata(design) {
         Ok(metadata) if metadata.is_dir() => {
             let mut entries = Vec::new();
             collect(design, "", Symlinks::Skip, &mut entries)?;
             for entry in entries {
-                if !files.contains_key(&entry.relative) && !removed.contains(&entry.relative) {
+                if !written.contains_key(&entry.relative) && !removed.contains(&entry.relative) {
                     size.add(&entry.relative, entry.len);
                 }
             }

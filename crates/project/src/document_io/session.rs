@@ -84,10 +84,10 @@ use super::source_v4::incremental::{
     LibraryInput, ProjectInput, ViewSplits,
 };
 use super::source_v4::project::{
-    check_write, decode, encode, from_saved_documents, read_dir, TextProject, DOCUMENT_PATH,
+    check_write_sizes, decode, encode, from_saved_documents, read_dir, TextProject, DOCUMENT_PATH,
 };
 use super::source_v4::token::TokenSetSource;
-use super::text_source::TextSourceError;
+use super::text_source::{LocatedSourceError, TextSourceError};
 use crate::manifest::Manifest;
 use crate::path_resolver::ExternalAccess;
 use crate::root::MANIFEST_FILE;
@@ -552,7 +552,8 @@ pub fn commit(
 
 /// 이미 인코딩한 파일 집합을 [`plan_changes`] 규칙(bytes 비교)으로 씁니다. 저장 뒤 base는 `base`에 이 변경을
 /// 적용한 것입니다(지우지 않은 추가 root 문서 파일을 그대로 담음, ADR-0151 결정 1). 쓴 뒤의 `design/`(디스크에 남는
-/// 다른 원본 파일 포함)이 읽기 한도([`check_write`], ADR-0148)를 넘으면 아무것도 쓰지 않고 [`SourceCommitError::Encode`]입니다.
+/// 다른 원본 파일 포함)이 읽기 한도(ADR-0148)를 넘으면 아무것도 쓰지 않고 [`SourceCommitError::Encode`]입니다. 디스크
+/// 목록을 읽지 못하면 [`SourceCommitError::Journal`](I/O)입니다.
 pub fn commit_files(
     root: &Path,
     base: &SourceBase,
@@ -575,15 +576,7 @@ pub fn commit_files(
             layout_error: None,
         });
     }
-    // 쓴 뒤의 원본도 읽기 한도(전체 크기·파일 수) 안이어야 씁니다. 넘으면 아무것도 쓰지 않습니다(ADR-0148).
-    let design_prefix = format!("{DESIGN_DIR}/");
-    let removed: BTreeSet<String> = changes
-        .iter()
-        .filter(|change| matches!(change.kind(), ChangeKind::Delete))
-        .filter_map(|change| change.path().strip_prefix(&design_prefix))
-        .map(str::to_owned)
-        .collect();
-    check_write(&root.join(DESIGN_DIR), files, &removed).map_err(SourceCommitError::Encode)?;
+    write_limit(root, &changes)?;
     let report = match journal::commit(root, &changes, MAX_INPUT_BYTES as u64) {
         Ok(report) => report,
         Err(JournalError::Stale { paths }) => {
@@ -606,6 +599,50 @@ pub fn commit_files(
         deleted: report.deleted,
         layout_error: None,
     })
+}
+
+/// 저장 journal 변경을 쓴 뒤의 `design/`도 읽기 한도(전체 크기·파일 수·컴포넌트 몫, ADR-0148) 안인지 쓰기 전에
+/// 검사합니다. 쓸 파일과 지울 파일은 `changes`이고 디스크의 나머지 원본 파일도 셉니다. 넘으면
+/// [`SourceCommitError::Encode`]이고, 디스크 목록을 읽지 못한 I/O 오류는 [`SourceCommitError::Journal`]의
+/// [`JournalError::Io`]입니다(원본을 쓸 수 없는 의미가 아니라 쓰기 실패).
+fn write_limit(root: &Path, changes: &[JournalChange]) -> Result<(), SourceCommitError> {
+    let prefix = format!("{DESIGN_DIR}/");
+    let mut written = BTreeMap::new();
+    let mut removed = BTreeSet::new();
+    for change in changes {
+        let Some(path) = change.path().strip_prefix(&prefix) else {
+            continue;
+        };
+        match change.kind() {
+            ChangeKind::Write(bytes) => {
+                written.insert(path.to_owned(), bytes.len() as u64);
+            }
+            ChangeKind::Delete => {
+                removed.insert(path.to_owned());
+            }
+        }
+    }
+    let design = root.join(DESIGN_DIR);
+    match check_write_sizes(&design, &written, &removed) {
+        Ok(_) => Ok(()),
+        Err(TextSourceError::Io(source)) => Err(SourceCommitError::Journal(JournalError::Io {
+            path: design,
+            source,
+        })),
+        Err(TextSourceError::Located(located))
+            if matches!(located.cause, TextSourceError::Io(_)) =>
+        {
+            let LocatedSourceError { path, cause, .. } = *located;
+            Err(match cause {
+                TextSourceError::Io(source) => SourceCommitError::Journal(JournalError::Io {
+                    path: design.join(path),
+                    source,
+                }),
+                other => SourceCommitError::Encode(other),
+            })
+        }
+        Err(error) => Err(SourceCommitError::Encode(error)),
+    }
 }
 
 /// 원본 저장 기록 파일(프로젝트 root 기준, ADR-0150 결정 3). Git 밖 로컬 cache입니다.
@@ -1054,7 +1091,9 @@ pub fn plan_source_save(
     })
 }
 
-/// [`plan_source_save`] 계획을 저장 journal 한 거래로 쓰고(바뀐 것이 없으면 쓰지 않음) 저장 기록을 남깁니다. 기록을
+/// [`plan_source_save`] 계획을 저장 journal 한 거래로 쓰고(바뀐 것이 없으면 쓰지 않음) 저장 기록을 남깁니다. 쓰기 전에
+/// 쓴 뒤의 `design/`이 읽기 한도(전체 크기·파일 수·컴포넌트 몫, ADR-0148) 안인지 보고, 넘으면 아무것도 쓰지 않고
+/// [`SourceCommitError::Encode`]입니다. 앱 창 자동 저장·CLI·MCP·엔진 session([`commit`])이 모두 이 함수로 씁니다. 기록을
 /// 쓰지 못해도 저장은 성공입니다(다음 저장이 모든 파일을 렌더링함). 그 이유는 [`SourceCommit::layout_error`]입니다.
 pub fn commit_source_plan(
     root: &Path,
@@ -1063,6 +1102,8 @@ pub fn commit_source_plan(
     let (written, deleted) = if plan.changes.is_empty() {
         (0, 0)
     } else {
+        // 쓴 뒤의 원본도 읽기 한도 안이어야 씁니다. 넘으면 아무것도 쓰지 않습니다(ADR-0148).
+        write_limit(root, &plan.changes)?;
         match journal::commit(root, &plan.changes, MAX_INPUT_BYTES as u64) {
             Ok(report) => (report.written, report.deleted),
             Err(JournalError::Stale { paths }) => {

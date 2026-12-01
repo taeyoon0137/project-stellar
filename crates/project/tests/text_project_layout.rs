@@ -23,7 +23,10 @@ use stellar_document::frame::{CornerRadius, FramePayload};
 use stellar_document::model::DocumentModel;
 use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
 use stellar_document::shape::{RectangleParams, ShapeGeometry};
-use stellar_project::document_io::session::{commit_files, SourceBase};
+use stellar_project::document_io::session::{
+    commit_files, commit_source_plan, plan_source_save, DocumentSave, SourceBase,
+    SourceCommitError, SourceTexts, DESIGN_DIR,
+};
 use stellar_project::document_io::source_v4::project::{
     check_write, decode, encode, read_dir, write_new, EncodedProject, TextProject,
     MAX_COMPONENT_BYTES, MAX_COMPONENT_FILES, MAX_PROJECT_BYTES, MAX_PROJECT_FILES,
@@ -821,6 +824,116 @@ fn saving_past_the_total_read_limit_is_refused_and_reading_names_the_limit() {
             Some("file-too-large")
         )
     );
+}
+
+/// 앱 창 자동 저장·CLI·MCP·엔진 session이 모두 거치는 원본 저장(`plan_source_save` → `commit_source_plan`)도 쓴 뒤의
+/// `design/`이 읽기 한도를 넘으면 아무것도 쓰지 않고 거부합니다(ADR-0148). 디스크에 남는 다른 원본 파일(기본값 세트·
+/// 이번 저장이 다루지 않는 컴포넌트 파일)까지 셉니다. 전체 크기(512 MiB)·파일 수(32,768개)·컴포넌트 몫(64 MiB)을 각각
+/// 넘깁니다. 디스크 목록을 읽지 못하면 원본으로 쓸 수 없는 의미(Encode)가 아니라 쓰기 실패(journal I/O)입니다.
+#[test]
+fn source_saves_past_the_read_limits_are_refused_before_writing() {
+    let doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+    let model = doc.model();
+    let records = model.to_records().unwrap();
+    let context = model.context().live(&model);
+    let images = BTreeMap::new();
+    // 문서 밖 의미(컴포넌트·token)는 다루지 않는 저장(앱 창·CLI·MCP와 같음).
+    let save = |root: &Path| {
+        let plan = plan_source_save(
+            &SourceBase::default(),
+            None,
+            Some(&DocumentSave {
+                records: &records,
+                context: &context,
+                library: None,
+                images: &images,
+                before: None,
+            }),
+            None,
+            SourceTexts::Disk(root),
+        )
+        .unwrap();
+        assert!(plan.writes >= 3, "{}", plan.writes);
+        commit_source_plan(root, &plan)
+    };
+    let refused = |root: &Path, expected: &str| {
+        match save(root) {
+            Err(SourceCommitError::Encode(error)) => {
+                assert!(error.to_string().contains(expected), "{error}")
+            }
+            other => panic!("{expected}: 거부되어야 합니다: {other:?}"),
+        }
+        assert!(!root.join(DESIGN_DIR).join("document.stellar.yaml").exists());
+    };
+
+    // 전체 크기: 기본값 세트 폴더의 1 MiB sparse 파일로 한도를 정확히 채웁니다.
+    let dir = TempDir::new("layout-plan-total-limit");
+    let filler = dir.path.join(DESIGN_DIR).join("style-defaults");
+    std::fs::create_dir_all(&filler).unwrap();
+    for n in 0..MAX_PROJECT_BYTES / MAX_INPUT_BYTES as u64 {
+        let file = std::fs::File::create(filler.join(format!("f{n:04}.stellar.yaml"))).unwrap();
+        file.set_len(MAX_INPUT_BYTES as u64).unwrap();
+    }
+    refused(&dir.path, "전체 상한");
+
+    // 파일 수: 빈 기본값 세트 파일로 한도보다 하나 적게 채웁니다. 저장은 파일 셋 이상을 씁니다.
+    let dir = TempDir::new("layout-plan-file-limit");
+    let filler = dir.path.join(DESIGN_DIR).join("style-defaults");
+    std::fs::create_dir_all(&filler).unwrap();
+    for n in 0..MAX_PROJECT_FILES - 1 {
+        std::fs::File::create(filler.join(format!("f{n:05}.stellar.yaml"))).unwrap();
+    }
+    refused(&dir.path, "파일 수");
+
+    // 컴포넌트 몫: 이 저장이 다루지 않는 컴포넌트 파일이 이미 64 MiB를 넘습니다.
+    let dir = TempDir::new("layout-plan-component-limit");
+    let components = dir.path.join(DESIGN_DIR).join("components");
+    std::fs::create_dir_all(&components).unwrap();
+    for n in 0..=MAX_COMPONENT_BYTES / MAX_INPUT_BYTES as u64 {
+        let file =
+            std::fs::File::create(components.join(format!("c{n:03}-000000000000.stellar.yaml")))
+                .unwrap();
+        file.set_len(MAX_INPUT_BYTES as u64).unwrap();
+    }
+    refused(&dir.path, "컴포넌트 상한");
+
+    // 같은 폴더에서 한도 안이면 씁니다(위 거부가 한도 때문임을 확인).
+    let dir = TempDir::new("layout-plan-within-limit");
+    let commit = save(&dir.path).unwrap();
+    assert!(commit.written >= 3);
+    assert!(dir
+        .path
+        .join(DESIGN_DIR)
+        .join("document.stellar.yaml")
+        .exists());
+
+    // 목록을 읽지 못한 폴더: I/O 쓰기 실패로 분류하고 아무것도 쓰지 않습니다.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("layout-plan-unlistable");
+        let closed = dir.path.join(DESIGN_DIR).join("style-defaults");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = save(&dir.path);
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // 권한을 무시하는 실행(root)에서는 목록을 읽으므로 저장이 성공합니다.
+        if std::fs::read_dir(&closed).is_ok() && result.is_ok() {
+            return;
+        }
+        match result {
+            Err(SourceCommitError::Journal(stellar_storage::journal::JournalError::Io {
+                path,
+                ..
+            })) => assert!(path.ends_with("style-defaults"), "{}", path.display()),
+            other => panic!("I/O 쓰기 실패여야 합니다: {other:?}"),
+        }
+        assert!(!dir
+            .path
+            .join(DESIGN_DIR)
+            .join("document.stellar.yaml")
+            .exists());
+    }
 }
 
 /// 컴포넌트 원본만 읽는 경로(병합 적용, HEAD 컴포넌트 라이브러리, 원본 없는 변환)의 한도(`components/` 바로 아래 파일
