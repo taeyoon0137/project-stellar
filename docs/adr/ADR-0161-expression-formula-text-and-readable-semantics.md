@@ -227,11 +227,23 @@ variants:
   1). 왼쪽 결합 연산 줄도 항마다 깊이를 확인합니다. 시험: 10만 항 `+`·`-`·`*`·`and`·`or` 줄은 512 KiB·2 MiB stack thread에서
   오류이고, 괄호·부호 반전·`not`·`-`·호출 10만 겹도 오류입니다(`deep_formulas_are_bounded_on_small_stacks`). token 원본의
   10만 항 식 문장도 512 KiB thread에서 오류입니다(`long_formula_lines_are_errors_not_stack_overflows`).
-- 상한 안에서 가장 깊은 문장(괄호 127겹, 부호 반전 63겹, id 표기가 붙은 64단계 부호 반전, 호출 63겹, 오른쪽 중첩 덧셈
-  63겹)을 읽고 다시 쓰는 데 필요한 stack을 작업 기계에서 쟀습니다: release 192 KiB 이하, debug 768 KiB 이하. 시험은 그보다
-  한 단계 큰 stack(release 256 KiB, debug 1 MiB)에서 이 문장들을 읽습니다.
-- 원본 파일 상한(1 MiB)이 문장 길이를 묶습니다. 모든 실패는 위치와 함께 오류로 돌려주며 panic하지 않습니다. 결과 AST는 기존
-  구조 검증(`ExpressionAst::new`: id 중복·도달·cycle)을 그대로 통과해야 합니다.
+- 잰 문장 가운데 가장 많은 stack을 쓴 것은 두 상한을 함께 채운 문장입니다: `match`·`if`·호출·연산 자리를 63겹 둔 안(AST
+  깊이 64)에 괄호를 64겹 더 둔 문장(문법 중첩 128). 괄호를 한 겹 더 두면 문법 중첩 상한에서 거부되지만, 거부되기 전까지 거의
+  같은 stack을 씁니다. 텍스트 원본 읽기(`parse_canonical`)도 정규형을 확인하기 전에 이 문장을 끝까지 읽습니다. 작업
+  기계(macOS aarch64, 2026-12-01)에서 16 KiB 단위로 잰 최대 필요량은 release 224 KiB, debug 1,056 KiB입니다. 식 문장만 읽고
+  쓰면 release 224 KiB, debug 1,040 KiB이고, 텍스트 원본 값 표기(`parse_formula`)와 token 원본 읽기를 거치면 release 224 KiB,
+  debug 1,056 KiB입니다. 잰 정규 문장(텍스트 원본이 받는 문장) 가운데서는 `match` 63겹이 가장 많이 써서 release 144 KiB,
+  debug 688 KiB이고, id 표기가 붙은 64단계 부호 반전은 release 128 KiB, debug 528 KiB입니다. 시험은 측정 최대값의 약 1.3배
+  stack(release 288 KiB, debug 1,344 KiB)에서 상한 안 문장과 괄호를 한 겹 더 둔 거부 문장을 읽습니다
+  (`deep_formulas_are_bounded_on_small_stacks`).
+- 두 상한의 셈은 바꾸지 않았습니다. 정규 문장 `-(-(…-(1)…))`(부호 반전 63겹)은 안쪽 끝에서 AST 조상 63개와 문법 중첩
+  127단계를 함께 쓰므로, 두 값의 합을 묶는 상한을 두어도 정규 문장을 받으려면 합 상한이 190 이상이어야 합니다. 그 상한에서
+  최악 문장은 괄호 한 겹만 줄어 필요량이 거의 같습니다.
+- 원본 파일 상한(1 MiB)이 문장 길이를 묶습니다. 모든 실패는 위치와 함께 오류로 돌려주며 panic하지 않습니다. 시험: 문법
+  조각을 무작위로 이어 붙인 문장(닫히지 않은 괄호·문자열·escape, 여러 byte 글자 포함)을 시험 표기로 20만 개, 텍스트 원본 값
+  표기로 10만 개 읽어도 panic이 없습니다(`malformed_text_returns_errors_without_panicking`,
+  `malformed_source_text_returns_errors_without_panicking`). 결과 AST는 기존 구조 검증(`ExpressionAst::new`: id 중복·도달·
+  cycle)을 그대로 통과해야 합니다.
 
 ## Migration
 
@@ -249,3 +261,13 @@ variants:
 - **library Context(결정 7, Consequences)**: reader가 Context를 돌려주는 것까지가 이 결정의 범위이고, 사용 프로젝트에 싣는
   일은 후속임을 명시했습니다.
 - **Security·Performance**: 실제 보장 범위와 작업 기계 실측값으로 고쳤습니다.
+
+## 개정(2026-12-01, 반박 검토 2차 반영)
+
+- **panic 없음(Security)**: `null(<타입>)` 리터럴의 타입 이름 끝을 찾을 때 `null(enum(`처럼 `enum(` 뒤에 `)`가 없으면 범위
+  밖을 잘라 panic했습니다. release는 panic이 process 중단이라 손으로 고친 원본 한 줄이 앱·CLI·MCP를 멈출 수 있었습니다(재현
+  확인). 이제 찾은 `)` 위치에서만 다시 찾고, 없으면 "`null(…)`의 괄호가 닫히지 않았습니다" 오류를 위치와 함께 돌려줍니다.
+  읽기 함수들이 잘못된 입력에서 panic하지 않는지 보는 무작위 시험을 더했습니다(Security).
+- **stack 필요량(Security)**: 처음 적은 최대 필요량(release 192 KiB, debug 768 KiB)은 두 상한을 따로 채운 문장만 잰
+  값이었습니다. 두 상한을 함께 채운 문장으로 다시 재어 고쳤고(release 224 KiB, debug 1,056 KiB), 그 문장들과 괄호를 한 겹 더
+  둔 거부 문장을 시험에 넣고 시험 stack을 맞췄습니다. 상한 셈은 바꾸지 않았습니다(이유는 Security).
