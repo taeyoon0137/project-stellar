@@ -317,3 +317,35 @@ fn add_failure_restores_the_working_tree_with_an_inverse_transaction() {
     assert_eq!(*failing.entries.borrow(), entries);
     assert!(recover_interrupted(&root).unwrap().transactions.is_empty());
 }
+
+/// conflict 세션 적용도 쓴 뒤의 원본이 읽기 한도 안인지 쓰기 전에 봅니다(ADR-0148 개정). 넘으면 아무것도 쓰지 않습니다.
+#[test]
+fn a_resolution_that_would_exceed_the_source_limits_is_not_written() {
+    use stellar_project::document_io::source_v4::project::MAX_PROJECT_BYTES;
+    let dir = TempDir::new("apply-limits");
+    let design = dir.path.join("design/style-defaults");
+    std::fs::create_dir_all(&design).unwrap();
+    let mut left = MAX_PROJECT_BYTES - 10;
+    let mut index = 0;
+    while left > 0 {
+        let len = left.min(1024 * 1024);
+        std::fs::File::create(design.join(format!("f{index}.stellar.yaml")))
+            .unwrap()
+            .set_len(len)
+            .unwrap();
+        left -= len;
+        index += 1;
+    }
+    let target = |bytes: usize| Target {
+        path: PathBuf::from("design/components/New-000000000000.stellar.yaml"),
+        key: "design/components/New-000000000000.stellar.yaml".into(),
+        previous: None,
+        next: Some(vec![b'a'; bytes]),
+    };
+    assert!(check_limits(&dir.path, &[target(10)]).is_ok());
+    let error = check_limits(&dir.path, &[target(11)]).unwrap_err();
+    assert!(
+        matches!(&error, ApplyError::Plan(PlanError::Encode { reason, .. }) if reason.contains("전체 상한")),
+        "{error}"
+    );
+}

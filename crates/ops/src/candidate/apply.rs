@@ -246,6 +246,48 @@ fn differing(
         .collect()
 }
 
+/// 쓴 뒤의 `design/`이 텍스트 원본 읽기 한도(전체 512 MiB·32,768개, 컴포넌트 몫 64 MiB·4,096개, 파일 하나 1 MiB,
+/// ADR-0148) 안인지 봅니다. 원본 저장(`commit_source_plan`)과 같은 검사이고, 넘으면 아무것도 쓰지 않습니다(ADR-0148
+/// 개정: conflict 세션 적용도 다시 열 수 없는 원본을 쓰지 않음).
+fn check_limits(root: &Path, targets: &[Target]) -> Result<(), ApplyError> {
+    let mut written = std::collections::BTreeMap::new();
+    let mut removed = std::collections::BTreeSet::new();
+    for target in targets {
+        let Some(relative) = target.key.strip_prefix("design/") else {
+            continue;
+        };
+        if !relative.ends_with(".stellar.yaml") {
+            continue;
+        }
+        match &target.next {
+            Some(bytes) => {
+                written.insert(relative.to_owned(), bytes.len() as u64);
+            }
+            None => {
+                removed.insert(relative.to_owned());
+            }
+        }
+    }
+    if written.is_empty() && removed.is_empty() {
+        return Ok(());
+    }
+    stellar_project::document_io::source_v4::project::check_write_sizes(
+        &root.join("design"),
+        &written,
+        &removed,
+    )
+    .map(|_| ())
+    .map_err(|error| {
+        ApplyError::Plan(PlanError::Encode {
+            path: error.location().map_or_else(
+                || PathBuf::from("design"),
+                |at| Path::new("design").join(&at.path),
+            ),
+            reason: error.to_string(),
+        })
+    })
+}
+
 /// 계획을 journal 거래 하나로 씁니다.
 fn write_plan(root: &Path, targets: &[Target]) -> Result<(), ApplyError> {
     let forward = changes(targets, |t| &t.previous, |t| &t.next);
@@ -295,6 +337,7 @@ pub fn apply_session(
     recover_interrupted(root).map_err(ApplyError::Recover)?;
     check_fresh(git, session)?;
     let targets = targets(root, &plan)?;
+    check_limits(root, &targets)?;
     write_plan(root, &targets)?;
     if let Err(error) = git.add(root, &plan.add) {
         let unrestored = restore(root, &targets);
