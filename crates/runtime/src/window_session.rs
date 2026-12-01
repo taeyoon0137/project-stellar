@@ -1181,6 +1181,35 @@ fn reopen_tabs(history: &mut WindowHistory, model: &DocumentModel, old: &ViewTab
     }
 }
 
+/// 저장 반영([`ProjectWindowSession::apply_save`])이 새 값으로 바꿔 낀 옛 값들. 직전 저장 기록의 문서 레코드와 옛
+/// generation·chunk 목록은 node 수에 비례해 해제가 듭니다(Frame 2만 개에서 약 0.4 ms, release). 반영은 document
+/// thread에서 하므로 그 해제를 따로 띄운 thread에 넘깁니다(ADR-0072 개정). thread를 띄우지 못하면 여기서 버립니다.
+#[derive(Default)]
+struct Released {
+    saved_source: Option<SavedSource>,
+    source: Option<SourceMode>,
+    loaded: Option<LoadedGeneration>,
+    chunks: Option<BTreeSet<ChunkId>>,
+    asset_chunks: Option<std::sync::Arc<std::collections::BTreeMap<StableId, ContentHash>>>,
+}
+
+impl Released {
+    fn release(self) {
+        let empty = self.saved_source.is_none()
+            && self.source.is_none()
+            && self.loaded.is_none()
+            && self.chunks.is_none()
+            && self.asset_chunks.is_none();
+        if empty {
+            return;
+        }
+        // `spawn`이 실패하면 넘긴 closure(와 이 값)는 이 thread에서 버려집니다.
+        let _ = std::thread::Builder::new()
+            .name("stellar-save-release".into())
+            .spawn(move || drop(self));
+    }
+}
+
 /// 작업 문서 하나: 이 창의 문서 state와 로드할 때 읽은 그 문서의 chunk.
 #[derive(Debug)]
 pub(crate) struct WindowDocument {
@@ -2574,19 +2603,29 @@ impl ProjectWindowSession {
         }
         let result = outcome(self);
         let document = self.document.as_mut().expect("같은 문서를 확인함");
+        // 바꿔 낀 옛 값(직전 저장 기록의 문서 레코드, 옛 generation과 chunk)은 writer가 캡처를 놓은 뒤라 이 창이 마지막
+        // 소유자입니다. 그 해제는 node 수에 비례하므로 document thread에서 하지 않습니다(ADR-0072 개정).
+        let mut released = Released::default();
         if let Some((loaded, chunks)) = written.saved {
-            self.asset_chunks = std::sync::Arc::new(asset_chunks_of(&loaded));
-            self.loaded = Some(loaded);
-            document.owned_chunks = chunks;
+            released.asset_chunks = Some(std::mem::replace(
+                &mut self.asset_chunks,
+                std::sync::Arc::new(asset_chunks_of(&loaded)),
+            ));
+            released.loaded = self.loaded.replace(loaded);
+            released.chunks = Some(std::mem::replace(&mut document.owned_chunks, chunks));
         }
         document.saved_revision = written.revision;
         if let Some(text) = written.text {
-            self.source = SourceMode::Text {
-                base: text.after,
-                library: text.library,
-            };
-            self.saved_source = Some(text.saved);
+            released.source = Some(std::mem::replace(
+                &mut self.source,
+                SourceMode::Text {
+                    base: text.after,
+                    library: text.library,
+                },
+            ));
+            released.saved_source = self.saved_source.replace(text.saved);
         }
+        released.release();
         self.style_defaults_base = written.style_defaults;
         self.reconcile_pending = false;
         // 열기 맞춤 쓰기가 실패해 남은 다시 만들기 입력(추가 root 문서 모델 사본 등)은 이 저장이 맞췄으므로 버립니다.
