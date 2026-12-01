@@ -170,7 +170,7 @@ impl ResizeGesture {
         update: &ResizeUpdate,
         new_modifier: &mut dyn FnMut() -> StableId,
     ) -> Result<Vec<Command>, TransformError> {
-        let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+        let set = model_style_set(model)?;
         let mut commands = Vec::new();
         match self.space {
             ResizeSpace::Local => {

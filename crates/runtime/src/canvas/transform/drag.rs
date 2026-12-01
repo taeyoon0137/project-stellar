@@ -82,7 +82,7 @@ impl MoveDrag {
             return Err(TransformError::Stale);
         }
         let targets = geometries(scene, &roots)?;
-        let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+        let set = model_style_set(model)?;
         let options = CollectOptions {
             visible,
             flow_child: roots.iter().any(|&n| flow_parent(model, set, n).is_flow()),

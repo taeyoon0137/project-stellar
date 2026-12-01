@@ -22,6 +22,7 @@ use stellar_commands::id::{CommandId, CommandOrigin};
 use stellar_commands::transaction::CommandTransaction;
 use stellar_core_types::ids::StableId;
 use stellar_core_types::value::{Transform2D, Vec2};
+use stellar_document::css::style_defaults::StyleDefaultsError;
 use stellar_document::model::DocumentModel;
 use stellar_scene::bounds::Aabb;
 
@@ -45,6 +46,10 @@ pub enum TransformError {
     Stale,
     /// 이 조합은 비활성입니다. 코드는 도움말에 씁니다(`flow-child`, `mixed-parents`, `justify-content` 등).
     Disabled(&'static str),
+    /// 모델의 활성 기본값 세트를 풀지 못해 배치를 정할 수 없습니다(ADR-0154 결정 2). 세트 오류를 그대로 담습니다.
+    /// code는 [`StyleDefaultsError::code`]이고, 사용자 세트 파일을 읽지 못했으면 문장에 깨진 파일 경로와 그 code가
+    /// 있습니다.
+    StyleDefaults(StyleDefaultsError),
     /// 배치 쓰기를 만들 수 없습니다(잠금·표현 불가).
     Place(PlaceError),
     /// 묶음 명령 오류.
@@ -55,6 +60,12 @@ pub enum TransformError {
     Ids,
     /// 창 history 기록 실패.
     Edit(String),
+}
+
+impl From<&StyleDefaultsError> for TransformError {
+    fn from(error: &StyleDefaultsError) -> TransformError {
+        TransformError::StyleDefaults(error.clone())
+    }
 }
 
 impl From<PlaceError> for TransformError {

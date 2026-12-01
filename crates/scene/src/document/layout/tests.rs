@@ -1110,7 +1110,7 @@ fn an_unresolvable_style_set_is_reported_instead_of_falling_back_to_css() {
     assert!(built
         .layout()
         .error()
-        .is_some_and(|e| e.contains("missing")));
+        .is_some_and(|e| e.contains("missing") && e.contains("unknown-style-defaults")));
     assert!(built.layout().style_set().is_none());
     assert_eq!(
         built.skipped.get(&SceneKey::node(sid(11))),

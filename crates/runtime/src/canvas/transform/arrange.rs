@@ -73,7 +73,7 @@ pub fn align(
         AlignTo::Auto => None,
         AlignTo::Primary => window.view().selection().primary(),
     };
-    let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+    let set = model_style_set(model)?;
     let mut ids = FreshIds::default();
     let commands = plan::align(
         model,
@@ -95,7 +95,7 @@ pub fn distribute(
     distribute: Distribute,
 ) -> Result<bool, TransformError> {
     let (model, _root, roots) = selection_roots(window)?;
-    let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+    let set = model_style_set(model)?;
     let mut ids = FreshIds::default();
     let commands = plan::distribute(
         model,
@@ -116,7 +116,7 @@ pub fn arrange_grid(
     gap: f32,
 ) -> Result<bool, TransformError> {
     let (model, _root, roots) = selection_roots(window)?;
-    let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+    let set = model_style_set(model)?;
     let mut ids = FreshIds::default();
     let commands = plan::arrange_grid(
         model,
@@ -145,7 +145,7 @@ pub fn order(
     direction: SiblingOrder,
 ) -> Result<OrderOutcome, TransformError> {
     let (model, _root, roots) = selection_roots(window)?;
-    let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+    let set = model_style_set(model)?;
     let plan = order_commands(model, set, &roots, direction)?;
     let flow = plan.flow_order_changed;
     let changed = super::commit(window, plan.commands, history_label::REORDER)?;
@@ -175,7 +175,7 @@ pub fn frame_selection_of(
     scene: &CanvasScene,
 ) -> Result<StableId, TransformError> {
     let (model, _root, roots) = selection_roots(window)?;
-    let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+    let set = model_style_set(model)?;
     let targets = geometries(scene, &roots)?;
     let bounds = union(targets.iter().filter_map(NodeGeometry::parent_bounds))
         .ok_or(TransformError::Stale)?;

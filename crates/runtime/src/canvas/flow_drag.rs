@@ -264,7 +264,7 @@ impl FlowDrag {
             return Err(TransformError::Disabled("single-flow-child"));
         };
         let node = *node;
-        let set = model_style_set(model).map_err(|_| TransformError::Disabled("style-defaults"))?;
+        let set = model_style_set(model)?;
         let flow = flow_parent(model, set, node);
         if flow == FlowParent::Legacy {
             return Err(TransformError::Disabled("legacy-layout"));

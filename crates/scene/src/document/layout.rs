@@ -521,8 +521,9 @@ impl DocumentLayout {
             Ok(set) => layout.set = Some(Arc::clone(set)),
             Err(error) => {
                 layout.error = Some(format!(
-                    "기본값 세트 {}를 풀 수 없습니다: {error}",
-                    model.style_defaults()
+                    "기본값 세트 {}를 풀 수 없습니다({}): {error}",
+                    model.style_defaults(),
+                    error.code()
                 ));
                 return layout;
             }
@@ -593,7 +594,8 @@ impl DocumentLayout {
         self.root
     }
 
-    /// 입력을 만들거나 계산하지 못한 이유. 결과가 있으면 `None`입니다.
+    /// 입력을 만들거나 계산하지 못한 이유. 결과가 있으면 `None`입니다. 활성 기본값 세트를 풀지 못했으면 그 code와
+    /// 문장(사용자 세트 파일을 읽지 못했으면 깨진 파일과 그 code)이 있습니다.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
