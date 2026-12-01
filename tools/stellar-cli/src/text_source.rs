@@ -18,7 +18,9 @@ pub(crate) fn operation_error(error: &TextSourceOperationError) -> CliError {
         }
         TextSourceOperationError::Invalid(_) => (ExitStatus::DataErr, "text-source-invalid"),
         TextSourceOperationError::Changed => (ExitStatus::TempFail, "text-source-changed"),
-        TextSourceOperationError::Io(kind) => (ExitStatus::from_io_kind(*kind), "text-source-io"),
+        TextSourceOperationError::Io(kind) | TextSourceOperationError::SourceIo { kind, .. } => {
+            (ExitStatus::from_io_kind(*kind), "text-source-io")
+        }
         TextSourceOperationError::Apply(error) => return crate::apply::apply_error(error),
     };
     CliError::new(status, code, error.to_string())

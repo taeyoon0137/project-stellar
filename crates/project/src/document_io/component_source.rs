@@ -859,10 +859,12 @@ fn source_paths(dir: &Path) -> Result<Vec<PathBuf>, TextSourceError> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
+        // macOS가 exFAT 같은 볼륨에 만드는 AppleDouble 파일은 원본이 아닙니다(ADR-0149 결정 7).
         if entry
             .file_name()
             .as_encoded_bytes()
             .ends_with(EXT.as_bytes())
+            && !source_file::is_apple_double(&entry.path())?
         {
             if paths.len() == MAX_COMPONENT_FILES {
                 return Err(invalid("컴포넌트 파일 수 상한 초과"));

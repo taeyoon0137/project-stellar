@@ -133,18 +133,19 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
 
 | 한도 | 값 | 판정 | 오류 |
 |---|---|---|---|
-| 파일 하나 | 1,048,576 byte(1 MiB, `MAX_INPUT_BYTES`) | metadata 크기 > 상한이면 거부. 정확히 1 MiB는 허용 | I/O `FileTooLarge`, 경로와 크기 |
-| 파일 수 `MAX_PROJECT_FILES` | 32,768 | `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 수 > 상한이면 거부 | I/O `FileTooLarge`, 파일 수와 상한 |
-| 전체 크기 `MAX_PROJECT_BYTES` | 536,870,912 byte(512 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 512 MiB는 허용 | I/O `FileTooLarge`, 합계와 상한 |
-| 컴포넌트 몫 파일 수 `MAX_COMPONENT_FILES` | 4,096 | 그 가운데 `components/` 바로 아래 `.stellar.yaml` 수 > 상한이면 거부 | I/O `FileTooLarge`, 파일 수와 상한 |
-| 컴포넌트 몫 크기 `MAX_COMPONENT_BYTES` | 67,108,864 byte(64 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 64 MiB는 허용 | I/O `FileTooLarge`, 합계와 상한 |
+| 파일 하나 | 1,048,576 byte(1 MiB, `MAX_INPUT_BYTES`) | metadata 크기 > 상한이면 거부. 정확히 1 MiB는 허용 | `Invalid`(`file-too-large`), 그 파일 경로와 크기 |
+| 파일 수 `MAX_PROJECT_FILES` | 32,768 | `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 수 > 상한이면 거부 | `Invalid`(`file-too-large`), 파일 수와 상한 |
+| 전체 크기 `MAX_PROJECT_BYTES` | 536,870,912 byte(512 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 512 MiB는 허용 | `Invalid`(`file-too-large`), 합계와 상한 |
+| 컴포넌트 몫 파일 수 `MAX_COMPONENT_FILES` | 4,096 | 그 가운데 `components/` 바로 아래 `.stellar.yaml` 수 > 상한이면 거부 | `Invalid`(`file-too-large`), 파일 수와 상한 |
+| 컴포넌트 몫 크기 `MAX_COMPONENT_BYTES` | 67,108,864 byte(64 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 64 MiB는 허용 | `Invalid`(`file-too-large`), 합계와 상한 |
 | `$ref` 깊이 | 문서 깊이 상한(64) + 1 | View 파일에서 `$ref`를 따라온 횟수가 넘으면 그 파일을 해석하기 전에 거부 | `Invalid` |
 
 - 컴포넌트 몫은 컴포넌트 정의만 읽는 경로(`component_source::read_project_library`·`project_source_index`, HEAD 컴포넌트
   라이브러리 `saved_project::head`)의 한도와 같은 상수입니다. 그 경로들은 `components/` 바로 아래 파일만 보므로, 아래 폴더의
   파일은 컴포넌트 몫에 넣지 않고 전체 몫에만 셉니다(ADR-0148 결정 4).
 - 읽기(`read_dir`)는 파일 목록과 metadata 크기만 먼저 모아 위 다섯 크기 한도를 판정하고, 통과할 때만 내용을 읽습니다. 목록은
-  파일 수 상한을 넘는 순간 멈춥니다. 목록 뒤에 파일이 커지면 남은 예산을 상한으로 다시 막습니다(`storage::source_file::read`).
+  파일 수 상한을 넘는 순간 멈춥니다. 읽기 오류는 그 파일(합계 한도면 경로 순서로 처음 넘긴 파일) 위치를 붙입니다(ADR-0149
+  결정 5). 쓰기 검사(`check_write`)의 합계 한도 오류는 위치가 없습니다. 목록 뒤에 파일이 커지면 남은 예산을 상한으로 다시 막습니다(`storage::source_file::read`).
   symlink(폴더·파일)는 따르지 않고 거부합니다.
 - 쓰기도 같은 한도를 씁니다. 원본 저장(`commit_files`)은 저장 journal을 쓰기 전에, export(`write_new`)는 폴더를 만들기 전에
   `check_write`로 쓰기 뒤 읽기가 볼 원본(새 파일 전부 + 디스크에 남는 다른 `.stellar.yaml`)을 컴포넌트 몫까지 셉니다. 넘으면
@@ -441,7 +442,7 @@ corpus는 이 문서 §9 연결 대상에 넣지 않았습니다. 복구 스냅�
 | R1 | GC sweep이 symlink 디렉터리를 따라가 프로젝트 밖의 content-addressed 이름 파일을 지울 수 있고, 자기 참조 symlink 둘이면 끝나지 않음 | `storage::gc::sweep::collect_files` | 미해결, 재현됨 |
 | R2 | chunk·manifest·`design/current`·`stellar.yaml` 읽기에 파일 크기 상한이 없음(전체를 읽은 뒤 검증) | `storage::chunk::store`, `storage::generation::{loader, current}`, `project::probe` | 미해결 |
 | R3 | 열기 경로가 모르는 required chunk kind와 manifest `schema_version`으로 거부하지 않음 | `storage::generation::{loader, lazy}` | 미해결(호환성 문서 §4) |
-| R4 | 선행 BOM이 첫 키에 붙어 `stellar.yaml`이 `UnknownKey`로 거부됨(조용한 오독은 아님) | `project::yaml::loader` | 동작 기록 |
+| R4 | 선행 BOM이 첫 키에 붙어 `stellar.yaml`이 `UnknownKey`로 거부됨(조용한 오독은 아님) | `project::yaml::loader` | 해결: 맨 앞 BOM 하나를 인코딩 표시로 건너뜀(ADR-0149 결정 1, 형식 명세 §14.1) |
 | R5 | `stellar.lock.yaml`의 `exact_commit`·`content_hash` 값 형식과 최상위 버전을 검사하지 않음 | `project::lock` | 해결: lock 검증이 `dependencies::lock` 모델로 통합되어 commit 길이·hex, `sha256:` hash 형식, `schema_version` = 1을 검사함(ADR-0021, 형식 명세 §14.6) |
 | R6 | `StableId`의 version·variant bit를 검사하지 않음 | `core-types::ids` | 동작 기록(형식 §5.1) |
 | R7 | fallback scanner 후보 수 상한 없음 | `storage::generation::scanner` | 미해결(§3.4) |

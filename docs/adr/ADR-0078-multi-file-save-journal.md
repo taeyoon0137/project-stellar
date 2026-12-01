@@ -126,3 +126,20 @@ marker 전에 실패하면(오류·디스크 가득 참·권한) 같은 호출 �
 
 - 기존 데이터 이전은 없습니다. 기본 저장 경로는 아직 journal을 쓰지 않으며, V.10.6이 연결합니다.
 - 프로젝트에 `.stellar/journal/`이 없으면 첫 `commit`·`recover`가 만듭니다.
+
+## 개정(2026-12-01, read-robust)
+
+1. **hard link가 없는 볼륨에서는 새 파일을 확인 뒤 rename으로 게시합니다(결정 3의 6단계·결정 4 보완, ADR-0149 결정 8).**
+   결정 3은 "새 파일은 hard link로 게시"하고, 결정 4의 복구는 "없던 파일은 hard link"로 옮긴다고 했습니다. macOS의 exFAT
+   볼륨처럼 hard link가 없는 곳에서는 `link(2)`가 `ENOTSUP`(os error 45)로 실패해, 새 원본 파일을 만드는 저장(View 추가,
+   컴포넌트 만들기 등)이 모두 실패했습니다. 이제 다음처럼 합니다.
+   - 저장의 새 파일 게시(`atomic_file::publish_new`)는 hard link를 먼저 시도합니다. link가 macOS `ENOTSUP`이나
+     `ErrorKind::Unsupported`로 실패하면, symlink를 따라가지 않는 `symlink_metadata`로 대상이 없음을 다시 확인한 뒤
+     `new/<번호>`를 대상으로 rename합니다. 대상이 있으면 지금처럼 `AlreadyExists`입니다. 다른 link 오류(권한, 공간 등)는
+     그대로 오류입니다.
+   - 복구의 "없던 파일" 설치는 journal 사본을 남겨야 다시 중단돼도 같은 판정을 하므로, 같은 경우 같은 권한의 사본을 temp로
+     쓰고 fsync한 뒤 위와 같은 방식으로 게시합니다.
+   - **남는 창:** 이 볼륨에서는 확인과 rename 사이에 비협조적 외부 writer가 만든 대상을 교체하는 짧은 창이 남습니다.
+     그래서 결정 3의 "마지막 순간에 생긴 항목도 교체하지 않는다"는 보장은 hard link가 있는 볼륨에서만 그대로이고, 없는
+     볼륨에서는 기존 파일 교체에 남은 창(Consequences 단점의 "마지막 확인과 rename 사이")과 같은 수준으로 약해집니다.
+     경로 규칙, CAS, commit marker, 복구 판정은 바뀌지 않습니다.

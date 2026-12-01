@@ -32,7 +32,7 @@ use stellar_history::window::WindowHistory;
 use stellar_storage::journal::{self, JournalError, RecoveryReport};
 
 use crate::document_io::session::{self as source_session, SourceBase, SourceCommitError};
-use crate::document_io::source_v4::project::{decode, TextProject};
+use crate::document_io::source_v4::project::{decode, merge_conflict, TextProject};
 use crate::document_io::source_v4::token::TokenSetSource;
 use crate::document_io::text_source::TextSourceError;
 use crate::yaml::load_restricted;
@@ -45,11 +45,12 @@ pub use crate::document_io::session::DESIGN_DIR;
 pub struct SourceDiagnostic {
     /// `design/` 기준 파일 경로. 어느 파일인지 알 수 없으면 `None`.
     pub path: Option<String>,
-    /// 1-기반 줄(문법 오류일 때).
+    /// 1-기반 줄(알 수 있을 때).
     pub line: Option<usize>,
-    /// 1-기반 열(문법 오류일 때).
+    /// 1-기반 열(알 수 있을 때, 문자 단위).
     pub column: Option<usize>,
-    /// 안정 code: `yaml-syntax`, `invalid-source`, `unsupported-source`, `io`.
+    /// 안정 code: `yaml-syntax`, `merge-conflict`(Git 병합 충돌 표시), `file-too-large`(파일 하나 1 MiB 또는 원본 전체
+    /// 상한 초과), `invalid-source`, `unsupported-source`, `io`.
     pub code: &'static str,
     /// 원인.
     pub cause: String,
@@ -61,20 +62,48 @@ impl fmt::Display for SourceDiagnostic {
             (Some(path), Some(line), Some(column)) => {
                 write!(f, "{path}:{line}:{column}: [{}] {}", self.code, self.cause)
             }
+            (Some(path), Some(line), None) => {
+                write!(f, "{path}:{line}: [{}] {}", self.code, self.cause)
+            }
             (Some(path), _, _) => write!(f, "{path}: [{}] {}", self.code, self.cause),
             (None, _, _) => write!(f, "[{}] {}", self.code, self.cause),
         }
     }
 }
 
-/// 텍스트 원본 읽기 실패를 진단으로 바꿉니다. 문법 오류는 원본을 같은 제한 YAML loader로 다시 읽어 파일·줄·
-/// 열을 찾습니다(오류 경로에서만 다시 읽음). 의미 오류는 메시지가 이름을 댄 파일, 없으면 바뀐 파일이 하나일 때
-/// 그 파일을 경로로 씁니다.
+/// 원인 종류의 진단 code.
+fn cause_code(error: &TextSourceError) -> &'static str {
+    match error {
+        TextSourceError::Unsupported(_) => "unsupported-source",
+        TextSourceError::Io(_) => "io",
+        TextSourceError::Invalid(_) | TextSourceError::Changed | TextSourceError::Located(_) => {
+            "invalid-source"
+        }
+    }
+}
+
+/// 텍스트 원본 읽기 실패를 진단으로 바꿉니다.
+///
+/// 오류에 원본 위치가 붙어 있으면(ADR-0149 결정 5) 그 파일·줄·열과 code를 그대로 씁니다. 위치가 없는 오류는 Git 병합
+/// 충돌 표시(결정 6), 제한 YAML 문법 오류 순으로 파일을 다시 읽어 찾고(오류 경로에서만 다시 읽음), 그래도 없으면
+/// 메시지가 이름을 댄 파일, 없으면 바뀐 파일이 하나일 때 그 파일을 경로로 씁니다.
 pub fn diagnose(
     files: &BTreeMap<String, String>,
     changed: &BTreeSet<String>,
     error: &TextSourceError,
 ) -> SourceDiagnostic {
+    if let Some(located) = error.location() {
+        return SourceDiagnostic {
+            path: Some(located.path.clone()),
+            line: located.line,
+            column: located.column,
+            code: located.code.unwrap_or_else(|| cause_code(&located.cause)),
+            cause: located.message(),
+        };
+    }
+    if let Some(conflict) = merge_conflict(files) {
+        return diagnose(files, changed, &conflict);
+    }
     for (path, text) in files {
         if let Err(syntax) = load_restricted(text) {
             return SourceDiagnostic {
@@ -86,12 +115,14 @@ pub fn diagnose(
             };
         }
     }
-    let (code, cause) = match error {
-        TextSourceError::Invalid(message) => ("invalid-source", message.clone()),
-        TextSourceError::Unsupported(message) => ("unsupported-source", message.clone()),
-        TextSourceError::Changed => ("invalid-source", error.to_string()),
-        TextSourceError::Io(io) => ("io", io.to_string()),
+    let cause = match error {
+        TextSourceError::Invalid(message) | TextSourceError::Unsupported(message) => {
+            message.clone()
+        }
+        TextSourceError::Io(io) => io.to_string(),
+        other => other.to_string(),
     };
+    let code = cause_code(error);
     let named = files
         .keys()
         .filter(|path| cause.contains(path.as_str()))

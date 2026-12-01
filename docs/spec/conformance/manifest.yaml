@@ -4,7 +4,7 @@ license:
   status: undecided
   note: "저장소에 라이선스가 없고 corpus 라이선스는 정하지 않았습니다. 공개 전에 product owner 결정이 필요합니다."
 content: synthetic
-baseline_commit: ef0a622
+baseline_commit: "7b98892"
 entries:
   -
     id: chunk-file-golden
@@ -159,7 +159,7 @@ entries:
     file: "yaml/duplicate_keys.yaml"
     target: restricted-yaml
     validity: invalid
-    expect: "error:duplicate-key@2:0"
+    expect: "error:duplicate-key@2:1"
     spec: "stellar-format.md §14.1~§14.3"
     description: "같은 매핑의 같은 키"
     origin: copied
@@ -170,7 +170,7 @@ entries:
     file: "yaml/forbidden_anchor_alias.yaml"
     target: restricted-yaml
     validity: invalid
-    expect: "error:anchor@1:6"
+    expect: "error:anchor@1:7"
     spec: "stellar-format.md §14.1~§14.3"
     description: "anchor·alias"
     origin: copied
@@ -181,7 +181,7 @@ entries:
     file: "yaml/forbidden_merge_key.yaml"
     target: restricted-yaml
     validity: invalid
-    expect: "error:merge-key@3:2"
+    expect: "error:merge-key@3:3"
     spec: "stellar-format.md §14.1~§14.3"
     description: "merge key <<"
     origin: copied
@@ -192,7 +192,7 @@ entries:
     file: "yaml/forbidden_tags.yaml"
     target: restricted-yaml
     validity: invalid
-    expect: "error:custom-tag@1:9"
+    expect: "error:custom-tag@1:10"
     spec: "stellar-format.md §14.1~§14.3"
     description: tag
     origin: copied
@@ -236,7 +236,7 @@ entries:
     file: "yaml/multiple_documents.yaml"
     target: restricted-yaml
     validity: invalid
-    expect: "error:multiple-documents@2:0"
+    expect: "error:multiple-documents@2:1"
     spec: "stellar-format.md §14.1~§14.3"
     description: "document 여러 개"
     origin: copied
@@ -247,7 +247,7 @@ entries:
     file: "yaml/non_scalar_keys.yaml"
     target: restricted-yaml
     validity: invalid
-    expect: "error:non-scalar-key@1:7"
+    expect: "error:non-scalar-key@1:8"
     spec: "stellar-format.md §14.1~§14.3"
     description: "비스칼라 키"
     origin: copied
@@ -695,9 +695,10 @@ entries:
     id: stellar-yaml-bom
     file: "yaml/stellar_bom.yaml"
     target: stellar-yaml
-    validity: invalid
-    expect: "error:Manifest/UnknownKey[<root>.\\u{feff}schema_version]"
-    spec: "stellar-format.md §14.5"
+    validity: valid
+    expect: ok
+    canonical: "false"
+    spec: "stellar-format.md §14.1, §14.5"
     description: "선행 BOM + 기본 stellar.yaml"
     origin: generated
     sha256: "sha256:e30fc75174d34ce7290194ff09a88303ed6b9375ff44e9b1300774614760067b"

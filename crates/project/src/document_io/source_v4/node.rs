@@ -56,7 +56,9 @@ use super::css::{self, invalid, unsupported};
 use super::keys::{frame_lines, image_lines, modifier_lines, shape_lines, FrameLine};
 use crate::yaml::YamlValue;
 
-const COMMON: [&str; 7] = [
+/// 문서 node mapping이 가질 수 있는 키 전체: 공통 일곱 키, `payload`, 문서 node만의 `modifiers`와 선택 `layout`·
+/// `guides`. [`parse_node`]의 키 검사와 읽기 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
+pub(crate) const DOCUMENT_NODE_KEYS: [&str; 11] = [
     "id",
     "parent",
     "order_key",
@@ -64,6 +66,10 @@ const COMMON: [&str; 7] = [
     "locked",
     "display_name",
     "kind",
+    "payload",
+    "modifiers",
+    "layout",
+    "guides",
 ];
 
 fn line(value: impl Into<String>) -> YamlValue {
@@ -1006,7 +1012,7 @@ fn known_fields(value: &YamlValue, allowed: &[&str]) -> Result<(), TextSourceErr
     for (key, _) in pairs {
         let name = text(key)?;
         if !allowed.contains(&name) {
-            return Err(unsupported(format!("알 수 없는 키: {name}")));
+            return Err(super::super::text_codec::unknown_key(name));
         }
     }
     Ok(())
@@ -1022,25 +1028,23 @@ fn layout(record: &LayoutRecord) -> YamlValue {
     )
 }
 
-/// [`layout`]을 읽습니다. 줄 순서는 longhand 번호 순이어야 합니다(결정론적 bytes).
+/// [`layout`]을 읽습니다. 다른 mapping처럼 줄 순서는 따지지 않고 같은 longhand를 두 번 쓰면 거부합니다. 값은 정규
+/// 표기여야 합니다. 쓰기는 record가 longhand 번호 순으로 담으므로 언제나 번호 순서입니다(ADR-0149 결정 4).
 fn parse_layout(value: &YamlValue, node: StableId) -> Result<LayoutRecord, TextSourceError> {
     let pairs = value
         .as_mapping()
         .ok_or_else(|| invalid("layout은 mapping이어야 합니다"))?;
     let mut record = LayoutRecord::new(node);
-    let mut last: Option<LayoutLonghand> = None;
     for (key, item) in pairs {
         let name = text(key)?;
         let longhand = LayoutLonghand::from_name(name)
             .ok_or_else(|| unsupported(format!("layout longhand가 아닙니다: {name}")))?;
-        if last.is_some_and(|l| l >= longhand) {
-            return Err(invalid("layout longhand는 번호 순서로 한 번씩 씁니다"));
-        }
-        last = Some(longhand);
         let parsed = longhand
             .parse(text(item)?)
             .map_err(|e| invalid(format!("{name}: {e}")))?;
-        record.set(longhand, parsed).map_err(invalid)?;
+        if record.set(longhand, parsed).map_err(invalid)?.is_some() {
+            return Err(invalid(format!("layout longhand {name}을 두 번 씁니다")));
+        }
     }
     if record.is_empty() {
         return Err(invalid("빈 layout은 쓰지 않습니다"));
@@ -1107,18 +1111,15 @@ pub(crate) fn parse_node(
     value: &YamlValue,
     with_modifiers: bool,
 ) -> Result<ParsedNode, TextSourceError> {
-    let mut keys: Vec<&str> = COMMON.to_vec();
-    keys.push("payload");
-    if with_modifiers {
-        keys.push("modifiers");
-        if value.get("layout").is_some() {
-            keys.push("layout");
-        }
-        // `guides`는 [`parse_document_node`]가 읽습니다.
-        if value.get("guides").is_some() {
-            keys.push("guides");
-        }
-    }
+    // `layout`·`guides`는 있을 때만 받습니다. `guides`는 [`parse_document_node`]가 읽습니다.
+    let keys: Vec<&str> = DOCUMENT_NODE_KEYS
+        .into_iter()
+        .filter(|key| match *key {
+            "modifiers" => with_modifiers,
+            "layout" | "guides" => with_modifiers && value.get(key).is_some(),
+            _ => true,
+        })
+        .collect();
     fields(value, &keys)?;
     let record = NodeRecord {
         id: css::parse_id(get(value, "id")?)?,

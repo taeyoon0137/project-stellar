@@ -7,6 +7,13 @@
 //!
 //! 중복 키는 같은 매핑 안에서만 판정하며, 마지막 값으로 덮어쓰지 않고 거부합니다(IV.1.3).
 //!
+//! 입력 맨 앞의 UTF-8 BOM(U+FEFF) 하나는 인코딩 표시로 보고 건너뜁니다(ADR-0149 결정 1). 그래서 BOM이 첫 키의 일부가
+//! 되지 않고, 오류 위치의 줄·열도 BOM 다음 문자부터 셉니다. writer는 BOM을 쓰지 않습니다.
+//!
+//! 오류 위치의 줄과 열은 모두 1부터 셉니다(열은 문자 단위). 하위 parser marker의 열은 0부터라 1을 더합니다(ADR-0149
+//! 결정 2). [`load_restricted_located`]는 값 tree와 같은 모양의 위치 tree([`Located`])도 돌려줍니다. 손으로 고친 원본의
+//! node 줄 범위와 의미 오류 위치를 찾는 데 씁니다.
+//!
 //! 적대적 입력 방어(XVI.6.1 fuzz 결과, 기술 아키텍처 37.2 깊이·개수 제한):
 //! - 입력 크기 상한 [`MAX_INPUT_BYTES`]를 넘으면 파싱 전에 거부합니다.
 //! - YAML 1.2 `c-printable`이 아닌 문자(NUL 등 제어 문자)를 거부합니다. 하위 scanner는 NUL을
@@ -101,9 +108,9 @@ impl LoaderErrorKind {
 pub struct LoaderError {
     /// 오류 종류.
     pub kind: LoaderErrorKind,
-    /// 1-기반 줄.
+    /// 1-기반 줄. 위치가 없는 오류(입력 크기 초과, 빈 document)는 0입니다.
     pub line: usize,
-    /// 1-기반 열.
+    /// 1-기반 열(문자 단위). 위치가 없는 오류는 0입니다.
     pub col: usize,
     /// 사람이 읽는 메시지.
     pub message: String,
@@ -124,6 +131,118 @@ impl std::fmt::Display for LoaderError {
 
 impl std::error::Error for LoaderError {}
 
+/// 원본 안 위치. 줄과 열은 1부터 세고, 열은 문자 단위입니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Position {
+    /// 1-기반 줄.
+    pub line: usize,
+    /// 1-기반 열.
+    pub col: usize,
+}
+
+impl Position {
+    fn of(mark: Marker) -> Position {
+        Position {
+            line: mark.line(),
+            col: mark.col() + 1,
+        }
+    }
+}
+
+/// [`YamlValue`]와 같은 모양의 위치 tree([`load_restricted_located`]).
+///
+/// 컨테이너의 `start`·`end`는 하위 parser event 위치 그대로입니다. block sequence의 `start`는 첫 `-`, flow
+/// collection의 `start`·`end`는 여는·닫는 괄호입니다. block mapping의 `start`는 첫 키 뒤 `:`이고, block
+/// collection의 `end`는 그 collection 다음에 오는 token(다음 `-`, 바깥 키, 입력 끝)입니다. 키 위치는 매핑의
+/// `entries`에 있습니다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    /// 스칼라 시작.
+    Scalar(Position),
+    /// 시퀀스.
+    Sequence {
+        /// 시작 event 위치.
+        start: Position,
+        /// 끝 event 위치.
+        end: Position,
+        /// 항목(값 tree와 같은 순서).
+        items: Vec<Located>,
+    },
+    /// 매핑.
+    Mapping {
+        /// 시작 event 위치.
+        start: Position,
+        /// 끝 event 위치.
+        end: Position,
+        /// (키 위치, 값 위치). 값 tree의 키 순서와 같습니다.
+        entries: Vec<(Position, Located)>,
+    },
+}
+
+impl Located {
+    /// 값의 첫 내용 위치: 스칼라는 시작, 컨테이너는 시작 event와 첫 키·항목 가운데 앞선 곳.
+    pub fn first(&self) -> Position {
+        match self {
+            Located::Scalar(at) => *at,
+            Located::Sequence { start, items, .. } => items
+                .first()
+                .map_or(*start, |item| (*start).min(item.first())),
+            Located::Mapping { start, entries, .. } => entries
+                .first()
+                .map_or(*start, |(key, _)| (*start).min(*key)),
+        }
+    }
+
+    /// 컨테이너의 끝 event 위치(스칼라는 `None`).
+    pub fn end(&self) -> Option<Position> {
+        match self {
+            Located::Scalar(_) => None,
+            Located::Sequence { end, .. } | Located::Mapping { end, .. } => Some(*end),
+        }
+    }
+}
+
+/// 위치 tree를 만드는 중인 컨테이너.
+enum LocatedContainer {
+    Sequence {
+        start: Position,
+        items: Vec<Located>,
+    },
+    Mapping {
+        start: Position,
+        entries: Vec<(Position, Located)>,
+        pending_key: Option<Position>,
+    },
+}
+
+/// 위치 tree 기록([`load_restricted_located`]만 씀). 값 stack과 같은 깊이로 움직입니다.
+#[derive(Default)]
+struct LocatedStack {
+    stack: Vec<LocatedContainer>,
+    root: Option<Located>,
+}
+
+impl LocatedStack {
+    fn push(&mut self, located: Located) {
+        match self.stack.last_mut() {
+            None => {
+                if self.root.is_none() {
+                    self.root = Some(located);
+                }
+            }
+            Some(LocatedContainer::Sequence { items, .. }) => items.push(located),
+            Some(LocatedContainer::Mapping {
+                entries,
+                pending_key,
+                ..
+            }) => match pending_key.take() {
+                Some(key) => entries.push((key, located)),
+                None => *pending_key = Some(located.first()),
+            },
+        }
+    }
+}
+
 enum Container {
     Sequence(Vec<YamlValue>),
     Mapping {
@@ -141,16 +260,19 @@ struct RestrictedReceiver {
     error: Option<LoaderError>,
     /// 키 hash용 무작위 seed hasher(입력이 hash 충돌을 고를 수 없음).
     hasher: RandomState,
+    /// 위치 tree 기록. [`load_restricted`]에서는 `None`이라 비용이 없습니다.
+    located: Option<LocatedStack>,
 }
 
 impl RestrictedReceiver {
-    fn new() -> RestrictedReceiver {
+    fn new(track_positions: bool) -> RestrictedReceiver {
         RestrictedReceiver {
             stack: Vec::new(),
             root: None,
             document_count: 0,
             error: None,
             hasher: RandomState::new(),
+            located: track_positions.then(LocatedStack::default),
         }
     }
 
@@ -163,16 +285,51 @@ impl RestrictedReceiver {
                 "컨테이너 중첩 깊이 상한을 넘었습니다",
             );
         } else {
+            if let Some(located) = &mut self.located {
+                let start = Position::of(mark);
+                located.stack.push(match container {
+                    Container::Sequence(_) => LocatedContainer::Sequence {
+                        start,
+                        items: Vec::new(),
+                    },
+                    Container::Mapping { .. } => LocatedContainer::Mapping {
+                        start,
+                        entries: Vec::new(),
+                        pending_key: None,
+                    },
+                });
+            }
             self.stack.push(container);
         }
     }
 
+    /// 끝난 컨테이너의 위치를 닫아 부모에 넣습니다.
+    fn close_located(&mut self, mark: Marker) {
+        let Some(located) = &mut self.located else {
+            return;
+        };
+        let end = Position::of(mark);
+        let closed = match located.stack.pop() {
+            Some(LocatedContainer::Sequence { start, items }) => {
+                Located::Sequence { start, end, items }
+            }
+            Some(LocatedContainer::Mapping { start, entries, .. }) => Located::Mapping {
+                start,
+                end,
+                entries,
+            },
+            None => return,
+        };
+        located.push(closed);
+    }
+
     fn set_error(&mut self, kind: LoaderErrorKind, mark: Marker, message: &str) {
         if self.error.is_none() {
+            // 하위 parser marker의 열은 0부터 셉니다. 1-기반으로 맞춥니다(ADR-0149 결정 2).
             self.error = Some(LoaderError {
                 kind,
                 line: mark.line(),
-                col: mark.col(),
+                col: mark.col() + 1,
                 message: message.to_string(),
             });
         }
@@ -268,6 +425,9 @@ impl MarkedEventReceiver for RestrictedReceiver {
                     );
                 } else {
                     self.finish_value(YamlValue::Scalar(value), mark);
+                    if let Some(located) = &mut self.located {
+                        located.push(Located::Scalar(Position::of(mark)));
+                    }
                 }
             }
             Event::SequenceStart(anchor_id, tag) => {
@@ -286,6 +446,7 @@ impl MarkedEventReceiver for RestrictedReceiver {
             Event::SequenceEnd => {
                 if let Some(Container::Sequence(items)) = self.stack.pop() {
                     self.finish_value(YamlValue::Sequence(items), mark);
+                    self.close_located(mark);
                 }
             }
             Event::MappingStart(anchor_id, tag) => {
@@ -311,6 +472,7 @@ impl MarkedEventReceiver for RestrictedReceiver {
             Event::MappingEnd => {
                 if let Some(Container::Mapping { pairs, .. }) = self.stack.pop() {
                     self.finish_value(YamlValue::Mapping(pairs), mark);
+                    self.close_located(mark);
                 }
             }
         }
@@ -397,10 +559,31 @@ fn char_position(input: &str, char_index: usize) -> (usize, usize) {
     (line, col)
 }
 
+/// 맨 앞 UTF-8 BOM 하나를 뗍니다(모듈 문서).
+fn strip_bom(input: &str) -> &str {
+    input.strip_prefix('\u{feff}').unwrap_or(input)
+}
+
 /// 제한 YAML 문자열을 [`YamlValue`] 트리로 로드합니다.
 ///
 /// 크기 상한·문자 집합을 먼저 검사한 뒤, 하위 parser에서 이벤트를 하나씩 당겨 처리합니다.
 pub fn load_restricted(input: &str) -> Result<YamlValue, LoaderError> {
+    load(input, false).map(|(value, _)| value)
+}
+
+/// [`load_restricted`]와 같은 규칙으로 읽고, 값 tree와 같은 모양의 위치 tree도 돌려줍니다.
+///
+/// 위치를 기록하는 비용이 있어 오류 위치 찾기·node 줄 범위처럼 위치가 필요한 곳에서만 씁니다.
+pub fn load_restricted_located(input: &str) -> Result<(YamlValue, Located), LoaderError> {
+    load(input, true).map(|(value, located)| {
+        (
+            value,
+            located.expect("위치 기록을 켜면 값과 함께 위치 tree가 있습니다"),
+        )
+    })
+}
+
+fn load(input: &str, track_positions: bool) -> Result<(YamlValue, Option<Located>), LoaderError> {
     if input.len() > MAX_INPUT_BYTES {
         return Err(LoaderError {
             kind: LoaderErrorKind::InputTooLarge,
@@ -412,6 +595,7 @@ pub fn load_restricted(input: &str) -> Result<YamlValue, LoaderError> {
             ),
         });
     }
+    let input = strip_bom(input);
     if let Some((line, col, c)) = find_non_printable(input) {
         return Err(LoaderError {
             kind: LoaderErrorKind::NonPrintable,
@@ -430,7 +614,7 @@ pub fn load_restricted(input: &str) -> Result<YamlValue, LoaderError> {
         chars: input.chars(),
         lookahead: Rc::clone(&lookahead),
     });
-    let mut receiver = RestrictedReceiver::new();
+    let mut receiver = RestrictedReceiver::new(track_positions);
     loop {
         let next = parser.next_token();
         // 선읽기 상한을 넘었으면 scanner가 본 입력 끝은 가짜이므로 결과와 무관하게 거부합니다.
@@ -461,7 +645,7 @@ pub fn load_restricted(input: &str) -> Result<YamlValue, LoaderError> {
                 return Err(LoaderError {
                     kind: LoaderErrorKind::Parse,
                     line: mark.line(),
-                    col: mark.col(),
+                    col: mark.col() + 1,
                     message: scan_error.info().to_string(),
                 });
             }
@@ -470,12 +654,14 @@ pub fn load_restricted(input: &str) -> Result<YamlValue, LoaderError> {
     if let Some(error) = receiver.error {
         return Err(error);
     }
-    receiver.root.ok_or(LoaderError {
+    let located = receiver.located.and_then(|located| located.root);
+    let value = receiver.root.ok_or(LoaderError {
         kind: LoaderErrorKind::EmptyDocument,
         line: 0,
         col: 0,
         message: "빈 document는 허용되지 않습니다".to_string(),
-    })
+    })?;
+    Ok((value, located))
 }
 
 #[cfg(test)]
@@ -604,8 +790,100 @@ mod tests {
         // 마지막 값 덮어쓰기 금지: 중복 키는 거부.
         let e = err("a: 1\na: 2\n");
         assert_eq!(e.kind.code(), "duplicate-key");
-        // 두 번째 키 위치를 가리킴.
-        assert_eq!(e.line, 2);
+        // 두 번째 키 위치를 가리킴(줄·열 모두 1부터).
+        assert_eq!((e.line, e.col), (2, 1));
+    }
+
+    #[test]
+    fn parser_error_columns_start_at_one() {
+        // ADR-0149 결정 2: parser 단계 오류도 non-printable처럼 열을 1부터 셉니다. 고치기 전에는 키 시작 열 5를
+        // 4로, 줄 첫 열을 0으로 냈습니다.
+        let e = err("a:\n  b:\n    kind: frame\n    kind: frame\n");
+        assert_eq!(e.kind.code(), "duplicate-key");
+        assert_eq!((e.line, e.col), (4, 5));
+        // anchor·tag는 그 값 event 위치(값의 첫 문자)를 가리킵니다.
+        let e = err("a: &x 1\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("anchor", 1, 7));
+        let e = err("a: !custom 1\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("custom-tag", 1, 12));
+        let e = err("a: 1\n---\nb: 2\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("multiple-documents", 2, 1));
+        // scanner 오류도 같은 기준입니다.
+        let e = err("a: [1\n");
+        assert_eq!(e.kind.code(), "parse");
+        assert!(e.col >= 1, "{e}");
+        // non-printable은 원래 1부터였고 그대로입니다.
+        let e = err("a: \u{1}\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("non-printable", 1, 4));
+    }
+
+    #[test]
+    fn leading_bom_is_an_encoding_mark_not_part_of_the_first_key() {
+        // ADR-0149 결정 1: 고치기 전에는 첫 키가 "\u{feff}format"이 되었습니다.
+        let v = load_restricted("\u{feff}format: x\n").unwrap();
+        assert_eq!(v.get("format").and_then(YamlValue::as_scalar), Some("x"));
+        assert!(v.get("\u{feff}format").is_none());
+        // 위치는 BOM 다음 문자부터 셉니다.
+        let e = err("\u{feff}a: 1\na: 2\n");
+        assert_eq!((e.line, e.col), (2, 1));
+        let e = err("\u{feff}a: \u{1}\n");
+        assert_eq!((e.kind.code(), e.line, e.col), ("non-printable", 1, 4));
+        // 건너뛰는 것은 맨 앞 하나뿐입니다. 두 번째 BOM과 중간 BOM은 내용입니다.
+        let v = load_restricted("\u{feff}\u{feff}a: b\n").unwrap();
+        assert!(v.get("\u{feff}a").is_some());
+        let v = load_restricted("a: x\u{feff}y\n").unwrap();
+        assert_eq!(
+            v.get("a").and_then(YamlValue::as_scalar),
+            Some("x\u{feff}y")
+        );
+        // 크기 상한은 BOM을 포함한 입력 bytes로 셉니다.
+        let over = format!("\u{feff}{}", "#".repeat(MAX_INPUT_BYTES - 2));
+        assert_eq!(err(&over).kind.code(), "input-too-large");
+    }
+
+    #[test]
+    fn located_tree_mirrors_the_value_tree() {
+        let input = "format: x\nnodes:\n  -\n    id: \"a\"\n    kind: frame\n\n  - id: b\n    k: [1, 2]\ntrailer: none\n";
+        let (value, located) = load_restricted_located(input).unwrap();
+        assert_eq!(value, load_restricted(input).unwrap());
+        let Located::Mapping { entries, .. } = &located else {
+            panic!("root mapping");
+        };
+        let keys: Vec<Position> = entries.iter().map(|(key, _)| *key).collect();
+        assert_eq!(
+            keys,
+            [
+                Position { line: 1, col: 1 },
+                Position { line: 2, col: 1 },
+                Position { line: 9, col: 1 },
+            ]
+        );
+        let Located::Sequence { start, end, items } = &entries[1].1 else {
+            panic!("nodes sequence");
+        };
+        // block sequence는 첫 `-`에서 시작하고, 끝은 다음 바깥 키입니다.
+        assert_eq!(*start, Position { line: 3, col: 3 });
+        assert_eq!(*end, Position { line: 9, col: 1 });
+        assert_eq!(items.len(), 2);
+        // block mapping 항목의 끝 event는 다음 `-`입니다.
+        assert_eq!(items[0].end(), Some(Position { line: 7, col: 3 }));
+        assert_eq!(items[0].first(), Position { line: 4, col: 5 });
+        assert_eq!(items[1].first(), Position { line: 7, col: 5 });
+        let Located::Mapping {
+            entries: second, ..
+        } = &items[1]
+        else {
+            panic!("item mapping");
+        };
+        let Located::Sequence { items: flow, .. } = &second[1].1 else {
+            panic!("flow sequence");
+        };
+        assert_eq!(flow[1], Located::Scalar(Position { line: 8, col: 12 }));
+        // 같은 입력이 거부되면 위치 tree 없이 같은 오류입니다.
+        assert_eq!(
+            load_restricted_located("a: 1\na: 2\n").unwrap_err(),
+            err("a: 1\na: 2\n")
+        );
     }
 
     #[test]

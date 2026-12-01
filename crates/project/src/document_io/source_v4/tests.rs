@@ -322,11 +322,22 @@ fn explicit_layout_longhands_are_written_alone_and_round_trip() {
     let decoded = decode(&text).unwrap();
     assert_eq!(decoded.to_records().unwrap(), records);
     assert_eq!(encode(&decoded).unwrap(), text);
-    // 순서가 어긋나거나, 모르는 longhand·값, var(), 빈 layout은 거부합니다.
+    // 줄 순서는 다른 mapping처럼 따지지 않습니다(ADR-0149 결정 4). 고치기 전에는 "layout longhand는 번호 순서로
+    // 한 번씩 씁니다"로 거부했습니다. 다시 쓰면 번호 순서입니다.
+    let swapped = text.replacen(
+        "      display: flex\n      flex-direction: column\n      row-gap: \"8px\"\n",
+        "      row-gap: \"8px\"\n      flex-direction: column\n      display: flex\n",
+        1,
+    );
+    assert_ne!(swapped, text);
+    let reordered = decode(&swapped).unwrap();
+    assert_eq!(reordered.to_records().unwrap(), records);
+    assert_eq!(encode(&reordered).unwrap(), text);
+    // 같은 longhand 두 번, 모르는 longhand·값, var(), 빈 layout은 거부합니다.
     for case in [
         text.replacen(
-            "      display: flex\n      flex-direction: column\n",
-            "      flex-direction: column\n      display: flex\n",
+            "      row-gap: \"8px\"\n",
+            "      row-gap: \"8px\"\n      row-gap: \"9px\"\n",
             1,
         ),
         text.replacen("      display: flex\n", "      float: left\n", 1),

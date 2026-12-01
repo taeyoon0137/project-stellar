@@ -10,6 +10,8 @@ pub mod scalar;
 pub mod value;
 pub mod writer;
 
-pub use loader::{load_restricted, LoaderError, LoaderErrorKind};
+pub use loader::{
+    load_restricted, load_restricted_located, LoaderError, LoaderErrorKind, Located, Position,
+};
 pub use value::YamlValue;
 pub use writer::{write_canonical, write_canonical_checked, WriteError};

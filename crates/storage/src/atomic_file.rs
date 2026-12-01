@@ -18,6 +18,9 @@
 //! 유지합니다 — 부분 파일이 current로 읽히지 않습니다. 각 단계 중단은
 //! [`WriteObserver`]로 주입해 테스트합니다. 우아한 실패에서 지우는 temp는 **이 호출이 만든**
 //! 항목뿐입니다.
+//!
+//! 기존 항목을 교체하지 않는 새 파일 게시는 5단계의 rename 대신 hard link입니다([`publish_new`]). hard link를
+//! 지원하지 않는 볼륨(macOS의 exFAT 등)에서는 대상이 없음을 다시 확인한 뒤 rename합니다(ADR-0149 결정 8).
 
 use std::fmt;
 use std::fs::{File, OpenOptions, Permissions};
@@ -127,6 +130,84 @@ fn create_new_temp(names: impl IntoIterator<Item = PathBuf>) -> std::io::Result<
     ))
 }
 
+/// macOS `ENOTSUP`(`<sys/errno.h>`의 45). exFAT 볼륨의 `link(2)`가 이 값으로 실패합니다.
+#[cfg(target_os = "macos")]
+const ENOTSUP: i32 = 45;
+
+/// hard link를 지원하지 않는 파일 시스템이 낸 오류인지.
+pub(crate) fn links_unsupported(error: &std::io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(ENOTSUP) {
+        return true;
+    }
+    error.kind() == ErrorKind::Unsupported
+}
+
+/// `source`를 `target`의 두 번째 이름으로 만듭니다(`std::fs::hard_link`). 시험은 `test_support::without_links`로
+/// hard link가 없는 볼륨을 흉내 냅니다.
+pub(crate) fn hard_link(source: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if test_support::links_disabled() {
+        return Err(std::io::Error::new(
+            ErrorKind::Unsupported,
+            "시험: hard link 없는 볼륨",
+        ));
+    }
+    std::fs::hard_link(source, target)
+}
+
+/// 완성한 `source`(같은 디렉터리의 이 호출자 소유 파일)를 아직 없는 `target`으로 게시하고 `source` 이름을 없앱니다.
+///
+/// hard link로 게시하므로 마지막 순간에 생긴 대상도 교체하지 않습니다(`AlreadyExists`). hard link를 지원하지 않는
+/// 볼륨에서는 대상이 없음을 다시 확인한 뒤 rename합니다. 이 볼륨에서는 확인과 rename 사이에 비협조적 외부 writer가 만든
+/// 대상을 교체하는 짧은 창이 남습니다(ADR-0149 결정 8). 실패하면 `source`는 남아 있고 정리는 호출자가 합니다.
+pub(crate) fn publish_new(source: &Path, target: &Path) -> std::io::Result<()> {
+    match hard_link(source, target) {
+        Ok(()) => std::fs::remove_file(source),
+        Err(error) if links_unsupported(&error) => {
+            match std::fs::symlink_metadata(target) {
+                Ok(_) => {
+                    return Err(std::io::Error::new(
+                        ErrorKind::AlreadyExists,
+                        "게시할 대상이 이미 있습니다",
+                    ))
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            std::fs::rename(source, target)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// 시험 도우미.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::cell::Cell;
+
+    thread_local! {
+        static NO_LINKS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn links_disabled() -> bool {
+        NO_LINKS.with(Cell::get)
+    }
+
+    /// 이 thread에서 `f`를 hard link가 없는 볼륨처럼 실행합니다.
+    pub(crate) fn without_links<R>(f: impl FnOnce() -> R) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                NO_LINKS.with(|flag| flag.set(false));
+            }
+        }
+        NO_LINKS.with(|flag| flag.set(true));
+        let _reset = Reset;
+        f()
+    }
+}
+
 /// 부모 디렉터리를 sync합니다(POSIX 전용, Windows는 no-op). journal(ADR-0078)도 rename·삭제 항목의
 /// 내구성에 씁니다.
 #[cfg(unix)]
@@ -159,8 +240,8 @@ pub fn write_file_atomic_observed(
 }
 
 /// temp handle에 기존 권한을 적용한 뒤 기록합니다. 원본 검사와 권한 선택은 호출자 책임입니다.
-/// `replace_existing`이 false면 완성 temp를 hard link로 게시해 기존 항목을 절대 교체하지 않습니다.
-/// link 미지원 오류는 그대로 반환합니다. link 후 temp 제거 또는 부모 sync가 실패하면 오류여도
+/// `replace_existing`이 false면 완성 temp를 [`publish_new`]로 게시해 기존 항목을 교체하지 않습니다.
+/// hard link가 없는 볼륨에서는 대상이 없음을 확인한 뒤 rename합니다. link 후 temp 제거 또는 부모 sync가 실패하면 오류여도
 /// 새 대상은 이미 존재할 수 있으며, 실패 정리는 이 호출의 temp만 최선 노력으로 제거합니다.
 pub(crate) fn write_file_atomic_observed_with_permissions(
     target: &Path,
@@ -240,8 +321,7 @@ fn write_and_publish(
     if replace_existing {
         std::fs::rename(temp, target)
     } else {
-        std::fs::hard_link(temp, target)?;
-        std::fs::remove_file(temp)
+        publish_new(temp, target)
     }
 }
 
@@ -521,5 +601,48 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&target).unwrap(), b"external content");
         assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 1);
+    }
+
+    /// hard link가 없는 볼륨에서도 새 파일을 게시하고, 이미 있는 대상은 교체하지 않습니다(ADR-0149 결정 8). 고치기 전에는
+    /// link 오류(macOS exFAT의 `ENOTSUP`, os error 45)를 그대로 돌려주어 새 파일을 만들 수 없었습니다.
+    #[test]
+    fn new_files_are_published_on_volumes_without_hard_links() {
+        let dir = TempDir::new();
+        let target = dir.path.join("view.yaml");
+        test_support::without_links(|| {
+            write_file_atomic_observed_with_permissions(
+                &target,
+                b"new content",
+                &mut NoopObserver,
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"new content");
+            assert_eq!(
+                std::fs::read_dir(&dir.path).unwrap().count(),
+                1,
+                "temp 없음"
+            );
+
+            // 이미 있는 대상(게시 직전에 생긴 경우 포함)은 교체하지 않고 temp도 남기지 않습니다.
+            let error = write_file_atomic_observed_with_permissions(
+                &target,
+                b"other",
+                &mut NoopObserver,
+                None,
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&target).unwrap(), b"new content");
+            assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 1);
+        });
+        // 다른 오류는 대체 경로로 가리지 않습니다.
+        assert!(!links_unsupported(&std::io::Error::from(
+            ErrorKind::PermissionDenied
+        )));
+        #[cfg(target_os = "macos")]
+        assert!(links_unsupported(&std::io::Error::from_raw_os_error(45)));
     }
 }
