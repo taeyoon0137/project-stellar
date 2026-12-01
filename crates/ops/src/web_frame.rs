@@ -218,7 +218,7 @@ pub fn export_web_frame_node(
         styles: Vec::new(),
         base_rules: String::new(),
     };
-    let defaults = match crate::export_css::StyleContext::load(snapshot) {
+    let defaults = match crate::export_css::StyleContext::load(&model) {
         Ok(defaults) => defaults,
         Err(error) => {
             result.note(true, "invalid-style-defaults", root, error);
@@ -515,7 +515,18 @@ pub fn export_web_frame_node(
                 for note in notes {
                     result.note_source(&components, note.error, note.code, id, note.message);
                 }
-                child_layout = Some(plan.children);
+                // 펼친 정의 node는 인스턴스 root 아래 모든 단계가 `components.sources`에 있습니다.
+                let in_definition = instance || components.sources.contains_key(&id);
+                child_layout = Some(if in_definition {
+                    // 인스턴스 안쪽(정의 subtree 전체)은 scene처럼 흐름 배치를 열지 않고 정의의 저장 배치로
+                    // 냅니다(ADR-0154 결정 3). 손자 이하도 부모 문맥이 흐름 밖입니다.
+                    crate::export_css::ParentLayout {
+                        context: stellar_commands::arrange::align::FlowParent::Free,
+                        ..plan.children
+                    }
+                } else {
+                    plan.children
+                });
                 plans.insert(id, plan);
                 styles.insert(id, style);
                 Some(if rectangle {
@@ -657,8 +668,8 @@ pub fn export_web_frame_node(
                 crate::export_css::Placement::Flow | crate::export_css::Placement::Inset
             )
         }) {
-            result.note(false, "layout-not-on-canvas", root,
-                "캔버스는 아직 CSS 레이아웃 결과로 그리지 않아 흐름·inset 배치 결과가 캔버스와 다를 수 있습니다");
+            result.note(false, "layout-browser-measurement", root,
+                "흐름·inset 배치는 캔버스와 같은 배치 규칙으로 냅니다. 브라우저의 글꼴·텍스트 측정과 subpixel 반올림 차이로 위치가 조금 다를 수 있습니다");
         }
     }
     for issue in check_document(&mapped.document) {

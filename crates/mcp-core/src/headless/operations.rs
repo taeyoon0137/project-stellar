@@ -191,6 +191,7 @@ fn layout_json(layout: &Result<NodeLayout, LayoutUnavailable>) -> J {
         Ok(layout) => J::object(vec![
             ("style_defaults", J::string(layout.style_defaults.clone())),
             ("class", J::string(layout.class)),
+            ("placement", J::string(layout.placement)),
             (
                 "values",
                 J::Array(

@@ -246,6 +246,15 @@ pub(crate) fn prepare_view(
     let model = snapshot
         .document_model(request.document)
         .map_err(ViewExportError::Document)?;
+    // 배치는 scene이 쓰는 모델의 활성 세트 거울 하나로 정합니다. 그 세트를 풀지 못하면 다른 세트로 바꾸지 않고
+    // 거부합니다. 내장 세트를 고른 프로젝트는 관계없는 사용자 세트 파일이 깨져도 앱 캔버스처럼 그립니다(ADR-0154
+    // 결정 2).
+    if let Err(error) = model.style_set() {
+        return Err(ViewExportError::Rejected(format!(
+            "활성 기본값 세트를 풀 수 없습니다({}): {error}",
+            error.code()
+        )));
+    }
     let root = model
         .definition()
         .pages

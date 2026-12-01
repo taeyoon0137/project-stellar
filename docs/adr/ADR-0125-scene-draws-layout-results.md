@@ -133,3 +133,13 @@ Accepted (2026-11-24).
 - 데이터 migration은 없습니다. record가 없는 문서의 화면은 같습니다.
 - 코드: `TextHook`을 구현한 호출자는 줄 너비 인자를 받아 text layout 최대 너비로 씁니다. runtime 흐름 drag 호출자는
   `CanvasLayout::current(window)`를 만들어 넘깁니다.
+
+## 개정(2026-12-01, ADR-0154)
+
+- 결정 3의 배치 규칙은 내보내기·조회와 같은 판정 `commands::arrange::align::placement` 하나에서 나옵니다(ADR-0154
+  결정 1). Layout은 판정 `flow`·`inset`, Stored는 `free`입니다. 바뀐 경우는 하나입니다. 기본값 세트가 `position:
+  absolute`를 기본으로 두고 node가 `position`은 명시하지 않고 inset만 명시했으면 Layout(`inset`)입니다(이전 Stored).
+- 결정 2의 record 없는 node style cache key는 (종류, payload 크기 유무와 bit, 배치 규칙)입니다. 크기가 없는 Line과 0×0
+  도형이 같은 key가 되어 서로의 style을 쓰던 문제를 고쳤습니다.
+- 결정 6의 전체 다시 계산 조건은 활성 세트 이름이 아니라 모델이 평탄화한 세트 내용입니다. 모델은 이름과 사용자 세트를
+  함께 들고 있고, 세트를 풀지 못하면 `css`로 바꾸지 않고 layout 오류로 남깁니다(ADR-0154 결정 2).

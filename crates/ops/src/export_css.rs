@@ -9,7 +9,10 @@
 //! - 대상 기본값: Web은 `css` 세트, RN은 `react-native` 세트입니다. 출력은 명시 값과 "활성 세트 ≠ 대상 기본값"
 //!   차이만 냅니다(ADR-0082 결정 6). Web 차이는 특이도 0 기반 규칙이 맡고 요소 규칙에는 명시 값만 남습니다.
 //! - 배치: IX.11.9(위치·transform 분리) 전이므로 저장 transform 이동을 위치로 쓰는 Free 배치와 CSS 흐름 배치를
-//!   [`Placement`]로 가릅니다(ADR-0089 결정 4).
+//!   [`Placement`]로 가릅니다. 판정은 scene·조회와 같은 `commands::arrange::align::classify` 하나입니다(ADR-0154
+//!   결정 1). 흐름 컨테이너는 풀린 `display`가 `flex`·`grid`인 부모이고, `display`를 명시했는지는 보지 않습니다.
+//! - 활성 세트: 내보내는 문서 모델의 활성 세트 거울(`DocumentModel::style_set`)입니다. scene·`render`·조회와 같은
+//!   값입니다(ADR-0154 결정 2).
 
 use std::collections::BTreeMap;
 
@@ -18,15 +21,18 @@ use stellar_codegen::react_native::{
 };
 use stellar_codegen::web::frame::FrameStyle;
 use stellar_codegen::web::layout::{self as web_layout, BaseRules, ClassDefaults, Declaration};
+pub use stellar_commands::arrange::align::Placement;
+use stellar_commands::arrange::align::{classify, container_context, FlowParent, PlacementInput};
 use stellar_document::css::style_defaults::{
-    self as sd, differences, resolve_kind, FlatSet, NodeClass, ResolvedLayout, ValueSource,
+    self as sd, differences, resolve_kind, FlatSet, NodeClass, ResolvedLayout, StyleDefaultsError,
+    ValueSource,
 };
 use stellar_document::css::value::{format_length, format_percentage};
 use stellar_document::layout_record::{
     format_value, payload_size, LayoutLonghand as L, LayoutRecord, LayoutRole, LayoutValue,
 };
+use stellar_document::model::DocumentModel;
 use stellar_document::records::NodePayload;
-use stellar_project::manifest_style_defaults::{active_set, StyleDefaultsFileError};
 use stellar_target_profile::capability::CapabilityStatus;
 
 use crate::core_types::ids::StableId;
@@ -50,10 +56,12 @@ pub struct StyleContext {
 }
 
 impl StyleContext {
-    /// 스냅샷의 매니페스트와 사용자 세트 파일에서 활성 세트를 평탄화합니다.
-    pub fn load(snapshot: &ProjectSnapshot) -> Result<StyleContext, StyleDefaultsFileError> {
+    /// 내보내는 문서 모델의 활성 세트 거울(scene·`render`·조회와 같은 값, ADR-0154 결정 2)과 대상 세트들입니다. 파일을
+    /// 다시 읽지 않습니다. 거울을 풀지 못하면 그 오류이고, 사용자 세트 파일을 읽지 못했으면 문장에 깨진 파일과 그
+    /// code가 있습니다.
+    pub fn load(model: &DocumentModel) -> Result<StyleContext, &StyleDefaultsError> {
         Ok(StyleContext {
-            active: active_set(snapshot.root(), snapshot.manifest())?,
+            active: model.style_set()?.clone(),
             web: sd::builtin(sd::CSS).expect("내장 css 세트"),
             react_native: sd::builtin(sd::REACT_NATIVE).expect("내장 react-native 세트"),
         })
@@ -79,32 +87,6 @@ impl StyleContext {
     /// 활성 세트가 이 구획에서 Web 기본값과 다른지.
     pub fn differs_from_web(&self, class: NodeClass) -> bool {
         !differences(&self.active, &self.web, class).is_empty()
-    }
-}
-
-/// 요소의 배치 방식(IX.11.9 전 연결 규칙, ADR-0089 결정 4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Placement {
-    /// 내보내는 root. 부모가 없어 item longhand를 내지 않습니다.
-    Root,
-    /// layout record의 위치 지정이 없는 Free 자식. 저장 transform 이동을 `position: absolute` + `left`·`top`으로
-    /// 냅니다.
-    Free,
-    /// 명시 inset이 있는 absolute 자식. record의 inset을 쓰고 transform 이동은 시각 이동입니다.
-    Inset,
-    /// CSS 흐름 item(flex·grid·block 흐름). transform 이동은 시각 이동입니다.
-    Flow,
-}
-
-impl Placement {
-    /// 출력 이름.
-    pub fn name(self) -> &'static str {
-        match self {
-            Placement::Root => "root",
-            Placement::Free => "free",
-            Placement::Inset => "inset",
-            Placement::Flow => "flow",
-        }
     }
 }
 
@@ -158,8 +140,9 @@ pub struct PlanNote {
 /// 자식에게 넘기는 부모 상자 정보. Fragment는 상자가 없어 그대로 통과시킵니다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParentLayout {
-    /// 자식이 CSS 흐름 item인지 정하는 부모 상태: `display`가 `flex`·`grid`이거나 `display`를 명시했습니다.
-    pub flow: bool,
+    /// 자식 배치 문맥(`commands::arrange::align::container_context`). 풀린 `display`가 `flex`·`grid`일 때만 흐름
+    /// 컨테이너입니다(ADR-0154 결정 1). 컴포넌트 인스턴스 안쪽은 흐름 배치를 열지 않아 [`FlowParent::Free`]입니다.
+    pub context: FlowParent,
     /// 부모 `display`가 `block`입니다(flex item 속성이 효과가 없음).
     pub block: bool,
     /// 부모 Frame의 Stellar border 두께(px).
@@ -223,7 +206,6 @@ const ROOT_IGNORED: [L; 15] = [
     L::Position,
     L::BoxSizing,
 ];
-const INSETS: [L; 4] = [L::Top, L::Right, L::Bottom, L::Left];
 const SIZES: [(L, bool); 7] = [
     (L::Width, true),
     (L::Height, false),
@@ -269,22 +251,18 @@ pub fn plan_element(
     let position = keyword(value(L::Position)).unwrap_or("static");
     let placement = match parent {
         None => Placement::Root,
-        Some(p) => {
-            if matches!(position, "static" | "relative") && (p.flow || has(L::Position)) {
-                Placement::Flow
-            } else if INSETS.iter().any(|l| has(*l)) {
-                Placement::Inset
-            } else {
-                Placement::Free
-            }
-        }
+        Some(p) => classify(
+            PlacementInput::of(&context.active, kind, record, payload_size(payload))
+                .expect("상자를 가진 node"),
+            p.context,
+        ),
     };
     let parent_border = parent.map_or(0.0, |p| p.border);
     let border = style.border.map_or(0.0, |(_, w)| w.get());
     let content_box = keyword(value(L::BoxSizing)) == Some("content-box");
     let display = keyword(value(L::Display)).unwrap_or("block");
     let children = ParentLayout {
-        flow: matches!(display, "flex" | "grid") || has(L::Display),
+        context: container_context(&context.active, payload, record),
         block: display == "block",
         border,
         column: matches!(
@@ -361,6 +339,10 @@ pub fn plan_element(
             }
             L::Top | L::Right | L::Bottom | L::Left => match placement {
                 Placement::Free => {
+                    if explicit(longhand) {
+                        note(false, "ignored-free-inset", format!(
+                            "position을 명시하지 않은 자유 배치 자식은 저장 이동으로 놓이므로 명시한 {name}을 내지 않습니다(캔버스와 같음)"));
+                    }
                     if let Some((_, v)) = free_position.iter().find(|(n, _)| *n == name) {
                         push(name, v.clone(), DeclarationOrigin::Placement);
                     }
@@ -404,7 +386,9 @@ pub fn plan_element(
                 // padding에서 border 두께를 뺍니다(속성 모델 5장 border 행).
                 let p = px(value(longhand));
                 let converted = (p - border).max(0.0);
-                if p < border && children.flow {
+                if p < border
+                    && matches!(children.context, FlowParent::Flex { .. } | FlowParent::Grid)
+                {
                     note(false, "approximated-border-padding", format!(
                         "{name} {}가 border {}보다 작아 흐름 자식의 content box가 {}만큼 안쪽으로 밀립니다",
                         format_length(p), format_length(border), format_length(border - p)));

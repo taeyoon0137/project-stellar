@@ -26,8 +26,10 @@
 //!    사용자 세트를 고르면 그 세트를 평탄화한 값도 더합니다([`StyleDefaultsKey`], ADR-0135 결정 2). 세트만 바꾸는
 //!    쓰기와 세트 파일 편집은 generation을 쓰지 않으므로, 다른 writer의 세트 변경도 base revision 비교가 잡습니다.
 //! 6. 활성 기본값 세트(ADR-0082 결정 4)를 `stellar.yaml` `style_defaults`와 `design/style-defaults/` 사용자 세트로
-//!    한 번 평탄화해 둡니다([`ProjectSnapshot::style_defaults`]). 세트 파일 오류는 열기를 막지 않고 세트를 쓰는
-//!    조회에서만 오류입니다. [`ProjectSnapshot::document_model`]은 연 세트 이름을 모델 거울에 넣습니다(ADR-0087).
+//!    한 번 평탄화해 둡니다([`ProjectSnapshot::style_defaults`]). 세트 파일 오류는 열기를 막지 않습니다.
+//!    [`ProjectSnapshot::document_model`]은 연 세트 이름과 읽은 사용자 세트를 모델 거울에 넣고(ADR-0087, ADR-0154
+//!    결정 2), scene·`render`·내보내기·조회는 그 거울로 풉니다. 내장 세트를 고르면 관계없는 세트 파일 오류와 상관없이
+//!    풀리고, 사용자 세트를 고르면 그 읽기 오류를 원인으로 풀리지 않습니다.
 //!
 //! 이 경로는 파일을 만들거나 바꾸지 않습니다. cache가 원본보다 뒤처져도 읽기는 cache를 다시 만들지 않습니다(쓰기
 //! 경로 [`save`]가 원본과 cache를 함께 맞춥니다). 문서 내용(node 레코드)은 요청할 때
@@ -46,9 +48,12 @@ pub(crate) mod text_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use stellar_document::context::set::ContextSet;
-use stellar_document::css::style_defaults::{FlatSet, UserSets};
+use stellar_document::css::style_defaults::{
+    ActiveStyleDefaults, FlatSet, UserSets, UserSetsReadError,
+};
 use stellar_document::definitions::DocumentDefinition;
 use stellar_document::model::DocumentModel;
 use stellar_document::records::DocumentRecords;
@@ -267,10 +272,25 @@ impl ProjectSnapshot {
         active_name(&self.manifest)
     }
 
-    /// 열 때 `extends` 사슬을 풀어 평탄화한 활성 기본값 세트(ADR-0082 결정 1·4). 사용자 세트 파일이 잘못됐거나
-    /// 없는 세트를 고르면 그 오류입니다.
+    /// 열 때 `extends` 사슬을 풀어 평탄화한 활성 기본값 세트(ADR-0082 결정 1·4). 사용자 세트 파일이 하나라도
+    /// 잘못됐거나 없는 세트를 고르면 그 오류입니다. 값·배치 해석은 이 값이 아니라 문서 모델 거울
+    /// ([`Self::model_style_defaults`])을 씁니다(ADR-0154 결정 2).
     pub fn style_defaults(&self) -> Result<&FlatSet, &StyleDefaultsFileError> {
         self.style_defaults.as_ref()
+    }
+
+    /// 문서 모델에 거울로 넣는 활성 기본값 세트(이름과 열 때 읽은 사용자 세트, ADR-0154 결정 2). 사용자 세트 파일을
+    /// 읽지 못했으면 내장 세트는 그대로 풀리고, 사용자 세트 이름은 그 읽기 오류를 원인으로 풀리지 않습니다.
+    pub fn model_style_defaults(&self) -> ActiveStyleDefaults {
+        let user = match (&self.user_sets, &self.style_defaults) {
+            (Some(sets), _) => Ok(Arc::new(sets.clone())),
+            (None, Err(error)) => Err(UserSetsReadError {
+                code: error.code(),
+                message: error.to_string(),
+            }),
+            (None, Ok(_)) => Ok(Arc::default()),
+        };
+        ActiveStyleDefaults::from_read(self.style_defaults_name(), user)
     }
 
     /// 문서 하나의 런타임 모델을 만듭니다(VI.10.3). cache에서 읽으면 그 문서의 chunk만, 원본에서 읽으면 연 원본의
@@ -289,7 +309,7 @@ impl ProjectSnapshot {
                 let (mut model, _) = DocumentModel::from_records(text.records.clone())
                     .map_err(|e| DocumentReadError::Records(format!("{e:?}")))?;
                 model.replace_context(text.context.clone());
-                model.set_style_defaults(self.style_defaults_name());
+                model.replace_style_defaults(self.model_style_defaults());
                 return Ok(model);
             }
             TextState::Absent | TextState::Cached => {}
@@ -317,7 +337,7 @@ impl ProjectSnapshot {
             other => DocumentReadError::Load(other),
         })?;
         let mut model = loaded.model;
-        model.set_style_defaults(self.style_defaults_name());
+        model.replace_style_defaults(self.model_style_defaults());
         Ok(model)
     }
 

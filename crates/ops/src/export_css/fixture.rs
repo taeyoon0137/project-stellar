@@ -1,7 +1,7 @@
 //! CSS layout 내보내기 검증용 고정 문서(테스트 전용). 제품 경로에서 쓰지 않습니다.
 //!
-//! - View 3(root 10): `display: flex` root 안에 record 없는 Frame(11), `flex-grow` Frame(12, 그 안에 block 흐름
-//!   자식 16), Rectangle(13), 명시 inset absolute Frame(14), 숨긴 Frame(15).
+//! - View 3(root 10): `display: flex` root 안에 record 없는 Frame(11), `flex-grow` Frame(12, `display: block` 명시, 그
+//!   안에 저장 이동 배치 자식 16), Rectangle(13), 명시 inset absolute Frame(14), 숨긴 Frame(15).
 //! - View 4(root 20): record가 하나도 없는 Free Frame 둘. 활성 세트가 `css`면 고정 Free Frame 출력입니다.
 //! - View 5(root 30): border가 있는 flex root와 content-box·padding 자식(border 보정 규칙).
 

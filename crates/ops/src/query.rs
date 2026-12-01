@@ -10,6 +10,11 @@
 //! 하나) 값마다 출처 `explicit` 또는 `default(<세트>)`를 붙입니다(ADR-0082 결정 5, ADR-0087 결정 3). 출처는 고정
 //! 크기 enum [`LayoutSource`]이고 세트 이름은 결과에 한 번만 둡니다. [`node_detail`]도 같은 결과를 담습니다.
 //!
+//! 결과에는 scene·내보내기가 실제로 쓰는 배치([`NodeLayout::placement`], `commands::arrange::align::placement`)도
+//! 함께 둡니다. 예를 들어 `position`을 명시하지 않은 자유 배치 자식은 풀린 값이 `position: static`이어도 배치가
+//! `free`(저장 이동으로 놓임)입니다. ComponentInstance의 `width`·`height`는 scene과 같이 정의 root 크기입니다
+//! (ADR-0154 결정 1·3).
+//!
 //! ## 문서 트리 page와 cursor
 //!
 //! - 순서: 정의 순서(페이지 → View)로 각 View root Frame에서 시작하는 깊이 우선 전위 순회.
@@ -23,10 +28,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::str::FromStr;
 
+use stellar_commands::arrange::align::{instance_layout_record, placement as placement_of};
 use stellar_document::css::style_defaults::{resolve, ValueSource};
 use stellar_document::definitions::DocumentDefinition;
 use stellar_document::layout_record::format_value;
 use stellar_document::model::DocumentModel;
+use stellar_document::records::NodePayload;
 use stellar_semantic_diff::build::project_document_node;
 use stellar_semantic_diff::value::SemanticValue;
 
@@ -513,6 +520,8 @@ pub struct NodeLayout {
     pub style_defaults: String,
     /// 기본값 구획 이름(`frame`·`text`·`image`·`shape`).
     pub class: &'static str,
+    /// scene·내보내기가 쓰는 배치(`root`·`flow`·`inset`·`free`, ADR-0154 결정 1).
+    pub placement: &'static str,
     /// longhand 순서(`LayoutLonghand::ALL`)의 값.
     pub values: Vec<LayoutProperty>,
 }
@@ -532,10 +541,11 @@ impl NodeLayout {
 pub enum LayoutUnavailable {
     /// 상자가 없는 node(Fragment)라 layout longhand가 없습니다.
     NoBox,
-    /// 활성 기본값 세트를 평탄화하지 못했습니다(사용자 세트 파일 오류, 없는 세트, 순환). 자세한 진단은
-    /// `stellar style-defaults show`가 냅니다. 결과에는 프로젝트 문자열 없이 안정 code만 둡니다.
+    /// 문서 모델의 활성 기본값 세트 거울을 풀지 못했습니다(고른 사용자 세트의 파일을 읽지 못함, 없는 세트, 순환).
+    /// 자세한 진단은 `stellar style-defaults show`가 냅니다. 결과에는 프로젝트 문자열 없이 안정 code만 둡니다.
     StyleDefaults {
-        /// 안정 진단 code(`StyleDefaultsFileError::code`).
+        /// 안정 진단 code(`StyleDefaultsError::code`). 고른 사용자 세트의 파일을 읽지 못했으면
+        /// `style-defaults-user-sets-unreadable`입니다.
         code: &'static str,
     },
 }
@@ -550,23 +560,57 @@ impl LayoutUnavailable {
     }
 }
 
-/// 이미 읽은 문서 모델에서 node의 layout longhand를 snapshot의 활성 세트로 풉니다. node가 없으면 `None`입니다.
+/// ComponentInstance 정의 root Frame 크기. 정의 원본을 읽지 못하거나 정의가 없으면 `None`입니다(그때 크기는 record·세트
+/// 값이고, scene도 그 인스턴스를 그리지 못합니다).
+fn definition_size(
+    snapshot: &ProjectSnapshot,
+    instance: &stellar_document::component::instance::ComponentInstancePayload,
+) -> Option<(f32, f32)> {
+    let (library, _) = crate::component_source::project_library(snapshot).ok()?;
+    let entry = library.get(instance.component())?;
+    let tree = entry.tree();
+    let root = tree.node(tree.tree_root()?)?;
+    stellar_document::component::instance::placed_free_frame(root, None)
+        .map(|frame| (frame.size.width(), frame.size.height()))
+}
+
+/// 이미 읽은 문서 모델에서 node의 layout longhand를 그 모델의 활성 세트 거울로 풉니다(scene·`render`·내보내기와 같은
+/// 값, ADR-0154 결정 2). node가 없으면 `None`입니다.
 fn resolve_layout(
     snapshot: &ProjectSnapshot,
     model: &DocumentModel,
     node: StableId,
 ) -> Option<Result<NodeLayout, LayoutUnavailable>> {
     let payload = model.payload(node)?;
-    let set = match snapshot.style_defaults() {
+    let set = match model.style_set() {
         Ok(set) => set,
         Err(e) => return Some(Err(LayoutUnavailable::StyleDefaults { code: e.code() })),
     };
-    let Some(resolved) = resolve(set, payload, model.layout_record(node)) else {
+    let instance;
+    let record = match payload {
+        // 인스턴스 상자 크기는 정의 root 크기입니다(scene·내보내기와 같은 규칙).
+        NodePayload::ComponentInstance(instance_payload) => {
+            instance = instance_layout_record(
+                node,
+                model.layout_record(node),
+                definition_size(snapshot, instance_payload),
+            );
+            instance.as_ref()
+        }
+        _ => model.layout_record(node),
+    };
+    let Some(resolved) = resolve(set, payload, record) else {
         return Some(Err(LayoutUnavailable::NoBox));
     };
+    let has_parent = model
+        .runtime_id(node)
+        .and_then(|r| model.columns().get(r))
+        .is_some_and(|fields| fields.parent.is_some());
+    let root = if has_parent { StableId::NIL } else { node };
     Some(Ok(NodeLayout {
         style_defaults: set.name().to_string(),
         class: resolved.class.name(),
+        placement: placement_of(model, set, root, node).name(),
         values: resolved
             .values
             .iter()
@@ -575,7 +619,7 @@ fn resolve_layout(
                 value: format_value(&v.value),
                 source: match v.source {
                     ValueSource::Explicit => LayoutSource::Explicit,
-                    ValueSource::Default { .. } => LayoutSource::Default,
+                    ValueSource::Default => LayoutSource::Default,
                 },
             })
             .collect(),
@@ -1086,6 +1130,53 @@ mod tests {
                 .find(|v| v.longhand == longhand)
                 .unwrap();
             (value.value.clone(), layout.source_label(value.source))
+        }
+
+        #[test]
+        fn layout_reports_the_placement_the_scene_and_exports_use() {
+            // ADR-0154 결정 1: 조회는 풀린 값과 함께 실제 배치를 냅니다. flex root의 자식 Frame은 흐름 item이고, 그 아래
+            // (block 컨테이너 안) 자식은 풀린 position이 static이어도 저장 이동으로 놓이는 free입니다.
+            use stellar_document::frame::FramePayload;
+            use stellar_document::records::NodeRecord;
+            let tmp = TempDir::new("query-layout-placement");
+            let root = tmp.path.join("project");
+            std::fs::create_dir_all(&root).unwrap();
+            scaffold_project(&root);
+            let mut model = large_document(2);
+            let frame = model.definition().pages[0].views[0].root_frame;
+            let group = model.children_in_order(frame)[0];
+            let leaf = StableId::new_v7(1_900_000_000_999, 0x0123, 999);
+            model
+                .insert_node(NodeRecord {
+                    id: leaf,
+                    parent: Some(group),
+                    order_key: OrderKey::between(None, None),
+                    visible: true,
+                    locked: false,
+                    display_name: String::new(),
+                    payload: NodePayload::Frame(FramePayload::default()),
+                })
+                .unwrap();
+            let mut record = LayoutRecord::new(frame);
+            record
+                .set(
+                    LayoutLonghand::Display,
+                    LayoutLonghand::Display.parse("flex").unwrap(),
+                )
+                .unwrap();
+            model.set_layout_record(record).unwrap();
+            save_documents(&root, &[&model]);
+            let snapshot = open_snapshot(&root).unwrap();
+            let document = model.document_id();
+            let layout = |node| node_layout(&snapshot, document, node).unwrap().unwrap();
+            assert_eq!(layout(frame).placement, "root");
+            assert_eq!(layout(group).placement, "flow");
+            let free = layout(leaf);
+            assert_eq!(free.placement, "free");
+            assert_eq!(
+                source(&free, "position"),
+                ("static".into(), "default(css)".into())
+            );
         }
 
         #[test]

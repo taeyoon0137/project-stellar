@@ -1236,8 +1236,9 @@ impl ProjectWindowSession {
     /// revision으로 문서를 만들고(다시 불러오기), `tabs`가 있으면 남은 View 탭을 다시 엽니다.
     fn adopt(&mut self, disk: DiskState, revision: DocumentRevision, tabs: Option<&ViewTabs>) {
         let mut history = WindowHistory::new(self.window);
+        let style_defaults = disk.active_style_defaults();
         self.document = disk.model.map(|mut model| {
-            model.set_style_defaults(disk.style_defaults.clone());
+            model.replace_style_defaults(style_defaults);
             let state = if revision.0 == 0 {
                 DocumentState::new(model)
             } else {

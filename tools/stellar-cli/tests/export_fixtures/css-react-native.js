@@ -27,7 +27,10 @@ export const styles = StyleSheet.create({
     transform: [{ translateX: 3 }, { translateY: 4 }],
   },
   s_00000000001070008000000000000010: {
+    position: 'absolute',
     boxSizing: 'content-box',
+    top: 0,
+    left: 0,
     width: 30,
     height: 10,
   },
