@@ -1164,6 +1164,14 @@ pub struct DiskSource {
     /// 판단). 앞서지 않았으면 열기는 원본에서 하고 다음 맞춤 쓰기나 `stellar cache rebuild`가 cache를 새로 만듭니다
     /// (ADR-0152 결정 1). 손상이 없으면 `None`입니다.
     pub cache_damage: Option<String>,
+    /// `cache_damage`가 있을 때 cache에만 있는 편집이 있는지 판단할 수 없는지(stamp가 없거나 stamp의 manifest를 읽을 수
+    /// 없는데 읽을 수 있는 generation이 남음, ADR-0152 개정). 그러면 원본에서 cache를 다시 만드는 일이 그 편집을 버릴
+    /// 수 있습니다.
+    pub cache_edits_unknown: bool,
+    /// 원본과 cache가 함께 움직여 원본에서 읽었지만, current cache generation이 stamp가 짝지은 것보다 새로워 그
+    /// generation에만 있던 편집이 결과에 없을 때 그 generation 번호입니다([`crate::cache::superseded_generation`],
+    /// ADR-0152 개정). 원본이 이기는 규칙은 그대로이고 이 값은 알리기만 합니다.
+    pub superseded_generation: Option<u64>,
     /// 관찰 전에 복구한 중단된 원본 저장 거래(ADR-0152 결정 5). 없으면 빈 목록입니다.
     pub recovered: Vec<RecoveredTransaction>,
 }
@@ -1279,6 +1287,7 @@ fn observe_recovered(root: &Path) -> Result<DiskSource, ObserveError> {
     let stamp = read_stamp(root);
     let source = text.as_ref().map(|text| text.base.digest());
     let mut plan = OpenPlan::decide(source, current, stamp);
+    let mut cache_edits_unknown = false;
     let cache_damage = match (cache_damage, stamp, source) {
         // 읽을 수 없는 pointer라도 원본이 stamp와 같으면 stamp보다 새 generation이 남았는지로 cache가 앞섰는지 봅니다.
         // 앞섰으면 원본은 최신이 아니므로 원본에서 읽지 않습니다(ADR-0152 결정 1).
@@ -1293,12 +1302,31 @@ fn observe_recovered(root: &Path) -> Result<DiskSource, ObserveError> {
                     ))
                 }
                 Ok(_) => Some(reason),
-                Err(why) => Some(format!(
-                    "{reason}. cache가 원본보다 앞섰는지 판단할 수 없습니다: {why}"
-                )),
+                Err(why) => {
+                    cache_edits_unknown = crate::cache::has_readable_generations(root);
+                    Some(format!(
+                        "{reason}. cache가 원본보다 앞섰는지 판단할 수 없습니다: {why}"
+                    ))
+                }
             }
         }
+        // stamp가 없으면 cache와 원본의 짝을 모릅니다. 읽을 수 있는 generation이 남았으면 그 가운데 원본에 없는 편집이
+        // 있는지 판단할 수 없습니다(ADR-0152 개정).
+        (Some(reason), None, Some(_)) => {
+            cache_edits_unknown = crate::cache::has_readable_generations(root);
+            Some(reason)
+        }
         (damage, _, _) => damage,
+    };
+    // 원본과 cache가 함께 움직였으면 원본이 이깁니다(FromText). stamp보다 새 cache generation의 편집이 덮였으면 그
+    // 번호를 알립니다(ADR-0152 개정).
+    let superseded_generation = match (plan, stamp, current, source) {
+        (OpenPlan::FromText, Some(stamp), Some(current), Some(source))
+            if stamp.source != source && stamp.manifest != current =>
+        {
+            crate::cache::superseded_generation(root, &stamp, current)
+        }
+        _ => None,
     };
     Ok(DiskSource {
         text,
@@ -1306,6 +1334,8 @@ fn observe_recovered(root: &Path) -> Result<DiskSource, ObserveError> {
         stamp,
         plan,
         cache_damage,
+        cache_edits_unknown,
+        superseded_generation,
         recovered,
     })
 }

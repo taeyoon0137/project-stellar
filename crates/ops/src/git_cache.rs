@@ -76,6 +76,11 @@ pub struct CacheStatus {
     /// 원본이 있는데 로컬 cache를 열 수 없는 이유: 읽을 수 없는 current pointer, 또는 열기와 같은 범위(manifest와
     /// DocumentManifest chunk)의 검사 실패. 문서 내용 chunk는 읽지 않습니다(`stellar cache rebuild`가 모두 검증).
     pub cache_damage: Option<String>,
+    /// `cache_damage`가 있을 때 cache에만 있는 편집이 있는지 판단할 수 없는지(ADR-0152 개정). `true`이면 rebuild가 그런
+    /// 편집을 버릴 수 있습니다.
+    pub cache_edits_unknown: bool,
+    /// 원본과 cache가 함께 움직여 원본에서 읽으면 결과에 없는 cache generation 번호(ADR-0152 개정).
+    pub superseded_generation: Option<u64>,
     /// cache 격리 폴더(`.stellar/cache/quarantine/`)의 항목 수.
     pub cache_quarantine: usize,
     /// 중단된 저장 복구가 보존한 거래 ID(`.stellar/journal/quarantine-<id>`).
@@ -142,6 +147,8 @@ pub fn status(root: &Path) -> Result<CacheStatus, CacheCommandError> {
         generations: manifest_count(&root),
         migrated,
         cache_damage,
+        cache_edits_unknown: disk.cache_edits_unknown,
+        superseded_generation: disk.superseded_generation,
         cache_quarantine: stellar_project::cache::quarantine_count(&root),
         journal_quarantine,
         recovered: disk.recovered,

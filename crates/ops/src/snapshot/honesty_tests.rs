@@ -1121,3 +1121,60 @@ fn a_quarantined_recovery_is_reported_and_the_user_can_clean_it_up() {
         .quarantined
         .is_empty());
 }
+
+/// cache에만 있던 편집(Forward) 위로 원본도 바뀌면 원본이 이기고(FromText), 그 편집이 든 generation 번호를 진단·cache
+/// 상태·rebuild 결과에 알립니다(ADR-0152 개정). 고치기 전에는 진단 없이 그 편집이 결과에서 빠졌습니다.
+#[test]
+fn source_and_cache_moving_together_report_the_superseded_generation() {
+    let (_tmp, root, first, _) = two_root_project("superseded");
+    edit_first_in_cache_only(&root, &first, "cache에만 있는 편집");
+    let ahead = current_generation(&root);
+    let document = root.join("design/document.stellar.yaml");
+    let text = std::fs::read_to_string(&document).unwrap();
+    let renamed = text.replacen("display_name: Large", "display_name: Large2", 1);
+    assert_ne!(renamed, text);
+    std::fs::write(&document, renamed).unwrap();
+
+    let observed = observe(&root).unwrap();
+    assert_eq!(observed.plan, OpenPlan::FromText);
+    assert_eq!(observed.superseded_generation, Some(ahead));
+    let snapshot = open_snapshot(&root).unwrap();
+    let issue = snapshot
+        .issues()
+        .into_iter()
+        .find(|issue| issue.code == "cache-edits-superseded")
+        .expect("덮인 편집 진단");
+    assert!(issue.message.contains(&format!("generation {ahead}")), "{issue:?}");
+    assert_eq!(
+        crate::git_cache::status(&root).unwrap().superseded_generation,
+        Some(ahead)
+    );
+    // 원본 변경을 되돌리면 다시 cache에서 읽습니다(그 편집이 보임).
+    std::fs::write(&document, text).unwrap();
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::Forward);
+    assert_eq!(observe(&root).unwrap().superseded_generation, None);
+}
+
+/// current pointer를 읽을 수 없고 stamp도 없으면 cache에만 있는 편집이 있는지 판단할 수 없습니다. 경고는 rebuild가 그런
+/// 편집을 버릴 수 있다고 알립니다(ADR-0152 개정, 결정 3의 "잃는 편집이 없을 때만" 문장을 고침).
+#[test]
+fn an_unreadable_pointer_without_a_stamp_warns_that_cache_only_edits_may_be_lost() {
+    let (_tmp, root, _) = text_project("pointer-no-stamp");
+    std::fs::write(current_pointer_path(&root), b"garbage\n").unwrap();
+    std::fs::remove_file(
+        stellar_project::document_io::session::STAMP_PATH
+            .iter()
+            .fold(root.clone(), |path, part| path.join(part)),
+    )
+    .unwrap();
+    let observed = observe(&root).unwrap();
+    assert!(observed.cache_edits_unknown, "{observed:?}");
+    let snapshot = open_snapshot(&root).unwrap();
+    let issue = snapshot
+        .issues()
+        .into_iter()
+        .find(|issue| issue.code == "cache-damaged")
+        .expect("cache 손상 진단");
+    assert!(issue.message.contains("cache에만 있을 수 있습니다"), "{issue:?}");
+    assert!(crate::git_cache::status(&root).unwrap().cache_edits_unknown);
+}

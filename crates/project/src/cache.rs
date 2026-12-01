@@ -709,6 +709,30 @@ pub fn generations_after_stamp(
         .collect())
 }
 
+/// stamp가 짝지은 manifest보다 번호가 큰 cache generation이 current이고 원본도 stamp와 달라졌을 때(원본과 cache가 함께
+/// 움직임) 그 current generation 번호입니다(ADR-0152 개정). 원본이 이기므로 열기는 원본에서 하고, 그 generation에만
+/// 있던 편집은 결과에 없습니다. stamp의 manifest를 읽을 수 없으면 비교할 수 없으므로 current 번호를 돌려줍니다(알리는 쪽이
+/// 안전함). current를 읽을 수 없거나 번호가 stamp 이하이면 `None`입니다.
+pub fn superseded_generation(root: &Path, stamp: &Stamp, current: ContentHash) -> Option<u64> {
+    let project = project_id(root).ok()?;
+    let read = |hash: &ContentHash| {
+        read_manifest_file(root, hash)
+            .ok()
+            .filter(|manifest| manifest.project_id == project)
+            .map(|manifest| manifest.generation)
+    };
+    let current_generation = read(&current)?;
+    read(&stamp.manifest)
+        .is_none_or(|paired| current_generation > paired)
+        .then_some(current_generation)
+}
+
+/// stamp 없이 cache를 볼 때 읽을 수 있는 generation이 남았는지(그 가운데 원본에 없는 편집이 있는지 판단할 수 없음,
+/// ADR-0152 개정).
+pub fn has_readable_generations(root: &Path) -> bool {
+    project_id(root).is_ok_and(|project| !readable_generations(root, project).is_empty())
+}
+
 /// current pointer를 읽을 수 없고 관찰이 cache가 원본보다 앞섰다고 본 cache를 고칩니다(ADR-0152 결정 1·2): stamp보다
 /// 번호가 큰 generation 가운데 가장 새 것이 하나뿐이고, 그 generation의 모든 chunk가 온전하거나 손상 chunk를 원본에서
 /// 같은 주소로 만들 수 있으면, 손상 chunk를 다시 쓰고 읽을 수 없는 pointer를 격리한 뒤 pointer를 그 generation으로

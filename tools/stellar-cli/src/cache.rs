@@ -204,6 +204,13 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                     "cache_damage",
                     JsonValue::opt_string(status.cache_damage.as_deref()),
                 ),
+                ("cache_edits_unknown", JsonValue::Bool(status.cache_edits_unknown)),
+                (
+                    "superseded_generation",
+                    status.superseded_generation.map_or(JsonValue::Null, |n| {
+                        JsonValue::int(i64::try_from(n).unwrap_or(i64::MAX))
+                    }),
+                ),
                 ("cache_quarantine", count(status.cache_quarantine)),
                 ("journal_quarantine", strings(&status.journal_quarantine)),
                 (
@@ -218,10 +225,26 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
             } else {
                 CacheEdits::Keep
             };
+            // 다시 만들기가 버리는 cache 편집을 결과에도 알립니다(ADR-0152 개정): 원본과 함께 움직여 덮인 generation,
+            // 그리고 cache에만 있는 편집이 있는지 판단할 수 없었는지. 관찰은 다시 만들기 전 상태입니다.
+            let before = git_cache::status(root).ok();
             let rebuilt = git_cache::rebuild_with(root, &lock()?, edits).map_err(fail)?;
             JsonValue::object(vec![
                 ("operation", JsonValue::string("rebuild")),
                 ("rebuild", rebuild_json(rebuilt)),
+                (
+                    "superseded_generation",
+                    before
+                        .as_ref()
+                        .and_then(|status| status.superseded_generation)
+                        .map_or(JsonValue::Null, |n| {
+                            JsonValue::int(i64::try_from(n).unwrap_or(i64::MAX))
+                        }),
+                ),
+                (
+                    "cache_edits_unknown",
+                    JsonValue::Bool(before.is_some_and(|status| status.cache_edits_unknown)),
+                ),
             ])
         }
         "gc" => {
