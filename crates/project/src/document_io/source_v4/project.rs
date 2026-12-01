@@ -723,6 +723,21 @@ fn item_error(
     .context(context)
 }
 
+/// 파일 하나(`path`, `design/` 기준)의 `text`를 해석하다 난 오류에 위치를 붙입니다. 문법 오류는 그 줄·열과
+/// `yaml-syntax` code이고, 모르는 키는 그 키 이름이 파일에 한 번만 있으면 그 줄·열, 아니면 파일만입니다. 다중 파일
+/// reader와 컴포넌트 원본만 읽는 경로(`component_source`)가 같은 위치를 내게 합니다(ADR-0149 개정). 오류 경로에서만
+/// 파일을 다시 읽습니다.
+pub(crate) fn locate_file_error(path: &str, text: &str, error: TextSourceError) -> TextSourceError {
+    if error.location().is_some() {
+        return error;
+    }
+    if let Err(loader) = load_restricted(text) {
+        return syntax_error(path, loader);
+    }
+    let files = BTreeMap::from([(path.to_owned(), text.to_owned())]);
+    locate_error(&files, path, &[], None, error)
+}
+
 /// 제한 loader 문법 오류를 그 파일 위치와 `yaml-syntax` code로 바꿉니다.
 fn syntax_error(path: &str, error: LoaderError) -> TextSourceError {
     let position = (error.line > 0).then_some(Position {
@@ -1225,7 +1240,8 @@ fn decode_library_with(
         let at_file = |error| locate_error(files, path, &[], None, error);
         if path.starts_with("components/") {
             ComponentSource::from_text(source)
-                .and_then(|component| component.add_to(&mut components))
+                .map_err(|error| locate_file_error(path, source, error))?
+                .add_to(&mut components)
                 .map_err(at_file)?;
         } else if path.starts_with("tokens/") {
             token_sets.push(token::decode(source).map_err(at_file)?);
@@ -1463,7 +1479,11 @@ fn read_error(relative: &str, limit: u64, error: std::io::Error) -> TextSourceEr
 
 /// UTF-8이 아닌 원본의 첫 잘못된 byte 위치(줄, 그 줄에서 앞선 문자 수 + 1). 열은 loader와 같이 맨 앞 BOM 다음
 /// 문자부터 셉니다(ADR-0149 결정 2).
-fn utf8_error(relative: &str, bytes: &[u8], error: &std::str::Utf8Error) -> TextSourceError {
+pub(crate) fn utf8_error(
+    relative: &str,
+    bytes: &[u8],
+    error: &std::str::Utf8Error,
+) -> TextSourceError {
     let valid = std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default();
     let valid = valid.strip_prefix('\u{feff}').unwrap_or(valid);
     let line = valid.matches('\n').count() + 1;
@@ -1627,7 +1647,7 @@ impl SourceSize {
 }
 
 /// 파일 하나가 1 MiB 상한을 넘는 오류: 그 경로와 `file-too-large` code의 Invalid입니다(ADR-0149 결정 5).
-fn file_too_large(path: &str, len: u64) -> TextSourceError {
+pub(crate) fn file_too_large(path: &str, len: u64) -> TextSourceError {
     invalid(format!(
         "파일 크기 {len} bytes가 파일 하나의 상한 {MAX_INPUT_BYTES} bytes(1 MiB)를 넘습니다"
     ))

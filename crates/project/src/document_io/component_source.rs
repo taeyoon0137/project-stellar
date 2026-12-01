@@ -441,8 +441,95 @@ pub fn open(path: &Path) -> Result<(ComponentSource, ContentHash), TextSourceErr
 }
 
 fn read_source(path: &Path) -> Result<(ComponentSource, ContentHash), TextSourceError> {
-    let bytes = source_file::read(path, MAX_INPUT_BYTES as u64)?;
+    let bytes = source_file::read(path, MAX_INPUT_BYTES as u64)
+        .map_err(|e| read_error(path, e, 0, MAX_INPUT_BYTES as u64))?;
     decode_named(path, &bytes)
+}
+
+/// 오류 위치에 쓰는 컴포넌트 원본 경로(`components/<파일 이름>`, 다중 파일 reader의 `design/` 기준 경로와 같음).
+fn relative_name(path: &Path) -> String {
+    format!(
+        "components/{}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )
+}
+
+/// 파일 하나를 읽은 실패. 1 MiB를 넘는 파일과 합계 상한(`limit`, 원본 합계 `total`)에 걸린 읽기는 다중 파일 reader와
+/// 같은 `file-too-large` Invalid(경로·크기·상한)입니다(ADR-0148 개정). 다른 I/O 오류는 그대로입니다.
+fn read_error(path: &Path, error: std::io::Error, total: u64, limit: u64) -> TextSourceError {
+    if error.kind() != std::io::ErrorKind::FileTooLarge {
+        return error.into();
+    }
+    let len = fs::metadata(path).map_or(MAX_INPUT_BYTES as u64 + 1, |meta| meta.len());
+    if len > MAX_INPUT_BYTES as u64 {
+        return source_v4::project::file_too_large(&relative_name(path), len);
+    }
+    total_error(path, total.max(limit.saturating_add(1)), limit)
+}
+
+/// 컴포넌트 원본 합계가 `limit`을 넘는 오류. 위치는 읽다가 처음 넘긴 파일입니다.
+fn total_error(path: &Path, total: u64, limit: u64) -> TextSourceError {
+    let mebibytes = if limit == MAX_PROJECT_SOURCE_BYTES {
+        "(64 MiB)"
+    } else {
+        ""
+    };
+    invalid(format!(
+        "컴포넌트 원본(components/) 크기 {total} bytes가 컴포넌트 상한 {limit} bytes{mebibytes}를 넘습니다"
+    ))
+    .at(relative_name(path), None, Some("file-too-large"))
+}
+
+/// 목록 파일들의 metadata 크기 합(오류 문장의 합계, 읽지 못한 metadata는 0).
+fn metadata_total(paths: &[PathBuf]) -> u64 {
+    paths
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// 컴포넌트 원본 하나(`dir`의 `filename`, 새 크기 `len`)를 쓰기 전에 읽기 한도를 검사합니다(ADR-0148 개정). 폴더가
+/// 프로젝트의 `design/components`이면(프로젝트 root에 `stellar.yaml`) 원본 저장과 같은 `check_write_sizes`로 `design/`
+/// 전체(512 MiB·32,768개)와 컴포넌트 몫(64 MiB·4,096개)을, 프로젝트 밖 폴더면 컴포넌트 몫만 셉니다. 같은 이름의 옛
+/// 파일은 새 크기로 바꿔 셉니다. 넘으면 쓰지 않습니다.
+fn check_write_limit(dir: &Path, filename: &str, len: u64) -> Result<(), TextSourceError> {
+    let relative = format!("components/{filename}");
+    let folder = dir.canonicalize()?;
+    let design = folder.parent().filter(|design| {
+        folder.file_name() == Some("components".as_ref())
+            && design.file_name() == Some("design".as_ref())
+            && design
+                .parent()
+                .is_some_and(|root| root.join(crate::root::MANIFEST_FILE).is_file())
+    });
+    if let Some(design) = design {
+        let written = BTreeMap::from([(relative.clone(), len)]);
+        return source_v4::project::check_write_sizes(design, &written, &BTreeSet::new())
+            .map(|_| ())
+            .map_err(|error| error.at(relative, None, Some("file-too-large")));
+    }
+    if len > MAX_INPUT_BYTES as u64 {
+        return Err(source_v4::project::file_too_large(&relative, len));
+    }
+    let mut size = source_v4::project::SourceSize {
+        files: 1,
+        bytes: len,
+        component_files: 1,
+        component_bytes: len,
+    };
+    for path in source_paths(dir)? {
+        if path.file_name() == Some(filename.as_ref()) {
+            continue;
+        }
+        let other = fs::metadata(&path)?.len();
+        size.files += 1;
+        size.bytes += other;
+        size.component_files += 1;
+        size.component_bytes += other;
+    }
+    size.check()
+        .map_err(|error| error.at(relative, None, Some("file-too-large")))
 }
 
 /// 정의 이름과 전체 StableId로 만든 정규 파일명 `<이름>-<SHA-256 앞 12자리 hex>.stellar.yaml`.
@@ -463,17 +550,25 @@ fn id_suffix(id: StableId) -> String {
 /// 파일 식별은 내용의 전체 StableId와 파일명 접미사로 합니다(ADR-0061 결정 5). 이름 부분만 다른
 /// 파일(예: 이름을 고치고 파일명을 아직 바꾸지 않은 경우)은 ID로 조립하고, 조회 계층이 진단을
 /// 돌려줍니다. 접미사가 다르면 다른 정의의 파일일 수 있으므로 거부합니다.
+///
+/// 오류에는 다중 파일 reader와 같이 `components/<파일 이름>` 경로와 (알 수 있으면) 줄·열을 붙입니다(ADR-0149 개정).
 fn decode_named(
     path: &Path,
     bytes: &[u8],
 ) -> Result<(ComponentSource, ContentHash), TextSourceError> {
-    let source = ComponentSource::decode(std::str::from_utf8(bytes).map_err(invalid)?)?;
-    source.filename()?;
+    let relative = relative_name(path);
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| source_v4::project::utf8_error(&relative, bytes, &error))?;
+    let source = ComponentSource::decode(text)
+        .map_err(|error| source_v4::project::locate_file_error(&relative, text, error))?;
+    source
+        .filename()
+        .map_err(|error| error.at(relative.as_str(), None, None))?;
     let name = path.file_name().and_then(|name| name.to_str());
     if !name.is_some_and(|name| name.ends_with(&id_suffix(source.definition.id))) {
-        return Err(invalid(
-            "파일명의 StableId 접미사가 정의와 일치하지 않습니다",
-        ));
+        return Err(
+            invalid("파일명의 StableId 접미사가 정의와 일치하지 않습니다").at(relative, None, None)
+        );
     }
     Ok((source, ContentHash::compute(bytes)))
 }
@@ -541,6 +636,7 @@ fn create_in(
     }
     source.add_to(&mut library)?;
     let encoded = source.to_yaml()?;
+    check_write_limit(dir, &filename, encoded.len() as u64)?;
     source_file::write_checked(&path, encoded.as_bytes(), None, MAX_INPUT_BYTES as u64)?;
     Ok((path, ContentHash::compute(encoded.as_bytes())))
 }
@@ -603,6 +699,15 @@ fn save_changed(
     source: ComponentSource,
 ) -> Result<(ComponentSource, ContentHash), TextSourceError> {
     let encoded = source.to_yaml()?;
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("컴포넌트 파일 이름이 필요합니다"))?;
+    check_write_limit(folder, filename, encoded.len() as u64)?;
     source_file::write_checked(path, encoded.as_bytes(), Some(hash), MAX_INPUT_BYTES as u64)?;
     Ok((source, ContentHash::compute(encoded.as_bytes())))
 }
@@ -655,6 +760,8 @@ fn edit_record(
 pub type ComponentFiles = BTreeMap<StableId, (PathBuf, ContentHash)>;
 
 /// 같은 폴더의 컴포넌트 정의를 기존 library로 재조립합니다. 참조는 전체 StableId를 사용합니다.
+///
+/// 읽기 전에 파일 하나 1 MiB와 합계 64 MiB(프로젝트 읽기와 같은 컴포넌트 몫)를 검사합니다(ADR-0148 개정).
 pub fn read_library(dir: &Path) -> Result<(ComponentLibrary, ComponentFiles), TextSourceError> {
     assemble_library(dir, read_source)
 }
@@ -683,7 +790,7 @@ fn project_library(
     let mut remaining = limit;
     // 읽기·예산 차감·조립은 정렬된 파일 순서대로 합니다. 앞 파일의 ID 충돌이 뒤 파일의 오류보다 먼저 보고됩니다.
     let (library, files) = assemble(paths.files.iter().map(|path| {
-        let bytes = paths.read(path, &mut remaining)?;
+        let bytes = paths.read(path, &mut remaining, limit)?;
         let path = path.clone();
         let (source, hash) = decode_named(&path, &bytes)?;
         Ok((path, source, hash))
@@ -721,7 +828,14 @@ impl ProjectSourceIndex {
             .get(name)
             .ok_or_else(|| invalid("관측한 컴포넌트 원본이 필요합니다"))?;
         let mut remaining = MAX_INPUT_BYTES as u64;
-        let bytes = read_project_source(&self.root, self.access, path, &mut remaining)?;
+        let bytes = read_project_source(&self.root, self.access, path, &mut remaining).map_err(
+            |error| match error {
+                ReadFailure::Io(error) => {
+                    read_error(path, error, 0, MAX_INPUT_BYTES as u64)
+                }
+                ReadFailure::Source(error) => error,
+            },
+        )?;
         let (source, hash) = decode_named(path, &bytes)?;
         if &hash != expected {
             return Err(TextSourceError::Changed);
@@ -749,7 +863,7 @@ pub fn project_source_index(
     let mut remaining = MAX_PROJECT_SOURCE_BYTES;
     let mut entries = BTreeMap::new();
     for path in &paths.files {
-        let bytes = paths.read(path, &mut remaining)?;
+        let bytes = paths.read(path, &mut remaining, MAX_PROJECT_SOURCE_BYTES)?;
         let name = path
             .file_name()
             .ok_or_else(|| invalid("컴포넌트 파일 이름이 필요합니다"))?
@@ -791,9 +905,23 @@ struct ProjectSourcePaths {
 }
 
 impl ProjectSourcePaths {
-    fn read(&self, path: &Path, remaining: &mut u64) -> Result<Vec<u8>, TextSourceError> {
-        read_project_source(&self.root, self.access, path, remaining)
+    /// 파일 하나를 남은 예산 안에서 읽습니다. 예산(`limit`에서 시작)에 걸리면 합계 오류입니다.
+    fn read(&self, path: &Path, remaining: &mut u64, limit: u64) -> Result<Vec<u8>, TextSourceError> {
+        read_project_source(&self.root, self.access, path, remaining).map_err(|error| {
+            match error {
+                ReadFailure::Io(error) => {
+                    read_error(path, error, metadata_total(&self.files), limit)
+                }
+                ReadFailure::Source(error) => error,
+            }
+        })
     }
+}
+
+/// [`read_project_source`]의 실패: 파일 읽기 I/O(크기 상한 포함)와 그 밖의 원본 오류.
+enum ReadFailure {
+    Io(std::io::Error),
+    Source(TextSourceError),
 }
 
 fn external_not_trusted() -> TextSourceError {
@@ -835,12 +963,15 @@ fn read_project_source(
     access: ExternalAccess,
     path: &Path,
     remaining: &mut u64,
-) -> Result<Vec<u8>, TextSourceError> {
-    let target = path.canonicalize()?;
+) -> Result<Vec<u8>, ReadFailure> {
+    let target = path
+        .canonicalize()
+        .map_err(|e| ReadFailure::Source(e.into()))?;
     if !target.starts_with(root) && access == ExternalAccess::MetadataOnly {
-        return Err(external_not_trusted());
+        return Err(ReadFailure::Source(external_not_trusted()));
     }
-    let bytes = source_file::read_resolved(&target, (*remaining).min(MAX_INPUT_BYTES as u64))?;
+    let bytes = source_file::read_resolved(&target, (*remaining).min(MAX_INPUT_BYTES as u64))
+        .map_err(ReadFailure::Io)?;
     *remaining -= bytes.len() as u64;
     Ok(bytes)
 }
@@ -849,8 +980,16 @@ fn assemble_library(
     dir: &Path,
     mut read: impl FnMut(&Path) -> Result<(ComponentSource, ContentHash), TextSourceError>,
 ) -> Result<(ComponentLibrary, ComponentFiles), TextSourceError> {
-    assemble(source_paths(dir)?.into_iter().map(|path| {
+    let paths = source_paths(dir)?;
+    let total = metadata_total(&paths);
+    let mut read_bytes = 0u64;
+    assemble(paths.into_iter().map(|path| {
         let (source, hash) = read(&path)?;
+        // 프로젝트 읽기와 같은 합계 상한(컴포넌트 몫 64 MiB)입니다. 파일 순서대로 읽다가 넘긴 파일 위치입니다.
+        read_bytes += fs::metadata(&path).map_or(0, |meta| meta.len());
+        if read_bytes > MAX_PROJECT_SOURCE_BYTES {
+            return Err(total_error(&path, total, MAX_PROJECT_SOURCE_BYTES));
+        }
         Ok((path, source, hash))
     }))
 }
@@ -867,7 +1006,10 @@ fn source_paths(dir: &Path) -> Result<Vec<PathBuf>, TextSourceError> {
             && !source_file::is_apple_double(&entry.path())?
         {
             if paths.len() == MAX_COMPONENT_FILES {
-                return Err(invalid("컴포넌트 파일 수 상한 초과"));
+                return Err(invalid(format!(
+                    "컴포넌트 원본(components/) 파일 수가 컴포넌트 상한 {MAX_COMPONENT_FILES}개를 넘습니다"
+                ))
+                .at(relative_name(&entry.path()), None, Some("file-too-large")));
             }
             paths.push(entry.path());
         }
@@ -930,10 +1072,19 @@ mod tests {
         let (_, index, remaining) =
             project_library(&root, length, ExternalAccess::Allowed).unwrap();
         assert_eq!((index.len(), remaining), (40, 0));
-        let result = project_library(&root, length - 1, ExternalAccess::Allowed);
-        assert!(
-            matches!(result, Err(TextSourceError::Io(ref e)) if e.kind() == std::io::ErrorKind::FileTooLarge)
+        // 합계 상한은 다중 파일 reader와 같은 `file-too-large` Invalid이고 처음 넘긴 파일 위치입니다(ADR-0148 개정).
+        let error = project_library(&root, length - 1, ExternalAccess::Allowed).unwrap_err();
+        let located = error.location().expect("위치");
+        assert_eq!(located.code, Some("file-too-large"));
+        assert!(matches!(located.cause, TextSourceError::Invalid(_)), "{error}");
+        assert_eq!(
+            located.path,
+            format!(
+                "components/{}",
+                files.last().unwrap().file_name().unwrap().to_str().unwrap()
+            )
         );
+        assert!(error.to_string().contains(&format!("크기 {length} bytes")), "{error}");
 
         // 파일 간 ID 충돌이 뒤쪽 파일의 구문 오류·읽기 상한보다 먼저 보고되어야 합니다.
         let duplicate = ComponentSource::new(id(5), "Card 02".into(), id(2)).unwrap();
@@ -947,6 +1098,118 @@ mod tests {
                 .to_string(),
             collision
         );
+    }
+
+    /// 컴포넌트 원본 직접 쓰기(create·add_frame)도 원본 저장과 같은 읽기 한도를 쓰기 전에 검사합니다(ADR-0148 개정).
+    /// 한도를 넘게 쓰면 다시 열 수 없는 프로젝트가 되므로 거부하고 파일을 만들거나 바꾸지 않습니다.
+    #[test]
+    fn direct_component_writes_respect_the_project_read_limits() {
+        use super::source_v4::project::MAX_PROJECT_BYTES;
+        let temp = crate::saved_project::tests::TempDir::new();
+        let root = temp.path.canonicalize().unwrap();
+        fs::write(root.join(crate::root::MANIFEST_FILE), "format: stellar-project\n").unwrap();
+        let dir = root.join("design/components");
+        fs::create_dir_all(&dir).unwrap();
+        let id = |n| StableId::new_v7(1, 0, n);
+        let (card, card_hash) =
+            create(&dir, &ComponentSource::new(id(1), "Card".into(), id(2)).unwrap()).unwrap();
+        let card_len = fs::metadata(&card).unwrap().len();
+        // 디스크의 다른 원본(기본값 세트 폴더, sparse 파일)으로 전체 512 MiB에 100 bytes 못 미치게 채웁니다.
+        let filler = root.join("design/style-defaults");
+        fs::create_dir_all(&filler).unwrap();
+        let mut left = MAX_PROJECT_BYTES - card_len - 100;
+        let mut index = 0;
+        while left > 0 {
+            let len = left.min(MAX_INPUT_BYTES as u64);
+            fs::File::create(filler.join(format!("f{index}.stellar.yaml")))
+                .unwrap()
+                .set_len(len)
+                .unwrap();
+            left -= len;
+            index += 1;
+        }
+        let error = create(&dir, &ComponentSource::new(id(3), "Badge".into(), id(4)).unwrap())
+            .unwrap_err();
+        assert_eq!(error.location().and_then(|l| l.code), Some("file-too-large"));
+        assert!(error.to_string().contains("전체 상한"), "{error}");
+        assert_eq!(read_library(&dir).unwrap().1.len(), 1, "새 파일을 만들지 않음");
+        let before = fs::read(&card).unwrap();
+        let grown = add_frame(
+            &card,
+            card_hash,
+            id(2),
+            id(5),
+            "a frame with a name long enough to cross the limit".into(),
+            Size2::new(10.0, 10.0).unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(grown.location().and_then(|l| l.code), Some("file-too-large"));
+        assert_eq!(fs::read(&card).unwrap(), before, "원본을 바꾸지 않음");
+        // 줄이는 편집(같은 크기 이하)은 그대로 됩니다.
+        fs::remove_file(filler.join("f0.stellar.yaml")).unwrap();
+        add_frame(&card, card_hash, id(2), id(5), "Inner".into(), Size2::new(10.0, 10.0).unwrap()).unwrap();
+
+        // 프로젝트 밖 폴더는 컴포넌트 몫(64 MiB)만 셉니다.
+        let outside = root.join("loose");
+        fs::create_dir_all(&outside).unwrap();
+        let mut left = MAX_PROJECT_SOURCE_BYTES - 100;
+        let mut index = 0;
+        while left > 0 {
+            let len = left.min(MAX_INPUT_BYTES as u64);
+            fs::File::create(outside.join(format!("c{index}-000000000000.stellar.yaml")))
+                .unwrap()
+                .set_len(len)
+                .unwrap();
+            left -= len;
+            index += 1;
+        }
+        let error = check_write_limit(&outside, "New-000000000000.stellar.yaml", 200).unwrap_err();
+        assert!(error.to_string().contains("컴포넌트 상한"), "{error}");
+        check_write_limit(&outside, "New-000000000000.stellar.yaml", 100).unwrap();
+    }
+
+    /// 컴포넌트 원본만 읽는 경로(component-source check, query components)의 해석 오류도 다중 파일 reader와 같이
+    /// `components/<파일>`과 줄·열을 붙이고, 1 MiB를 넘는 파일은 같은 `file-too-large` Invalid입니다(ADR-0149·0148 개정).
+    #[test]
+    fn component_only_reads_locate_errors_like_the_project_reader() {
+        let temp = crate::saved_project::tests::TempDir::new();
+        let dir = temp.path.canonicalize().unwrap().join("components");
+        fs::create_dir_all(&dir).unwrap();
+        let id = |n| StableId::new_v7(1, 0, n);
+        let (button, _) =
+            create(&dir, &ComponentSource::new(id(1), "Button".into(), id(2)).unwrap()).unwrap();
+        let (card, _) =
+            create(&dir, &ComponentSource::new(id(3), "Card".into(), id(4)).unwrap()).unwrap();
+        let text = fs::read_to_string(&card).unwrap();
+        let name = card.file_name().unwrap().to_str().unwrap().to_owned();
+        // 모르는 키: 그 키의 줄·열.
+        let broken = text.replacen("  name: Card\n", "  name: Card\n  colour: red\n", 1);
+        assert_ne!(broken, text);
+        fs::write(&card, &broken).unwrap();
+        let line = broken.lines().position(|l| l.contains("colour")).unwrap() + 1;
+        let error = read_library(&dir).unwrap_err();
+        let located = error.location().expect("위치");
+        assert_eq!(located.path, format!("components/{name}"));
+        assert_eq!((located.line, located.column), (Some(line), Some(3)), "{error}");
+        // 문법 오류(중복 키): 줄·열과 yaml-syntax code.
+        fs::write(&card, text.replacen("  name: Card\n", "  name: Card\n  name: Card\n", 1))
+            .unwrap();
+        let error = read_library(&dir).unwrap_err();
+        let located = error.location().expect("위치");
+        assert_eq!(located.path, format!("components/{name}"));
+        assert_eq!(located.code, Some("yaml-syntax"));
+        assert!(located.line.is_some(), "{error}");
+        // 1 MiB를 넘는 파일.
+        fs::File::create(&button)
+            .unwrap()
+            .set_len(MAX_INPUT_BYTES as u64 + 10)
+            .unwrap();
+        fs::write(&card, &text).unwrap();
+        let error = read_library(&dir).unwrap_err();
+        let located = error.location().expect("위치");
+        assert_eq!(located.code, Some("file-too-large"));
+        assert!(matches!(located.cause, TextSourceError::Invalid(_)));
+        assert!(error.to_string().contains(&format!("{}", MAX_INPUT_BYTES + 10)), "{error}");
     }
 
     #[test]
