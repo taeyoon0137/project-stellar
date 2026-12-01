@@ -527,14 +527,129 @@ fn the_split_plan_seeds_from_the_whole_document() {
     assert_eq!(layout.splits(sid(20)).unwrap(), [sid(30)].into());
 }
 
+/// 컴포넌트 instance·modifier·도형·글·경로·이미지(`tests::golden_model`)에 auto layout(layout record)·가이드와 그리드·
+/// View 변수와 Variant를 더한 한 View 문서. 무작위 문서([`random_valid_document`])가 만들지 않는 node writer 출력을
+/// 인코더 판 digest가 덮게 합니다.
+fn rich_document() -> DocumentModel {
+    use super::tests::{golden_model, sid as gsid};
+    use stellar_core_types::property::{PropertyKey, PropertyPath};
+    use stellar_core_types::typed_value::{EnumValue, TypedValue};
+    use stellar_document::component::variant_override::VariantOverrideSet;
+    use stellar_document::expressions::types::{EnumTypeId, ExpressionType, TypeSpec};
+    use stellar_document::guides::{GuideAxis, GuideEdit, LayoutGrid, NodeGuides, RulerGuide};
+    use stellar_document::layout_record::{LayoutLonghand, LayoutRecord as NodeLayout};
+    use stellar_document::view_variant::commands::{ViewVariantCommand, ViewVariantModel};
+    use stellar_document::view_variant::condition::{ConditionTerm, VariantCondition};
+    use stellar_document::view_variant::resolver::{ViewVariant, ViewVariantId};
+    use stellar_document::view_variant::variable::{VariableValue, ViewVariable, ViewVariableId};
+
+    let mut records = golden_model().to_records().unwrap();
+    let mut root = NodeLayout::new(gsid(10));
+    for (longhand, text) in [
+        (LayoutLonghand::Display, "flex"),
+        (LayoutLonghand::FlexDirection, "column"),
+        (LayoutLonghand::RowGap, "8px"),
+    ] {
+        root.set(longhand, longhand.parse(text).unwrap()).unwrap();
+    }
+    records.layout_records.push(root);
+    let mut guides = NodeGuides::new(gsid(10));
+    for (n, axis, position) in [(100, GuideAxis::X, 120.0), (101, GuideAxis::Y, 64.25)] {
+        guides
+            .apply(&GuideEdit::Add(
+                RulerGuide::new(gsid(n), axis, position).unwrap(),
+            ))
+            .unwrap();
+    }
+    guides
+        .apply(&GuideEdit::SetGrids(vec![LayoutGrid::columns(
+            12, 20.0, 32.0,
+        )
+        .unwrap()]))
+        .unwrap();
+    records.node_guides.push(guides);
+    let device = ViewVariable::new(
+        ViewVariableId::new(gsid(200)),
+        "device".into(),
+        TypeSpec::required(ExpressionType::Enum(EnumTypeId::new(3329))),
+        VariableValue::Value(TypedValue::Enum(EnumValue::new(3329, 0))),
+        [EnumValue::new(3329, 0), EnumValue::new(3329, 1)],
+    )
+    .unwrap();
+    let dark = ViewVariable::new(
+        ViewVariableId::new(gsid(201)),
+        "dark".into(),
+        TypeSpec::optional(ExpressionType::Boolean),
+        VariableValue::ExplicitNull,
+        [],
+    )
+    .unwrap();
+    let mut overrides = VariantOverrideSet::new();
+    overrides.set_property(
+        PropertyPath::with_keys(gsid(10), vec![PropertyKey(0x0110)]),
+        TypedValue::Boolean(true),
+    );
+    let compact = ViewVariant::new(
+        ViewVariantId::new(gsid(300)),
+        VariantCondition::new()
+            .equals(
+                ViewVariableId::new(gsid(200)),
+                VariableValue::Value(TypedValue::Enum(EnumValue::new(3329, 1))),
+            )
+            .with(ViewVariableId::new(gsid(201)), ConditionTerm::Any),
+        overrides,
+    );
+    let mut variants = ViewVariantModel::new(gsid(3));
+    for command in [
+        ViewVariantCommand::CreateVariable(device),
+        ViewVariantCommand::CreateVariable(dark),
+        ViewVariantCommand::CreateVariant(compact),
+    ] {
+        command.apply(&mut variants).unwrap();
+    }
+    records.view_variants.push(variants);
+    records.sort_canonical();
+    DocumentModel::from_records(records).unwrap().0
+}
+
+/// 고정 문서([`rich_document`])의 다중 파일 인코딩이 그 의미를 모두 담고 다시 읽히며, 그 위의 무작위 편집에서도 증분
+/// 결과가 전체 인코딩과 같습니다.
+#[test]
+fn a_document_with_instances_layout_guides_and_variants_encodes_incrementally() {
+    let model = rich_document();
+    let files = rendered(&encode(&model, None).0);
+    let view = files
+        .iter()
+        .find(|(path, _)| path.starts_with("pages/"))
+        .map(|(_, text)| text.as_str())
+        .expect("View 파일");
+    for key in [
+        "kind: component-instance",
+        "layout:",
+        "guides:",
+        "variables:",
+        "variants:",
+    ] {
+        assert!(view.contains(key), "{key}: {view}");
+    }
+    assert_reads_back(&model, &files);
+    for seed in 0..4 {
+        assert_incremental_matches_full(rich_document(), 100 + seed, 6);
+    }
+}
+
 /// 인코더 출력이 바뀌면 저장 기록의 인코더 판([`ENCODER_REVISION`])도 올립니다(ADR-0150 Compatibility). 옛 판의
 /// 기록(분할 집합, node 크기 추정)을 새 인코더가 믿으면 증분 결과가 전체 인코딩과 달라지기 때문입니다. 이 시험이
 /// 실패하면 출력 변경이 의도한 것인지 확인하고, `ENCODER_REVISION`을 하나 올린 뒤 아래 판·digest를 새 값으로 바꿉니다.
+/// 묶음은 분할 문서·두 View 문서·무작위 문서와, 무작위 문서가 만들지 않는 출력(컴포넌트 instance·auto layout·가이드·
+/// View 변수와 Variant)을 담은 [`rich_document`]입니다. 묶음에 문서를 더할 때는 더하기 전 묶음이 옛 digest와 같은지
+/// (출력이 그대로인지) 먼저 확인한 뒤 판은 그대로 두고 digest만 바꿉니다.
 #[test]
 fn the_encoder_revision_names_its_output() {
     use stellar_storage::hash::ContentHash;
     let mut models = vec![split_document(24, 120), two_views_with_wide_frame(3)];
     models.extend((0..4).map(random_valid_document));
+    models.push(rich_document());
     let mut bytes = Vec::new();
     for model in &models {
         for (path, text) in rendered(&encode(model, None).0) {
@@ -549,7 +664,7 @@ fn the_encoder_revision_names_its_output() {
         (ENCODER_REVISION, digest.as_str()),
         (
             1,
-            "sha256:0fe59b63eaae33e0da68da203341aceb365e588e4d176fcf61e3e2606929b1ea"
+            "sha256:f6f4df49097e66f1dc3c0fd5e8dc7dbad8c144cf5b70354acd594e995f446788"
         ),
         "인코더 출력이 바뀌었습니다. ENCODER_REVISION을 올리고 이 시험의 판·digest를 바꿉니다"
     );

@@ -175,6 +175,12 @@ stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형�
   분할 상수는 지문에 직접 들어가므로 따로 올리지 않아도 됩니다. 출력이 바뀌면
   `incremental_tests::the_encoder_revision_names_its_output`(고정 문서 묶음의 전체 인코딩 digest와 판을 짝으로 고정)이
   실패해 올릴 때를 알려 줍니다. 판이 다른 기록은 버리므로 옛 기록 때문에 증분 결과가 전체 인코딩과 달라지지 않습니다.
+- 그 묶음은 분할 문서, 두 View 문서, 무작위 문서 넷, 그리고 고정 문서 하나(`incremental_tests::rich_document`)입니다.
+  무작위 문서는 컴포넌트 instance·layout record(auto layout)·가이드·View 변수와 Variant를 만들지 않으므로, 처음 묶음은 그
+  node·View 머리 writer 출력이 바뀌어도 digest가 그대로였습니다(그 출력을 담은 파일이 묶음에 하나도 없음을 확인). 고정
+  문서는 컴포넌트 instance·modifier·도형·글·경로·이미지 node에 auto layout·가이드와 그리드·View 변수와 Variant를 더한
+  것입니다. 고정 문서를 더해 digest 값만 바뀌었고 인코더 출력은 그대로이므로(더하기 전 묶음이 옛 digest와 같음을
+  확인) 판은 1 그대로입니다.
 - 공개 Rust API 추가: `document_io::source_v4::incremental`(`encode_files`·`ProjectInput`·`LibraryInput`·`EncodeBase`·
   `LayoutRecord`·`ViewSplits`·`EncodedFiles`·`FileOutput`·`is_library_file`·`ENCODER_REVISION`·`encoder_fingerprint`),
   `document_io::session::SourceCommit::layout_error`, `document_io::session`(`SourceLayout`·
