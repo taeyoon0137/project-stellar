@@ -145,3 +145,18 @@ View 하나, root 아래 묶음(Frame) 아래 잎 node인 200,001 node 문서 �
 ## Migration
 
 - 필요 없습니다. 이미 디스크에 64 MiB·4,096개를 넘게 써서 열 수 없던 원본은 512 MiB·32,768개 안이면 이제 열립니다.
+
+## 개정(2026-12-01, 원본 저장 계획 경로의 쓰기 한도)
+
+- 결정 2의 "원본 저장 `session::commit_files`(앱 창 저장, 엔진 session 저장, CLI·MCP 저장, 옛 배치 변환)": ADR-0150 뒤 앱 창
+  자동 저장·CLI·MCP 쓰기·엔진 session 저장(`session::commit`)은 `plan_source_save` → `commit_source_plan`으로 씁니다.
+  `commit_source_plan`도 저장 journal을 쓰기 전에 같은 한도를 검사합니다. 세는 파일은 저장 journal 변경의 쓰기(새 bytes
+  크기)·지우기와 디스크에 남는 나머지 `.stellar.yaml`입니다(`project::check_write_sizes`). 의미가 같아 쓰지 않는 파일(손 편집
+  보존, ADR-0150 결정 4)과 이 저장이 다루지 않는 컴포넌트·token 파일은 디스크 크기로 셉니다. `commit_files`는 옛 배치 변환,
+  `text-source adopt`, asset 정리가 쓰고 같은 검사를 합니다.
+- 결정 2의 "저장 오류는 `SourceCommitError::Encode`": 한도를 넘으면 그대로 `Encode`입니다. 디스크 목록을 읽지 못한 I/O
+  오류(권한 등)는 원본으로 쓸 수 없는 의미가 아니라 쓰기 실패이므로 `SourceCommitError::Journal`의 `JournalError::Io`(그
+  폴더 경로)로 분류합니다. CLI·MCP는 `SaveError::Write`, 엔진 session은 `TextSessionError::Journal`로 받습니다. 새 오류
+  변형은 만들지 않았습니다.
+- 시험: `text_project_layout::source_saves_past_the_read_limits_are_refused_before_writing`(전체 크기·파일 수·컴포넌트 몫을
+  각각 넘김, 한도 안이면 씀, 목록 I/O 오류). `commit_source_plan`의 검사를 뺀 코드에서 이 시험이 실패함을 확인했습니다.

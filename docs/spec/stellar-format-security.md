@@ -128,8 +128,8 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
 
 ### 4.1 다중 파일 텍스트 원본 크기 한도
 
-근거: `project::document_io::source_v4::project`(`read_dir`, `check_write`, `SourceSize`),
-`project::document_io::session::commit_files`. 결정: ADR-0148(한도), ADR-0147(`$ref` 깊이).
+근거: `project::document_io::source_v4::project`(`read_dir`, `check_write`, `check_write_sizes`, `SourceSize`),
+`project::document_io::session::commit_source_plan`·`commit_files`. 결정: ADR-0148(한도), ADR-0147(`$ref` 깊이).
 
 | 한도 | 값 | 판정 | 오류 |
 |---|---|---|---|
@@ -149,10 +149,11 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
   `x/` 안 파일이 `x.stellar.yaml`보다 앞입니다. 쓰기 검사(`check_write`)의 합계 한도 오류는 위치가 없습니다.
   목록 뒤에 파일이 커지면 남은 예산을 상한으로 다시 막습니다(`storage::source_file::read`).
   symlink(폴더·파일)는 따르지 않고 거부합니다.
-- 쓰기도 같은 한도를 씁니다. 원본 저장(`commit_files`)은 저장 journal을 쓰기 전에, export(`write_new`)는 폴더를 만들기 전에
-  `check_write`로 쓰기 뒤 읽기가 볼 원본(새 파일 전부 + 디스크에 남는 다른 `.stellar.yaml`)을 컴포넌트 몫까지 셉니다. 넘으면
-  아무것도 쓰지 않습니다. 그래서 이 두 경로로 저장에 성공한 원본은 전체 원본 읽기와 컴포넌트만 읽는 경로 모두에서 같은
-  한도로 다시 읽힙니다.
+- 쓰기도 같은 한도를 씁니다. 원본 저장(앱 창 자동 저장·CLI·MCP·엔진 session의 `commit_source_plan`, 옛 배치 변환·adopt·
+  asset 정리의 `commit_files`)은 저장 journal을 쓰기 전에, export(`write_new`)는 폴더를 만들기 전에 `check_write`
+  (`check_write_sizes`)로 쓰기 뒤 읽기가 볼 원본(새로 쓸 파일 + 디스크에 남는 다른 `.stellar.yaml`)을 컴포넌트 몫까지
+  셉니다. 넘으면 아무것도 쓰지 않습니다. 그래서 이 경로들로 저장에 성공한 원본은 전체 원본 읽기와 컴포넌트만 읽는 경로
+  모두에서 같은 한도로 다시 읽힙니다. 디스크 목록을 읽지 못하면 저장은 쓰기 실패(journal I/O)입니다(ADR-0148 개정).
 - **현재 구현의 빈틈**: 컴포넌트 원본을 직접 쓰는 경로(`component_source::create`·`add_frame`·`resize`·`edit_root`, CLI
   `component-source`)는 `check_write`를 부르지 않습니다. `create`는 파일 수만 보고 bytes 합은 보지 않습니다. 이 경로로 컴포넌트
   몫이나 전체 한도를 넘게 쓰면 쓰기는 성공하고 그 뒤 원본 열기가 거부합니다(ADR-0148 Consequences).

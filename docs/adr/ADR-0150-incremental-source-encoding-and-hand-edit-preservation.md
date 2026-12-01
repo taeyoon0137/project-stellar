@@ -277,3 +277,76 @@ View 50개의 416.4 ms는 셋째 바퀴 값이고, 같은 바퀴의 전체 인�
 
 없습니다. 이 버전으로 처음 저장할 때 기록이 없으므로 한 번 전체 인코딩하고 기록을 남깁니다. 손 편집 파일이 있는 프로젝트는
 그 파일이 그대로 남습니다.
+
+## 개정(2026-12-01, 분할 규칙 ADR-0147·Binding ADR-0162·View schema 5 ADR-0161과 함께 적용)
+
+선병합 묶음을 합치면서 이 ADR의 증분 인코딩을 ADR-0147의 분할 계획 위에 다시 맞췄습니다. 결정 1의 `foreign_split` 조건과
+`SPLIT_CHILD_THRESHOLD`·`ViewLayout::splits` 설명, Compatibility의 기록 버전 2·지문 설명은 아래로 바뀝니다. 나머지 결정은
+그대로입니다.
+
+- **결정 1, 분할 계획의 입력.** 분할 계획(`ViewLayout::plan`)은 View마다 그 View tree(node 크기 추정 포함)와 View 파일 머리
+  크기만 봅니다(ADR-0147 결정 1·3). 그래서 "View tree 밖 넓은 Frame" 조건(`foreign_split`)과 옛 규칙을 고정하던
+  `incremental_tests::the_split_plan_seeds_from_the_whole_document`를 지웠습니다. 반대 성질(다른 View가 아무리 커도 이
+  View의 계획은 그대로이고, 다른 View의 node가 이 View의 계획에 나오지 않음)은
+  `the_split_plan_of_a_view_depends_only_on_its_own_tree`가 고정합니다. 옛 규칙으로 돌아가면 이 시험이 실패합니다.
+- **결정 1, 파일 단위 비교.** 파일은 View 파일, 나뉜 Frame 하위 파일(`stellar-frame`), 묶음 파일(`stellar-part`)입니다.
+  바뀐 View는 새 계획의 파일마다 기준 배치에서 같은 경로의 파일과 비교합니다. 파일 root(View·Frame root 또는 묶음의
+  부모)·담은 node·`$ref` 대상이 같고, View 파일이면 머리도 같고, 담은 node가 모두 그대로일 때만 렌더링하지 않습니다. 묶음
+  파일 머리는 형식·버전·`parent`뿐이라 파일 root가 같으면 머리도 같습니다.
+- **결정 1, 그대로인 View.** 기록한 배치(나뉜 Frame, 묶음 부모마다 묶음 첫 자식)를 기준 레코드의 tree 위에 다시
+  세우고(`ViewPlan::rebuild`) 그 파일 구성으로 파일 사이 확인을 합니다. 기록이 그 tree와 맞지 않으면(tree 밖 node, View
+  root를 나눔, 묶음 첫 자식이 그 부모의 자식 순서와 맞지 않음) 그 View는 기록을 쓰지 않고 계획을 새로 세웁니다
+  (`a_record_that_does_not_match_the_tree_never_leaves_an_unreferenced_file`).
+- **결정 1, node 입력.** node 입력 비교에 Binding(ADR-0162)을 넣었습니다. Binding도 node 항목(`bindings`)에 쓰므로, 넣지
+  않으면 Binding만 바꾼 편집에서 그 node의 파일이 "그대로"로 남아 원본에 쓰이지 않습니다. 렌더링한 파일의 확인도 node마다
+  Binding을 비교합니다. View 파일 머리는 Variant override 목록·새 값 문장이 있으면 schema 5입니다(ADR-0161 결정 4,
+  `view_data::view_version`).
+- **결정 2, 파일 사이 확인.** 두 규칙을 더했습니다. 하나는 묶음 파일의 참조 규칙입니다(ADR-0147 결정 2·5). 묶음의 부모는
+  묶음을 참조한 파일에 있어야 하고, 묶음 node의 부모는 묶음의 부모이거나 같은 파일에 있어야 하며, 묶음에 든 나뉜 Frame
+  root의 부모는 묶음의 부모입니다. 다른 하나는 `$ref`를 따라가는 깊이 상한(문서 깊이 상한 + 1, reader의 재귀 상한)입니다.
+  통합 전 분할 규칙 쪽 encode는 끝에서 전체 원본을 decode해 이런 배치를 거부했습니다. 파일별 확인으로 바꾼 뒤에도 reader가
+  거부할 원본을 쓰지 않게 하려고 둡니다. 렌더링한 파일의 확인은 decode와 같은 읽기 함수(`parse_document_head`·
+  `parse_page_head`·`parse_view_ref`·`parse_view_head`·`parse_sub_head`·`decode_library`)를 씁니다. 이 함수들은 decode에서
+  오류 위치(ADR-0149 결정 5)도 붙입니다.
+- **결정 3·Compatibility, 기록 형식.** `.stellar/cache/text-source.layout`은 버전 3입니다(`stellar-text-source-layout 3`).
+  View마다 root, 나뉜 Frame, 묶음 부모마다 묶음 첫 자식(StableId 순)을 담습니다. 묶음은 그 부모의 자식(StableId 순)을 첫
+  자식들에서 자른 것이라 경계만 적습니다. 인코더 지문은 원본 쓰기 버전, `ENCODER_REVISION`, 분할 상수
+  `SPLIT_FILE_BYTES`·머리 여유(`FILE_MARGIN`)·`$ref` 한 줄 어림(`REF_BYTES`)·`SPLIT_FRAME_BYTES`·`PART_TARGET_BYTES`입니다
+  (`v4 r2 split-file 1048576 file-margin 1024 ref 256 split-frame 65536 part-target 262144`). 분할 규칙·Binding·schema 5로
+  출력이 바뀌어 `ENCODER_REVISION`은 2입니다. 버전 1·2 기록과 판 1 기록은 기록 없음으로 읽혀, 이 버전의 첫 저장이 한 번
+  전체 인코딩하고 새 기록을 남깁니다.
+- **같은 bytes의 근거.** 판 2의 digest 묶음(분할 문서, 두 View 문서 둘(하나는 묶음 파일을 가짐), 무작위 문서 넷,
+  `rich_document`, `mixed_document`)을 통합 전 분할 규칙 묶음의 commit(235e2191)에서 `project::encode`로 인코딩한 digest와
+  이 인코더의 digest가 같습니다(`sha256:9b08831943b3502b45a157283cfb897ba3ab9b7ba606c2d4199ab918fc86d3c5`). 그 commit에 같은
+  문서 묶음을 인코딩하는 임시 시험을 넣어 확인했고 그 시험은 남기지 않았습니다. 그 전체 인코더는 옛 끝 decode 검증을
+  포함합니다.
+- **증분과 전체가 같은지 보는 시험.** `incremental_encoding_of_a_mixed_document_equals_the_full_encoding_after_each_kind_of_edit`는
+  묶음 파일·64 KiB 이상 Frame·한국어 이름·Binding·schema 5 View·여러 View가 든 문서에서 편집 열 가지(나뉜 Frame 안 이름,
+  묶음 안 이름, 순서만 바꾸기, 다른 View로 옮기기, 묶음 안 잎 지우기, Binding 더하기·지우기, View 이름 바꾸기, Variant
+  지우기, 나뉜 Frame 지우기)와 무작위 편집 뒤 매번 증분 결과가 전체 인코딩과 bytes·기록까지 같은지 봅니다.
+  `crossing_the_split_thresholds_by_an_edit_equals_the_full_encoding`는 Frame 분할 임계값과 묶음 경계를 넘나드는 편집을,
+  `a_binding_only_edit_rewrites_the_file_of_that_node`와 `saving_a_binding_only_edit_writes_that_view_file`은 Binding만 바꾼
+  편집이 그 node의 파일 하나를 다시 쓰는지를 봅니다.
+- **쓰기 한도.** `commit_source_plan`(앱 창 자동 저장·CLI·MCP·`session::commit`)도 쓰기 전에 ADR-0148 결정 2의 한도를
+  검사합니다(ADR-0148 개정).
+- **공개 API.** `ViewSplits`의 필드가 `splits`에서 `frames`·`parts`로 바뀌었습니다. `source_v4::project::check_write_sizes`를
+  더했습니다.
+- **성능.** DEV-MAC(Apple M3 Max, release)에서 선병합 묶음 commit(530d5502, 옛 분할 규칙 위 증분 인코딩)과 합친 결과의
+  `stellar-runtime` 시험 binary를 같은 시간대에 번갈아 두 바퀴 실행했습니다(load average 5\~18). 명령은
+  `window_session::source_bench::measure_multi_view_save_and_sync`·`measure_text_source_open_and_save`
+  (`--ignored --nocapture --test-threads=1`)입니다. 한 View 실측은 두 쪽 모두 group Frame 대신 첫 group의 잎 Frame
+  이름을 바꾸게 고친 뒤 쟀습니다. group Frame이 자기 하위 파일이면 그 이름 바꾸기는 파일 이름도 바꿔 파일 셋을 쓰기
+  때문입니다(ADR-0147 결정 4). 합친 쪽에는 다른 작업 묶음(SHA-256 하드웨어 명령 ADR-0157 등)도 들어 있어 저장 전체·쓰기
+  시간 차이는 그 영향을 포함합니다.
+
+  | 문서 | 항목 | 합치기 전 | 합친 뒤 |
+  |---|---|---:|---:|
+  | View 20개·10,220 node | writer 직렬화+인코딩 p50 | 58.0\~58.1 ms | 54.2\~54.5 ms |
+  | View 50개·51,050 node | writer 직렬화+인코딩 p50 | 193.1\~194.9 ms | 189.6\~190.8 ms |
+  | View 50개·51,050 node | 저장 전체 p50 | 309.6\~315.8 ms | 277.0\~283.2 ms |
+  | 한 View 10,101 node(파일 93·103개) | 저장 직렬화+인코딩 p50 | 280.2\~285.4 ms | 31.5\~35.9 ms |
+  | 한 View 50,201 node(파일 199·203개) | 저장 직렬화+인코딩 p50 | 2,263.5\~2,298.6 ms | 160.1\~162.8 ms |
+  | 한 View 50,201 node | 저장 전체 p50 | 2,426.9\~2,462.9 ms | 259.5\~260.1 ms |
+
+  여러 View 문서는 View마다 파일 하나라 증분 경로가 그대로이고 차이는 흔들림 범위입니다. 한 View 문서는 바뀐 View의 분할
+  계획을 다시 세우는 비용(옛 `ViewLayout::splits`)이 선형 계획으로 바뀌어 줄었습니다. 측정 뒤 release 산출물은 지웠습니다.
