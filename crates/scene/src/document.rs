@@ -1442,7 +1442,9 @@ pub fn scene_invalidations(model: &DocumentModel, changes: &ChangeSet) -> Vec<Sc
 /// - layout 결과 상자가 바뀐 node 중 마지막 변환에서 상자를 읽은 node([`DocumentSceneSource::layout_free`]에 없는 node).
 /// - 인스턴스 소유 node(slot 투영)가 바뀌면 가장 바깥 인스턴스의 가상 subtree 전체.
 ///
-/// source에 새로 들어가는 node는 subtree 전체를 변환하고, 빠지는 node는 이전 source subtree를 지웁니다. 자식 목록은
+/// source에 새로 들어가는 node는 subtree 전체를 변환하고, 빠지는 node는 이전 source subtree를 지웁니다. 같은 change
+/// set에서 그 subtree 밖으로 옮겨 source에 남는 node와 그 자손은 지우지 않습니다. 반대로 빠지거나 새로 들어오는
+/// subtree 안으로 옮겨 온 바뀐 node는 이전 기록을 뺍니다(새 subtree 변환이 평가하면 그 기록이 들어감). 자식 목록은
 /// 자식 구성·순서·포함 여부가 바뀐 node만 다시 만들고, 나머지는 이전 목록을 그대로 씁니다. layout이 전체를 다시
 /// 계산했으면(기본값 세트·측정 hook 변경, 증분 실패 복구) source 전체를 다시 변환해 비교합니다.
 ///
@@ -1701,7 +1703,9 @@ pub fn scene_edits<'a>(
     let mut covered: HashSet<StableId> = HashSet::new();
     let mut upserts: BTreeMap<SceneKey, SourceNode> = BTreeMap::new();
     let mut containers: BTreeMap<StableId, SourceKind> = BTreeMap::new();
-    let mut gone: Vec<SceneKey> = Vec::new();
+    // 이전 source에서 subtree를 지울 node. 지울 key는 새 source가 다 정해진 뒤(8단계) 고릅니다. 한 change set에서
+    // 자식이 다른 자리로 옮겨 남을 수 있기 때문입니다.
+    let mut gone_roots: Vec<SceneKey> = Vec::new();
     // 이전 기록을 지울 변환 owner, 빠진 source subtree의 문서 node.
     let mut reconverted: Vec<StableId> = Vec::new();
     let mut dropped: Vec<StableId> = Vec::new();
@@ -1712,6 +1716,13 @@ pub fn scene_edits<'a>(
     };
     for ((_, id), (is_own, needs_list)) in work {
         if !covered.is_empty() && self_or_ancestor_covered(model, id, &covered) {
+            // 덮은 조상의 처리가 이 node의 결과를 정합니다. 바뀐 node는 같은 change set에서 그 subtree로 옮겨 왔을 수
+            // 있습니다(이전 자리의 기록이 남음). 빠진 subtree나 새 subtree의 skip된 node 아래라 평가되지 않으면 기록이
+            // 없어야 하므로 이전 기록·배치 기록을 뺍니다. 새 subtree 변환이 이 node를 평가했으면 그 기록이 뒤에
+            // 들어갑니다.
+            if is_own {
+                dropped.push(id);
+            }
             continue;
         }
         let parent = parent_of(model, id);
@@ -1724,7 +1735,7 @@ pub fn scene_edits<'a>(
             reconverted.push(id);
             if was {
                 covered.insert(id);
-                collect_keys(source, key, &mut gone);
+                gone_roots.push(key);
             }
             continue;
         }
@@ -1744,7 +1755,7 @@ pub fn scene_edits<'a>(
                 present.insert(id, false);
                 if was {
                     covered.insert(id);
-                    collect_keys(source, key, &mut gone);
+                    gone_roots.push(key);
                     if let Some(parent) = parent {
                         relist.insert(parent);
                     }
@@ -1782,7 +1793,7 @@ pub fn scene_edits<'a>(
                     }
                     Converted::Instance(virtual_nodes) => {
                         covered.insert(id);
-                        collect_keys(source, key, &mut gone);
+                        gone_roots.push(key);
                         upserts.extend(virtual_nodes);
                     }
                     Converted::Container(kind) => {
@@ -1852,20 +1863,22 @@ pub fn scene_edits<'a>(
         .flat_map(|(_, node)| node.children.iter().copied())
         .collect();
     for id in &removed {
-        collect_keys(source, SceneKey::node(*id), &mut gone);
+        gone_roots.push(SceneKey::node(*id));
         dropped.push(*id);
     }
-    for id in &left {
-        collect_keys(source, SceneKey::node(*id), &mut gone);
-    }
+    gone_roots.extend(left.iter().map(|id| SceneKey::node(*id)));
     for (key, _) in &relisted {
         if let Some(previous) = source.get(**key) {
-            for child in &previous.children {
-                if !upserts.contains_key(child) && !listed.contains(child) {
-                    collect_keys(source, *child, &mut gone);
-                }
-            }
+            gone_roots.extend(previous.children.iter().copied());
         }
+    }
+    // 새 source에 남는 key(다시 넣은 node, 다시 만든 목록의 자식)는 그 subtree와 함께 지우지 않습니다. 빠지는 부모
+    // 밖으로 같은 change set에서 옮긴 컨테이너는 이전 자식 목록을 그대로 쓰므로 그 자손도 남습니다.
+    let kept = |key: &SceneKey| upserts.contains_key(key) || listed.contains(key);
+    let mut gone_set: BTreeSet<SceneKey> = BTreeSet::new();
+    let mut gone: Vec<SceneKey> = Vec::new();
+    for key in gone_roots {
+        collect_gone(source, key, &kept, &mut gone_set, &mut gone);
     }
     let mut edits = Vec::new();
     for (key, node) in &upserts {
@@ -1883,23 +1896,12 @@ pub fn scene_edits<'a>(
         };
         edits.push(SourceEdit::SetRoots(roots));
     }
-    let mut gone_set: BTreeSet<SceneKey> = BTreeSet::new();
-    for key in gone {
-        if upserts.contains_key(&key) || listed.contains(&key) || !gone_set.insert(key) {
-            continue;
-        }
-        if source.get(key).is_some() {
-            edits.push(SourceEdit::Remove(key));
-        }
-    }
+    edits.extend(gone.into_iter().map(SourceEdit::Remove));
     // 9. skip 기록·배치 문맥: 다시 변환한 node(이번에 기록을 쓴 node 포함)와 빠진 node(와 그 자식)의 이전 기록을
     //    빼고 이번 기록을 넣은 뒤, 바뀐 key를 남은 기록으로 정합니다. View 밖으로 나간 node는 source에 없던 node(skip된
     //    node, 그 node가 Boolean host면 operand 기록 포함)도 기록을 뺍니다. 전체 변환은 View 밖 node를 보지 않습니다.
-    for key in &gone_set {
-        if source.get(*key).is_some() && !upserts.contains_key(key) {
-            dropped.push(key.id());
-        }
-    }
+    //    덮인 subtree로 옮겨 온 node(6단계)도 기록을 뺍니다.
+    dropped.extend(gone_set.iter().map(|key| key.id()));
     dropped.extend(left.iter().copied());
     reconverted.extend(converted_records.iter().map(|(_, _, owner)| *owner));
     current.layout = layout;
@@ -2162,6 +2164,30 @@ fn collect_keys(source: &SceneSource, key: SceneKey, out: &mut Vec<SceneKey>) {
     out.push(key);
     for child in &node.children {
         collect_keys(source, *child, out);
+    }
+}
+
+/// `key`의 이전 source subtree에서 새 source에 남지 않는 key를 pre-order로 `out`에 모읍니다(`seen`에 있는 key는
+/// 이미 모았으므로 건너뜀). 새 source에 남는 key(`kept`)는 그 subtree와 함께 건너뜁니다. 남는 node의 자식은 그 node의
+/// 새 항목이 정합니다. 이전 목록을 그대로 쓰면 자식도 남고, 다시 만든 목록에서 빠진 자식은 그 목록의 이전 자식으로 따로
+/// 모읍니다.
+fn collect_gone(
+    source: &SceneSource,
+    key: SceneKey,
+    kept: &dyn Fn(&SceneKey) -> bool,
+    seen: &mut BTreeSet<SceneKey>,
+    out: &mut Vec<SceneKey>,
+) {
+    if kept(&key) || seen.contains(&key) {
+        return;
+    }
+    let Some(node) = source.get(key) else {
+        return;
+    };
+    seen.insert(key);
+    out.push(key);
+    for child in &node.children {
+        collect_gone(source, *child, kept, seen, out);
     }
 }
 

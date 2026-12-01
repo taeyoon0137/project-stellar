@@ -1100,3 +1100,193 @@ fn a_pathless_record_that_changes_a_container_display_reconverts_its_children() 
     assert_eq!(built.skipped, expected.skipped);
     assert!(built.last_edit_stats().converted > 2);
 }
+
+/// 여러 command를 한 transaction으로 실행합니다(change set 하나).
+fn run_all(state: &mut DocumentState, commands: Vec<Command>, n: u64) -> Option<ChangeSet> {
+    let mut tx = CommandTransaction::new(
+        CommandId::from_stable_id(sid(90_000 + n)),
+        CommandOrigin::User,
+    );
+    for command in commands {
+        tx = tx.with_command(state.revision(), command);
+    }
+    state
+        .execute_transaction(&tx)
+        .ok()
+        .map(|outcome| outcome.changes)
+}
+
+/// command 여러 개를 한 change set으로 실행하고 scene_edits를 부른 뒤 처음부터 변환한 결과와 비교합니다.
+fn apply_all_and_compare(
+    state: &mut DocumentState,
+    built: &mut DocumentSceneSource,
+    library: &ComponentLibrary,
+    variant: &VariantOverrideSet,
+    commands: Vec<Command>,
+    context: &str,
+) {
+    let changes =
+        run_all(state, commands.clone(), 500).unwrap_or_else(|| panic!("{context}: {commands:?}"));
+    scene_edits(state.model(), built, &changes, options(library, variant))
+        .unwrap_or_else(|e| panic!("{context}: {e}"));
+    let fresh = document_scene_source(state.model(), sid(10), options(library, variant)).unwrap();
+    assert_eq!(built.source, fresh.source, "{context}: source");
+    assert_eq!(built.skipped, fresh.skipped, "{context}: skipped");
+    assert_eq!(
+        built.operand_hosts, fresh.operand_hosts,
+        "{context}: operand"
+    );
+    assert_eq!(built.members, fresh.members, "{context}: members");
+}
+
+fn move_to(node: u64, parent: u64) -> Command {
+    Command::MoveNode(MoveNode {
+        node: sid(node),
+        new_parent: sid(parent),
+        order_key: OrderKey::from_bytes(vec![0x70, 1]).unwrap(),
+    })
+}
+
+fn insert_transform(node: u64) -> Command {
+    Command::InsertModifier(InsertModifier {
+        node: sid(node),
+        entry: transform_modifier(node, 1.),
+    })
+}
+
+#[test]
+fn a_container_moved_out_of_a_parent_that_leaves_the_source_keeps_its_children() {
+    // 한 change set에서 자식이 있는 컨테이너를 부모 밖으로 옮기고 이전 부모가 source에서 빠지면(Frame의 Transform
+    // modifier, Boolean operand화), 이전 부모의 source subtree를 지울 때 다른 자리에 남는 컨테이너와 그 자손은 지우지
+    // 않아야 합니다. command 순서와 무관합니다.
+    let (library, component) = library();
+    let variant = VariantOverrideSet::new();
+    let cases: Vec<(&str, Vec<Command>, Vec<Command>)> = vec![
+        // Frame 32(자식 38)를 root로, 이전 부모 11은 Transform modifier로 빠짐.
+        (
+            "frame child",
+            vec![],
+            vec![insert_transform(11), move_to(32, 10)],
+        ),
+        (
+            "frame child, move first",
+            vec![],
+            vec![move_to(32, 10), insert_transform(11)],
+        ),
+        // 다른 컨테이너(flex 12) 아래로.
+        (
+            "frame child into flex",
+            vec![],
+            vec![insert_transform(11), move_to(32, 12)],
+        ),
+        // Fragment 13(자식 35·36)을 자유 배치 Frame 11 아래에 두었다가 root로, 이전 부모 11이 빠짐. 자유 배치에서
+        // 자유 배치로 옮기므로 Fragment의 자식은 다시 변환하지 않습니다.
+        (
+            "fragment child",
+            vec![move_to(13, 11)],
+            vec![insert_transform(11), move_to(13, 10)],
+        ),
+        // 이전 부모 11이 Boolean operand가 되어 빠짐(host 34).
+        (
+            "parent becomes an operand",
+            vec![],
+            vec![
+                Command::InsertModifier(InsertModifier {
+                    node: sid(34),
+                    entry: boolean_modifier(sid(34), &[11]),
+                }),
+                move_to(32, 10),
+            ],
+        ),
+    ];
+    for (context, setup, commands) in cases {
+        let mut state = DocumentState::new(world(component));
+        let mut built =
+            document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+        for (step, command) in setup.into_iter().enumerate() {
+            apply_and_compare(
+                &mut state,
+                &mut built,
+                &library,
+                &variant,
+                command,
+                step as u64,
+            );
+        }
+        apply_all_and_compare(
+            &mut state, &mut built, &library, &variant, commands, context,
+        );
+    }
+}
+
+#[test]
+fn a_skipped_node_moved_under_a_subtree_that_changes_in_the_same_change_set_loses_its_record() {
+    // skip된 node(source에 없고 자기 skip 기록이 있음)를 같은 change set에서 source를 드나드는 subtree 아래로 옮기면,
+    // 새 자리에서 평가되지 않는 그 node의 이전 기록을 지워야 합니다(전체 변환은 그 node를 보지 않음).
+    let (library, component) = library();
+    let variant = VariantOverrideSet::new();
+    let cases: Vec<(&str, Vec<Command>, Vec<Command>)> = vec![
+        // 33(skip)을 32 아래로, 같은 change set에서 조상 11이 Transform modifier로 빠짐.
+        (
+            "ancestor leaves",
+            vec![insert_transform(33)],
+            vec![insert_transform(11), move_to(33, 32)],
+        ),
+        // 32·33이 skip, 33을 32 아래로, 조상 11이 Boolean operand가 되어 빠짐(host 34).
+        (
+            "ancestor becomes an operand",
+            vec![insert_transform(32), insert_transform(33)],
+            vec![
+                Command::InsertModifier(InsertModifier {
+                    node: sid(34),
+                    entry: boolean_modifier(sid(34), &[11]),
+                }),
+                move_to(33, 32),
+            ],
+        ),
+        // 11·32·33이 skip, 33을 32 아래로, 같은 change set에서 11이 다시 들어옴(32는 여전히 skip).
+        (
+            "ancestor enters",
+            vec![
+                insert_transform(11),
+                insert_transform(32),
+                insert_transform(33),
+            ],
+            vec![
+                Command::RemoveModifier(RemoveModifier {
+                    node: sid(11),
+                    modifier: transform_modifier(11, 1.).id,
+                }),
+                move_to(33, 32),
+            ],
+        ),
+    ];
+    for (context, setup, commands) in cases {
+        let mut state = DocumentState::new(world(component));
+        let mut built =
+            document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+        for (step, command) in setup.into_iter().enumerate() {
+            apply_and_compare(
+                &mut state,
+                &mut built,
+                &library,
+                &variant,
+                command,
+                step as u64,
+            );
+        }
+        assert_eq!(
+            built.skipped.get(&SceneKey::node(sid(33))),
+            Some(&SkipReason::UnsupportedModifiers),
+            "{context}"
+        );
+        apply_all_and_compare(
+            &mut state, &mut built, &library, &variant, commands, context,
+        );
+        assert!(
+            !built.skipped.contains_key(&SceneKey::node(sid(33))),
+            "{context}: {:?}",
+            built.skipped
+        );
+    }
+}
