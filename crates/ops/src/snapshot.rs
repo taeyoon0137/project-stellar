@@ -381,6 +381,24 @@ impl ProjectSnapshot {
         &self.chunk_kinds
     }
 
+    /// 문서를 읽는 곳의 chunk kind별 개수(kind code 오름차순). cache에서 읽으면 [`Self::chunk_kinds`]이고, 원본에서 읽으면
+    /// (FromText) 원본을 cache와 같은 방법으로 직렬화한 chunk의 것입니다(`stellar cache rebuild`가 만들 generation과
+    /// 같음). cache가 없거나 원본보다 뒤처져도 지원하지 않는 record 판정(내보내기)이 cache가 있을 때와 같은 근거를 보게
+    /// 합니다(ADR-0152 개정). 원본을 직렬화할 수 없으면 그 이유입니다.
+    pub fn read_chunk_kinds(&self) -> Result<Vec<ChunkKindCount>, String> {
+        if !self.reads_from_text() {
+            return Ok(self.chunk_kinds.clone());
+        }
+        let Some(files) = self.source.as_ref() else {
+            return Err("텍스트 원본을 읽을 수 없습니다".into());
+        };
+        let chunks = self.source_chunks.get_or_init(|| {
+            stellar_project::cache::SourceChunks::from_source(files).map_err(|e| e.to_string())
+        });
+        let chunks = chunks.as_ref().map_err(Clone::clone)?;
+        Ok(kind_counts(chunks.kind_counts().clone()))
+    }
+
     /// 열린 cache generation(저장된 generation이 없으면 `None`). FromText snapshot에서는 원본보다 뒤처진 cache입니다
     /// (모듈 문서).
     pub fn generation(&self) -> Option<&LazyGeneration> {
@@ -590,7 +608,10 @@ impl ProjectSnapshot {
     }
 
     /// 문서 하나의 런타임 모델을 만듭니다(VI.10.3). cache에서 읽으면 그 문서의 chunk만, 원본에서 읽으면 연 원본의
-    /// 문서를 복제합니다. 모델의 활성 세트 거울은 [`Self::style_defaults_name`]입니다(ADR-0087).
+    /// 문서를 복제합니다. 모델의 활성 세트 거울은 [`Self::model_style_defaults`](이름과 열 때 읽은 사용자 세트)입니다
+    /// (ADR-0087, ADR-0154 결정 2). 원본이 있는 프로젝트에서 cache chunk를 읽지 못하면 원본으로 대신 읽습니다: cache가
+    /// 원본과 짝이면 원본의 그 문서를, 원본보다 앞서면 손상 chunk만 원본에서 같은 주소로 만든 chunk를 읽습니다
+    /// (ADR-0152 결정 1, `cache-damaged` 경고).
     pub fn document_model(&self, document: StableId) -> Result<DocumentModel, DocumentReadError> {
         match &self.text {
             TextState::Broken(diagnostic) => {
@@ -760,7 +781,18 @@ pub(crate) fn open_cache(root: &Path, project_id: StableId) -> Result<CacheView,
     for pointer in &manifest.chunk_pointers {
         *counts.entry(pointer.kind.0).or_default() += 1;
     }
-    let chunk_kinds = counts
+    let chunk_kinds = kind_counts(counts);
+    Ok(CacheView {
+        generation,
+        revision,
+        documents,
+        chunk_kinds,
+    })
+}
+
+/// kind code별 개수에 registry 이름을 붙입니다(kind code 오름차순).
+fn kind_counts(counts: BTreeMap<u32, usize>) -> Vec<ChunkKindCount> {
+    counts
         .into_iter()
         .map(|(code, count)| ChunkKindCount {
             name: INITIAL_KINDS
@@ -770,13 +802,7 @@ pub(crate) fn open_cache(root: &Path, project_id: StableId) -> Result<CacheView,
             code,
             count,
         })
-        .collect();
-    Ok(CacheView {
-        generation,
-        revision,
-        documents,
-        chunk_kinds,
-    })
+        .collect()
 }
 
 /// 원본 파일을 해석한 상태(FromText).

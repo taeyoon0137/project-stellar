@@ -498,6 +498,8 @@ fn inspect_generation(
 #[derive(Debug, Clone, Default)]
 pub struct SourceChunks {
     by_address: BTreeMap<(ContentHash, u32), Vec<u8>>,
+    /// kind code별 chunk 수(chunk id 기준, 원본에서 만들 generation manifest의 pointer 수와 같음).
+    kinds: BTreeMap<u32, usize>,
 }
 
 impl SourceChunks {
@@ -511,17 +513,25 @@ impl SourceChunks {
         let documents: Vec<&DocumentModel> = std::iter::once(&model).chain(&extras).collect();
         let states = text_cache_states(&documents, &library.images)?;
         let mut by_address = BTreeMap::new();
+        let mut kinds: BTreeMap<u32, usize> = BTreeMap::new();
         for state in states.states {
             if let LogicalChunkState::Dirty { kind, payload, .. } = state {
+                *kinds.entry(kind.0).or_default() += 1;
                 by_address.insert((ContentHash::compute(&payload), kind.0), payload);
             }
         }
-        Ok(SourceChunks { by_address })
+        Ok(SourceChunks { by_address, kinds })
     }
 
     /// 이 주소(payload hash·kind)의 원본 chunk payload.
     pub fn payload(&self, hash: &ContentHash, kind: ChunkKindCode) -> Option<&[u8]> {
         self.by_address.get(&(*hash, kind.0)).map(Vec::as_slice)
+    }
+
+    /// kind code별 chunk 수. 원본에서 cache를 만들면(`stellar cache rebuild`) 그 generation manifest가 가리킬 chunk의
+    /// 종류·수와 같습니다.
+    pub fn kind_counts(&self) -> &BTreeMap<u32, usize> {
+        &self.kinds
     }
 }
 

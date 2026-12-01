@@ -211,3 +211,112 @@ fn cache_status_and_warnings_point_only_at_real_repairs() {
         Some(&JsonValue::Null)
     );
 }
+
+/// 사용자 기본값 세트(`brand`, react-native를 잇고 row-gap만 바꿈)를 고르고 export_css fixture 문서를 원본·cache로
+/// 저장한 프로젝트.
+fn user_set_export_project(tag: &str) -> TempDir {
+    let tmp = TempDir::new(tag);
+    scaffold_project(&tmp.path);
+    let sets = tmp.path.join("design/style-defaults");
+    std::fs::create_dir_all(&sets).unwrap();
+    std::fs::write(
+        sets.join("brand.stellar.yaml"),
+        "extends: react-native\nrow-gap: 4px\n",
+    )
+    .unwrap();
+    stellar_ops::style_defaults::set_active(&tmp.path, "brand").unwrap();
+    save_text_document(&tmp.path, &stellar_ops::export_css::fixture::document());
+    tmp
+}
+
+/// 세 View의 export-web·export-styles(react-native)·render(SVG) 결과. revision은 cache 유무에 따라 다른 값이라
+/// 빼고(cache revision 또는 원본 revision), 나머지 결과와 SVG bytes를 모읍니다.
+fn view_exports(root: &str, out: &Path, label: &str) -> Vec<(String, String)> {
+    use stellar_ops::export_css::fixture::id;
+    let without_revision = |value: &JsonValue| -> String {
+        let fields = value.get("result").unwrap().as_object().unwrap();
+        let kept: Vec<(String, JsonValue)> = fields
+            .iter()
+            .filter(|(key, _)| key != "revision")
+            .cloned()
+            .collect();
+        stellar_cli::json::write(&JsonValue::Object(kept))
+    };
+    let document = id(1).to_string();
+    let mut outputs = Vec::new();
+    for view in [3, 4, 5] {
+        let view = id(view).to_string();
+        let web = envelope(&["export-web", root, &document, &view], 0);
+        outputs.push((format!("web {view}"), without_revision(&web)));
+        let styles = envelope(
+            &[
+                "export-styles",
+                root,
+                &document,
+                &view,
+                "--target",
+                "react-native",
+            ],
+            0,
+        );
+        assert_eq!(
+            styles
+                .get("result")
+                .unwrap()
+                .get("style_defaults")
+                .and_then(|defaults| defaults.get("active"))
+                .and_then(JsonValue::as_str),
+            Some("brand"),
+            "{label}: {styles:?}"
+        );
+        outputs.push((format!("styles {view}"), without_revision(&styles)));
+        let svg = out.join(format!("{label}-{view}.svg"));
+        let rendered = envelope(
+            &[
+                "render",
+                root,
+                &document,
+                &view,
+                "--format",
+                "svg",
+                "--output",
+                svg.to_str().unwrap(),
+            ],
+            0,
+        );
+        let mut fields = without_revision(&rendered);
+        fields = fields.replace(svg.to_str().unwrap(), "<output>");
+        outputs.push((format!("render {view}"), fields));
+        outputs.push((
+            format!("svg {view}"),
+            std::fs::read_to_string(&svg).unwrap(),
+        ));
+    }
+    outputs
+}
+
+#[test]
+fn exports_without_a_cache_match_the_cached_exports_and_keep_the_user_style_set() {
+    // 겹침 검증 재현: cache 없이(clone 직후·CI) 또는 손상된 cache 대신 원본에서 연 프로젝트에서 export-web·export-styles·
+    // render가 "저장된 generation이 없습니다"(exit 66)로 실패했습니다. 원본이 있는 프로젝트는 원본의 문서를 내보내고,
+    // 같은 원본이면 cache가 있을 때와 결과가 같습니다(ADR-0152 개정).
+    let tmp = user_set_export_project("export-without-cache");
+    let out = TempDir::new("export-without-cache-out");
+    let root = tmp.path.to_str().unwrap();
+    assert_eq!(
+        envelope(&["cache", "status", root], 0)
+            .get("result")
+            .unwrap()
+            .get("plan")
+            .and_then(JsonValue::as_str),
+        Some("cache")
+    );
+    let cached = view_exports(root, &out.path, "cache");
+
+    std::fs::remove_dir_all(tmp.path.join(".stellar")).unwrap();
+    assert_eq!(view_exports(root, &out.path, "no-cache"), cached);
+
+    envelope(&["cache", "rebuild", root], 0);
+    std::fs::write(tmp.path.join(".stellar/cache/chunks/current"), b"garbage\n").unwrap();
+    assert_eq!(view_exports(root, &out.path, "damaged-pointer"), cached);
+}

@@ -313,3 +313,12 @@ cargo test -p stellar-runtime --release --lib window_session::source_bench::meas
   CLI와 앱 창에서 재현). 남은 manifest 확인은 base 없이 쓸 때만 `generations/`의 manifest 파일을 읽습니다.
 - 두 경로의 차이: 저장 경로는 같은 hash 자리의 손상 파일을 격리하지 않습니다. 그때 cache 쓰기가 실패하면 원본만 쓰고
   cache가 뒤처진 상태(`cache_stale`)로 남기며, 다음 열기나 `stellar cache rebuild`가 결정 2로 고칩니다.
+- 원본에서 읽은 snapshot(FromText: cache 없음, cache 손상, cache가 원본보다 뒤처짐)의 내보내기도 원본의 문서를 내보냅니다.
+  대상은 `export-web`·`export-styles`·`render`·`export png|svg`와 같은 함수를 쓰는 MCP `document.export_web_frame`입니다.
+  지원하지 않는 record 판정은 원본을 cache와 같은 방법으로 직렬화한 chunk 종류로 합니다
+  (`ProjectSnapshot::read_chunk_kinds`, `stellar cache rebuild`가 만들 generation과 같음). 이미지 record는 원본 catalog에서
+  읽고, cache generation의 schema·pointer 판정은 하지 않습니다(원본은 현재 schema로 해석됨). 이전에는 cache가 없거나
+  손상되면 원본이 있는데도 "저장된 generation이 없습니다"(exit 66)로 실패했고, cache가 뒤처졌으면 원본의 문서를 뒤처진
+  cache의 chunk 종류·이미지 record로 판정했습니다. 같은 원본이면 cache가 있을 때와 결과가 같고 revision만 원본
+  revision입니다. 그 오류는 원본도 저장된 generation도 없을 때만 냅니다. 원본 직렬화와 chunk 종류 계산은 원본에서 읽은
+  snapshot을 내보낼 때만 합니다(snapshot 안에서 한 번).
