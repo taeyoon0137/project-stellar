@@ -16,7 +16,9 @@ use stellar_git_porcelain::repo_status::{read_in_progress_operations, InProgress
 use stellar_git_porcelain::snapshot::blob::{read_blobs_with_limits, BlobLimits};
 use stellar_git_porcelain::trust::GatedGitRunner;
 
-use crate::candidate::git_port::{GitOperation, GitPortError, MergeGit, StageBlob, UnmergedEntry};
+use crate::candidate::git_port::{
+    GitOperation, GitPortError, MergeGit, SideFiles, StageBlob, UnmergedEntry,
+};
 use crate::candidate::session::{ConflictSession, SessionError};
 use crate::git::{GitError, GitSession};
 
@@ -119,6 +121,14 @@ impl MergeGit for ReadOnlyMergeGit<'_> {
         Err(GitPortError(
             "읽기 전용 conflict 보기는 Git 설정을 바꾸지 않습니다".into(),
         ))
+    }
+
+    fn side_files(
+        &self,
+        worktree: &Path,
+        operation: GitOperation,
+    ) -> Result<Option<SideFiles>, GitPortError> {
+        crate::candidate::session::read_side_files(self.git, worktree, operation)
     }
 }
 

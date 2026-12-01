@@ -179,3 +179,17 @@ generation은 그대로라 revision도 그대로입니다.
 - 텍스트 원본이 있는 프로젝트: 바꿀 것이 없습니다. 다음 CLI·MCP 쓰기가 원본과 cache를 함께 씁니다.
 - 텍스트 원본이 없는 chunk 프로젝트: 지금처럼 generation만 씁니다. 앱에서 처음 열거나 `stellar text-source adopt`로 옮깁니다.
 - merge driver를 이미 등록한 저장소: `stellar merge-driver install <프로젝트>`를 다시 실행하면 텍스트 원본 pattern 줄만 더합니다.
+
+## 개정(2026-12-01, 새 원본 파일이 생기는 병합과 token 단위 병합)
+
+ADR-0153이 결정 5와 결정 7의 다음 부분을 바꿉니다. 나머지 본문은 그대로입니다.
+
+- **결정 5, 문서 밖 의미의 단위.** token set은 set id별로 보고, 두 쪽이 같은 set을 다르게 바꿨으면 set 이름과 token id별로 다시
+  3-way합니다. 같은 set에 두 쪽이 token을 하나씩 더하면 둘 다 받습니다(ADR-0153 결정 3).
+- **결정 5, driver.** driver는 줄 단위 3-way 병합을 먼저 하고, 충돌이 없고 두 쪽 변경을 각자 제자리에 담으면(구조 확인) 그
+  결과를 작업 트리 문맥과 함께 한 번 읽어 맞을 때 받습니다. 의미 병합이 다른 쪽을 작업 트리 문맥으로 읽지 못하면(다른 쪽이 원본
+  파일을 더하거나 지움) 구조 확인을 통과한 줄 병합 결과로 물러섭니다(ADR-0153 결정 1·개정 1).
+- **결정 5, conflict 세션.** 세 쪽 파일 집합은 진행 중인 작업의 세 쪽 commit(merge-base·HEAD·MERGE_HEAD 등)의 `design/`
+  원본입니다. 세 쪽 commit을 정할 수 없거나 index가 세 쪽 commit으로 설명되지 않으면(손으로 해결·수정·stage·삭제, merge
+  commit의 `-m 2` cherry-pick, 가상 merge base 등) 작업 트리 문맥에 stage blob을 더합니다(ADR-0153 결정 2·개정 2).
+- **결정 7, driver의 텍스트 줄 merge fallback.** 이제 합니다(위 driver 항목).

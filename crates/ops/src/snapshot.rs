@@ -570,14 +570,22 @@ pub fn source_semantic(
     else {
         return Ok(None);
     };
-    let project = decode_source(&files).map_err(|e| {
+    source_semantic_of(&files).map(Some)
+}
+
+/// 이미 읽은 텍스트 원본 파일 집합의 semantic snapshot([`source_semantic`]의 해석 부분). 원본 digest로 결과를 보관하는
+/// 호출자(semantic Git status, ADR-0153 결정 4)가 digest를 낸 bytes 그대로 해석하게 합니다.
+pub fn source_semantic_of(
+    files: &stellar_project::document_io::session::SourceFiles,
+) -> Result<stellar_semantic_diff::snapshot::SemanticSnapshot, String> {
+    let project = decode_source(files).map_err(|e| {
         let all = files.files.keys().cloned().collect();
         diagnose(&files.files, &all, &e).to_string()
     })?;
     // 추가 root 문서(ADR-0131 결정 3)도 원본 의미입니다. cache generation이 모든 root 문서를 담으므로 비교도 모두
     // 담습니다(ADR-0145 결정 2).
     let extra = stellar_project::document_io::session::decode_extra_documents(
-        &files,
+        files,
         project.document.document_id(),
     )
     .map_err(|e| e.to_string())?;
@@ -591,7 +599,7 @@ pub fn source_semantic(
         .iter()
         .map(|(records, context)| crate::diff::DocumentInput { records, context })
         .collect();
-    crate::diff::snapshot_of(&inputs).map(Some).map_err(|e| e.0)
+    crate::diff::snapshot_of(&inputs).map_err(|e| e.0)
 }
 
 /// 열 때 읽은 사용자 세트(`sets`, 읽지 못했으면 `None`이고 그 오류는 `active`에 있음)로 `name`의 revision용 세트

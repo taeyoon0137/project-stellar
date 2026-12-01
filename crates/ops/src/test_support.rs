@@ -311,6 +311,94 @@ pub fn large_document(node_count: usize) -> DocumentModel {
     model
 }
 
+/// `model`의 첫 페이지에 빈 root Frame 하나를 가진 View를 더한 문서(병합 시험용). View와 root id는 `seed`로 정합니다.
+/// 원본으로 쓰면 새 View 파일이 생깁니다.
+pub fn with_view(model: &DocumentModel, seed: u64) -> DocumentModel {
+    let id = |n: u64| StableId::new_v7(2_000_000_000_000 + seed * 16 + n, 0x0456, seed);
+    let mut records = model.to_records().expect("records");
+    records.definition.pages[0]
+        .add_view(ViewDefinition::new(id(0), format!("View {seed}"), id(1)))
+        .expect("view");
+    records.nodes.push(NodeRecord {
+        id: id(1),
+        parent: None,
+        order_key: OrderKey::between(None, None),
+        visible: true,
+        locked: false,
+        display_name: format!("root {seed}"),
+        payload: NodePayload::Frame(FramePayload::default()),
+    });
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
+/// 이름만 `name`으로 바꾼 문서(병합 시험용, 문서 원본 파일 한 줄 변경).
+pub fn renamed_document(model: &DocumentModel, name: &str) -> DocumentModel {
+    let mut records = model.to_records().expect("records");
+    records.definition.rename(name.into());
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
+/// 첫 잎 node(자식이 없는 첫 자식 node)를 `edit`으로 고친 문서(병합 시험용, View 원본 줄 변경).
+pub fn edited_first_leaf(
+    model: &DocumentModel,
+    edit: impl FnOnce(&mut NodeRecord),
+) -> DocumentModel {
+    let mut records = model.to_records().expect("records");
+    let parents: std::collections::BTreeSet<StableId> = records
+        .nodes
+        .iter()
+        .filter_map(|node| node.parent)
+        .collect();
+    let leaf = records
+        .nodes
+        .iter_mut()
+        .find(|node| node.parent.is_some() && !parents.contains(&node.id))
+        .expect("leaf");
+    edit(leaf);
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
+/// 첫 잎 node를 지우고 같은 부모 아래 새 Fragment(다른 node보다 큰 id, 형제 끝 순서)를 더한 문서(병합 시험용). View
+/// 원본에서는 node 항목 하나가 빠지고 목록 끝에 항목 하나가 붙습니다.
+pub fn replaced_first_leaf(model: &DocumentModel) -> DocumentModel {
+    let mut records = model.to_records().expect("records");
+    let parents: std::collections::BTreeSet<StableId> = records
+        .nodes
+        .iter()
+        .filter_map(|node| node.parent)
+        .collect();
+    let at = records
+        .nodes
+        .iter()
+        .position(|node| node.parent.is_some() && !parents.contains(&node.id))
+        .expect("leaf");
+    let leaf = records.nodes.remove(at);
+    let last = records
+        .nodes
+        .iter()
+        .filter(|node| node.parent == leaf.parent)
+        .map(|node| node.order_key.clone())
+        .max();
+    records.nodes.push(NodeRecord {
+        id: StableId::new_v7(2_100_000_000_000, 0x0789, 1),
+        parent: leaf.parent,
+        order_key: OrderKey::between(last.as_ref(), None),
+        visible: true,
+        locked: false,
+        display_name: leaf.display_name.clone(),
+        payload: NodePayload::Fragment(FragmentPayload),
+    });
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
 /// 서로 다른 누락 Path를 clip하는 Frame을 만들어 실제 validator 경고를 생성합니다.
 pub fn document_with_unresolved_clips(count: usize) -> DocumentModel {
     use crate::core_types::reference::NodeRef;

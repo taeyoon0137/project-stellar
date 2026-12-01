@@ -125,3 +125,327 @@ fn the_same_context_item_changed_differently_is_an_engine_conflict() {
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].object, sid(900));
 }
+
+// ── driver 한 경로: 줄 병합 우선과 문맥 불일치(ADR-0153 결정 1) ──
+
+use stellar_document::definitions::ViewDefinition;
+use stellar_document::frame::FramePayload;
+use stellar_document::records::{NodePayload, NodeRecord};
+
+/// View 하나(`sid(3)`)짜리 문서에 View `view`(root `root`)를 더한 원본. `name`은 문서 이름입니다.
+fn view_files(name: &str, extra_views: &[(u64, u64)]) -> Files {
+    let mut document = SceneBuilder::new(sid(1), sid(2), sid(3), sid(10))
+        .frame(sid(11), sid(10))
+        .build();
+    let mut records = document.to_records().unwrap();
+    records.definition.rename(name.into());
+    for (view, root) in extra_views {
+        records.definition.pages[0]
+            .add_view(ViewDefinition::new(
+                sid(*view),
+                format!("View {view}"),
+                sid(*root),
+            ))
+            .unwrap();
+        records.nodes.push(NodeRecord {
+            id: sid(*root),
+            parent: None,
+            order_key: crate::core_types::order_key::OrderKey::between(None, None),
+            visible: true,
+            locked: false,
+            display_name: format!("root {root}"),
+            payload: NodePayload::Frame(FramePayload::default()),
+        });
+    }
+    document = stellar_document::model::DocumentModel::from_records(records)
+        .unwrap()
+        .0;
+    encode(&TextProject {
+        document,
+        components: ComponentLibrary::new(),
+        token_sets: Vec::new(),
+        images: Default::default(),
+    })
+    .unwrap()
+    .files
+}
+
+const DOCUMENT: &str = "document.stellar.yaml";
+
+#[test]
+fn a_view_added_on_the_other_side_merges_as_the_clean_line_merge() {
+    // theirs가 View 파일을 더하고 ours가 문서 이름을 바꿨습니다. driver 문맥(작업 트리 = ours)에는 theirs의 새 View 파일이
+    // 없어 theirs 문서를 읽을 수 없습니다. 줄 병합은 충돌이 없으므로 그 결과(Git과 같은 bytes)를 받습니다.
+    let base = view_files("Doc", &[]);
+    let ours = view_files("New Name", &[]);
+    let theirs = view_files("Doc", &[(30, 40)]);
+    let new_file = theirs
+        .keys()
+        .find(|path| !base.contains_key(*path))
+        .cloned()
+        .unwrap();
+    let lines = merge_lines(
+        base[DOCUMENT].as_bytes(),
+        ours[DOCUMENT].as_bytes(),
+        theirs[DOCUMENT].as_bytes(),
+    );
+    let LineMerge::Clean(expected) = lines else {
+        panic!("줄 병합이 충돌");
+    };
+    let outcome = merge_text_file(
+        &ours,
+        DOCUMENT,
+        base[DOCUMENT].as_bytes(),
+        ours[DOCUMENT].as_bytes(),
+        theirs[DOCUMENT].as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(outcome, FileMergeOutcome::Merged(expected.clone()));
+    // Git이 theirs의 새 View 파일을 함께 놓으면 결과 프로젝트는 두 변경을 모두 담고 읽힙니다.
+    let mut merged = ours.clone();
+    merged.insert(DOCUMENT.into(), String::from_utf8(expected).unwrap());
+    merged.insert(new_file.clone(), theirs[&new_file].clone());
+    let project = decode(&merged).unwrap();
+    assert_eq!(project.document.definition().display_name(), "New Name");
+    assert_eq!(project.document.definition().pages[0].views.len(), 2);
+}
+
+#[test]
+fn views_added_on_both_sides_stay_a_conflict_for_the_session() {
+    // 두 쪽이 View를 하나씩 더하면 문서 파일의 View 목록 끝에 같은 자리 삽입이라 줄 병합도 충돌입니다. 문맥으로는 의미
+    // 병합도 못 하므로(일반 Git과 같이) 병합하지 않고 conflict 세션에 맡깁니다.
+    let base = view_files("Doc", &[]);
+    let ours = view_files("Doc", &[(30, 40)]);
+    let theirs = view_files("Doc", &[(50, 60)]);
+    let error = merge_text_file(
+        &ours,
+        DOCUMENT,
+        base[DOCUMENT].as_bytes(),
+        ours[DOCUMENT].as_bytes(),
+        theirs[DOCUMENT].as_bytes(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, TextMergeError::Decode { .. }), "{error}");
+    // 세 쪽 원본 집합 전체(conflict 세션의 입력)로는 병합됩니다.
+    let TextMerge::Merged(result) = merge_text(&TextSides { base, ours, theirs }).unwrap() else {
+        panic!("병합되지 않음");
+    };
+    assert_eq!(
+        decode(&result).unwrap().document.definition().pages[0]
+            .views
+            .len(),
+        3
+    );
+}
+
+/// 검토가 찾은 경우: theirs가 잎 node 하나를 지우고 새 node를 목록 끝에 더했고, ours가 지운 node를 숨겼습니다. node
+/// 항목은 id·순서 키 줄만 다르고 나머지 줄이 반복되므로, 최소 편집 거리(Myers) 줄 병합은 지운 항목을 이웃 항목이 한 칸씩
+/// 당겨진 것으로 맞춰 ours의 변경을 이웃 node에 붙였고 그 결과도 원본으로 읽혔습니다. 이제 줄 병합(histogram)은 충돌이고,
+/// 의미 병합이 삭제 대 수정 conflict를 냅니다(옛 driver와 같음).
+#[test]
+fn a_change_inside_a_node_deleted_on_the_other_side_is_not_moved_to_a_neighbor() {
+    use crate::test_support::{edited_first_leaf, large_document, replaced_first_leaf};
+    let project = |document| {
+        encode(&TextProject {
+            document,
+            components: ComponentLibrary::new(),
+            token_sets: Vec::new(),
+            images: Default::default(),
+        })
+        .unwrap()
+        .files
+    };
+    let base = project(large_document(6));
+    let ours = project(edited_first_leaf(&large_document(6), |node| {
+        node.visible = false
+    }));
+    let theirs = project(replaced_first_leaf(&large_document(6)));
+    let path = base
+        .keys()
+        .find(|path| path.starts_with("pages/") && base[*path] != theirs[*path])
+        .cloned()
+        .unwrap();
+    let (b, o, t) = (
+        base[&path].as_bytes(),
+        ours[&path].as_bytes(),
+        theirs[&path].as_bytes(),
+    );
+    assert_eq!(checked_line_merge(b, o, t), None);
+    let outcome = merge_text_file(&ours, &path, b, o, t).unwrap();
+    let FileMergeOutcome::Conflicts(conflicts) = outcome else {
+        panic!("conflict가 아님: {outcome:?}");
+    };
+    assert_eq!(conflicts.len(), 1);
+}
+
+// ── token set의 token 단위 병합(ADR-0153 결정 3) ──
+
+use crate::core_types::typed_value::TypedValue;
+use crate::core_types::value::Length;
+use stellar_project::document_io::source_v4::token::{TokenSetSource, TokenSource};
+
+fn token(id: u64, name: &str, px: f32) -> TokenSource {
+    TokenSource {
+        id: sid(id),
+        name: name.into(),
+        expression: sid(id + 1000),
+        value: TypedValue::Length(Length::new(px).unwrap()),
+    }
+}
+
+fn token_set(name: &str, tokens: Vec<TokenSource>) -> TokenSetSource {
+    TokenSetSource {
+        id: sid(700),
+        name: name.into(),
+        tokens,
+        computed: Vec::new(),
+    }
+}
+
+fn token_files(sets: Vec<TokenSetSource>) -> Files {
+    let document = SceneBuilder::new(sid(1), sid(2), sid(3), sid(10))
+        .frame(sid(11), sid(10))
+        .build();
+    encode(&TextProject {
+        document,
+        components: ComponentLibrary::new(),
+        token_sets: sets,
+        images: Default::default(),
+    })
+    .unwrap()
+    .files
+}
+
+fn token_path(files: &Files) -> String {
+    files
+        .keys()
+        .find(|path| path.starts_with("tokens/"))
+        .cloned()
+        .unwrap()
+}
+
+#[test]
+fn tokens_added_to_one_set_on_both_sides_are_both_kept() {
+    let base = token_files(vec![token_set("Brand", vec![token(710, "space/4", 4.0)])]);
+    let ours = token_files(vec![token_set(
+        "Brand",
+        vec![token(710, "space/4", 4.0), token(720, "space/8", 8.0)],
+    )]);
+    let theirs = token_files(vec![token_set(
+        "Brand",
+        vec![token(710, "space/4", 4.0), token(730, "space/16", 16.0)],
+    )]);
+    let sides = TextSides {
+        base: base.clone(),
+        ours: ours.clone(),
+        theirs: theirs.clone(),
+    };
+    let TextMerge::Merged(result) = merge_text(&sides).unwrap() else {
+        panic!("병합되지 않음");
+    };
+    let merged = decode(&result).unwrap();
+    assert_eq!(
+        merged.token_sets,
+        vec![token_set(
+            "Brand",
+            vec![
+                token(710, "space/4", 4.0),
+                token(720, "space/8", 8.0),
+                token(730, "space/16", 16.0)
+            ]
+        )]
+    );
+    // driver 한 경로(token 파일)도 같은 결과입니다. 두 쪽 모두 목록 끝에 더해 줄 병합은 충돌입니다.
+    let path = token_path(&base);
+    assert_eq!(
+        merge_lines(
+            base[&path].as_bytes(),
+            ours[&path].as_bytes(),
+            theirs[&path].as_bytes()
+        ),
+        LineMerge::Conflict
+    );
+    let outcome = merge_text_file(
+        &ours,
+        &path,
+        base[&path].as_bytes(),
+        ours[&path].as_bytes(),
+        theirs[&path].as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        outcome,
+        FileMergeOutcome::Merged(result[&path].clone().into_bytes())
+    );
+}
+
+#[test]
+fn token_level_conflicts_are_still_refused() {
+    let base = token_files(vec![token_set("Brand", vec![token(710, "space/4", 4.0)])]);
+    let merge = |ours: Vec<TokenSetSource>, theirs: Vec<TokenSetSource>| {
+        merge_text(&TextSides {
+            base: base.clone(),
+            ours: token_files(ours),
+            theirs: token_files(theirs),
+        })
+    };
+    // 같은 token 값을 다르게.
+    assert_eq!(
+        merge(
+            vec![token_set("Brand", vec![token(710, "space/4", 5.0)])],
+            vec![token_set("Brand", vec![token(710, "space/4", 6.0)])],
+        ),
+        Err(TextMergeError::Library { unit: "token" })
+    );
+    // 다른 token에 같은 이름(set 안 이름 유일).
+    assert_eq!(
+        merge(
+            vec![token_set(
+                "Brand",
+                vec![token(710, "space/4", 4.0), token(720, "gap", 8.0)]
+            )],
+            vec![token_set(
+                "Brand",
+                vec![token(710, "space/4", 4.0), token(730, "gap", 9.0)]
+            )],
+        ),
+        Err(TextMergeError::Library { unit: "token" })
+    );
+    // set 이름을 다르게.
+    assert_eq!(
+        merge(
+            vec![token_set("Brand A", vec![token(710, "space/4", 4.0)])],
+            vec![token_set("Brand B", vec![token(710, "space/4", 4.0)])],
+        ),
+        Err(TextMergeError::Library { unit: "token-set" })
+    );
+    // 한쪽이 지운 set에 다른 쪽이 token을 더함.
+    assert_eq!(
+        merge(
+            Vec::new(),
+            vec![token_set(
+                "Brand",
+                vec![token(710, "space/4", 4.0), token(720, "gap", 8.0)]
+            )],
+        ),
+        Err(TextMergeError::Library { unit: "token-set" })
+    );
+    // 한쪽은 set 이름, 다른 쪽은 token 추가: 둘 다 받습니다.
+    let TextMerge::Merged(result) = merge(
+        vec![token_set("Brand 2", vec![token(710, "space/4", 4.0)])],
+        vec![token_set(
+            "Brand",
+            vec![token(710, "space/4", 4.0), token(720, "gap", 8.0)],
+        )],
+    )
+    .unwrap() else {
+        panic!("병합되지 않음");
+    };
+    assert_eq!(
+        decode(&result).unwrap().token_sets,
+        vec![token_set(
+            "Brand 2",
+            vec![token(710, "space/4", 4.0), token(720, "gap", 8.0)]
+        )]
+    );
+}

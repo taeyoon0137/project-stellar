@@ -11,8 +11,10 @@
 //! | `design/documents.stellar.yaml` | 문서 경로 목록의 3-way: 한쪽이 지운 문서는 빼고 한쪽이 더한 문서는 더합니다. 두 쪽이 서로 다르게 순서를 바꿨으면 병합하지 않습니다. |
 //! | `design/interfaces/<이름>.stellar.yaml` | Property·Slot·action·상태 변수·transition을 id별로 3-way합니다. 같은 id를 두 쪽이 다르게 바꿨거나 선언 순서를 서로 다르게 바꿨으면 병합하지 않습니다. 결과는 작업 트리 정의와 함께 원본 reader(library 검증)를 통과해야 하고, 원본 encoder가 다시 쓴 canonical bytes가 결과입니다. |
 //!
-//! 세 쪽 중 두 쪽이 같으면(한쪽만 바뀜) 해석하지 않고 바뀐 쪽을 받습니다. 병합하지 못하면 오류이고 Git이 conflict로
-//! 남깁니다. 이 모듈은 파일을 쓰지 않습니다.
+//! 세 쪽 중 두 쪽이 같으면(한쪽만 바뀜) 해석하지 않고 바뀐 쪽을 받습니다. 목록·interface 병합이 병합하지 못하면(같은
+//! member의 서로 다른 줄을 두 쪽이 바꿈, 작업 트리 문맥과 맞지 않음 등) 줄 단위 3-way 병합이 충돌 없고 두 쪽 변경을
+//! 각자 제자리에 담을 때(구조 확인, [`checked_line_merge`]) 그 결과를 받습니다(driver가 없을 때 Git이 쓰는 bytes,
+//! ADR-0153 결정 1·개정 1). 아니면 오류이고 Git이 conflict로 남깁니다. 이 모듈은 파일을 쓰지 않습니다.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -23,7 +25,9 @@ use stellar_project::yaml::{load_restricted, write_canonical_checked, YamlValue}
 use crate::candidate::file_merge::FileMergeOutcome;
 use crate::core_types::ids::StableId;
 use crate::core_types::reference::ComponentRef;
-use crate::merge_text::{design_relative, merge_text_file, Files, TextMergeError};
+use crate::merge_text::{
+    checked_line_merge, design_relative, merge_text_file, Files, TextMergeError,
+};
 
 /// merge driver 등록이 `.gitattributes`에 더하는 경로 pattern([`is_unit_source_path`]와 같은 집합).
 pub const ATTRIBUTE_PATTERNS: [&str; 3] = [
@@ -68,7 +72,7 @@ pub fn merge_source_file(
         return Ok(outcome(taken.to_vec()));
     }
     if relative == documents::DOCUMENTS_PATH {
-        return merge_documents_list(base, ours, theirs);
+        return or_clean_lines(merge_documents_list(base, ours, theirs), base, ours, theirs);
     }
     if let Some(rest) = relative.strip_prefix(documents::DOCUMENTS_DIR) {
         let (slug, inner) = rest
@@ -84,7 +88,25 @@ pub fn merge_source_file(
             .collect();
         return merge_text_file(&sub, inner, base, ours, theirs);
     }
-    merge_interface(context, relative, base, ours, theirs)
+    or_clean_lines(
+        merge_interface(context, relative, base, ours, theirs),
+        base,
+        ours,
+        theirs,
+    )
+}
+
+/// 목록·interface 병합이 실패하면 구조 확인을 통과한 줄 병합 결과로 물러섭니다(모듈 문서). 아니면 원래 오류입니다.
+fn or_clean_lines(
+    merged: Result<FileMergeOutcome, TextMergeError>,
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+) -> Result<FileMergeOutcome, TextMergeError> {
+    merged.or_else(|error| match checked_line_merge(base, ours, theirs) {
+        Some(bytes) => Ok(outcome(bytes)),
+        None => Err(error),
+    })
 }
 
 /// 두 쪽이 같으면 남은 쪽(한쪽만 바뀜)입니다.

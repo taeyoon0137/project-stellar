@@ -11,7 +11,10 @@ use std::{
 };
 
 use stellar_cli::json::{parse, JsonLimits, JsonValue};
-use stellar_ops::test_support::{large_document, save_documents, scaffold_project, TempDir};
+use stellar_ops::test_support::{
+    edited_first_leaf, large_document, renamed_document, replaced_first_leaf, save_documents,
+    save_text_document, scaffold_project, with_view, TempDir,
+};
 
 const STELLAR: &str = env!("CARGO_BIN_EXE_stellar");
 
@@ -191,6 +194,34 @@ impl Repo {
         self.git(&["commit", "-qm", name]);
     }
 
+    /// `name` branch를 main에서 만들고 원본을 `model`로 저장해 commit합니다.
+    fn branch_with(&self, name: &str, model: &stellar_ops::test_support::FixtureDocument) {
+        self.git(&["switch", "-q", "main"]);
+        self.git(&["switch", "-qc", name]);
+        save_text_document(&self.root, model);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", name]);
+    }
+
+    /// 첫 문서의 (이름, View 수).
+    fn document_summary(&self) -> (String, usize) {
+        let project = result(&self.stellar(&["query", ".", "project"]), 0);
+        let document = &project
+            .get("result")
+            .unwrap()
+            .get("documents")
+            .unwrap()
+            .as_array()
+            .unwrap()[0];
+        let views = document.get("pages").unwrap().as_array().unwrap()[0]
+            .get("views")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len();
+        (string(document, "name").to_owned(), views)
+    }
+
     fn unmerged(&self) -> Vec<String> {
         let text = self.git(&["diff", "--name-only", "--diff-filter=U"]);
         text.lines().map(str::to_owned).collect()
@@ -364,4 +395,87 @@ fn a_real_text_source_conflict_is_listed_and_resolved_to_theirs() {
     assert!(repo.unmerged().is_empty());
     assert_eq!(string(&repo.node(&kid), "name"), "theirs-name");
     assert_eq!(repo.git(&["diff", "--name-only"]), "");
+}
+
+/// 한 branch가 View(새 원본 파일)를 더하고 다른 branch가 문서 이름을 바꾸면 driver 없는 Git은 깨끗이 합칩니다. driver를
+/// 설치해도 같아야 합니다(ADR-0153 결정 1): driver 문맥(작업 트리 = ours)에는 새 View 파일이 없어 의미 병합은 그쪽을
+/// 읽지 못하지만, 충돌 없는 줄 병합 결과를 받습니다.
+#[test]
+fn a_view_added_on_one_branch_merges_with_a_rename_on_the_other_through_the_driver() {
+    let repo = Repo::new("text-driver-view");
+    repo.trust_and_install();
+    repo.branch_with("view", &with_view(&large_document(4), 1));
+    repo.branch_with("renamed", &renamed_document(&large_document(4), "New Name"));
+    let merged = repo.git_output(&["merge", "--no-edit", "view"]);
+    assert_eq!(
+        merged.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    assert!(repo.unmerged().is_empty());
+    assert_eq!(repo.document_summary(), ("New Name".to_owned(), 2));
+    result(&repo.stellar(&["validate", "."]), 0);
+}
+
+/// 두 branch가 View를 하나씩 더하면 문서 원본의 View 목록 끝이 줄 단위로 충돌합니다. driver는 병합하지 않고(일반 Git과
+/// 같이 conflict), conflict 세션은 세 쪽 commit의 원본으로 병합해 unmerged가 0이 됩니다(ADR-0153 결정 2).
+#[test]
+fn views_added_on_both_branches_are_resolved_by_the_conflict_session() {
+    let repo = Repo::new("text-session-views");
+    repo.trust_and_install();
+    repo.branch_with("left", &with_view(&large_document(4), 1));
+    repo.branch_with("right", &with_view(&large_document(4), 2));
+    let merged = repo.git_output(&["merge", "--no-edit", "left"]);
+    assert_eq!(merged.status.code(), Some(1));
+    assert_eq!(
+        repo.unmerged(),
+        vec!["design/document.stellar.yaml".to_owned()]
+    );
+    let listed = result(&repo.stellar(&["merge-driver", "resolve", "."]), 0);
+    let listed = listed.get("result").unwrap();
+    assert!(
+        listed
+            .get("unsupported")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{listed:?}"
+    );
+    let unit = &listed.get("units").unwrap().as_array().unwrap()[0];
+    assert_eq!(string(unit, "kind"), "text-source");
+    assert_eq!(unit.get("writable"), Some(&JsonValue::Bool(true)));
+    result(
+        &repo.stellar(&["merge-driver", "resolve", ".", "--apply"]),
+        0,
+    );
+    assert!(repo.unmerged().is_empty());
+    assert_eq!(repo.document_summary().1, 3);
+    result(&repo.stellar(&["validate", "."]), 0);
+}
+
+/// 한 branch가 잎 node를 지우고 새 node를 더했고 다른 branch가 지운 node를 숨기면, driver 없는 Git(histogram)은 충돌로
+/// 남깁니다. driver도 그 변경을 이웃 node에 붙여 깨끗이 합치지 않고 conflict로 남겨야 합니다(ADR-0153 개정 1). 옛 줄 병합
+/// (Myers)은 같은 줄이 반복되는 node 항목을 한 칸씩 당겨 맞춰, 숨김이 이웃 node로 옮겨진 결과를 받았습니다.
+#[test]
+fn a_change_to_a_node_deleted_on_the_other_branch_stays_a_conflict_with_the_driver() {
+    let repo = Repo::new("text-driver-delete-modify");
+    repo.trust_and_install();
+    repo.branch_with("replaced", &replaced_first_leaf(&large_document(6)));
+    repo.branch_with(
+        "hidden",
+        &edited_first_leaf(&large_document(6), |node| node.visible = false),
+    );
+    let merged = repo.git_output(&["merge", "--no-edit", "replaced"]);
+    assert_eq!(
+        merged.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&merged.stdout)
+    );
+    assert_eq!(repo.unmerged().len(), 1, "{:?}", repo.unmerged());
+    let listed = result(&repo.stellar(&["merge-driver", "resolve", "."]), 0);
+    let units = listed.get("result").unwrap().get("units").unwrap();
+    assert_eq!(units.as_array().unwrap().len(), 1, "{listed:?}");
 }

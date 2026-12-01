@@ -9,7 +9,12 @@
 //!   conflict(unmerged)로 남깁니다.
 //!
 //! driver는 Git을 실행하지 않고 Git config·`.gitattributes`도 바꾸지 않습니다. 텍스트 원본 파일은 그 파일만으로 해석할 수
-//! 없어, merge 중 작업 트리(= ours)의 나머지 원본 파일을 세 쪽 공통 문맥으로 읽습니다(`stellar_ops::merge_text`).
+//! 없어, merge 중 작업 트리(= ours)의 나머지 원본 파일을 문맥으로 읽습니다(`stellar_ops::merge_text`, ADR-0153 결정 1).
+//! 먼저 줄 단위 3-way 병합(`git merge`의 기본 histogram 차이와 같은 절차)을 하고, 충돌이 없으면 그 결과가 두 쪽 변경을
+//! 각자 제자리에 담는지 파일 구조로 확인한 뒤 문맥과 함께 한 번 읽어 맞을 때 받습니다(의미 병합 없음, ADR-0153 개정 1).
+//! 그렇지 않을 때만 의미 병합합니다. 다른 쪽이 원본 파일을 더하거나 지워 문맥으로 그쪽을 읽을 수 없으면, 구조 확인을 통과한
+//! 줄 병합 결과(driver가 없을 때 Git이 쓰는 bytes)를 받고, 아니면 nonzero로 끝내 conflict 세션(`merge-driver resolve`)이 세
+//! 쪽 commit의 원본으로 다시 병합하게 합니다.
 //!
 //! 등록은 사용자가 명시적으로 부르는 `stellar merge-driver install <프로젝트>`만 합니다(XXIV.2.3). 신뢰한 프로젝트에서만
 //! 동작하고 저장소 로컬 config와 프로젝트 `.gitattributes` 한 줄만 바꿉니다. 전역·시스템 config는 바꾸지 않습니다.
@@ -400,7 +405,7 @@ fn clear_record(relative: &Path) {
     }
 }
 
-/// 텍스트 원본 파일 하나(`relative`, 저장소 기준)를 작업 트리의 나머지 원본을 문맥으로 병합합니다.
+/// 텍스트 원본 파일 하나(`relative`, 저장소 기준)를 작업 트리의 나머지 원본을 문맥으로 병합합니다(줄 병합 우선, 모듈 문서).
 fn merge_text_path(
     relative: &Path,
     base: &[u8],

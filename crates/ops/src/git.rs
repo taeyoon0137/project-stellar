@@ -1720,6 +1720,52 @@ fn semantic_of(root: &Path, loader: &SavedProjectLoader) -> Result<SemanticSnaps
     saved_semantic_snapshot(&project).map_err(|e| e.to_string())
 }
 
+/// [`semantic_of`]와 같은 값을 원본 digest로 보관된 결과에서 꺼냅니다(ADR-0153 결정 4). 텍스트 원본이 있으면 한 번
+/// 읽은 bytes로 digest를 내고, 같은 key의 보관 결과가 있으면 해석하지 않습니다. 없으면 그 bytes를 해석해 보관합니다.
+/// 텍스트 원본이 없거나 store를 쓸 수 없으면 [`semantic_of`]입니다.
+fn cached_semantic_of(
+    root: &Path,
+    loader: &SavedProjectLoader,
+    store: Option<&crate::snapshot_store::SemanticStore>,
+) -> Result<SemanticSnapshot, String> {
+    let Some(store) = store else {
+        return semantic_of(root, loader);
+    };
+    let Some(files) =
+        stellar_project::document_io::session::read_source(root).map_err(|e| e.to_string())?
+    else {
+        return semantic_of(root, loader);
+    };
+    let key = crate::snapshot_store::SemanticKey::new(files.base.digest());
+    if let Some(found) = key.as_ref().and_then(|key| store.get(key)) {
+        return Ok(found);
+    }
+    let semantic = crate::snapshot::source_semantic_of(&files)?;
+    if let Some(key) = &key {
+        // 보관 실패는 결과를 바꾸지 않습니다(다음 호출이 다시 해석).
+        let _ = store.put(key, &semantic);
+    }
+    Ok(semantic)
+}
+
+/// HEAD tree와 index의 파일 항목(경로·mode·object)이 같은지. 같으면 materialize한 두 폴더가 같아 semantic snapshot도
+/// 같습니다.
+fn same_entries(head: &[SnapshotEntry], index: &[SnapshotEntry]) -> bool {
+    let set = |entries: &[SnapshotEntry]| -> BTreeSet<(Vec<u8>, String, String)> {
+        entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.path.as_bytes().to_vec(),
+                    entry.mode.to_string(),
+                    entry.oid.as_str().to_owned(),
+                )
+            })
+            .collect()
+    };
+    head.len() == index.len() && set(head) == set(index)
+}
+
 fn put(buf: &mut Vec<u8>, bytes: &[u8]) {
     buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     buf.extend_from_slice(bytes);
@@ -1830,11 +1876,15 @@ impl GitSession {
         })
     }
 
+    /// HEAD·index·작업 트리의 semantic 변경(ADR-0113 결정 6). index 항목이 HEAD tree와 같으면 HEAD 결과를 그대로 쓰고,
+    /// 텍스트 원본은 원본 digest로 보관한 결과를 다시 씁니다(ADR-0153 결정 4). 그래서 편집 하나 뒤에는 바뀐 작업 트리만
+    /// 해석합니다.
     fn semantic_status(&self, index: &IndexSnapshot) -> Result<SemanticStatus, String> {
         if index.has_conflicts() {
             return Err("index conflict가 있어 semantic status를 계산하지 않습니다".into());
         }
         let temp = self.temp().map_err(|e| e.to_string())?;
+        let store = crate::snapshot_store::SemanticStore::user();
         let loader = SavedProjectLoader::for_materialized_snapshot();
         let head = read_tree_snapshot(&self.git, &self.root, &SnapshotSource::Head)
             .map_err(|e| e.to_string())?;
@@ -1843,14 +1893,19 @@ impl GitSession {
             ResolvedTree::Tree { .. } => {
                 let tree = materialize_snapshot(&self.git, &self.root, &head.entries, temp.path())
                     .map_err(|e| e.to_string())?;
-                semantic_of(tree.root(), &loader).map_err(|e| format!("HEAD: {e}"))?
+                cached_semantic_of(tree.root(), &loader, store.as_ref())
+                    .map_err(|e| format!("HEAD: {e}"))?
             }
         };
-        let tree = materialize_snapshot(&self.git, &self.root, &index.entries, temp.path())
-            .map_err(|e| e.to_string())?;
-        let index_semantic =
-            semantic_of(tree.root(), &loader).map_err(|e| format!("Index: {e}"))?;
-        let working = semantic_of(&self.root, &SavedProjectLoader::new())
+        let index_semantic = if same_entries(&head.entries, &index.entries) {
+            head_semantic.clone()
+        } else {
+            let tree = materialize_snapshot(&self.git, &self.root, &index.entries, temp.path())
+                .map_err(|e| e.to_string())?;
+            cached_semantic_of(tree.root(), &loader, store.as_ref())
+                .map_err(|e| format!("Index: {e}"))?
+        };
+        let working = cached_semantic_of(&self.root, &SavedProjectLoader::new(), store.as_ref())
             .map_err(|e| format!("WorkingTree: {e}"))?;
         Ok(SemanticStatus::classify(
             &head_semantic,
@@ -2329,6 +2384,72 @@ mod tests {
     use super::*;
     use crate::core_types::property::PropertyKey;
     use stellar_document::records::NodePayload;
+
+    /// semantic status는 원본 digest로 보관한 snapshot을 같은 원본에 다시 쓰고(해석하지 않음), 원본이 바뀌면 다시
+    /// 해석합니다(ADR-0153 결정 4). 결과는 보관 없이 해석한 값과 같습니다.
+    #[test]
+    fn semantic_snapshots_are_reused_by_source_digest() {
+        use crate::snapshot_store::{SemanticKey, SemanticStore};
+        use crate::test_support::{
+            large_document, renamed_document, save_text_document, scaffold_project, TempDir,
+        };
+        let dir = TempDir::new("git-semantic-cache");
+        let root = dir.path.join("project");
+        scaffold_project(&root);
+        save_text_document(&root, &large_document(6));
+        let parent = dir.path.join("store");
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&parent).unwrap();
+        let store = SemanticStore::at(&parent.join("semantic")).unwrap();
+        let loader = SavedProjectLoader::new();
+        let fresh = semantic_of(&root, &loader).unwrap();
+        assert!(!fresh.is_empty());
+        assert_eq!(
+            cached_semantic_of(&root, &loader, Some(&store)).unwrap(),
+            fresh
+        );
+        // 같은 원본이면 보관한 값을 씁니다. 보관 항목을 표시용 빈 snapshot으로 바꿔 해석하지 않았음을 봅니다.
+        let files = stellar_project::document_io::session::read_source(&root)
+            .unwrap()
+            .unwrap();
+        let key = SemanticKey::new(files.base.digest()).unwrap();
+        store.put(&key, &SemanticSnapshot::new()).unwrap();
+        assert!(cached_semantic_of(&root, &loader, Some(&store))
+            .unwrap()
+            .is_empty());
+        // 원본이 바뀌면 digest가 달라 다시 해석합니다.
+        save_text_document(&root, &renamed_document(&large_document(6), "renamed"));
+        let changed = semantic_of(&root, &loader).unwrap();
+        assert_ne!(changed, fresh);
+        assert_eq!(
+            cached_semantic_of(&root, &loader, Some(&store)).unwrap(),
+            changed
+        );
+    }
+
+    /// index 항목이 HEAD tree와 같은지는 경로·mode·object 집합으로 봅니다.
+    #[test]
+    fn index_reuses_head_only_when_every_entry_matches() {
+        let entry = |path: &str, oid: &str| SnapshotEntry {
+            path: GitPath::from_bytes(path.as_bytes()),
+            mode: stellar_git_porcelain::object::FileMode::REGULAR,
+            oid: ObjectId::parse(oid).unwrap(),
+        };
+        let a = "1111111111111111111111111111111111111111";
+        let b = "2222222222222222222222222222222222222222";
+        let head = vec![entry("design/a", a), entry("stellar.yaml", b)];
+        assert!(same_entries(&head, &head.clone()));
+        assert!(!same_entries(&head, &[entry("design/a", a)]));
+        assert!(!same_entries(
+            &head,
+            &[entry("design/a", b), entry("stellar.yaml", b)]
+        ));
+    }
 
     #[test]
     fn item_ids_round_trip_and_reject_bad_forms() {

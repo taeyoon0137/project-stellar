@@ -176,3 +176,14 @@ ADR-0123 Consequences("Git stage의 requirement·Slot 목록 전용 시험이 �
 ## Migration
 
 없습니다. 보관소는 처음 쓸 때 만들어지고, 지워도 다음 snapshot이 원본에서 다시 만듭니다. 유휴 GC는 켜는 runtime에서만 동작합니다.
+
+## 개정(2026-12-01, semantic snapshot 보관)
+
+ADR-0153 결정 4가 결정 1의 보관소에 key 종류 하나를 더합니다. 결정 1의 generation 항목은 그대로입니다.
+
+- semantic Git status가 해석한 텍스트 원본 semantic snapshot을 같은 보관소 폴더 아래 `semantic/`(`0700`)에
+  `<key hex>.semantic` 파일로 보관합니다. key는 `stellar-semantic-snapshot-key/1`, build 식별자(결정 1과 같은 방법),
+  `PRODUCT_SCHEMA_VERSION`, 원본 파일 집합 digest입니다(프로젝트 id는 원본 digest만으로 결과가 정해져 넣지 않음).
+- 항목은 형식 이름 줄, key, 본문 hash, semantic-diff canonical bytes입니다. 꺼낼 때 셋이 맞아야 씁니다.
+- 수명은 `semantic/` 안에서 따로 셉니다: 최근 사용 8개, 보존 정책 유예 시간. 결정 1의 `prune`은 64자 hex 이름의 폴더만 세므로
+  `semantic/` 폴더를 지우지 않습니다.
