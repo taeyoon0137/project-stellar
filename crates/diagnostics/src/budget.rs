@@ -25,9 +25,9 @@
 //! # 텍스트 원본 열기·저장 예산
 //!
 //! `text_source_io:` 절([`TextSourceIoBudget`], ADR-0158)은 합성 텍스트 원본 프로젝트 10,000·50,000 node의 차가운 열기,
-//! 따뜻한 열기, 편집 하나 저장 회귀 상한(ms)입니다. 아키텍처 문서에 수치가 없어 측정으로 정한 잠정 값이며, 판정은
-//! `stellar-bench-fixtures`의 `text_source_benchmark`가 합니다. 같은 줄 규칙으로 엄격하게 읽고, 0인 값과 따뜻한 열기가
-//! 차가운 열기보다 큰 값을 거부합니다.
+//! 따뜻한 열기, 편집 하나 저장, 저장 기록 없는 첫 저장(cache 없는 열기 뒤, 전체 인코딩) 회귀 상한(ms)입니다. 아키텍처
+//! 문서에 수치가 없어 측정으로 정한 잠정 값이며, 판정은 `stellar-bench-fixtures`의 `text_source_benchmark`가 합니다. 같은
+//! 줄 규칙으로 엄격하게 읽고, 0인 값과 따뜻한 열기가 차가운 열기보다 큰 값, 첫 저장이 편집 저장보다 작은 값을 거부합니다.
 
 use std::fmt;
 
@@ -278,17 +278,23 @@ pub enum TextSourceIoItem {
     WarmOpen50k,
     /// 50,000 node 편집 하나 저장.
     SaveEdit50k,
+    /// 10,000 node 저장 기록 없는 첫 저장(cache 없는 열기 뒤, 전체 인코딩, ADR-0158 개정).
+    FirstSave10k,
+    /// 50,000 node 저장 기록 없는 첫 저장.
+    FirstSave50k,
 }
 
 impl TextSourceIoItem {
     /// 모든 항목(yaml 순서).
-    pub const ALL: [TextSourceIoItem; 6] = [
+    pub const ALL: [TextSourceIoItem; 8] = [
         TextSourceIoItem::ColdOpen10k,
         TextSourceIoItem::WarmOpen10k,
         TextSourceIoItem::SaveEdit10k,
         TextSourceIoItem::ColdOpen50k,
         TextSourceIoItem::WarmOpen50k,
         TextSourceIoItem::SaveEdit50k,
+        TextSourceIoItem::FirstSave10k,
+        TextSourceIoItem::FirstSave50k,
     ];
 
     /// yaml key.
@@ -300,6 +306,8 @@ impl TextSourceIoItem {
             TextSourceIoItem::ColdOpen50k => "cold_open_50k_ms",
             TextSourceIoItem::WarmOpen50k => "warm_open_50k_ms",
             TextSourceIoItem::SaveEdit50k => "save_edit_50k_ms",
+            TextSourceIoItem::FirstSave10k => "first_save_10k_ms",
+            TextSourceIoItem::FirstSave50k => "first_save_50k_ms",
         }
     }
 
@@ -308,17 +316,20 @@ impl TextSourceIoItem {
         match self {
             TextSourceIoItem::ColdOpen10k
             | TextSourceIoItem::WarmOpen10k
-            | TextSourceIoItem::SaveEdit10k => 10_000,
+            | TextSourceIoItem::SaveEdit10k
+            | TextSourceIoItem::FirstSave10k => 10_000,
             _ => 50_000,
         }
     }
 
-    /// 단계 이름(`cold_open`·`warm_open`·`save_edit`).
+    /// 단계 이름(`cold_open`·`warm_open`·`save_edit`·`first_save`). `first_save`는 측정의 첫 저장 하나이고, 다른
+    /// 단계는 반복 측정의 중앙값으로 판정합니다(중앙값은 첫 저장을 보지 않음, ADR-0158 개정).
     pub const fn phase(self) -> &'static str {
         match self {
             TextSourceIoItem::ColdOpen10k | TextSourceIoItem::ColdOpen50k => "cold_open",
             TextSourceIoItem::WarmOpen10k | TextSourceIoItem::WarmOpen50k => "warm_open",
             TextSourceIoItem::SaveEdit10k | TextSourceIoItem::SaveEdit50k => "save_edit",
+            TextSourceIoItem::FirstSave10k | TextSourceIoItem::FirstSave50k => "first_save",
         }
     }
 }
@@ -326,7 +337,7 @@ impl TextSourceIoItem {
 /// 텍스트 원본 열기·저장 예산(ms, ADR-0158).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextSourceIoBudget {
-    values: [u64; 6],
+    values: [u64; 8],
 }
 
 impl TextSourceIoBudget {
@@ -342,7 +353,7 @@ impl TextSourceIoBudget {
             .map(|item| item.key().to_owned())
             .collect();
         let values = parse_section(text, TEXT_SOURCE_IO_SECTION, &keys)?;
-        let mut out = TextSourceIoBudget { values: [0; 6] };
+        let mut out = TextSourceIoBudget { values: [0; 8] };
         out.values.copy_from_slice(&values);
         if out.values.contains(&0) {
             return Err(BudgetError::Inconsistent {
@@ -356,6 +367,22 @@ impl TextSourceIoBudget {
             if out.get(warm) > out.get(cold) {
                 return Err(BudgetError::Inconsistent {
                     reason: "따뜻한 열기 예산이 차가운 열기 예산보다 큽니다",
+                });
+            }
+        }
+        for (save, first) in [
+            (
+                TextSourceIoItem::SaveEdit10k,
+                TextSourceIoItem::FirstSave10k,
+            ),
+            (
+                TextSourceIoItem::SaveEdit50k,
+                TextSourceIoItem::FirstSave50k,
+            ),
+        ] {
+            if out.get(first) < out.get(save) {
+                return Err(BudgetError::Inconsistent {
+                    reason: "기록 없는 첫 저장 예산이 편집 저장 예산보다 작습니다",
                 });
             }
         }
@@ -676,6 +703,21 @@ mod tests {
         );
         assert_eq!(TextSourceIoItem::SaveEdit50k.nodes(), 50_000);
         assert_eq!(TextSourceIoItem::WarmOpen10k.phase(), "warm_open");
+        assert_eq!(TextSourceIoItem::FirstSave10k.nodes(), 10_000);
+        assert_eq!(TextSourceIoItem::FirstSave50k.phase(), "first_save");
+        assert!(
+            budget.get(TextSourceIoItem::FirstSave50k) >= budget.get(TextSourceIoItem::SaveEdit50k)
+        );
+        let first = TextSourceIoItem::FirstSave10k.key();
+        let first_line = BUDGETS
+            .lines()
+            .find(|l| l.trim_start().starts_with(first))
+            .unwrap();
+        let first_below_save = BUDGETS.replace(first_line, &format!("  {first}: 1"));
+        assert!(matches!(
+            TextSourceIoBudget::parse(&first_below_save),
+            Err(BudgetError::Inconsistent { .. })
+        ));
         // 다른 절의 reader는 이 절을 건너뜁니다(상호작용 예산은 그대로 읽힘).
         assert!(InteractionBudget::parse(BUDGETS).is_ok());
         assert_eq!(

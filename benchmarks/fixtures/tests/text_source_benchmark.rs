@@ -388,12 +388,13 @@ fn judge(results: &[Measured], budget: &TextSourceIoBudget) -> Vec<Violation> {
         let Some(measured) = results.iter().find(|m| m.name == name) else {
             continue;
         };
-        let values = match item.phase() {
-            "cold_open" => &measured.cold_open_ms,
-            "warm_open" => &measured.warm_open_ms,
-            _ => &measured.save_edit_ms,
+        let value = match item.phase() {
+            "cold_open" => median(&measured.cold_open_ms),
+            "warm_open" => median(&measured.warm_open_ms),
+            // 첫 저장은 cache 없는 열기 뒤 저장 기록이 없어 전체 인코딩입니다. 중앙값이 보지 않으므로 따로 판정합니다.
+            "first_save" => measured.save_edit_ms.first().copied().unwrap_or(0.0),
+            _ => median(&measured.save_edit_ms),
         };
-        let value = median(values);
         let limit = budget.get(item);
         if value > limit as f64 {
             out.push((name, item.key(), value, limit));
@@ -589,8 +590,8 @@ fn small_projects_measure_the_text_source_paths() {
     assert!(json.starts_with("{\"schema\": \"stellar.text-source-io-result.v1\""));
     assert!(json.contains("\"document\": \"one-view-1000\""));
     assert!(json.ends_with("\"violations\": []}"));
-    // 예산 절은 synthetic 두 크기의 세 단계입니다.
-    assert_eq!(TextSourceIoItem::ALL.len(), 6);
+    // 예산 절은 synthetic 두 크기의 네 단계입니다(열기 둘, 편집 저장, 기록 없는 첫 저장).
+    assert_eq!(TextSourceIoItem::ALL.len(), 8);
     assert!(judge(&results, &budget()).is_empty());
 }
 
