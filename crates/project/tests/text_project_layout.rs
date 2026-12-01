@@ -478,6 +478,117 @@ fn part_files_follow_reference_rules() {
     assert!(!error.is_empty());
 }
 
+/// 하위 tree가 64 KiB 이상인 Frame(약 75 KB): Frame과 Rectangle 둘의 이름이 25,000자입니다. 이름 하나는 loader의
+/// 스칼라 선읽기 상한(32,768자) 안입니다.
+fn big_frame(doc: Doc, id: StableId, parent: StableId, n: u64) -> Doc {
+    let long = |tag: &str| format!("{tag}{}", "x".repeat(25_000));
+    doc.node(id, parent, &long(&format!("card{n} ")), frame())
+        .node(sid(5_000_000 + 2 * n), id, &long("a"), rectangle())
+        .node(sid(5_000_001 + 2 * n), id, &long("b"), rectangle())
+}
+
+/// 파일 `text`의 `$ref` 대상(참조 파일 기준 상대 경로).
+fn refs(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("    \"$ref\": "))
+        .map(|target| target.trim_matches('"'))
+        .collect()
+}
+
+/// 부모의 자식 목록을 묶음 파일로 나누면 나뉜 Frame 자식의 `$ref`도 묶음 파일에 들어갑니다. 부모 파일에는 묶음 `$ref`만
+/// 남아, Frame 자식이 아주 많아도 부모 파일이 `$ref` 줄로 넘치지 않습니다(ADR-0147 결정 2).
+#[test]
+fn split_frame_refs_go_into_the_parents_part_files() {
+    let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+    for n in 0..2_400 {
+        doc = doc.node(sid(100_000 + n), sid(11), &format!("r{n}"), rectangle());
+    }
+    for n in 0..3 {
+        doc = big_frame(doc, sid(200 + n), sid(11), n);
+    }
+    let files = round_trip(doc.model());
+    let view = refs(&files["pages/page/main.stellar.yaml"]);
+    assert!(
+        !view.is_empty() && view.iter().all(|target| target.contains(".part-")),
+        "{view:?}"
+    );
+    let in_parts: Vec<&str> = files
+        .values()
+        .filter(|text| text.starts_with("format: stellar-part\n"))
+        .flat_map(|text| refs(text))
+        .collect();
+    let frames: Vec<&String> = files
+        .keys()
+        .filter(|path| path.starts_with("pages/page/main/card"))
+        .collect();
+    assert_eq!(frames.len(), 3, "{:?}", files.keys());
+    for path in frames {
+        let name = path.strip_prefix("pages/page/main/").unwrap();
+        assert!(in_parts.contains(&name), "{name}: {in_parts:?}");
+    }
+}
+
+/// reader는 node 없이 나뉜 Frame `$ref`만 든 묶음 파일을 읽습니다. 묶음 파일의 Frame `$ref` 대상 root는 묶음 `parent`의
+/// 자식(또는 그 묶음 안 node의 자식)이어야 합니다.
+#[test]
+fn part_files_may_hold_only_split_frame_refs() {
+    let view_path = "pages/page/main.stellar.yaml";
+    let part_path = "pages/page/main/main-root.part-000000000000.stellar.yaml";
+    // Frame `card`의 `$ref`를 View 파일에서 빼 `parent`가 `owner`인 묶음 파일로 옮깁니다.
+    let move_into_part = |files: &BTreeMap<String, String>, owner: StableId| {
+        let card = files
+            .keys()
+            .find_map(|path| path.strip_prefix("pages/page/main/card"))
+            .map(|rest| format!("card{rest}"))
+            .unwrap();
+        let mut moved = files.clone();
+        let view = files[view_path].replacen(
+            &format!("\"$ref\": \"main/{card}\""),
+            "\"$ref\": \"main/main-root.part-000000000000.stellar.yaml\"",
+            1,
+        );
+        assert_ne!(view, files[view_path]);
+        moved.insert(view_path.into(), view);
+        moved.insert(
+            part_path.into(),
+            format!(
+                "format: stellar-part\nschema_version: \"4\"\nparent: \"{owner}\"\nnodes:\n  -\n    \
+                 \"$ref\": \"{card}\"\n"
+            ),
+        );
+        moved
+    };
+    let doc = big_frame(
+        Doc::new("Page").view(sid(10), "Main", sid(11)),
+        sid(12),
+        sid(11),
+        0,
+    );
+    let files = round_trip(doc.model());
+    let decoded = decode(&move_into_part(&files, sid(11))).unwrap();
+    assert_eq!(
+        decoded.semantic_key().unwrap(),
+        project(doc.model()).semantic_key().unwrap()
+    );
+    // Frame의 부모가 묶음 `parent`가 아니면(View 파일의 다른 node) 거부합니다. 부모는 나뉘지 않게 Fragment입니다.
+    let nested = big_frame(
+        Doc::new("Page").view(sid(10), "Main", sid(11)).node(
+            sid(13),
+            sid(11),
+            "Holder",
+            NodePayload::Fragment(FragmentPayload),
+        ),
+        sid(12),
+        sid(13),
+        0,
+    );
+    let files = round_trip(nested.model());
+    let error = decode(&move_into_part(&files, sid(11)))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("부모"), "{error}");
+}
+
 /// `$ref`를 문서 깊이 상한(64) + 1보다 깊게 따라가야 하는 원본은 재귀하기 전에 거부합니다.
 #[test]
 fn reference_chains_deeper_than_the_document_depth_are_rejected() {
@@ -745,6 +856,49 @@ fn component_sources_past_the_component_reader_limit_are_refused() {
         error.contains("컴포넌트 원본(components/) 파일 수"),
         "{error}"
     );
+}
+
+/// 한 부모 아래 하위 tree가 64 KiB 이상인 Frame 자식이 수천 개인 문서(Frame마다 약 75 KB)가 저장되고 다시 읽히는지
+/// 실측합니다. 나뉜 Frame의 `$ref`가 부모 파일에만 들어가면 `$ref` 한 줄을 256 bytes로 어림한 몫이 약 4,088개에서 파일
+/// 상한을 넘어 저장을 거부했습니다(ADR-0147 결정 2). 6,850개는 전체 한도(512 MiB) 바로 아래입니다. 300 MB가 넘는
+/// 원본이라 기본 시험에서는 빼고 release로 실행합니다.
+///
+/// ```text
+/// cargo test -p stellar-project --release --test text_project_layout measure_many_split_frames_under_one_parent -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "실측(release로 실행)"]
+fn measure_many_split_frames_under_one_parent() {
+    for count in [4_080_u64, 4_100, 6_850] {
+        let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+        for n in 0..count {
+            doc = big_frame(doc, sid(1_000_000 + n), sid(11), n);
+        }
+        let project = project(doc.model());
+        let started = std::time::Instant::now();
+        let result = encode(&project);
+        let encode_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        match result {
+            Ok(encoded) => {
+                let bytes: usize = encoded.files.values().map(String::len).sum();
+                let largest = encoded.files.values().map(String::len).max().unwrap();
+                let started = std::time::Instant::now();
+                let decoded = decode(&encoded.files).unwrap();
+                let decode_ms = started.elapsed().as_secs_f64() * 1_000.0;
+                assert_eq!(
+                    decoded.semantic_key().unwrap(),
+                    project.semantic_key().unwrap()
+                );
+                println!(
+                    "frames={count}: OK files={} bytes={bytes} ({:.1}% of limit) largest={largest} \
+                     encode={encode_ms:.0}ms decode={decode_ms:.0}ms",
+                    encoded.files.len(),
+                    bytes as f64 * 100.0 / MAX_PROJECT_BYTES as f64
+                );
+            }
+            Err(error) => println!("frames={count}: ERR {error}"),
+        }
+    }
 }
 
 /// 분할 계획 비용 실측(지적 P05·I07). View 하나에 node를 몰아 넣은 문서(root 아래 Frame 묶음, 묶음마다 Frame 249개)의

@@ -223,7 +223,8 @@ impl ViewLayout<'_> {
     /// 1. View root 아래 node만 봅니다(다른 View의 node는 그 View가 나눕니다).
     /// 2. 하위 tree 크기가 [`SPLIT_FRAME_BYTES`] 이상인 Frame은 자기 하위 파일입니다.
     /// 3. 아래에서 위로 각 node가 들어갈 파일에 차지할 크기(나뉜 Frame은 `$ref` 한 줄)를 셉니다. 한 node의 몫이 파일
-    ///    상한을 넘으면 그 node의 나뉘지 않은 자식 목록을 묶음 파일로 나눕니다([`partition`]).
+    ///    상한을 넘으면 그 node의 자식 목록 전체를 묶음 파일로 나눕니다([`partition`]). 나뉜 Frame 자식은 `$ref` 한 줄로
+    ///    묶음에 들어가므로, 그 node의 파일에는 묶음 `$ref`만 남습니다.
     ///
     /// `header_bytes`는 View 파일 머리(View 변수·Variant 포함)의 크기이고 `view_path`는 오류 문장에 씁니다.
     fn plan(
@@ -271,15 +272,18 @@ impl ViewLayout<'_> {
             } else {
                 limit
             };
-            let (split, local): (Vec<StableId>, Vec<StableId>) = kids[id]
-                .iter()
-                .copied()
-                .partition(|child| frames.contains(child));
-            let own = self.sizes[id] + split.len() * REF_BYTES;
-            let mut bytes = own + local.iter().map(|child| weight[child]).sum::<usize>();
-            if bytes > budget && !local.is_empty() {
-                let groups = partition(&local, |child| weight[child], limit);
-                bytes = own + groups.len() * REF_BYTES;
+            // 자식의 몫: 나뉜 Frame은 `$ref` 한 줄, 나머지는 그 자식이 이 파일에 차지할 크기입니다.
+            let share = |child: &StableId| {
+                if frames.contains(child) {
+                    REF_BYTES
+                } else {
+                    weight[child]
+                }
+            };
+            let mut bytes = self.sizes[id] + kids[id].iter().map(share).sum::<usize>();
+            if bytes > budget && !kids[id].is_empty() {
+                let groups = partition(&kids[id], share, limit);
+                bytes = self.sizes[id] + groups.len() * REF_BYTES;
                 parts.insert(*id, groups);
             }
             if bytes > budget {
@@ -305,7 +309,7 @@ impl ViewLayout<'_> {
         budget: usize,
     ) -> TextSourceError {
         let record = self.records[&id];
-        let reason = if children == 0 {
+        let reason = if children == 0 || self.sizes[&id] > budget {
             "node 하나가 파일 상한보다 큽니다"
         } else {
             "하위 파일 참조만으로 파일 상한을 넘습니다"
@@ -317,24 +321,32 @@ impl ViewLayout<'_> {
         ))
     }
 
-    /// 파일 하나의 node(StableId 순)와 그 파일이 참조할 하위 파일.
-    fn file_nodes(&self, plan: &ViewPlan, starts: &[StableId]) -> (Vec<StableId>, Vec<SubFile>) {
+    /// 파일 하나의 node(StableId 순)와 그 파일이 참조할 하위 파일. `starts`는 이 파일에 쓰는 root node이고, `refs`는
+    /// 이 파일이 따로 참조할 나뉜 Frame(묶음에 든 나뉜 Frame 자식)입니다.
+    fn file_nodes(
+        &self,
+        plan: &ViewPlan,
+        starts: &[StableId],
+        mut refs: Vec<SubFile>,
+    ) -> (Vec<StableId>, Vec<SubFile>) {
         let mut members = Vec::new();
-        let mut refs = Vec::new();
         let mut pending = starts.to_vec();
         while let Some(id) = pending.pop() {
             members.push(id);
-            let kids = &plan.kids[&id];
-            refs.extend(
-                kids.iter()
-                    .filter(|child| plan.frames.contains(*child))
-                    .map(|child| SubFile::Frame(*child)),
-            );
             match plan.parts.get(&id) {
+                // 자식 목록을 나눈 node는 나뉜 Frame 자식도 묶음 파일이 참조합니다.
                 Some(groups) => {
                     refs.extend((0..groups.len()).map(|index| SubFile::Part(id, index)))
                 }
-                None => pending.extend(kids.iter().filter(|child| !plan.frames.contains(*child))),
+                None => {
+                    for child in &plan.kids[&id] {
+                        if plan.frames.contains(child) {
+                            refs.push(SubFile::Frame(*child));
+                        } else {
+                            pending.push(*child);
+                        }
+                    }
+                }
             }
         }
         members.sort();
@@ -366,17 +378,23 @@ impl ViewLayout<'_> {
         while let Some((path, file)) = pending.pop() {
             let (members, refs, mut content) = match file {
                 None => {
-                    let (members, refs) = self.file_nodes(&plan, &[plan.root]);
+                    let (members, refs) = self.file_nodes(&plan, &[plan.root], Vec::new());
                     (members, refs, head.clone())
                 }
                 Some(SubFile::Frame(id)) => {
-                    let (members, refs) = self.file_nodes(&plan, &[id]);
+                    let (members, refs) = self.file_nodes(&plan, &[id], Vec::new());
                     let mut content = header(FRAME_FORMAT);
                     content.push((scalar("frame"), line(css::id(id))));
                     (members, refs, content)
                 }
                 Some(SubFile::Part(owner, index)) => {
-                    let (members, refs) = self.file_nodes(&plan, &plan.parts[&owner][index]);
+                    // 묶음의 나뉜 Frame 자식은 node가 아니라 `$ref`로 씁니다.
+                    let (frames, nodes): (Vec<StableId>, Vec<StableId>) = plan.parts[&owner][index]
+                        .iter()
+                        .copied()
+                        .partition(|child| plan.frames.contains(child));
+                    let frames = frames.into_iter().map(SubFile::Frame).collect();
+                    let (members, refs) = self.file_nodes(&plan, &nodes, frames);
                     let mut content = header(PART_FORMAT);
                     content.push((scalar("parent"), line(css::id(owner))));
                     (members, refs, content)
@@ -700,7 +718,8 @@ impl Reader<'_> {
     }
 
     /// View·Frame·묶음 파일의 `nodes`를 읽습니다. View·Frame 파일은 root node의 부모가, 묶음 파일은 `parent`가
-    /// 참조한 파일(`outer`)에 있어야 합니다. `depth`는 View 파일에서 몇 번 `$ref`를 따라왔는지입니다.
+    /// 참조한 파일(`outer`)에 있어야 합니다. 묶음 파일이 참조한 Frame 하위 파일은 root의 부모가 그 묶음의 `parent`여도
+    /// 됩니다(묶음에 든 나뉜 Frame 자식, ADR-0147 결정 2). `depth`는 View 파일에서 몇 번 `$ref`를 따라왔는지입니다.
     fn nodes(
         &mut self,
         path: &str,
@@ -751,7 +770,8 @@ impl Reader<'_> {
                         "{path}: 묶음 파일의 parent {owner}는 참조한 파일에 있어야 합니다"
                     )));
                 }
-                if !parents.iter().any(|(_, parent)| *parent == Some(owner)) {
+                // 자식은 node이거나 Frame `$ref`입니다. `$ref`만 있는 묶음은 대상 Frame root의 부모를 아래에서 봅니다.
+                if refs.is_empty() && !parents.iter().any(|(_, parent)| *parent == Some(owner)) {
                     return Err(invalid(format!(
                         "{path}: 묶음 파일에 parent {owner}의 자식이 없습니다"
                     )));
@@ -774,18 +794,29 @@ impl Reader<'_> {
         if refs.windows(2).any(|w| w[0] >= w[1]) {
             return Err(invalid("$ref는 경로 오름차순, 중복 없이 씁니다"));
         }
+        // 묶음 파일의 Frame `$ref`는 그 묶음 `parent`의 자식일 수 있습니다. 묶음 `$ref`는 이 파일의 node만 `parent`로
+        // 받아, 같은 부모의 묶음이 서로 참조하지 않습니다.
+        let frame_outer = match root {
+            FileRoot::Part(owner) if !refs.is_empty() => {
+                let mut scope = ids.clone();
+                scope.insert(owner);
+                Some(scope)
+            }
+            _ => None,
+        };
         for target in refs {
             let value = self.load(&target)?;
-            let root = match get(&value, "format")? {
+            let (root, outer) = match get(&value, "format")? {
                 FRAME_FORMAT => {
                     fields(&value, &["format", "schema_version", "frame", "nodes"])?;
                     check_header(&value, FRAME_FORMAT)?;
-                    FileRoot::Node(css::parse_id(get(&value, "frame")?)?)
+                    let root = FileRoot::Node(css::parse_id(get(&value, "frame")?)?);
+                    (root, frame_outer.as_ref().unwrap_or(&ids))
                 }
                 PART_FORMAT => {
                     fields(&value, &["format", "schema_version", "parent", "nodes"])?;
                     check_header(&value, PART_FORMAT)?;
-                    FileRoot::Part(css::parse_id(get(&value, "parent")?)?)
+                    (FileRoot::Part(css::parse_id(get(&value, "parent")?)?), &ids)
                 }
                 other => {
                     return Err(unsupported(format!(
@@ -793,7 +824,7 @@ impl Reader<'_> {
                     )))
                 }
             };
-            self.nodes(&target, &value, root, &ids, depth + 1)?;
+            self.nodes(&target, &value, root, outer, depth + 1)?;
         }
         Ok(())
     }

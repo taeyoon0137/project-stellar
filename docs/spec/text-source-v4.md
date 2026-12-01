@@ -255,7 +255,7 @@ nodes: [...]
 format: stellar-part
 schema_version: "4"
 parent: "<부모 node StableId>"
-nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오름차순
+nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오름차순. 나뉜 Frame·묶음은 node 뒤에 $ref
 ```
 
 ### 파일 이름
@@ -276,13 +276,13 @@ nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오
 - View마다 그 View root 아래 node만 나눕니다. 하위 파일은 그 View의 `pages/<page>/<view>/` 폴더에 둡니다.
 - node 크기는 그 node 하나만 담은 `nodes:` 목록을 canonical writer로 쓴 텍스트의 bytes이고, 하위 tree 크기는 그 node와 모든 자손의 node 크기 합입니다.
 - 하위 tree 크기가 64 KiB(65,536 bytes) 이상인 Frame(View root 제외)은 자기 하위 파일(`stellar-frame`)입니다. 크기 순위가 아니라 Frame마다 자기 크기로 정합니다.
-- 각 node가 들어갈 파일에서 차지할 몫은 자기 node 크기, 나뉜 Frame 자식마다 `$ref` 한 줄(256 bytes로 셈), 나뉘지 않은 자식들의 몫의 합입니다. 아래에서 위로 셉니다. 몫이 파일 한 개에 쓸 수 있는 크기(1 MiB에서 1 KiB를 뺀 값, View root는 View 파일 머리 크기도 뺌)를 넘으면 그 node의 나뉘지 않은 자식 목록을 묶음 파일(`stellar-part`)로 나누고, 그 node의 몫은 자기 크기와 `$ref` 줄들이 됩니다.
+- 각 node가 들어갈 파일에서 차지할 몫은 자기 node 크기, 나뉜 Frame 자식마다 `$ref` 한 줄(256 bytes로 셈), 나뉘지 않은 자식들의 몫의 합입니다. 아래에서 위로 셉니다. 몫이 파일 한 개에 쓸 수 있는 크기(1 MiB에서 1 KiB를 뺀 값, View root는 View 파일 머리 크기도 뺌)를 넘으면 그 node의 자식 목록 전체를 묶음 파일(`stellar-part`)로 나눕니다. 나뉜 Frame 자식은 `$ref` 한 줄(몫 256 bytes)로 묶음에 들어가므로 그 node의 파일에는 묶음 `$ref`만 남고, 그 node의 몫은 자기 크기와 묶음 `$ref` 줄들이 됩니다. 그래서 나뉜 Frame 자식이 수천 개인 부모도 저장됩니다.
 - 묶음 경계: 나뉘지 않은 자식을 StableId 오름차순으로 늘어놓습니다. 자식 `c`(몫 `b`)는 `SHA-256("stellar/part-boundary/v1\0" ‖ c의 StableId 16 bytes)`의 앞 8 bytes를 big-endian 수 `u`로 읽어 `u × 262,144 < b × 2^64`이면 새 묶음을 시작합니다(평균 묶음 약 256 KiB). 첫 자식은 첫 묶음을 시작합니다. 묶음에 다음 자식을 더하면 파일 한 개 크기를 넘을 때도 그 앞에서 자릅니다.
-- node 하나가 파일 한 개보다 크거나, `$ref` 줄만으로 넘거나, View 파일 머리가 1 MiB를 넘으면 쓰지 않습니다. 오류에 View 파일, 원인 node의 StableId·이름, 직계 자식 수, 어림 크기를 넣습니다.
+- node 하나가 파일 한 개보다 크거나, 묶음 `$ref` 줄만으로 넘거나, View 파일 머리가 1 MiB를 넘으면 쓰지 않습니다. 오류에 View 파일, 원인 node의 StableId·이름, 직계 자식 수, 어림 크기를 넣습니다.
 
 ### 참조와 읽기
 
-- 파일 안의 node는 부모가 같은 파일에 있어야 합니다. Frame 하위 파일 root의 부모, 묶음 파일 `parent`는 그 파일을 참조한 파일에 있습니다. 묶음 파일에는 `parent`의 자식이 하나 이상 있어야 하고 `parent` 자신은 없어야 합니다.
+- 파일 안의 node는 부모가 같은 파일에 있어야 합니다. Frame 하위 파일 root의 부모는 그 파일을 참조한 파일에 있거나, 참조한 파일이 묶음 파일이면 그 묶음의 `parent`입니다. 묶음 파일 `parent`는 그 파일을 참조한 파일의 node입니다(같은 부모의 묶음끼리는 서로 참조하지 않음). 묶음 파일에는 `parent`의 자식(node 또는 Frame `$ref`)이 하나 이상 있어야 하고 `parent` 자신은 없어야 합니다. 나뉜 Frame 자식만 든 묶음에는 node 없이 `$ref`만 있습니다.
 - `$ref`는 참조 파일 기준 아래쪽 상대 경로입니다. 대상의 `format`이 `stellar-frame`(`frame` 키)이나 `stellar-part`(`parent` 키)여야 합니다. 참조하지 않은 파일, 두 번 참조한 파일, 모르는 경로, symlink는 거부합니다. View 파일에서 `$ref`를 따라온 횟수가 문서 깊이 상한(64) + 1을 넘으면 거부합니다.
 - reader는 배치 규칙(어느 Frame을 나눴는지, 묶음 경계, 파일 이름)을 검사하지 않습니다. 이전 규칙(직계 자식 2,000개·큰 Frame 우선 분할, 접미사 없는 이름)으로 쓴 원본도 읽고, 다음 저장이 위 규칙으로 다시 씁니다.
 
