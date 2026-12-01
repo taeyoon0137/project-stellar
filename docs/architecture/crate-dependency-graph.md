@@ -77,6 +77,8 @@ graph TD
   agent_protocol --> core_types
   agent_host --> agent_protocol
   agent_host --> local_ipc
+  agent_host --> core_types
+  agent_host --> diagnostics
   agent_edit --> ops
   agent_edit --> agent_protocol
   document --> core_types
@@ -93,10 +95,12 @@ graph TD
   scene --> core_types
   scene --> document
   scene --> commands
+  scene --> layout
   renderer_core --> scene
   renderer_metal --> renderer_core
   renderer_metal --> export
   renderer_metal --> scene
+  renderer_metal --> core_types
   renderer_d3d12 --> renderer_core
   storage --> core_types
   assets --> storage
@@ -149,6 +153,7 @@ graph TD
   ops --> scene
   ops --> assets
   ops --> parser_worker
+  ops --> dependencies
   integrity --> core_types
   integrity --> document
   integrity --> commands
