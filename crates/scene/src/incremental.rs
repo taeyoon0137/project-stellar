@@ -36,7 +36,7 @@
 //! 갱신마다 [`SceneBuildTrace`](정적 event 이름과 숫자만)를 돌려줍니다. 시각은 주입한 [`MonotonicClock`]으로 잽니다.
 //! node 이름·text·경로는 담지 않습니다.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -52,7 +52,9 @@ use crate::geometry::FillRule;
 use crate::node::{SceneNode, SceneTreeError};
 use crate::revision::{SceneRevisionError, SceneRevisionMap};
 use crate::snapshot::SceneSnapshot;
-use crate::source::{SceneKey, SceneSource, SourceEdit, SourceError, SourceKind, SourceNode};
+use crate::source::{
+    FastMap, FastSet, SceneKey, SceneSource, SourceEdit, SourceError, SourceKind, SourceNode,
+};
 use crate::stack::ClipStackRef;
 
 /// 증분 build 오류.
@@ -249,6 +251,9 @@ struct Built {
     first_z: u64,
     /// 만든 scene node 수(subtree 포함).
     count: u64,
+    /// source 자식마다 scene node가 꼭 하나인 Frame(Fragment 자식 없음). source 자식 위치가 scene 자식 위치와 같아
+    /// 바뀐 자식만 끼워 넣을 수 있습니다(ADR-0155 결정 5).
+    direct: bool,
 }
 
 /// 부모 scope 비교 값.
@@ -275,7 +280,9 @@ impl ScopeKey {
 struct Pass<'a> {
     dirty: &'a SceneDirtySet,
     /// dirty·preview node의 조상(자손이 바뀐 node).
-    ancestors: HashSet<SceneKey>,
+    ancestors: FastSet<SceneKey>,
+    /// 조상 → dirty·preview node로 가는 길의 자식.
+    dirty_children: FastMap<SceneKey, Vec<SceneKey>>,
     preview: &'a ScenePreview,
     stats: SceneBuildStats,
 }
@@ -284,7 +291,7 @@ struct Pass<'a> {
 #[derive(Debug)]
 pub struct IncrementalScene {
     source: SceneSource,
-    built: HashMap<SceneKey, Built>,
+    built: FastMap<SceneKey, Built>,
     revisions: SceneRevisionMap,
     snapshot: SceneSnapshot,
     preview: ScenePreview,
@@ -302,7 +309,7 @@ impl IncrementalScene {
         let empty = SceneSnapshot::new(document, SceneRevision(0), Vec::new())?;
         let mut scene = IncrementalScene {
             source,
-            built: HashMap::new(),
+            built: FastMap::default(),
             revisions,
             snapshot: empty,
             preview: ScenePreview::new(),
@@ -418,23 +425,28 @@ impl IncrementalScene {
     ) -> Result<SceneBuildTrace, IncrementalError> {
         let start_nanos = clock.now_nanos();
         let preview = std::mem::take(&mut self.preview);
-        let mut ancestors = HashSet::new();
+        let mut ancestors = FastSet::default();
+        let mut dirty_children: FastMap<SceneKey, Vec<SceneKey>> = FastMap::default();
         let changed = dirty
             .iter()
             .map(|(id, _)| SceneKey::node(id))
             .chain(preview.keys());
         for key in changed {
+            let mut child = key;
             let mut current = self.source.parent(key);
             while let Some(parent) = current {
+                dirty_children.entry(parent).or_default().push(child);
                 if !ancestors.insert(parent) {
                     break;
                 }
+                child = parent;
                 current = self.source.parent(parent);
             }
         }
         let mut pass = Pass {
             dirty,
             ancestors,
+            dirty_children,
             preview: &preview,
             stats: SceneBuildStats {
                 dirty: dirty.counts(),
@@ -515,6 +527,7 @@ impl IncrementalScene {
                 let count = previous.count;
                 pass.stats.renumbered += count;
                 parent.nodes.extend(output.iter().cloned());
+                let direct = previous.direct;
                 self.built.insert(
                     key,
                     Built {
@@ -522,6 +535,7 @@ impl IncrementalScene {
                         scope,
                         first_z,
                         count,
+                        direct,
                     },
                 );
                 return Ok(());
@@ -531,6 +545,9 @@ impl IncrementalScene {
             || dirty.is_some()
             || previewed
             || self.built.get(&key).is_none_or(|b| b.scope != scope);
+        if !evaluated && self.copy_path(key, parent, builder, pass, &scope, first_z)? {
+            return Ok(());
+        }
         let force_children = forced || dirty == Some(SceneDirtyKind::Subtree);
         let node: SourceNode = self
             .source
@@ -539,11 +556,14 @@ impl IncrementalScene {
             .ok_or(IncrementalError::Source(SourceError::MissingNode { key }))?;
         let kind = pass.preview.get(key).cloned().unwrap_or(node.kind);
         let start = parent.nodes.len();
+        let mut direct = true;
         match &kind {
             SourceKind::Frame(input) => {
                 let mut frame = builder.begin_frame(parent, input)?;
                 for child in &node.children {
+                    let before = frame.scope().nodes.len();
                     self.visit(*child, frame.scope_mut(), builder, force_children, pass)?;
+                    direct &= frame.scope().nodes.len() == before + 1;
                 }
                 builder.finish_frame(parent, frame)?;
             }
@@ -605,9 +625,144 @@ impl IncrementalScene {
                 scope,
                 first_z,
                 count,
+                direct: direct && matches!(kind, SourceKind::Frame(_)),
             },
         );
         Ok(())
+    }
+
+    /// 자신은 깨끗하고 자손만 바뀐 Frame(path copying): 이전 node의 자식 목록을 공유한 채 dirty 길에 있는 자식만 다시
+    /// 만들어 그 위치에 끼웁니다. 그 사이 형제는 방문하지 않고 z-order만 건너뜁니다. 다시 만든 자식의 node 수나 개수가
+    /// 달라지면(뒤 형제의 z-order가 바뀜) 앞쪽 자식은 그대로 두고 그 뒤 자식부터 일반 경로로 이어 만듭니다. 결과와
+    /// 집계는 일반 경로와 같습니다(ADR-0155 결정 5). 쓸 수 없는 Frame이면 `false`를 돌려주고 아무것도 바꾸지 않습니다.
+    fn copy_path(
+        &mut self,
+        key: SceneKey,
+        parent: &mut SceneScope,
+        builder: &mut SceneBuilder,
+        pass: &mut Pass<'_>,
+        scope: &ScopeKey,
+        first_z: u64,
+    ) -> Result<bool, IncrementalError> {
+        let Some(previous) = self.built.get(&key) else {
+            return Ok(false);
+        };
+        if previous.first_z != first_z
+            || !previous.direct
+            || previous.output.len() != 1
+            || previous.scope != *scope
+        {
+            return Ok(false);
+        }
+        let Some(source) = self.source.get(key) else {
+            return Ok(false);
+        };
+        let SourceKind::Frame(input) = &source.kind else {
+            return Ok(false);
+        };
+        let previous_node = Arc::clone(&previous.output[0]);
+        let previous_count = previous.count;
+        let child_count = source.children.len();
+        if previous_node.child_count() != child_count {
+            return Ok(false);
+        }
+        let input = input.clone();
+        let mut order: Vec<(usize, SceneKey)> = pass
+            .dirty_children
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .filter_map(|child| match self.source.position(*child) {
+                Some((owner, index)) if owner == key => Some((index, *child)),
+                _ => None,
+            })
+            .collect();
+        order.sort_unstable();
+        order.dedup();
+        let mut frame = builder.begin_frame(parent, &input)?;
+        let mut node = SceneNode::clone(&previous_node);
+        // 다음에 셀 자식 위치. 그 앞 깨끗한 자식은 공유로 셉니다.
+        let mut next = 0usize;
+        let mut tail: Option<usize> = None;
+        let mut direct = true;
+        for (index, child) in &order {
+            for clean in previous_node.children().skip(next).take(index - next) {
+                pass.stats.shared += clean.subtree_len();
+                pass.stats.shared_subtrees += 1;
+            }
+            // 자식 위치·크기는 이전 Frame node의 실제 자식에서 읽습니다. 조상이 z만 다시 매긴 subtree 안 node의 build
+            // 기록은 이전 z를 가질 수 있습니다.
+            let Some(old) = previous_node.child(*index) else {
+                return Err(IncrementalError::Source(SourceError::MissingNode {
+                    key: *child,
+                }));
+            };
+            let (old_z, old_count) = (old.z().0, old.subtree_len());
+            builder.skip(old_z.saturating_sub(builder.next_z()))?;
+            self.visit(*child, frame.scope_mut(), builder, false, pass)?;
+            let produced = std::mem::take(&mut frame.scope_mut().nodes);
+            let same = produced.len() == 1 && builder.next_z() == old_z + old_count;
+            if same {
+                if let Ok(next_node) = node.with_child_replaced(*index, Arc::clone(&produced[0])) {
+                    node = next_node;
+                    next = index + 1;
+                    continue;
+                }
+            }
+            // 뒤 형제의 z-order가 바뀝니다. 앞 자식과 이 자식 결과를 두고 그 뒤는 일반 경로로 만듭니다.
+            direct &= produced.len() == 1;
+            let mut nodes: Vec<Arc<SceneNode>> = node.children().take(*index).cloned().collect();
+            nodes.extend(produced);
+            frame.scope_mut().nodes = nodes;
+            tail = Some(index + 1);
+            break;
+        }
+        pass.stats.copied += 1;
+        match tail {
+            None => {
+                for clean in previous_node.children().skip(next) {
+                    pass.stats.shared += clean.subtree_len();
+                    pass.stats.shared_subtrees += 1;
+                }
+                builder.skip((first_z + previous_count).saturating_sub(builder.next_z()))?;
+                let node = Arc::new(node);
+                parent.nodes.push(Arc::clone(&node));
+                self.built.insert(
+                    key,
+                    Built {
+                        output: vec![node],
+                        scope: scope.clone(),
+                        first_z,
+                        count: previous_count,
+                        direct: true,
+                    },
+                );
+            }
+            Some(start) => {
+                let rest: Vec<SceneKey> = self
+                    .source
+                    .get(key)
+                    .map(|source| source.children[start..].to_vec())
+                    .unwrap_or_default();
+                for child in rest {
+                    let before = frame.scope().nodes.len();
+                    self.visit(child, frame.scope_mut(), builder, false, pass)?;
+                    direct &= frame.scope().nodes.len() == before + 1;
+                }
+                let node = builder.finish_frame(parent, frame)?;
+                self.built.insert(
+                    key,
+                    Built {
+                        output: vec![node],
+                        scope: scope.clone(),
+                        first_z,
+                        count: builder.next_z() - first_z,
+                        direct,
+                    },
+                );
+            }
+        }
+        Ok(true)
     }
 }
 

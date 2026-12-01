@@ -16,7 +16,7 @@
 //! 질의 결과는 경계를 포함한 교차(닿기만 해도 포함)이고 **순서는 정하지 않습니다**. 순서가 필요한
 //! 소비자(paint 순서, topmost hit)가 정렬합니다.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -26,6 +26,7 @@ use stellar_core_types::value::Vec2;
 use crate::bounds::Aabb;
 use crate::node::{SceneNode, ZOrder};
 use crate::snapshot::SceneSnapshot;
+use crate::source::{FastMap, FastSet};
 
 /// 공간 인덱스 갱신 오류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,8 +325,10 @@ impl<K: Copy + Eq + Hash> SpatialIndex<K> for GridIndex<K> {
 #[derive(Debug, Clone, Default)]
 pub struct SceneSpatialIndex {
     index: GridIndex<ZOrder>,
-    nodes: HashMap<ZOrder, Arc<SceneNode>>,
-    unindexed: HashSet<ZOrder>,
+    nodes: FastMap<ZOrder, Arc<SceneNode>>,
+    unindexed: FastSet<ZOrder>,
+    /// 마지막 snapshot의 가장 큰 z-order(z-order는 1부터 연속이라 node 수와 같음).
+    max_z: u64,
 }
 
 impl SceneSpatialIndex {
@@ -335,6 +338,7 @@ impl SceneSpatialIndex {
         let mut out = SceneSpatialIndex::default();
         let mut stack: Vec<&Arc<SceneNode>> = snapshot.roots().collect();
         while let Some(node) = stack.pop() {
+            out.max_z = out.max_z.max(node.last_z().0);
             stack.extend(node.children());
             match node.world_render_bounds() {
                 Some(bounds) => {
@@ -353,9 +357,10 @@ impl SceneSpatialIndex {
 
     /// 새 snapshot으로 인덱스를 갱신합니다(XI.2.5 증분 build의 하류, ADR-0084 결정 3).
     ///
-    /// 같은 z-order에 같은 `Arc`가 있는 subtree는 내려가지 않습니다(증분 build가 공유한 subtree). 나머지 node는
-    /// bounds를 다시 넣고, 새 snapshot에 없는 z-order는 지웁니다. 결과는 [`SceneSpatialIndex::build`]와 같습니다.
-    /// 갱신한 node 수를 돌려줍니다.
+    /// 같은 z-order에 같은 `Arc`가 있는 subtree는 내려가지 않습니다(증분 build가 공유한 subtree). 바뀐 node의 자식은
+    /// 같은 z-order의 이전 node와 자식 목록 chunk를 공유하지 않는 자식만 봅니다(경로 복사한 목록에서 공유 chunk의
+    /// 자식은 같은 `Arc`, ADR-0155 결정 5). 나머지 node는 bounds를 다시 넣고, 새 snapshot에 없는 z-order는 지웁니다.
+    /// 결과는 [`SceneSpatialIndex::build`]와 같습니다. 갱신한 node 수를 돌려줍니다.
     pub fn refresh(&mut self, snapshot: &SceneSnapshot) -> usize {
         let mut touched = 0usize;
         let mut seen_max = 0u64;
@@ -363,11 +368,14 @@ impl SceneSpatialIndex {
         while let Some(node) = stack.pop() {
             let z = node.z();
             seen_max = seen_max.max(node.last_z().0);
-            if self.nodes.get(&z).is_some_and(|old| Arc::ptr_eq(old, node)) {
-                continue;
+            match self.nodes.get(&z) {
+                Some(old) if Arc::ptr_eq(old, node) => continue,
+                Some(old) => node
+                    .child_list()
+                    .for_each_unshared(old.child_list(), |child| stack.push(child)),
+                None => stack.extend(node.children()),
             }
             touched += 1;
-            stack.extend(node.children());
             let had = self.nodes.remove(&z).is_some();
             self.unindexed.remove(&z);
             match node.world_render_bounds() {
@@ -387,7 +395,12 @@ impl SceneSpatialIndex {
                 }
             }
         }
-        // 새 snapshot에 없는 뒤쪽 z-order(삭제로 node 수가 줄어듦).
+        // 새 snapshot에 없는 뒤쪽 z-order(삭제로 node 수가 줄어듦). z-order는 1부터 연속이므로 최대값이 줄지 않았으면
+        // 지울 것이 없습니다.
+        let previous_max = std::mem::replace(&mut self.max_z, seen_max);
+        if seen_max >= previous_max {
+            return touched;
+        }
         let stale: Vec<ZOrder> = self
             .nodes
             .keys()

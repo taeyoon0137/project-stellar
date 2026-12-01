@@ -9,6 +9,7 @@ use crate::style::{
     Size,
 };
 use crate::test_support::{finite, fixed, id, key, len, size_px, style};
+use std::collections::HashMap;
 use stellar_core_types::value::{Insets, Length, Percentage, Transform2D};
 
 /// SplitMix64(테스트 결정적 난수).
@@ -860,4 +861,44 @@ fn moving_an_absolute_child_does_not_relayout_its_parent() {
         session.result().unwrap(),
         compute_layout(session.input()).unwrap()
     );
+}
+
+/// 깊이가 [`crate::engine::INLINE_LAYOUT_DEPTH`]를 넘는 tree라도 relayout root 아래 높이가 그 안이면 호출 thread에서
+/// 계산합니다(P25). 전용 stack thread는 root 근처부터 다시 배치해야 할 때만 씁니다.
+#[test]
+fn deep_tree_edits_near_the_leaves_stay_on_the_calling_thread() {
+    use crate::engine::INLINE_LAYOUT_DEPTH;
+    // 깊이 INLINE + 8인 사슬. 모든 node가 block 부모 안 px 크기라 배치 경계입니다.
+    let length = INLINE_LAYOUT_DEPTH as u64 + 8;
+    let nodes: Vec<LayoutNode> = (1..=length)
+        .map(|n| {
+            let node = LayoutNode::new(id(n)).with_style(fixed(500.0 - n as f32, 400.0));
+            if n < length {
+                node.with_child(id(n + 1), key(1))
+            } else {
+                node
+            }
+        })
+        .collect();
+    let (mut session, _) =
+        IncrementalLayout::new(LayoutInput::new(id(1), nodes), &DefaultMeasurer).unwrap();
+    assert!(session.tree.depth > INLINE_LAYOUT_DEPTH);
+    let deep_runs = session.metrics().deep_stack_runs;
+    assert_eq!(
+        deep_runs, 1,
+        "세션 시작 전체 배치는 깊은 stack이 필요합니다"
+    );
+    // 가장 깊은 node 크기 변경: relayout root는 그 부모라 높이가 1입니다.
+    let change = edited(&session, length, |n| n.style.width = size_px(30.0));
+    session.apply(vec![change], &DefaultMeasurer).unwrap();
+    assert_matches_full(&session, "deep leaf edit");
+    assert_eq!(session.metrics().deep_stack_runs, deep_runs);
+    // root 바로 아래 node 크기 변경은 깊은 subtree 전체를 다시 배치하므로 전용 thread를 씁니다.
+    let change = edited(&session, 2, |n| n.style.height = size_px(300.0));
+    let change_root = edited(&session, 1, |n| n.style.width = size_px(600.0));
+    session
+        .apply(vec![change, change_root], &DefaultMeasurer)
+        .unwrap();
+    assert_matches_full(&session, "shallow edit");
+    assert_eq!(session.metrics().deep_stack_runs, deep_runs + 1);
 }

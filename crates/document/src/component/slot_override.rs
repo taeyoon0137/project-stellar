@@ -272,7 +272,7 @@ pub fn validate_scene_slot_overrides(
                 .fields(node)
                 .map(|fields| (fields.kind, scene.parent(node)))
         },
-        scene.children(instance),
+        &scene.children(instance),
     )
 }
 

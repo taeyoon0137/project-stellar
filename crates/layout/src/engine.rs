@@ -27,8 +27,9 @@
 //! # 재귀 깊이와 stack
 //!
 //! 배치는 tree 깊이에 비례해 재귀합니다. 깊이가 [`INLINE_LAYOUT_DEPTH`] 이하인 tree만 호출 thread에서 계산하고,
-//! 더 깊은 tree는 [`DEEP_LAYOUT_STACK_BYTES`] stack을 가진 전용 thread에서 계산합니다. 결과는 계산 thread와
-//! 무관합니다.
+//! 더 깊은 tree는 [`DEEP_LAYOUT_STACK_BYTES`] stack을 가진 전용 thread에서 계산합니다. 증분 레이아웃은 다시 배치하는
+//! subtree의 높이(`tree 깊이 − relayout root 깊이`)로 같은 판정을 하므로, 깊은 tree라도 leaf 근처 편집은 호출
+//! thread에서 계산합니다(ADR-0155 결정 6). 결과는 계산 thread와 무관합니다.
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -25,6 +25,7 @@ use stellar_document::component::instance::ComponentInstancePayload;
 use stellar_document::frame::{keys as frame_keys, FramePayload};
 use stellar_document::modifier::{ModifierEntry, ModifierId, ModifierStack};
 use stellar_document::node_kind::NodeKind;
+use stellar_document::record_codec::encode_payload;
 use stellar_document::records::NodeRecord;
 use stellar_document::shape::{RectangleParams, ShapeGeometry};
 
@@ -539,7 +540,7 @@ fn ix9_component_fixture_expands_structurally() {
     let root = stellar_document::test_support::component_fixtures::sid(
         stellar_document::test_support::component_fixtures::SCENE_ROOT,
     );
-    for instance in index.children(root) {
+    for instance in index.children(root).iter() {
         let expansion = InstanceExpansion::new(&fixture.library, &index, *instance).unwrap();
         let walk = expansion.walk().unwrap();
         assert!(!walk.is_empty());
@@ -1016,4 +1017,49 @@ fn repeated_single_value_effects_and_non_effect_frame_modifiers_are_skipped() {
         .unwrap();
     let built = document_scene_source(&model, sid(10), options()).unwrap();
     assert!(!built.skipped.contains_key(&SceneKey::node(sid(21))));
+}
+
+#[test]
+fn cropped_and_nearest_images_become_scene_images() {
+    // P19: 문서 Image의 crop과 Nearest sampling은 scene `ImageCrop`·`ImageSampling`으로 옮깁니다(전에는 skip).
+    use crate::node::{ImageCrop, ImageSampling};
+    use stellar_core_types::reference::AssetRef;
+    use stellar_document::image::{CropRect, ImagePayload, SamplingMode};
+    let mut model = sample_document();
+    model
+        .set_payload(sid(10), NodePayload::Frame(frame(800., 600., 0., 0.)))
+        .unwrap();
+    let mut cropped = ImagePayload::new(AssetRef::new(sid(900)), Size2::new(40., 30.).unwrap());
+    cropped.crop = CropRect::from_components(0.25, 0.25, 0.5, 0.5).unwrap();
+    let mut nearest = cropped.clone();
+    nearest.crop = CropRect::FULL;
+    nearest.sampling = SamplingMode::Nearest;
+    let mut overridden = nearest.clone();
+    overridden.sampling = SamplingMode::Linear;
+    overridden.color_space_override = Some(ColorSpace::DisplayP3);
+    for (n, payload) in [(41u64, cropped), (42, nearest), (43, overridden)] {
+        model
+            .insert_node(record(n, 11, n as u8, true, NodePayload::Image(payload)))
+            .unwrap();
+    }
+    let built = document_scene_source(&model, sid(10), options()).unwrap();
+    let image = |n: u64| match &built.source.get(SceneKey::node(sid(n))).unwrap().kind {
+        SourceKind::Image(input) => input.clone(),
+        other => panic!("Image 아님: {other:?}"),
+    };
+    assert_eq!(
+        image(41).crop,
+        ImageCrop::new(0.25, 0.25, 0.5, 0.5).unwrap()
+    );
+    assert_eq!(image(41).sampling, ImageSampling::Linear);
+    assert_eq!(image(42).crop, ImageCrop::FULL);
+    assert_eq!(image(42).sampling, ImageSampling::Nearest);
+    // 색공간 override는 아직 그리지 않습니다(renderer가 읽지 않음).
+    assert_eq!(
+        built.skipped,
+        BTreeMap::from([(SceneKey::node(sid(43)), SkipReason::UnsupportedModifiers)])
+    );
+    // root 10, Frame 11·12, Image 41·42.
+    let (scene, _) = IncrementalScene::build(built.source, DocumentRevision(1), &clock()).unwrap();
+    assert_eq!(scene.snapshot().node_count(), 5);
 }

@@ -7,6 +7,13 @@ Accepted (2026-11-23, lane scene-incremental-perf 구현 기록)
 개정(2026-11-23, lane render-incremental): 결정 2에 operand 조상 전파, 결정 5에 가상 key skip 기록 정리, 결정 7에 host가
 skip될 때의 operand 처리를 더했습니다. render graph 증분 compile은 ADR-0090에 따로 정합니다.
 
+개정(2026-12-01, ADR-0155): 결정 3의 "command change set은 subtree 단위로 다시 변환"을 "입력이 바뀔 수 있는 node를 하나씩
+다시 변환"으로 바꿨습니다. 자손은 다시 변환하지 않고, 자식 목록은 구성이 바뀐 node만 다시 만듭니다. 같은 결정의 pre-order
+색인은 View 소속 집합과 경로 비교로 바꿨습니다. 증분 build는 자손만 바뀐 Frame의 자식 목록을 공유한 채 바뀐 자식만
+끼웁니다. 결정 5의 skip 기록 정리는 기록을 만든 변환의 node로 색인해 편집마다 전체를 훑지 않습니다. Consequences의 "단일
+property 편집은 scene node 1개 평가와 조상 path copying만"은 이 개정으로 실제와 맞습니다(전에는 subtree 전체를 다시
+변환했습니다).
+
 ## Context
 
 입력 성능 계약(아키텍처 §6)은 T0\~T5 단계마다 예산이 있고, 판정 기준은 p50≤5ms, p95≤7ms, p99≤9ms, 통제 가능 max≤10ms입니다.

@@ -739,3 +739,185 @@ fn spatial_index_refresh_matches_a_fresh_index() {
     index.refresh(scene.snapshot());
     same(&index, scene.snapshot());
 }
+
+/// 구조 편집(삽입·삭제·Fragment 끼우기·Frame 이동·subtree 무효화)을 섞은 무작위 순서에서도 증분 build와 공간 인덱스
+/// 갱신이 처음부터 만든 결과와 같습니다(ADR-0155 결정 5의 path copying과 그 뒤 자식 이어 만들기).
+#[test]
+fn random_structural_edits_match_full_build_and_spatial_index() {
+    use crate::spatial::{SceneSpatialIndex, SpatialIndex};
+    for seed in 0..6u64 {
+        let mut scene = built();
+        let mut index = SceneSpatialIndex::build(scene.snapshot());
+        let mut rng = crate::fixtures::SplitMix64::new(100 + seed);
+        // section별 자식 목록과 Fragment 자식 목록(모델).
+        let mut children: Vec<Vec<u64>> = (0..SECTIONS)
+            .map(|s| (0..LEAVES).map(|l| leaf(s, l)).collect())
+            .collect();
+        let mut fragments: std::collections::BTreeMap<u64, Vec<u64>> = Default::default();
+        let mut next = 10_000u64;
+        for revision in 2..80u64 {
+            let s = rng.below(SECTIONS);
+            let mut edits = Vec::new();
+            let mut dirty = SceneDirtySet::new();
+            let section_edit = |list: &Vec<u64>, s: u64| {
+                SourceEdit::upsert(
+                    key(section(s)),
+                    SourceNode::with_children(
+                        SourceKind::Frame(frame_input(
+                            section(s),
+                            0.0,
+                            s as f32 * 50.0,
+                            200.0,
+                            40.0,
+                        )),
+                        list.iter().map(|n| key(*n)).collect(),
+                    ),
+                )
+            };
+            let list = &mut children[s as usize];
+            match rng.below(6) {
+                0 if !list.is_empty() => {
+                    // leaf 값 편집(Fragment 아래 leaf 포함).
+                    let pick = list[rng.below(list.len() as u64) as usize];
+                    let target = match fragments.get(&pick) {
+                        Some(inner) if !inner.is_empty() => inner[0],
+                        Some(_) => continue,
+                        None => pick,
+                    };
+                    edits.push(upsert_shape(
+                        target,
+                        shape_input(target, rng.range(0.0, 50.0), rng.range(0.0, 1.0)),
+                    ));
+                }
+                1 => {
+                    next += 1;
+                    let at = rng.below(list.len() as u64 + 1) as usize;
+                    list.insert(at, next);
+                    edits.push(upsert_shape(next, shape_input(next, 5.0, 0.3)));
+                    edits.push(section_edit(list, s));
+                }
+                2 if !list.is_empty() => {
+                    let at = rng.below(list.len() as u64) as usize;
+                    let gone = list.remove(at);
+                    for inner in fragments.remove(&gone).unwrap_or_default() {
+                        edits.push(SourceEdit::Remove(key(inner)));
+                    }
+                    edits.push(SourceEdit::Remove(key(gone)));
+                    edits.push(section_edit(list, s));
+                }
+                3 => {
+                    // Fragment(자식 0~2개)를 끼웁니다: scene 자식 수가 source 자식 수와 달라집니다.
+                    next += 1;
+                    let fragment = next;
+                    let mut inner = Vec::new();
+                    for _ in 0..rng.below(3) {
+                        next += 1;
+                        inner.push(next);
+                        edits.push(upsert_shape(next, shape_input(next, 7.0, 0.8)));
+                    }
+                    edits.push(SourceEdit::upsert(
+                        key(fragment),
+                        SourceNode::with_children(
+                            SourceKind::Fragment(FragmentInput {
+                                source: id(fragment),
+                                visible: true,
+                                locked: false,
+                            }),
+                            inner.iter().map(|n| key(*n)).collect(),
+                        ),
+                    ));
+                    fragments.insert(fragment, inner);
+                    let at = rng.below(list.len() as u64 + 1) as usize;
+                    list.insert(at, fragment);
+                    edits.push(section_edit(list, s));
+                }
+                4 => {
+                    // section 이동: 자식 scope가 바뀝니다.
+                    edits.push(SourceEdit::upsert(
+                        key(section(s)),
+                        SourceNode::with_children(
+                            SourceKind::Frame(frame_input(
+                                section(s),
+                                rng.range(0.0, 30.0),
+                                s as f32 * 50.0,
+                                200.0,
+                                40.0,
+                            )),
+                            list.iter().map(|n| key(*n)).collect(),
+                        ),
+                    ));
+                }
+                _ => {
+                    dirty.insert(id(section(s)), SceneDirtyKind::Subtree);
+                }
+            }
+            scene
+                .update(DocumentRevision(revision), &edits, &dirty, &clock())
+                .unwrap_or_else(|e| panic!("seed {seed} revision {revision}: {e}"));
+            assert_eq!(
+                scene.snapshot().semantic_hash(),
+                fresh_hash(&scene),
+                "seed {seed} revision {revision}"
+            );
+            index.refresh(scene.snapshot());
+            let fresh = SceneSpatialIndex::build(scene.snapshot());
+            assert_eq!(index.len(), fresh.len(), "seed {seed} revision {revision}");
+            for z in 1..=scene.snapshot().node_count() {
+                let z = crate::node::ZOrder(z);
+                assert!(Arc::ptr_eq(index.node(z).unwrap(), fresh.node(z).unwrap()));
+                assert_eq!(index.index().bounds_of(z), fresh.index().bounds_of(z));
+            }
+            assert!(index
+                .node(crate::node::ZOrder(scene.snapshot().node_count() + 1))
+                .is_none());
+        }
+    }
+}
+
+/// P16: 형제가 많은 Frame 아래 leaf 하나를 바꿔도 형제를 방문하지 않고(자식 목록 chunk 공유), 공간 인덱스도 바뀐 경로만
+/// 다시 색인합니다.
+#[test]
+fn a_leaf_edit_under_a_wide_frame_does_not_visit_its_siblings() {
+    use crate::spatial::SceneSpatialIndex;
+    const WIDE: u64 = 3_000;
+    let leaves: Vec<SceneKey> = (0..WIDE).map(|l| key(100 + l)).collect();
+    let mut nodes = vec![(
+        key(1),
+        SourceNode::with_children(
+            SourceKind::Frame(frame_input(1, 0.0, 0.0, 1000.0, 1000.0)),
+            leaves,
+        ),
+    )];
+    for l in 0..WIDE {
+        nodes.push((
+            key(100 + l),
+            SourceNode::leaf(SourceKind::Shape(shape_input(100 + l, l as f32, 0.5))),
+        ));
+    }
+    let source = SceneSource::from_nodes(vec![key(1)], nodes).unwrap();
+    let (mut scene, _) = IncrementalScene::build(source, DocumentRevision(1), &clock()).unwrap();
+    let mut index = SceneSpatialIndex::build(scene.snapshot());
+    let before = scene.snapshot().root(0).unwrap().clone();
+    let target = 100 + WIDE / 2;
+    let mut dirty = SceneDirtySet::new();
+    dirty.insert(id(target), SceneDirtyKind::Paint);
+    let trace = scene
+        .update(
+            DocumentRevision(2),
+            &[upsert_shape(target, shape_input(target, 1.0, 0.9))],
+            &dirty,
+            &clock(),
+        )
+        .unwrap();
+    assert_eq!(trace.stats.rebuilt, 1);
+    assert_eq!(trace.stats.copied, 1);
+    assert_eq!(trace.stats.shared, WIDE - 1);
+    let after = scene.snapshot().root(0).unwrap();
+    // 자식 목록은 바뀐 leaf chunk(와 경로) 밖을 공유합니다.
+    let shared = after.child_list().shared_leaf_chunks(before.child_list());
+    assert!(shared as u64 >= WIDE / 32 - 1, "shared chunks {shared}");
+    // 공간 인덱스는 root와 바뀐 leaf가 든 chunk의 자식(32개 이하)만 봅니다.
+    let touched = index.refresh(scene.snapshot());
+    assert!(touched <= 1 + 32, "touched {touched}");
+    assert_eq!(scene.snapshot().semantic_hash(), fresh_hash(&scene));
+}
