@@ -243,3 +243,12 @@ frame마다 가시 후보 목록을 다시 계산해 넘깁니다(계산 시간�
 
 - 없음. 저장 데이터와 ABI에 영향이 없습니다. `FrameCompiler::compile` 결과를 `FramePlan`으로 받던 코드는 `Arc<FramePlan>`을
   그대로 쓰거나(`&*plan`) 필요한 값만 꺼내면 됩니다.
+
+## 개정(2026-12-01, 통합 확인: 재생 runner의 가시 후보)
+
+- Performance의 "검토 뒤 다시 잰 값"은 재생 runner가 가시 후보 목록을 넘기지 않던 build에서 잰 값입니다. ADR-0158 결정 4와 합친
+  뒤에는 재생 runner가 frame마다 공간 인덱스로 고른 가시 후보(`visible_candidates`)를 `CompileInput.visible`로 넘깁니다
+  (`tools/xtask/src/replay/runner.rs`). 그래서 재생에서도 이 ADR의 가시 후보 밖 구간 건너뛰기가 쓰입니다.
+- 위 표의 재생 값은 culling이 없는 재생이라, 합친 build의 재생 결과와 비교할 수 없습니다(ADR-0158 Consequences). 합친 build로
+  다시 잰 값은 아직 없습니다. 앱 그리기 경로는 여전히 culling을 하지 않으므로(`visible: None`) 앱에서는 목록이 없는 경우의
+  값이 그대로입니다.

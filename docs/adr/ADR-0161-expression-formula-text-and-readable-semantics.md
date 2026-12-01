@@ -271,3 +271,17 @@ variants:
 - **stack 필요량(Security)**: 처음 적은 최대 필요량(release 192 KiB, debug 768 KiB)은 두 상한을 따로 채운 문장만 잰
   값이었습니다. 두 상한을 함께 채운 문장으로 다시 재어 고쳤고(release 224 KiB, debug 1,056 KiB), 그 문장들과 괄호를 한 겹 더
   둔 거부 문장을 시험에 넣고 시험 stack을 맞췄습니다. 상한 셈은 바꾸지 않았습니다(이유는 Security).
+
+## 개정(2026-12-01, 통합 확인: 표기가 섞인 interface 병합)
+
+- Consequences의 "driver는 병합하지 않고 Git 충돌로 남깁니다"가 지켜지지 않는 경우가 있었습니다. interface member 병합이 실패하면
+  driver는 줄 병합 결과(구조 확인만 거침)로 물러서는데(ADR-0153 결정 1), 줄 병합은 표기를 모릅니다. base·ours가 옛 writer의
+  schema 4(hex)이고 ours가 hex 기본값의 Property를 더했으며 theirs가 같은 interface를 schema 5(식 문장)로 다시 썼으면, 줄 병합은
+  충돌 없이 머리 `"5"`에 hex 항목이 든 원본을 내고 driver가 그것을 받았습니다(시험으로 재현, 원본 reader가 거부함).
+- 이제 interface의 줄 병합 결과도 작업 트리 문맥과 함께 원본 reader를 통과해야 받습니다. 세 쪽 중 하나라도 문맥과 함께 읽히지
+  않으면 driver가 판정할 수 없으므로 지금처럼 일반 Git과 같은 bytes를 받습니다(텍스트 원본 병합 `merge_text_file`과 같은 규칙).
+  위 경우는 member 병합 오류로 끝나 Git 충돌로 남습니다. 시험:
+  `git_merge_sources::tests::mixed_v4_and_v5_interfaces_do_not_merge_into_an_unreadable_file`.
+- 같은 속성에 서로 다른 binding을 bindings 목록 앞(작은 id)과 뒤(큰 id)에 더한 View 파일은 줄 병합이 충돌 없지만 결과를 원본
+  reader가 거부하고(ADR-0162 결정 5), driver는 그 결과를 받지 않고 의미 병합의 `invalid-result` conflict를 냅니다. 시험:
+  `merge_text::tests::bindings_added_to_one_property_before_and_after_the_list_are_not_merged`.

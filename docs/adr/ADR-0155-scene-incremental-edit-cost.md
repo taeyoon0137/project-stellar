@@ -182,7 +182,8 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
     앞까지만 확인했습니다.
 - 남는 비용과 다른 작업의 몫은 다음과 같습니다.
   - 문서 → layout 갱신(`scene/document/layout.rs`)이 Variant 전환과 인스턴스 편집 비용의 대부분입니다.
-    - 배치 규칙 함수의 할당, layout 입력 hash의 u128 나머지 연산, box 입력 재해석이 원인입니다.
+    - box 입력 재해석이 원인입니다. 함께 적었던 배치 규칙 함수의 할당과 layout 입력 hash의 u128 나머지 연산은 ADR-0154
+      결정 4·5가 고쳤습니다(끝의 통합 확인 개정 절).
     - 경로 key가 없는 modifier 변경(인스턴스 Transform 등)은 부모 자식 전체를 다시 펼칩니다.
   - 그래서 Variant 전환 p50은 이 결정만으로 10 ms 안에 들지 않습니다.
   - 재생 시나리오가 숨김 section까지 바꾸는 문제는 재생 측정 범위 작업의 몫입니다.
@@ -361,3 +362,11 @@ Consequences의 "무작위 시험에서 증분 layout이 전체 계산과 다른
     배치 입력 시험 css seed 1 step 86, root overflow y 0 대 -1,408). scene은 overflow를 읽지 않아 결과는 같습니다. 증분
     갱신이 조상 overflow를 전체 계산처럼 다시 합치는지는 따로 봐야 합니다. baseline만 다른 경우는 이번 실행에서 따로 보지
     않았습니다.
+
+## 개정(2026-12-01, 통합 확인: 남는 비용)
+
+- Consequences "남는 비용"의 원인 목록에서 배치 규칙 함수의 할당과 layout 입력 hash의 u128 나머지 연산을 뺐습니다. 같은 날
+  합친 ADR-0154 결정 4(longhand 하나를 할당 없이 `Cow`로 풂)와 결정 5(check 값을 Mersenne 축약으로 계산,
+  `crates/layout/src/cache.rs`의 `reduce`)가 둘을 고쳤습니다. Performance의 표본 수(u128 나머지 약 960, 배치 규칙 함수 약 840)는
+  그 전 build에서 잰 값이라 그대로 둡니다. 합친 build로 Variant 전환 p50을 다시 재지 않았으므로 "10 ms 안에 들지 않음"은 그
+  전 build 기준입니다.

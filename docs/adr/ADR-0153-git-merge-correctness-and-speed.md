@@ -321,3 +321,13 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
   실패하면 실험 3의 상태(이름만 있음)가 남아, 이미 `merge=stellar` 줄이 있는 저장소(다른 사람이 등록해 commit한 줄 포함)의
   병합이 모두 멈췄습니다. 이제 driver 명령을 먼저 씁니다. driver만 남은 상태는 실험 4·5처럼 driver가 돕니다. 다시 실행하면
   이름을 마저 씁니다(시험 `a_failed_install_never_leaves_a_name_without_the_driver`).
+
+## 개정(2026-12-01, 통합 확인: semantic status 보관 경로의 저장 복구)
+
+- 결정 4의 보관 경로(`git::cached_semantic_of`)는 작업 트리 원본을 바로 읽어 digest를 냈습니다. 그래서 중단된 여러 파일 저장
+  거래가 남은 작업 트리에서 `stellar git status`가 섞인 원본(새 View 파일과 앞 문서 파일)을 해석하고 그 digest로 보관했습니다.
+  ADR-0152 결정 5(읽기 전에 복구)를 건너뛴 것입니다. 이제 원본을 읽기 전에 `recover_interrupted_saves`로 복구합니다(보관하지
+  않는 `semantic_of`와 같음). materialize한 Git tree에는 journal이 없어 아무것도 하지 않습니다.
+- 시험: `git::tests::cached_semantic_recovers_an_interrupted_save_before_reading`, CLI
+  `git::status_recovers_an_interrupted_save_before_reading_the_working_tree`(거래를 남긴 작업 트리의 status가 복구한 뒤 결과와
+  같음). 두 시험 모두 복구 호출을 뺀 코드에서 실패합니다.

@@ -238,3 +238,14 @@ Release, Apple M3 Max, macOS 27.2, 로컬 SSD 임시 폴더(REF-MAC 판정 아�
 
 - document thread가 하는 일(캡처와 반영)은 위 표와 같은 크기이고 결론(쓰기는 writer에서, document thread 점유는 캡처
   한 번)이 그대로입니다. 쓰기는 chunk 전용 값보다 크게 늘었습니다. 텍스트 원본 열기·저장 예산과 bench는 ADR-0158입니다.
+
+## 개정(2026-12-01, 통합 확인: 같은 프로세스의 잠금 풀림 지연)
+
+- 결정 4의 "같은 프로세스 안에서 저장 잠금(`flock` 즉시 실패)을 다투지 않으며"는 쓰기 순서에 대한 말입니다. 잠금이 풀리는 시점은
+  잠금을 놓은 쪽만으로 정해지지 않습니다. 같은 프로세스의 다른 thread가 그 순간 자식 프로세스(Git, parser worker 등)를 만들면,
+  자식은 exec가 close-on-exec fd를 닫기 전까지 잠금 파일의 open file description을 함께 가져 잠금이 잠깐 더 남습니다. 그래서
+  자동 저장이 끝난 직후 Save Now가 드물게 `Busy`를 받을 수 있습니다(편집은 메모리에 남음). `ops::lock` 실험에서 자식을 계속 띄우는
+  thread 하나 옆에서 drop 직후 다시 잡기가 36,803번 중 36번 `Busy`였습니다.
+- 동작은 바꾸지 않습니다. 배타성은 그대로이고, 늦음은 자식 생성 시간만큼이며, `Busy`는 이미 일시적 실패(재시도는 호출자
+  몫)입니다. 잠금 drop 직후 다시 잡는 시험(`lock::tests::second_holder_is_busy_until_the_first_is_dropped`)은 이 때문에 병렬 시험
+  중 간헐적으로 실패했고, 이제 잠금이 잡힐 때까지 기다립니다.

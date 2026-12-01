@@ -310,7 +310,7 @@ nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오
 - 의미가 바뀐 파일은 이 절의 정규 텍스트로 씁니다. 그 파일의 주석은 남지 않습니다. 키 순서를 바꾼 파일은 값이 달라 다시 씁니다. 손으로 바꾼 파일 이름은 그 경로를 참조하는 파일을 다시 쓸 때 정규 이름으로 돌아갑니다.
 - 원본이 이미 있으면 앱 창·CLI·MCP 저장은 `components/`·`interfaces/`·`tokens/` 파일을 쓰지 않습니다.
 - 첫 문서만 바꾼 저장은 추가 root 문서 파일(`documents.stellar.yaml`·`documents/`)을 쓰지 않습니다. CLI·MCP가 추가 root 문서를 바꾸면 `documents/`의 바뀐 파일을 씁니다([ADR-0151](../adr/ADR-0151-multi-root-source-writes-and-own-save-sync.md)).
-- 쓰기 전에 다시 만든 파일마다 다시 읽어 의미가 같은지 보고, 파일 사이 규칙(View 파일에서 `$ref`로 닿는 파일이 그 View의 파일과 정확히 같음, 모든 node가 정확히 한 파일에 있음, 부모 규칙)을 확인합니다. reader가 다시 읽을 수 없는 배치면 아무것도 쓰지 않고 거부합니다.
+- 쓰기 전에 다시 만든 파일마다 다시 읽어 의미가 같은지 보고, 파일 사이 규칙을 확인합니다: View 파일에서 `$ref`로 닿는 파일이 그 View의 파일과 정확히 같음, 모든 node가 정확히 한 파일에 있음, 위 "참조와 읽기"의 부모·묶음 규칙(Frame 하위 파일 root의 부모는 참조한 파일의 node이거나 참조한 묶음의 `parent`, 묶음 `parent`는 참조한 파일의 node, 묶음 안 node의 부모는 그 `parent`이거나 같은 파일의 node, 빈 묶음 없음), View 파일에서 따라온 `$ref` 횟수가 문서 깊이 상한(64) + 1 이하([ADR-0147](../adr/ADR-0147-text-source-split-layout-parts-and-stable-names.md) 결정 2·5, [ADR-0150](../adr/ADR-0150-incremental-source-encoding-and-hand-edit-preservation.md) 개정). reader가 다시 읽을 수 없는 배치면 아무것도 쓰지 않고 거부합니다.
 - 저장 속도를 위한 기록(`.stellar/cache/text-source.layout`)은 Git 밖 로컬 cache이고 원본 형식이 아닙니다. 없거나 깨졌거나 다른 인코더 판이 만들었으면 저장이 모든 파일을 다시 만들어 판정합니다.
 
 ### token set

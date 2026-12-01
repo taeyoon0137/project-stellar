@@ -160,3 +160,15 @@ View 하나, root 아래 묶음(Frame) 아래 잎 node인 200,001 node 문서 �
   변형은 만들지 않았습니다.
 - 시험: `text_project_layout::source_saves_past_the_read_limits_are_refused_before_writing`(전체 크기·파일 수·컴포넌트 몫을
   각각 넘김, 한도 안이면 씀, 목록 I/O 오류). `commit_source_plan`의 검사를 뺀 코드에서 이 시험이 실패함을 확인했습니다.
+
+## 개정(2026-12-01, 통합 확인: conflict 세션의 세 쪽 읽기 상한)
+
+- conflict 세션이 진행 중인 작업의 세 쪽 commit에서 원본을 읽는 경로(`candidate::session::read_side_files`, ADR-0153 결정 2)는
+  한 쪽마다 `MAX_PROJECT_BYTES`, 전체(세 쪽과 줄 병합을 확인할 index blob, 같은 blob은 한 번)는 그 4배를 상한으로 씁니다. 이
+  결정으로 `MAX_PROJECT_BYTES`가 512 MiB가 되어 전체 상한은 2 GiB입니다. 의도한 값으로 둡니다. 열 수 있는 원본(한 쪽 512 MiB
+  까지)은 병합 세션도 열 수 있어야 하기 때문입니다. 이 경로는 세 쪽 원본을 한꺼번에 메모리에 두므로 한 쪽이 한도에 가까운
+  프로젝트의 병합은 원본 bytes만 1.5 GiB 넘게 씁니다(blob 읽기 결과와 쪽별 사본이 따로 있어 최악은 그 두 배 가까이). 그런
+  크기의 실제 병합은 재지 않았습니다.
+- 같은 함수가 `cat-file --batch` 한 번의 출력 상한(`max_batch_bytes`)에도 `MAX_PROJECT_BYTES`를 써서, 한도가 오르며 batch 하나가
+  512 MiB buffer와 그 복사본을 함께 잡을 수 있었습니다. batch 상한은 원본 한도와 관계가 없으므로 `BlobLimits::IN_MEMORY`와 같은
+  64 MiB로 따로 둡니다. 읽을 수 있는 원본 범위는 그대로입니다.

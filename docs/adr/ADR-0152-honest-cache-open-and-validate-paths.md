@@ -44,8 +44,8 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
   원본에서 읽습니다. cache와 원본이 짝인(Cache 계획) snapshot이 문서를 읽다가 chunk 손상을 만나면 열 때 메모리로 읽은
   원본을 해석해 그 문서를 돌려줍니다(같은 의미라 같은 snapshot 안에서 섞이지 않음). 둘 다 `cache-damaged` 경고를 남깁니다
   (`ProjectSnapshot::issues`).
-- cache가 원본보다 앞서면(Forward 계획: CLI·MCP의 chunk 전용 쓰기로 원본에 없는 편집이 cache에만 있음) 원본은 최신
-  상태가 아니므로 원본으로 대신 읽지 않습니다. 원본으로 대신 읽으면 그 편집이 결과에서 빠지고, 그 snapshot 위의 쓰기가
+- cache가 원본보다 앞서면(Forward 계획: 원본을 쓰지 않은 저장으로 원본에 없는 편집이 cache에만 있음. 원본 전환에 실패한
+  앱 창의 chunk 전용 저장이나 이전 판이 남긴 cache, 끝의 통합 확인 개정 절) 원본은 최신 상태가 아니므로 원본으로 대신 읽지 않습니다. 원본으로 대신 읽으면 그 편집이 결과에서 빠지고, 그 snapshot 위의 쓰기가
   편집을 지우며, 손상 문서만 원본으로 읽으면 같은 snapshot 안에서 cache revision과 원본의 옛 내용이 섞이기 때문입니다.
   - generation·manifest·DocumentManifest chunk를 열 수 없으면 열기가 `cache-ahead` 오류(exit 65)입니다
     (`OpenError::CacheAhead`).
@@ -68,7 +68,7 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
   원본이 stamp와 같다는 것은 그 뒤 원본이 바뀌지 않았다는 뜻이고, stamp를 함께 맞추는 쓰기(원본에서 cache를 만드는
   쓰기, CLI·MCP 쓰기, 앱 창 저장)는 base generation 없이 쓸 때도 남은 manifest보다 큰 번호를 쓰므로(결정 2,
   `stellar_project::cache::number_after_leftovers`) stamp보다 번호가 큰 manifest는 stamp를 맞추지 않는 cache 전용
-  쓰기(CLI·MCP)가 남긴 것이기 때문입니다. 이때 관찰은 current 없는 `Forward` 계획을 고르고(`DiskSource::cache_damage`에 판단 근거), 읽는 쪽은
+  쓰기(원본 전환에 실패한 앱 창의 chunk 전용 저장, ADR-0151 이전 판 CLI·MCP)가 남긴 것이기 때문입니다. 이때 관찰은 current 없는 `Forward` 계획을 고르고(`DiskSource::cache_damage`에 판단 근거), 읽는 쪽은
   위 Forward 규칙대로 원본으로 대신 읽지 않습니다(`open_snapshot`은 `cache-ahead`). 고치기(결정 2)가 pointer를 그 편집을
   담은 generation으로 되돌립니다.
   - 원본이 stamp와 다르거나(원본이 앞섬), stamp보다 새 manifest가 없으면(cache가 원본과 짝) 지금처럼 원본에서 읽고
@@ -191,7 +191,7 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
 | 다시 불러오기·외부 변경 반영도 원본으로 대신 읽고 즉시 cache를 다시 만듦 | document thread에서 쓰지 않는다는 원칙(기술 아키텍처 §6.4, ADR-0088 결정 4)과 깨진 외부 변경은 반영하지 않는다는 UX.4.4와 어긋납니다. 다시 열기가 고칩니다. 미선택 |
 | journal이 잡혀 있으면 기다리지 않고 바로 읽기 | 진행 중 저장의 반쯤 쓴 파일을 읽습니다. 짧게 기다린 뒤 오류로 알립니다. 미선택 |
 | 원본 진단을 문서 진단(`document-load`)에 섞음 | 문서 목록이 빈 경우(cache 없음) 담을 곳이 없습니다. 프로젝트 수준 `issues`로 둡니다. 미선택 |
-| cache가 앞선(Forward) 손상도 원본에서 다시 만듦 | root 문서가 둘 이상인 프로젝트의 CLI·MCP 쓰기는 cache에만 쓰므로, 다른 문서의 chunk 하나만 손상돼도 읽을 수 있는 cache 전용 편집까지 조용히 지웁니다(반박 검토가 재현). 미선택 |
+| cache가 앞선(Forward) 손상도 원본에서 다시 만듦 | cache에만 쓴 저장(원본 전환에 실패한 앱 창의 chunk 전용 저장, ADR-0151 이전 판 CLI·MCP의 root 문서가 둘 이상인 프로젝트 쓰기)이 있으면, 다른 문서의 chunk 하나만 손상돼도 읽을 수 있는 cache 전용 편집까지 조용히 지웁니다(반박 검토가 재현). 미선택 |
 | cache가 앞선 snapshot의 손상 문서를 원본의 그 문서로 읽음 | 같은 snapshot 안에서 cache revision과 원본의 옛 내용이 섞이고, 그 위의 쓰기가 옛 내용을 cache에 씁니다. 미선택 |
 | cache가 앞선 손상은 언제나 멈추고 명시적 선택을 요구 | 원본에서 똑같이 만들 수 있는 손상(편집하지 않은 문서의 chunk)까지 사용자에게 편집을 버릴지 묻게 됩니다. chunk는 content-addressed라 같은 주소의 원본 chunk는 bytes가 같으므로 고칩니다. 그대로 만들 수 없을 때만 멈춥니다. 미선택 |
 | 읽을 수 없는 current pointer는 언제나 cache가 없는 것으로 봄(이전 안) | stamp는 온전해 원본이 바뀌지 않았음을 알 수 있고, stamp보다 번호가 큰 manifest가 남아 있어 cache에만 있는 편집이 있음을 알 수 있습니다. 그런데도 원본의 옛 내용을 최신처럼 읽고 고치기가 그 편집을 지웠습니다(반박 검토가 재현). 미선택 |
@@ -206,7 +206,7 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
 - 장점
   - cache는 실제로 언제 지워지거나 깨져도 되는 사본이 됩니다. 원본과 짝이거나 원본이 앞선 cache의 손상(chunk header의 kind
     필드 손상 포함)은 열기나 `stellar cache rebuild`가 고치므로 사용자가 `.stellar/cache`를 손으로 지울 일이 없습니다.
-  - cache에만 있는 편집(CLI·MCP의 chunk 전용 쓰기)을 손상 복구가 조용히 지우지 않습니다. 원본에서 똑같이 만들 수 있는
+  - cache에만 있는 편집(원본 전환에 실패한 앱 창의 chunk 전용 저장, 이전 판이 남긴 cache)을 손상 복구가 조용히 지우지 않습니다. 원본에서 똑같이 만들 수 있는
     손상은 그 편집을 지킨 채 고치고, 아니면 사용자가 `--discard-cache-edits`로 정합니다.
   - cache가 있든 없든 같은 원본에 같은 판정을 냅니다. clone 직후 CI가 깨진 원본을 통과시키지 않습니다.
   - 중단된 저장 뒤 CLI·MCP 읽기가 섞인 원본을 보지 않고, 보존한 거래를 알리고 정리할 수 있습니다.
@@ -322,3 +322,24 @@ cargo test -p stellar-runtime --release --lib window_session::source_bench::meas
   cache의 chunk 종류·이미지 record로 판정했습니다. 같은 원본이면 cache가 있을 때와 결과가 같고 revision만 원본
   revision입니다. 그 오류는 원본도 저장된 generation도 없을 때만 냅니다. 원본 직렬화와 chunk 종류 계산은 원본에서 읽은
   snapshot을 내보낼 때만 합니다(snapshot 안에서 한 번).
+
+## 개정(2026-12-01, 통합 확인: 앞선 cache를 만드는 writer)
+
+- 결정 1·Alternatives·Consequences의 "CLI·MCP의 chunk 전용 쓰기" 예를 지금 코드에서 실제로 앞선 cache(stamp의 원본은 지금
+  원본과 같고 current manifest만 stamp와 다름)를 남기는 저장으로 고쳤습니다. 코드로 확인한 경로는 셋입니다.
+  - 원본 전환에 실패한 앱 창의 chunk 전용 저장: Forward 계획으로 연 창이 generation 문서를 원본으로 옮기지 못하면
+    (`window_session/source.rs` `read_disk_state`의 `convert` 실패) `SourceMode::ChunkOnly`가 되고, 그 창의 저장은 원본과 stamp를
+    쓰지 않고 generation만 씁니다(`text_capture`가 `None`). 원본이 있는 프로젝트에서 이 상태는 Forward를 이어 갑니다.
+  - 이전 판이 남긴 cache: ADR-0151 이전 판의 CLI·MCP가 root 문서가 둘 이상인 원본 프로젝트에 쓴 chunk 전용 generation.
+  - 원본이 바뀌지 않은 저장에서 generation은 썼지만 stamp를 쓰지 못한 경우(`cache_stale`): 앞선 cache로 판정되지만 cache와
+    원본의 의미가 같아 잃는 편집이 없습니다. 앱 창 저장은 쓸 원본과 generation이 그대로여도 stamp가 다르면 stamp만 다시
+    씁니다(`window_session.rs`의 "원본과 cache가 이미 짝인데 stamp가 다르면" 분기).
+- CLI·MCP 쓰기(`ops::snapshot::save`)가 chunk 전용으로 쓰는 경우는 원본이 없는 chunk 프로젝트(Migrate)뿐이라 stamp 짝이 없고
+  앞선 cache를 만들지 않습니다. 판정·고치기 규칙과 시험은 바꾸지 않았습니다.
+
+## 개정(2026-12-01, 통합 확인: 문서 파일 없는 원본 판정과 AppleDouble)
+
+- 결정 4의 "문서 파일 없이 문서 원본 파일이 있으면 오류" 판정(`session::read_source`의 `document_source_without_document`)은 이름만
+  보아, exFAT 같은 볼륨에 남은 AppleDouble 파일(`._<이름>.stellar.yaml`) 하나로 원본 없는 프로젝트의 열기를 거부했습니다. 원본
+  목록은 이 파일을 원본으로 보지 않으므로(ADR-0149 결정 7) 판정도 같은 `source_file::is_apple_double`로 뺍니다. 이름만 `._`로
+  시작하는 보통 텍스트는 지금처럼 문서 원본입니다. 시험: `snapshot::honesty_tests::source_files_without_the_document_file_are_an_error`.

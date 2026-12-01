@@ -237,3 +237,10 @@ Accepted (2026-12-01).
 - 데이터 migration은 없습니다.
 - 코드: `model_style_set` 호출자는 오류를 처리합니다(편집 거부 또는 진단). `ValueSource::Default { set }` 패턴은
   `ValueSource::Default`로 바꾸고, 표기는 `ValueSource::label(set.name())`을 씁니다.
+
+## 개정(2026-12-01, 통합 확인: Performance 표의 기준)
+
+- Performance 표는 이 결정만 더한 build와 `f678705f`를 비교한 값입니다. 다른 작업과 합친 build로 다시 재지 않았습니다. 특히
+  재생 두 줄(cold 첫 상호작용, Variant 변경)은 합친 뒤 재생 runner가 culling·Variant 대상 변경을 함께 하므로(ADR-0158 결정 4)
+  같은 명령이라도 표의 값과 비교할 수 없습니다. 계측 프로그램 여섯 줄의 결론(할당 없는 판정, Mersenne 축약)은 코드가 그대로라
+  유지됩니다. 합친 build의 값은 다시 잰 뒤 이 절에 더합니다.
