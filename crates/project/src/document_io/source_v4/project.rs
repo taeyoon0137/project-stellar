@@ -713,14 +713,15 @@ fn item_error(
     } else {
         &node::DOCUMENT_NODE_KEYS
     };
-    locate_error(
-        files,
-        path,
-        &[Step::Key("nodes"), Step::Index(index)],
-        Some(keys),
-        error,
-    )
-    .context(context)
+    let mut steps = vec![Step::Key("nodes"), Step::Index(index)];
+    // `layout`·`modifiers` 안에서 난 오류는 그 자리와 문맥을 붙입니다(ADR-0149 개정).
+    if let Some(place) = node::inner_place(item, &error) {
+        steps.extend(place.steps);
+        return locate_error(files, path, &steps, place.keys.as_deref(), error)
+            .context(place.context)
+            .context(context);
+    }
+    locate_error(files, path, &steps, Some(keys), error).context(context)
 }
 
 /// 파일 하나(`path`, `design/` 기준)의 `text`를 해석하다 난 오류에 위치를 붙입니다. 문법 오류는 그 줄·열과
@@ -1542,9 +1543,11 @@ fn collect(
             {
                 continue;
             }
+            // 읽기는 상한을 넘는 순간 멈추므로 전체 개수는 모릅니다. 넘은 첫 파일 위치와 "몇 개 이상"을 알립니다.
             if symlinks == Symlinks::Reject && out.len() == MAX_PROJECT_FILES {
                 return Err(invalid(format!(
-                    "텍스트 원본 파일 수가 상한 {MAX_PROJECT_FILES}개를 넘습니다"
+                    "텍스트 원본 파일 수가 {}개 이상으로 상한 {MAX_PROJECT_FILES}개를 넘습니다",
+                    MAX_PROJECT_FILES + 1
                 ))
                 .at(relative, None, Some("file-too-large")));
             }

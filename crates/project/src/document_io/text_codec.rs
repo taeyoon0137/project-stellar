@@ -382,15 +382,27 @@ fn encode_v2(model: &DocumentModel) -> Result<String, TextSourceError> {
 /// 모르는 키 오류 메시지 머리.
 const UNKNOWN_KEY: &str = "알 수 없는 키: ";
 
+/// 키 이름이 BOM(U+FEFF)으로 시작할 때 덧붙이는 안내. 파일 맨 앞 BOM은 하나만 인코딩 표시로 건너뛰므로(ADR-0149 결정
+/// 1) 둘째 BOM은 첫 키 이름의 일부가 되어 보이지 않는 문자가 섞인 모르는 키로 보입니다.
+const BOM_HINT: &str =
+    " (키 앞에 보이지 않는 BOM(U+FEFF)이 더 있습니다. 파일 맨 앞 BOM은 하나만 받습니다)";
+
 /// mapping의 모르는 키 `name` 오류. 읽기 오류 위치 찾기가 [`unknown_key_name`]으로 그 키 줄을 찾습니다(ADR-0149 결정 5).
 pub(crate) fn unknown_key(name: &str) -> TextSourceError {
-    TextSourceError::Unsupported(format!("{UNKNOWN_KEY}{name}"))
+    let hint = if name.starts_with('\u{feff}') {
+        BOM_HINT
+    } else {
+        ""
+    };
+    TextSourceError::Unsupported(format!("{UNKNOWN_KEY}{name}{hint}"))
 }
 
 /// [`unknown_key`] 오류의 키 이름.
 pub(crate) fn unknown_key_name(error: &TextSourceError) -> Option<&str> {
     match error.cause() {
-        TextSourceError::Unsupported(message) => message.strip_prefix(UNKNOWN_KEY),
+        TextSourceError::Unsupported(message) => message
+            .strip_prefix(UNKNOWN_KEY)
+            .map(|name| name.strip_suffix(BOM_HINT).unwrap_or(name)),
         _ => None,
     }
 }

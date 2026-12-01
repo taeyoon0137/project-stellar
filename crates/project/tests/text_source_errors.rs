@@ -749,3 +749,64 @@ fn apple_double_files_are_not_sources() {
     let (library, files) = component_source::read_library(&components).unwrap();
     assert_eq!((library.iter().count(), files.len()), (1, 1));
 }
+
+/// node 0x11의 `modifiers: []`를 opacity modifier 하나로 바꿉니다.
+fn with_opacity(text: &str) -> String {
+    let start = text.find(&format!("    id: \"{}\"", id(0x11))).unwrap();
+    let at = start + text[start..].find("    modifiers: []\n").unwrap();
+    format!(
+        "{}    modifiers:\n      -\n        id: \"{}\"\n        kind: opacity\n        enabled: \"true\"\n        modifier-order: \"80\"\n        opacity: \"0.5\"\n{}",
+        &text[..at],
+        id(0x40),
+        &text[at + "    modifiers: []\n".len()..]
+    )
+}
+
+/// modifier·layout 안의 오류는 node 항목이 아니라 그 modifier 항목·키 줄을 가리키고 `modifier <번호>(<id>)`·`layout`
+/// 문맥을 붙입니다(ADR-0149 개정). 옛 reader는 modifier의 `kind` 오타를 node의 `kind` 누락으로 보고했습니다.
+#[test]
+fn modifier_and_layout_errors_point_inside_the_node_item() {
+    let base = edit(A, with_opacity);
+    decode(&base).unwrap();
+    // kind 오타: 모르는 키 줄.
+    let broken = edit(A, |t| with_opacity(t).replacen("kind: opacity", "knd: opacity", 1));
+    let error = decode(&broken).unwrap_err();
+    let (path, line, column, message) = located(&error);
+    let at = position(&broken[A], "knd: opacity");
+    assert_eq!((path.as_str(), line, column), (A, Some(at.0), Some(at.1)), "{message}");
+    assert!(message.contains("알 수 없는 키: knd"), "{message}");
+    assert!(message.contains("modifier 1("), "{message}");
+    // 값 오류: 그 modifier 항목과 문맥.
+    for (from, to) in [
+        ("opacity: \"0.5\"", "opacity: \"abc\""),
+        ("enabled: \"true\"", "enabled: \"yes\""),
+    ] {
+        let broken = edit(A, |t| with_opacity(t).replacen(from, to, 1));
+        let error = decode(&broken).unwrap_err();
+        let (path, line, _, message) = located(&error);
+        let item = broken[A].find(&format!("        id: \"{}\"", id(0x40))).unwrap();
+        let item_line = broken[A][..item].matches('\n').count();
+        assert_eq!((path.as_str(), line), (A, Some(item_line)), "{to}: {message}");
+        assert!(message.contains("modifier 1("), "{message}");
+    }
+    // layout longhand 오타: 그 키 줄.
+    let broken = edit(A, |t| {
+        insert_in_item(t, 0x11, "    layout:\n      row-gapp: \"4px\"\n")
+    });
+    let error = decode(&broken).unwrap_err();
+    let (path, line, column, message) = located(&error);
+    let at = position(&broken[A], "row-gapp");
+    assert_eq!((path.as_str(), line, column), (A, Some(at.0), Some(at.1)), "{message}");
+    assert!(message.contains("layout"), "{message}");
+}
+
+/// 맨 앞 BOM이 두 개면 둘째 BOM이 첫 키 이름에 섞인 모르는 키입니다(ADR-0149 결정 1). 메시지는 보이지 않는 BOM이 더
+/// 있다고 알리고, 위치는 그 키 줄입니다.
+#[test]
+fn a_second_byte_order_mark_is_named_in_the_unknown_key_message() {
+    let broken = edit(A, |t| format!("\u{feff}\u{feff}{t}"));
+    let error = decode(&broken).unwrap_err();
+    let (path, line, _, message) = located(&error);
+    assert_eq!((path.as_str(), line), (A, Some(1)), "{message}");
+    assert!(message.contains("BOM(U+FEFF)이 더 있습니다"), "{message}");
+}

@@ -872,6 +872,23 @@ fn modifier(entry: &ModifierEntry) -> Result<YamlValue, TextSourceError> {
 }
 
 fn parse_modifier(value: &YamlValue) -> Result<ModifierEntry, TextSourceError> {
+    if value.get("kind").is_none() {
+        // 종류를 모르면 그 종류의 키로 검사할 수 없으므로, 모든 modifier 키의 합집합에 없는 키(`knd` 같은 오타)를
+        // 먼저 알립니다(ADR-0149 개정: 그 줄을 가리킴). 없으면 `kind` 누락입니다.
+        if let Some(pairs) = value.as_mapping() {
+            for (key, _) in pairs {
+                let name = text(key)?;
+                let known = name == "id"
+                    || name == "kind"
+                    || MODIFIER_KINDS
+                        .into_iter()
+                        .any(|kind| modifier_lines(kind).iter().any(|m| m.name == name));
+                if !known {
+                    return Err(super::super::text_codec::unknown_key(name));
+                }
+            }
+        }
+    }
     let kind_text = get(value, "kind")?;
     let kind = MODIFIER_KINDS
         .into_iter()
@@ -1038,8 +1055,9 @@ fn parse_layout(value: &YamlValue, node: StableId) -> Result<LayoutRecord, TextS
     let mut record = LayoutRecord::new(node);
     for (key, item) in pairs {
         let name = text(key)?;
+        // 모르는 longhand는 모르는 키 오류라 위치 찾기가 그 줄을 가리킵니다(ADR-0149 개정).
         let longhand = LayoutLonghand::from_name(name)
-            .ok_or_else(|| unsupported(format!("layout longhand가 아닙니다: {name}")))?;
+            .ok_or_else(|| super::super::text_codec::unknown_key(name))?;
         let parsed = longhand
             .parse(text(item)?)
             .map_err(|e| invalid(format!("{name}: {e}")))?;
@@ -1107,6 +1125,78 @@ pub(crate) fn document_node(
         ));
     }
     Ok(YamlValue::Mapping(out))
+}
+
+/// 문서 node 항목 안 `layout`·`modifiers`에서 난 오류의 자리(ADR-0149 개정).
+pub(super) struct InnerPlace<'a> {
+    /// node 항목 기준 단계.
+    pub steps: Vec<super::span::Step<'a>>,
+    /// 그 자리 mapping의 허용 키(모르는 키 위치 찾기에 씀). 모르면 `None`입니다.
+    pub keys: Option<Vec<&'static str>>,
+    /// 오류 앞에 붙일 문맥(`layout`, `modifier <번호>(<id>)`).
+    pub context: String,
+}
+
+/// 문서 node 항목 `item`을 읽다 난 `error`가 `layout`이나 `modifiers`의 한 항목에서 났으면 그 자리입니다. 그 부분만
+/// 다시 읽어 같은 오류가 나는지로 정합니다(오류 경로에서만 다시 읽음). 아니면 `None`입니다.
+pub(super) fn inner_place<'a>(
+    item: &'a YamlValue,
+    error: &TextSourceError,
+) -> Option<InnerPlace<'a>> {
+    use super::span::Step;
+    let message = error.to_string();
+    if let Some(entries) = item.get("modifiers").and_then(YamlValue::as_sequence) {
+        for (index, entry) in entries.iter().enumerate() {
+            let Err(found) = parse_modifier(entry) else {
+                continue;
+            };
+            if found.to_string() != message {
+                continue;
+            }
+            let kind = entry
+                .get("kind")
+                .and_then(YamlValue::as_scalar)
+                .and_then(|name| MODIFIER_KINDS.into_iter().find(|k| k.name() == name));
+            let keys = kind.map(|kind| {
+                let mut names = vec!["id", "kind"];
+                names.extend(modifier_lines(kind).iter().map(|m| m.name));
+                names
+            });
+            let context = match entry.get("id").and_then(YamlValue::as_scalar) {
+                Some(id) => format!("modifier {}({id})", index + 1),
+                None => format!("modifier {}", index + 1),
+            };
+            return Some(InnerPlace {
+                steps: vec![Step::Key("modifiers"), Step::Index(index)],
+                keys,
+                context,
+            });
+        }
+    }
+    let layout = item.get("layout")?;
+    let found = parse_layout(layout, StableId::NIL).err()?;
+    if found.to_string() != message {
+        return None;
+    }
+    // 값 오류면 그 longhand 줄입니다.
+    let bad_value = layout.as_mapping().and_then(|pairs| {
+        pairs.iter().find_map(|(key, value)| {
+            let name = key.as_scalar()?;
+            let longhand = LayoutLonghand::from_name(name)?;
+            let ok = value
+                .as_scalar()
+                .is_some_and(|value| longhand.parse(value).is_ok());
+            (!ok).then_some(name)
+        })
+    });
+    Some(InnerPlace {
+        steps: match bad_value {
+            Some(name) => vec![Step::Key("layout"), Step::Key(name)],
+            None => vec![Step::Key("layout")],
+        },
+        keys: Some(LayoutLonghand::ALL.iter().map(|l| l.name()).collect()),
+        context: "layout".into(),
+    })
 }
 
 /// [`node`]를 읽은 결과: node 레코드, 비어 있지 않은 modifier stack, 명시 layout record.
