@@ -129,6 +129,17 @@ stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형�
 - `.stellar/cache/`에 로컬 파일 하나가 더 생깁니다(5만 node 약 1 MiB).
 - 기록을 쓰지 못해도 저장은 성공입니다. 그 이유는 `SourceCommit::layout_error`로 돌려줍니다. 앱 창은 로그로 남기고,
   CLI·MCP 쓰기는 `cache_stale`(로컬 cache를 맞추지 못함, 다음 쓰기가 맞춤)로 알립니다. 엔진 session 저장은 무시합니다.
+- 앱 창은 증분 기준으로 열기·저장·외부 변경 반영 때의 문서 레코드 사본을 하나 더 쥡니다(`saved_source`). 저장 직후에는
+  저장 snapshot과 공유하지만 다음 편집부터 저장 전까지는 따로 남습니다. 실측(DEV-MAC, release, 모든 node가 Frame인 한
+  View 문서, `cargo test -p stellar-runtime --release --test saved_source_memory -- --ignored --nocapture`)으로 node당 약
+  290\~360 bytes입니다: 10,101 node 3.5 MiB(문서 모델 5.9 MiB), 50,201 node 13.9 MiB(26.9 MiB), 200,401 node
+  55.7 MiB(106.9 MiB). node마다 입력 지문만 쥐어 줄이는 방식은 비교 규칙을 바꾸는 일이라 후속으로 남깁니다.
+- cache로 연 창은 원본 전체를 해석하지 않으므로, 첫 저장 뒤에도 외부 변경 반영이 문서 밖 의미를 받기 전까지 창의 문서 밖
+  의미(`SourceMode::Text`의 `library`)를 모릅니다. 고치기 전에는 첫 저장이 원본 전체를 해석해 이 값을 채웠습니다. 그래서
+  그 사이 다른 writer가 컴포넌트·token·asset 파일을 바꾸면 에이전트 lease 판정(`agent_observe::library_change`)이
+  바뀐 resource를 세지 못하고, 외부 resource lease를 쥔 이 창의 에이전트 세션을 모두 끝냅니다(fail closed, 모듈 문서의
+  "기억한 의미가 없던 창" 규칙). 세션을 덜 끝내려고 저장마다 원본 전체를 해석하는 비용(5만 node 약 1초)을 되살리지
+  않습니다. 결과는 세션이 더 많이 끝나는 쪽이고 lease를 어긴 편집을 놓치지는 않습니다.
 
 ## Compatibility
 
@@ -187,6 +198,25 @@ CLI(`/usr/bin/time -p stellar apply <프로젝트> <입력>`, 이름 하나, 같
 | 50,000 node 여러 View(파일 102개) | 4.49\~4.76 s(4.7\~6.4 s) | 2.21\~2.31 s | 0.80\~1.00 s(0.9\~1.9 s) |
 
 두 경우 모두 바뀐 원본 파일은 하나입니다. 결과 bytes는 고치기 전과 같습니다(golden·freeze 시험, 무작위 증분·전체 비교 시험).
+
+파일 사이 규칙 확인(결정 2)과 인코더 지문(결정 3)을 더하기 전·후 release 바이너리를 같은 기계에서 번갈아 세 번 쟀습니다
+(load average 11\~19, 같은 명령). 차이는 같은 바이너리를 되풀이한 흔들림 범위 안입니다.
+
+| 경로 | 더하기 전 | 더한 뒤 |
+|---|---:|---:|
+| CLI 다음 쓰기 CPU, 50,000 node 한 View(분할 파일 96개) | 1.24\~1.34 s | 1.26\~1.35 s |
+| CLI 다음 쓰기 CPU, 50,000 node 여러 View(파일 102개) | 0.79\~0.95 s | 0.80\~0.90 s |
+| CLI 첫 쓰기(기록 없음) CPU, 한 View / 여러 View | 1.96\~2.22 s / 2.18\~2.42 s | 2.13\~2.17 s / 2.17\~2.22 s |
+| 앱 창 writer 직렬화+인코딩 p50, View 20개·10,220 node | 54.6\~56.3 ms | 53.2\~58.0 ms |
+| 앱 창 writer 직렬화+인코딩 p50, View 50개·51,050 node | 181.9\~237.5 ms | 205.9\~416.4 ms |
+| 한 View 50,201 node 저장의 직렬화+인코딩 p50(두 번) | 2,455\~2,608 ms | 2,318\~2,908 ms |
+| 기준 없는 전체 인코딩, 50,201 node | 3,532\~4,080 ms | 3,731\~4,118 ms |
+
+View 50개의 416.4 ms는 셋째 바퀴 값이고, 같은 바퀴의 전체 인코딩(10,101 node)도 다른 바퀴(480\~509 ms)의 두 배인
+1,058 ms라 부하가 몰린 때였습니다. 나머지 두 바퀴는 205.9·258.1 ms(더하기 전 237.5·181.9 ms)입니다. 명령: CLI는
+`/usr/bin/time -p stellar apply <새 사본> <이름 변경 입력>` 세 번, 앱 창은 `window_session::source_bench`의
+`measure_multi_view_save_and_sync`·`measure_text_source_open_and_save`·`measure_encode_parts`(release 시험 binary,
+`--ignored --nocapture --test-threads=1`)입니다.
 
 성능 예산(`config/performance-budgets.yaml`)은 바꾸지 않았습니다. 열기·저장 예산은 기준 장비(REF-MAC) 실측과 분할 계획
 선형화 뒤에 정합니다. 그 전까지 한 node 이름 변경이 렌더링하는 파일 수를 세는 시험(`a_rename_inside_one_split_file_renders_only_that_file`,
