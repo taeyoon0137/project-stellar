@@ -399,6 +399,10 @@ pub fn open_error(error: &OpenError) -> CliError {
             code: "migration",
             message: e.clone(),
         }),
+        // cache에만 있는 편집이 있어 원본으로 대신 읽지 않음(ADR-0152 결정 1). `stellar cache rebuild`로 고칩니다.
+        OpenError::CacheAhead(_) => {
+            CliError::new(ExitStatus::DataErr, "cache-ahead", error.to_string())
+        }
         OpenError::Journal { busy, message } => CliError::new(
             if *busy {
                 ExitStatus::Unavailable

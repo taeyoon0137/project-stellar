@@ -1,7 +1,9 @@
 //! 열기·검증·조회·비교가 cache 손상과 원본 오류를 정직하게 다루는지 시험합니다(ADR-0152).
 //!
-//! - 원본이 있는 프로젝트의 cache 손상(pointer·manifest·chunk 누락·chunk 내용)은 원본에서 읽고 경고하며,
-//!   `stellar cache rebuild`가 고칩니다(결정 1·2).
+//! - 원본이 있는 프로젝트의 cache 손상(pointer·manifest·chunk 누락·chunk 내용·chunk kind 필드)은 원본에서 읽고
+//!   경고하며, `stellar cache rebuild`가 고칩니다(결정 1·2).
+//! - cache가 원본보다 앞선(원본에 없는 편집이 cache에만 있는) 프로젝트의 손상은 원본으로 덮거나 섞지 않습니다. 원본에서
+//!   같은 주소로 만들 수 있는 손상만 고치고, 아니면 `--discard-cache-edits`를 고를 때까지 쓰지 않습니다(결정 1·2).
 //! - cache 없는 깨진 원본은 "문서 0개, 검증 통과"가 아닙니다(결정 3).
 //! - 문서 파일 없이 남은 원본 파일은 오류입니다(결정 4).
 //! - 중단된 원본 저장은 읽기 전에 복구하고 그 결과를 알립니다(결정 5).
@@ -69,6 +71,28 @@ enum Damage {
     FlippedChunkWithoutStamp,
     /// chunk 내용 손상 + current·manifest·stamp 삭제(같은 hash 자리의 손상 파일 위에 새로 써야 함).
     FlippedChunkWithoutGeneration,
+    /// 가장 큰 chunk header의 kind 필드(offset 12) byte 하나 뒤집기. payload hash가 kind를 덮지 않아 "같은 payload의
+    /// 다른 kind인 온전한 chunk"처럼 읽힙니다.
+    KindFlippedChunk,
+    /// kind 필드 손상 + stamp 삭제(원본에서 읽는 계획).
+    KindFlippedChunkWithoutStamp,
+}
+
+/// chunk header의 kind 필드 첫 byte 위치(magic 8 + format version 4).
+const KIND_OFFSET: usize = 12;
+
+fn largest_chunk(root: &Path) -> PathBuf {
+    cache_files(root, "objects", ".starchunk")
+        .into_iter()
+        .max_by_key(|path| std::fs::metadata(path).unwrap().len())
+        .unwrap()
+}
+
+fn flip_byte(path: &Path, offset: Option<usize>) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = offset.unwrap_or(bytes.len() / 2);
+    bytes[at] ^= 0xff;
+    std::fs::write(path, bytes).unwrap();
 }
 
 fn damage(root: &Path, damage: Damage) {
@@ -84,17 +108,16 @@ fn damage(root: &Path, damage: Damage) {
             bytes.push(b'x');
             std::fs::write(&manifest[0], bytes).unwrap();
         }
+        Damage::KindFlippedChunk | Damage::KindFlippedChunkWithoutStamp => {
+            flip_byte(&largest_chunk(root), Some(KIND_OFFSET));
+            if matches!(damage, Damage::KindFlippedChunkWithoutStamp) {
+                std::fs::remove_file(root.join(".stellar/cache/text-source.stamp")).unwrap();
+            }
+        }
         Damage::FlippedChunk
         | Damage::FlippedChunkWithoutStamp
         | Damage::FlippedChunkWithoutGeneration => {
-            let largest = cache_files(root, "objects", ".starchunk")
-                .into_iter()
-                .max_by_key(|path| std::fs::metadata(path).unwrap().len())
-                .unwrap();
-            let mut bytes = std::fs::read(&largest).unwrap();
-            let middle = bytes.len() / 2;
-            bytes[middle] ^= 0xff;
-            std::fs::write(&largest, bytes).unwrap();
+            flip_byte(&largest_chunk(root), None);
             if !matches!(damage, Damage::FlippedChunk) {
                 std::fs::remove_file(root.join(".stellar/cache/text-source.stamp")).unwrap();
             }
@@ -116,6 +139,8 @@ fn a_damaged_cache_is_read_from_the_source_and_rebuild_repairs_it() {
         Damage::FlippedChunk,
         Damage::FlippedChunkWithoutStamp,
         Damage::FlippedChunkWithoutGeneration,
+        Damage::KindFlippedChunk,
+        Damage::KindFlippedChunkWithoutStamp,
     ] {
         let (_tmp, root, model) = text_project("cache-damage");
         let expected = source_records(&root);
@@ -137,12 +162,29 @@ fn a_damaged_cache_is_read_from_the_source_and_rebuild_repairs_it() {
             warned,
             !matches!(
                 kind,
-                Damage::FlippedChunkWithoutStamp | Damage::FlippedChunkWithoutGeneration
+                Damage::FlippedChunkWithoutStamp
+                    | Damage::FlippedChunkWithoutGeneration
+                    | Damage::KindFlippedChunkWithoutStamp
             ),
             "{kind:?}: 손상 경고 {:?}",
             report.issues
         );
 
+        if warned {
+            // 경고는 실제로 cache를 고치는 길만 말합니다(CLI·MCP 쓰기는 손상된 cache를 고치지 않음).
+            let message = &report
+                .issues
+                .iter()
+                .find(|issue| issue.code == "cache-damaged")
+                .unwrap()
+                .message;
+            assert!(
+                message.contains("stellar cache rebuild") && !message.contains("다음 저장"),
+                "{kind:?}: {message}"
+            );
+        }
+
+        // kind 필드 손상도 rebuild가 매번 실패하지 않고 격리한 뒤 고칩니다(두 번 불러도 같은 결과).
         let rebuilt = rebuild(&root, &LockPolicy::None).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
         assert!(
             matches!(rebuilt, Rebuild::Rebuilt { .. }),
@@ -177,6 +219,337 @@ fn a_damaged_cache_is_read_from_the_source_and_rebuild_repairs_it() {
             );
         }
     }
+}
+
+/// 둘째 root 문서(첫 문서 fixture와 id가 겹치지 않음).
+fn second_document() -> DocumentModel {
+    let id = |n: u64| StableId::new_v7(2_000_000_000_000 + n, 0x0456, n);
+    stellar_document::context::fixtures::SceneBuilder::new(id(1), id(2), id(3), id(10))
+        .frame(id(11), id(10))
+        .frame(id(12), id(10))
+        .build()
+}
+
+fn copy_model(model: &DocumentModel) -> DocumentModel {
+    let (mut copy, _) = DocumentModel::from_records(model.to_records().unwrap()).unwrap();
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
+/// root 문서가 둘인 텍스트 원본 프로젝트와 원본에서 만든 cache(Cache 짝). CLI·MCP 쓰기는 이 프로젝트에 chunk 전용으로
+/// 씁니다(원본은 root 문서 하나만 담는 저장 경로라 cache만 앞섬).
+fn two_root_project(tag: &str) -> (TempDir, PathBuf, DocumentModel, DocumentModel) {
+    let tmp = TempDir::new(tag);
+    let root = tmp.path.join("project");
+    crate::test_support::scaffold_project(&root);
+    let (first, second) = (crate::test_support::large_document(12), second_document());
+    let mut files = stellar_project::document_io::source_v4::project::encode(
+        &SourceLibrary::default().join(copy_model(&first)),
+    )
+    .unwrap()
+    .files;
+    files.extend(
+        stellar_project::document_io::source_v4::documents::encode(
+            first.document_id(),
+            &[copy_model(&second)],
+        )
+        .unwrap(),
+    );
+    stellar_project::document_io::session::commit_files(&root, &SourceBase::default(), &files)
+        .unwrap();
+    assert!(matches!(
+        rebuild(&root, &LockPolicy::None).unwrap(),
+        Rebuild::Rebuilt { .. }
+    ));
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::Cache);
+    (tmp, root, first, second)
+}
+
+/// 첫 문서의 node 하나의 이름을 CLI·MCP 쓰기 경로로 바꿉니다. root 문서가 둘이라 cache에만 씁니다(Forward).
+fn edit_first_in_cache_only(root: &Path, first: &DocumentModel, name: &str) -> StableId {
+    let node = first
+        .to_records()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|node| node.parent.is_some())
+        .unwrap()
+        .id;
+    let snapshot = open_snapshot(root).unwrap();
+    let outcome = crate::apply::apply(
+        root,
+        &crate::apply::ApplyRequest {
+            base_revision: snapshot.revision(),
+            document: first.document_id(),
+            commands: vec![crate::apply::CommandInput::Rename {
+                node,
+                name: name.into(),
+            }],
+        },
+        crate::apply::ApplyMode::Write,
+        &LockPolicy::None,
+    )
+    .unwrap();
+    assert!(
+        matches!(outcome.source, Some(save::SourceWrite::ChunkOnly { .. })),
+        "{:?}",
+        outcome.source
+    );
+    assert_eq!(observe(root).unwrap().plan, OpenPlan::Forward);
+    node
+}
+
+fn display_name(snapshot: &ProjectSnapshot, document: StableId, node: StableId) -> String {
+    snapshot
+        .document_records(document)
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|record| record.id == node)
+        .unwrap()
+        .display_name
+}
+
+/// current generation의 chunk 파일 가운데 원본 직렬화에 같은 주소가 있는지(`reproducible`)로 고른 가장 큰 파일. `avoid`에
+/// 든 payload hash는 고르지 않습니다.
+fn pick_chunk(root: &Path, reproducible: bool, avoid: &[ContentHash]) -> PathBuf {
+    let source =
+        stellar_project::cache::SourceChunks::from_source(&read_source(root).unwrap().unwrap())
+            .unwrap();
+    let loaded = stellar_storage::generation::loader::load_current_generation(
+        root,
+        crate::test_support::project_id(),
+    )
+    .unwrap();
+    loaded
+        .manifest
+        .chunk_pointers
+        .iter()
+        .filter(|pointer| {
+            source
+                .payload(&pointer.content_hash, pointer.kind)
+                .is_some()
+                == reproducible
+                && !avoid.contains(&pointer.content_hash)
+        })
+        .map(|pointer| {
+            root.join(
+                stellar_storage::chunk::path::ChunkObjectPath::for_hash(&pointer.content_hash)
+                    .to_relative_path(),
+            )
+        })
+        .max_by_key(|path| std::fs::metadata(path).unwrap().len())
+        .expect("고를 chunk")
+}
+
+/// 문서의 chunk payload hash.
+fn document_hashes(model: &DocumentModel) -> Vec<ContentHash> {
+    stellar_project::document_io::serialize::serialize_document(model)
+        .unwrap()
+        .chunks()
+        .iter()
+        .map(|chunk| ContentHash::compute(&chunk.payload))
+        .collect()
+}
+
+#[test]
+fn a_forward_cache_with_a_damaged_other_document_keeps_cache_only_edits() {
+    // 반박 검토 재현: root 문서 둘, CLI 편집(cache에만 씀), 다른 문서의 chunk 손상, rebuild. 고치기 전 rebuild는 원본에서
+    // cache를 다시 만들어 첫 문서의 편집을 조용히 지웠습니다.
+    let (_tmp, root, first, second) = two_root_project("forward-repair");
+    let node = edit_first_in_cache_only(&root, &first, "앞선 편집");
+    let current = stellar_storage::generation::current::read_current_pointer(&root).unwrap();
+    // 둘째 문서만 쓰는 chunk(원본에서 같은 내용을 만들 수 있음)를 손상시킵니다.
+    let damaged = pick_chunk(&root, true, &document_hashes(&first));
+    flip_byte(&damaged, None);
+
+    // 읽기: 첫 문서는 cache의 편집 그대로, 둘째 문서는 손상 chunk만 원본의 같은 주소 chunk로 대신 읽어 원본과 같습니다.
+    let snapshot = open_snapshot(&root).unwrap();
+    assert_eq!(snapshot.open_plan(), OpenPlan::Forward);
+    assert_eq!(
+        display_name(&snapshot, first.document_id(), node),
+        "앞선 편집"
+    );
+    let mut expected = second.to_records().unwrap();
+    expected.sort_canonical();
+    assert_eq!(
+        snapshot.document_records(second.document_id()).unwrap(),
+        expected
+    );
+    let report = validate_snapshot(&snapshot);
+    assert!(report.is_valid(), "{report:?}");
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "cache-damaged" && issue.message.contains("그 편집은")),
+        "{:?}",
+        report.issues
+    );
+
+    // rebuild: 새 generation을 쓰지 않고 손상 chunk만 다시 써서 cache에만 있는 편집과 stamp(Forward)를 지킵니다.
+    let repaired = rebuild(&root, &LockPolicy::None).unwrap();
+    assert!(
+        matches!(repaired, Rebuild::Repaired { chunks: 1, manifest, .. } if manifest == current),
+        "{repaired:?}"
+    );
+    assert_eq!(
+        stellar_storage::generation::current::read_current_pointer(&root).unwrap(),
+        current
+    );
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::Forward);
+    assert!(
+        stellar_project::cache::quarantine_count(&root) >= 1,
+        "손상 파일 격리"
+    );
+    let reopened = open_snapshot(&root).unwrap();
+    assert_eq!(
+        display_name(&reopened, first.document_id(), node),
+        "앞선 편집"
+    );
+    assert_eq!(
+        reopened.document_records(second.document_id()).unwrap(),
+        expected
+    );
+    assert!(reopened.issues().is_empty(), "{:?}", reopened.issues());
+    assert_eq!(rebuild(&root, &LockPolicy::None).unwrap(), Rebuild::Fresh);
+}
+
+#[test]
+fn a_forward_cache_with_unreproducible_damage_is_not_replaced_without_consent() {
+    // cache에만 있는 편집을 담은 chunk가 손상되면 원본으로 똑같이 만들 수 없습니다. 원본의 옛 내용으로 읽거나 덮지 않고,
+    // `--discard-cache-edits`를 고를 때만 원본에서 다시 만듭니다.
+    let (_tmp, root, first, _) = two_root_project("forward-refuse");
+    let node = edit_first_in_cache_only(&root, &first, "앞선 편집");
+    let original = display_name(&open_snapshot(&root).unwrap(), first.document_id(), node);
+    assert_eq!(original, "앞선 편집");
+    let current = stellar_storage::generation::current::read_current_pointer(&root).unwrap();
+    let damaged = pick_chunk(&root, false, &[]);
+    flip_byte(&damaged, None);
+    let damaged_bytes = std::fs::read(&damaged).unwrap();
+
+    let snapshot = open_snapshot(&root).unwrap();
+    let error = snapshot.document_records(first.document_id()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("원본의 옛 내용으로 대신 읽지 않았습니다"),
+        "{error}"
+    );
+    assert!(!validate_snapshot(&snapshot).is_valid());
+
+    let refused = rebuild(&root, &LockPolicy::None).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            crate::git_cache::CacheCommandError::Cache(
+                stellar_project::cache::CacheError::CacheAhead(_)
+            )
+        ),
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().contains("--discard-cache-edits"),
+        "{refused}"
+    );
+    // 아무것도 쓰지 않았습니다.
+    assert_eq!(
+        stellar_storage::generation::current::read_current_pointer(&root).unwrap(),
+        current
+    );
+    assert_eq!(std::fs::read(&damaged).unwrap(), damaged_bytes);
+    assert_eq!(stellar_project::cache::quarantine_count(&root), 0);
+
+    // 사용자가 고르면 원본에서 다시 만들고, cache에만 있던 편집은 사라집니다.
+    let rebuilt = crate::git_cache::rebuild_with(
+        &root,
+        &LockPolicy::None,
+        stellar_project::cache::CacheEdits::Discard,
+    )
+    .unwrap();
+    assert!(matches!(rebuilt, Rebuild::Rebuilt { .. }), "{rebuilt:?}");
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::Cache);
+    let reopened = open_snapshot(&root).unwrap();
+    assert_ne!(
+        display_name(&reopened, first.document_id(), node),
+        "앞선 편집"
+    );
+}
+
+#[test]
+fn a_forward_cache_with_a_damaged_manifest_does_not_open_from_the_source() {
+    // manifest가 손상되면 cache에만 있는 편집을 읽을 수 없습니다. 원본의 옛 상태를 최신처럼 열지 않습니다.
+    let (_tmp, root, first, _) = two_root_project("forward-manifest");
+    edit_first_in_cache_only(&root, &first, "앞선 편집");
+    let current = stellar_storage::generation::current::read_current_pointer(&root).unwrap();
+    let manifest = root.join(".stellar/cache/chunks/generations").join(format!(
+        "{}.starmanifest",
+        current.to_string().replace(':', "-")
+    ));
+    let mut bytes = std::fs::read(&manifest).unwrap();
+    bytes.push(b'x');
+    std::fs::write(&manifest, bytes).unwrap();
+    assert!(matches!(
+        open_snapshot(&root),
+        Err(OpenError::CacheAhead(_))
+    ));
+    assert!(matches!(
+        rebuild(&root, &LockPolicy::None),
+        Err(crate::git_cache::CacheCommandError::Cache(
+            stellar_project::cache::CacheError::CacheAhead(_)
+        ))
+    ));
+    let status = crate::git_cache::status(&root).unwrap();
+    assert!(status.cache_damage.is_some(), "{status:?}");
+}
+
+#[test]
+fn a_write_over_an_unreadable_pointer_says_how_to_repair_it() {
+    let (tmp, root, model) = text_project("pointer-write");
+    std::fs::write(
+        current_pointer_path(&root),
+        b"garbage
+",
+    )
+    .unwrap();
+    let snapshot = open_snapshot(&root).unwrap();
+    let node = model
+        .to_records()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|node| node.parent.is_some())
+        .unwrap()
+        .id;
+    let error = crate::apply::apply(
+        &root,
+        &crate::apply::ApplyRequest {
+            base_revision: snapshot.revision(),
+            document: model.document_id(),
+            commands: vec![crate::apply::CommandInput::Rename {
+                node,
+                name: "x".into(),
+            }],
+        },
+        crate::apply::ApplyMode::Write,
+        &LockPolicy::Required {
+            dir: tmp.path.join("locks"),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("stellar cache rebuild"),
+        "{error}"
+    );
+}
+
+#[test]
+fn cache_status_reports_a_damaged_manifest() {
+    let (_tmp, root, _) = text_project("status-manifest");
+    assert_eq!(crate::git_cache::status(&root).unwrap().cache_damage, None);
+    damage(&root, Damage::Manifest);
+    let status = crate::git_cache::status(&root).unwrap();
+    assert!(status.cache_damage.is_some(), "{status:?}");
 }
 
 #[test]

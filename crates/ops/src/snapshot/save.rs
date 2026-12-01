@@ -257,7 +257,13 @@ fn write_documents(
     let current = match read_current_pointer(root) {
         Ok(current) => Some(current),
         Err(CurrentPointerError::Missing { .. }) => None,
-        Err(e) => return Err(SaveError::Write(e.to_string())),
+        // 읽을 수 없는 pointer 위에는 쓰지 않습니다. 고치는 길을 함께 알립니다(ADR-0152 결정 1).
+        Err(e) => {
+            return Err(SaveError::Write(format!(
+                "{e}. 로컬 cache(.stellar/cache)가 손상됐으면 `stellar cache rebuild`가 텍스트 원본에서 다시 \
+                 만듭니다. 그 뒤 다시 시도하세요"
+            )))
+        }
     };
     if current != snapshot.current_manifest() {
         return Err(SaveError::ConcurrentWrite);

@@ -5,8 +5,10 @@
 //! 계획이 요구하는 맞춤 쓰기(원본 전환·cache 다시 만들기)는 호출자가 합니다([`super::ProjectWindowSession::reconcile`]).
 //!
 //! 원본이 있는 프로젝트의 cache는 언제든 다시 만들 수 있는 사본입니다(ADR-0059 결정 3). cache를 읽을 수 없으면
-//! (pointer·manifest·chunk 손상, Cache·Forward 계획) 열기를 실패시키지 않고 원본에서 읽습니다([`OpenPlan::FromText`],
-//! ADR-0152 결정 1). 원본에서 읽은 열기([`ReadMode::Open`])는 옛 cache 문서를 읽지 않고, 맞춤 쓰기가 원본을 다시
+//! (pointer·manifest·chunk 손상, Cache 계획) 열기를 실패시키지 않고 원본에서 읽습니다([`OpenPlan::FromText`],
+//! ADR-0152 결정 1). cache가 원본보다 앞서면(Forward 계획, 원본에 없는 편집) 원본으로 대신 읽지 않고
+//! [`WindowSessionLoadError::CacheAhead`]를 돌려줍니다. 열기가 원본에서 똑같이 만들 수 있는 손상을 고친 뒤 다시
+//! 읽습니다. 원본에서 읽은 열기([`ReadMode::Open`])는 옛 cache 문서를 읽지 않고, 맞춤 쓰기가 원본을 다시
 //! 인코딩하지 않고 cache만 원본에서 다시 만듭니다([`CacheRebuild`], ADR-0152 결정 6).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -209,14 +211,12 @@ pub(crate) fn read_disk_state(
         OpenPlan::Forward | OpenPlan::Migrate => {
             let disk = match read_disk_document(identity, pick) {
                 Ok(disk) => disk,
-                // 원본이 있으면(Forward) 읽을 수 없는 cache의 앞선 편집은 잃고 원본에서 읽습니다. 원본이 없으면(Migrate)
-                // cache가 유일한 원본이라 오류입니다.
+                // Forward의 cache에는 원본에 없는 편집이 있어 원본은 최신이 아닙니다. 원본으로 대신 읽으면 그 편집을
+                // 잃으므로(열기 맞춤 쓰기가 원본에서 cache를 다시 씀) 읽지 않고 알립니다. 열기가 원본에서 똑같이 만들
+                // 수 있는 손상을 고친 뒤 다시 읽습니다(ADR-0152 결정 1). 원본이 없으면(Migrate) cache가 유일한
+                // 원본이라 그대로 오류입니다.
                 Err(error) if mode == ReadMode::Open && text.is_some() && cache_damaged(&error) => {
-                    let text = text.expect("원본이 있음");
-                    let mut state = from_text(identity, pick, text, current, mode, style_defaults)?;
-                    state.cache_damage = Some(error.to_string());
-                    state.recovered = recovered;
-                    return Ok(state);
+                    return Err(WindowSessionLoadError::CacheAhead(error.to_string()));
                 }
                 Err(error) => return Err(error),
             };

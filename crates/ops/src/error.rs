@@ -54,6 +54,9 @@ pub enum OpenError {
         /// 이유.
         message: String,
     },
+    /// cache가 원본보다 앞서(원본에 없는 편집이 cache에만 있음) 텍스트 원본으로 대신 읽을 수 없는데, cache의 generation을
+    /// 열 수 없습니다(ADR-0152 결정 1). 값은 cache 오류 문장입니다.
+    CacheAhead(String),
 }
 
 impl fmt::Display for OpenError {
@@ -74,6 +77,13 @@ impl fmt::Display for OpenError {
             OpenError::Document(e) => write!(f, "문서 manifest를 해석할 수 없습니다: {e}"),
             OpenError::Migration(e) => write!(f, "메모리 migration 실패: {e}"),
             OpenError::Journal { message, .. } => f.write_str(message),
+            OpenError::CacheAhead(reason) => write!(
+                f,
+                "로컬 cache에 텍스트 원본에 없는 편집이 있는데 cache를 열 수 없습니다({reason}). 원본으로 대신 읽으면 그 \
+                 편집이 빠지므로 열지 않았습니다. `stellar cache rebuild <프로젝트>`가 원본에서 똑같이 만들 수 있는 \
+                 손상을 고칩니다. 고칠 수 없으면 `stellar cache rebuild --discard-cache-edits <프로젝트>`가 그 편집을 \
+                 버리고 원본에서 다시 만듭니다"
+            ),
         }
     }
 }

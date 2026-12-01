@@ -8,9 +8,10 @@
 //! | [`migrate_layout`] | 옛 배치(`design/current`·`generations/`·`objects/`)를 cache 위치로 옮김(옛 pointer가 cache pointer를 바꿈) | Git snapshot을 푼 비공개 폴더 |
 //! | [`migrate_working_tree`] | 작업 트리의 옛 배치: 원본이 있으면 옮기되 옛 pointer는 버리고, 없으면 원본으로 변환([`convert_legacy`]) | 열기 관찰(`document_io::session::observe`), semantic Git, `stellar cache status·migrate` |
 //! | [`convert_legacy`] | 원본 없는 옛 chunk 프로젝트를 텍스트 원본으로 바꾸고 cache에 복사(옛 배치는 Git에 들어갈 때까지 둠) | 열기 관찰, `stellar cache migrate --convert` |
-//! | [`rebuild_from_text`] | 원본과 짝이 아니거나 손상된 cache를 원본에서 다시 만듦(짝이면 모든 chunk를 검증, [`verify_current_cache`]) | clone 직후·Git pull 뒤 `stellar cache rebuild`, materialize한 Git snapshot |
+//! | [`rebuild_from_text`]·[`rebuild_from_text_with`] | 원본과 짝이 아니거나 손상된 cache를 원본에서 다시 만듦(짝이면 모든 chunk를 검증, [`inspect_current_cache`]). cache가 원본보다 앞서면 원본으로 덮지 않고 원본에서 똑같이 만들 수 있는 손상만 고침 | clone 직후·Git pull 뒤 `stellar cache rebuild`, materialize한 Git snapshot, 앱 창 열기(cache가 앞선 손상) |
+//! | [`SourceChunks`]·[`load_document_with_source_chunks`] | 손상된 chunk를 원본에서 같은 주소(hash·kind)로 만든 chunk로 대신 읽음(cache revision 그대로) | CLI·MCP snapshot의 문서 읽기(cache가 앞선 손상) |
 //! | [`plan_text_cache`]·[`write_text_cache`] | 원본에서 해석한 문서로 cache generation·stamp를 씀(옛 chunk를 검증 없이 잇지 않고 손상 파일은 격리) | [`rebuild_from_text`], 앱 창의 원본에서 읽은 열기 |
-//! | [`quarantine_cache_file`] | cache 안 손상 파일을 지우지 않고 `.stellar/cache/quarantine/`으로 옮김 | [`write_text_cache`] |
+//! | [`quarantine_cache_file`] | cache 안 손상 파일을 지우지 않고 `.stellar/cache/quarantine/`으로 옮김 | [`write_text_cache`], 앞선 cache 고치기 |
 //! | [`collect_garbage`] | 보존 정책 밖 manifest·chunk와 유예가 지난 격리 파일을 지움 | `stellar cache gc`, `stellar cache migrate` |
 //! | [`untrack_legacy`] | Git index에서 옛 배치 경로를 뺌(작업 트리·HEAD는 그대로) | semantic Git stage·unstage·commit, `stellar cache migrate` |
 //! | [`prepare_snapshot`] | materialize한 Git snapshot(HEAD·index·후보·merge stage)의 cache를 원본에서 만듦 | semantic Git, HEAD 비교 |
@@ -39,17 +40,20 @@ use stellar_document::model::DocumentModel;
 use stellar_document::records::NodePayload;
 use stellar_git_porcelain::runner::argv;
 use stellar_git_porcelain::trust::GatedGitRunner;
+use stellar_storage::chunk::envelope::ChunkKindCode;
 use stellar_storage::chunk::id::ChunkId;
 use stellar_storage::chunk::kinds::KIND_ASSET_METADATA;
 use stellar_storage::chunk::path::ChunkObjectPath;
 use stellar_storage::chunk::planner::LogicalChunkState;
+use stellar_storage::chunk::pointer::ChunkPointer;
 use stellar_storage::chunk::store::{ChunkStore, ChunkStoreError};
 use stellar_storage::gc::mark::mark_reachable;
 use stellar_storage::gc::retention::{retained_generations, RetentionInput, RetentionPolicy};
 use stellar_storage::gc::sweep::sweep_unreferenced;
 use stellar_storage::generation::current::{read_current_pointer, CurrentPointerError};
+use stellar_storage::generation::lazy::LazyGeneration;
 use stellar_storage::generation::loader::{
-    load_current_generation, read_manifest_file, verify_generation, LoadError, LoadedGeneration,
+    read_manifest_file, verify_generation, LoadError, LoadedGeneration,
 };
 use stellar_storage::hash::ContentHash;
 use stellar_storage::location::{
@@ -115,6 +119,10 @@ pub enum CacheError {
     /// 변환한 뒤 아직 Git에 넣지 않은 사이 작업 트리의 옛 pointer가 바뀌었습니다(다른 commit checkout 등). 변환한 원본과
     /// 옛 배치가 다른 상태를 가리키므로 아무것도 옮기지 않습니다.
     LegacyChanged,
+    /// cache가 원본보다 앞서(원본에 없는 편집이 cache에만 있음, [`OpenPlan::Forward`]) 손상됐고, 손상된 내용을 원본에서
+    /// 똑같이 만들 수 없습니다. 원본으로 다시 만들면 그 편집을 잃으므로 아무것도 쓰지 않았습니다([`CacheEdits::Discard`]를
+    /// 고르면 다시 만듭니다, ADR-0152 결정 2). 이유 문장입니다.
+    CacheAhead(String),
 }
 
 impl fmt::Display for CacheError {
@@ -137,6 +145,12 @@ impl fmt::Display for CacheError {
             CacheError::LegacyChanged => f.write_str(
                 "텍스트 원본으로 바꾼 뒤 Git에 넣기 전에 예전 저장 배치(design/current)가 바뀌었습니다. 바꾼 원본과 \
                  예전 배치가 서로 다른 상태라 옮기지 않았습니다. 어느 쪽을 남길지 정한 뒤 다른 쪽을 지우십시오",
+            ),
+            CacheError::CacheAhead(reason) => write!(
+                f,
+                "로컬 cache에 텍스트 원본에 없는 편집이 있는데 cache가 손상되었고, 손상된 내용을 원본에서 똑같이 \
+                 만들 수 없어 아무것도 바꾸지 않았습니다: {reason}. 원본에서 cache를 다시 만들면 원본에 없는 편집을 \
+                 잃습니다. 그래도 다시 만들려면 `stellar cache rebuild --discard-cache-edits <프로젝트>`를 쓰십시오"
             ),
         }
     }
@@ -284,34 +298,84 @@ pub enum Rebuild {
         /// 새 manifest hash.
         manifest: ContentHash,
     },
+    /// cache가 원본보다 앞선([`OpenPlan::Forward`]) current generation을 그대로 두고, 손상되거나 없는 chunk 파일만
+    /// 원본에서 똑같이 만든 내용(같은 hash·kind)으로 다시 썼습니다. cache에만 있는 편집과 stamp는 그대로입니다
+    /// (ADR-0152 결정 2).
+    Repaired {
+        /// current generation 번호(바뀌지 않음).
+        generation: u64,
+        /// current manifest hash(바뀌지 않음).
+        manifest: ContentHash,
+        /// 다시 쓴 chunk 수.
+        chunks: usize,
+    },
     /// 텍스트 원본이 없습니다(옛 chunk 프로젝트 또는 빈 폴더). 쓰지 않았습니다.
     NoTextSource,
+}
+
+/// cache가 원본보다 앞서(원본에 없는 편집이 cache에만 있음) 손상됐을 때 [`rebuild_from_text_with`]가 할 일
+/// (ADR-0152 결정 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheEdits {
+    /// 원본에서 똑같이 만들 수 있는 손상만 고치고, 아니면 아무것도 쓰지 않고 [`CacheError::CacheAhead`]입니다(기본).
+    Keep,
+    /// 고칠 수 없으면 원본에서 다시 만듭니다. cache에만 있던 편집을 잃습니다(`stellar cache rebuild
+    /// --discard-cache-edits`).
+    Discard,
+}
+
+/// [`rebuild_from_text_with`]`(root, CacheEdits::Keep)`: cache에만 있는 편집을 버리지 않습니다.
+pub fn rebuild_from_text(root: &Path) -> Result<Rebuild, CacheError> {
+    rebuild_from_text_with(root, CacheEdits::Keep)
 }
 
 /// 원본과 짝이 아닌 cache를 텍스트 원본에서 다시 만듭니다(clone 직후 cache가 없을 때, Git pull·checkout 뒤, cache가
 /// 손상됐을 때).
 ///
-/// 열기 계획([`OpenPlan`])이 [`OpenPlan::FromText`]이면 다시 만듭니다. [`OpenPlan::Cache`]·[`OpenPlan::Forward`]이면
-/// stamp 짝만 믿지 않고 current generation의 모든 chunk를 읽어 검증하고([`verify_current_cache`]), 검증이 실패하면
-/// 원본에서 다시 만듭니다(ADR-0059 결정 3, ADR-0152 결정 2). 원본 문서를 chunk로 직렬화하고 문서가 참조하는 이미지
-/// record를 asset metadata chunk로 더해 새 generation을 쓴 뒤(옛 current가 읽히면 그 다음 번호) stamp를 씁니다
-/// ([`plan_text_cache`]·[`write_text_cache`]). 원본이 Git 원본이라 옛 cache chunk를 검증 없이 이어 쓰지 않습니다. 교차
-/// 프로세스 저장 잠금은 호출자가 잡습니다(materialize한 비공개 snapshot은 잠금 대상이 아님). 원본 파일은 쓰지 않습니다.
-pub fn rebuild_from_text(root: &Path) -> Result<Rebuild, CacheError> {
+/// 열기 계획([`OpenPlan`])에 따라 다릅니다(ADR-0059 결정 3, ADR-0152 결정 2).
+///
+/// - [`OpenPlan::FromText`]: 원본 문서를 chunk로 직렬화하고 문서가 참조하는 이미지 record를 asset metadata chunk로 더해
+///   새 generation을 쓴 뒤(옛 current가 읽히면 그 다음 번호) stamp를 씁니다([`plan_text_cache`]·[`write_text_cache`]).
+///   원본이 Git 원본이라 옛 cache chunk를 검증 없이 이어 쓰지 않습니다.
+/// - [`OpenPlan::Cache`]: stamp 짝만 믿지 않고 current generation의 모든 chunk를 읽어 검증하고([`inspect_current_cache`]),
+///   실패하면 위와 같이 원본에서 다시 만듭니다(cache와 원본이 같은 의미라 잃는 것이 없음).
+/// - [`OpenPlan::Forward`]: cache에 원본에 없는 편집이 있습니다. 검증이 실패하면 원본으로 덮지 않고, 손상되거나 없는
+///   chunk를 원본에서 똑같이(같은 hash·kind) 만들 수 있을 때만 그 파일을 다시 써서 current generation을 고칩니다
+///   ([`Rebuild::Repaired`]). 만들 수 없으면 `edits`가 [`CacheEdits::Keep`]일 때 아무것도 쓰지 않고
+///   [`CacheError::CacheAhead`]이고, [`CacheEdits::Discard`]일 때만 원본에서 다시 만듭니다.
+///
+/// 교차 프로세스 저장 잠금은 호출자가 잡습니다(materialize한 비공개 snapshot은 잠금 대상이 아님). 원본 파일은 쓰지
+/// 않습니다.
+pub fn rebuild_from_text_with(root: &Path, edits: CacheEdits) -> Result<Rebuild, CacheError> {
     let disk = observe(root).map_err(|error| CacheError::Source(error.to_string()))?;
-    rebuild_observed(root, disk)
+    rebuild_observed(root, disk, edits)
 }
 
-/// [`rebuild_from_text`] 본체(관찰한 디스크 상태에서).
+/// [`rebuild_from_text_with`] 본체(관찰한 디스크 상태에서).
 fn rebuild_observed(
     root: &Path,
     disk: crate::document_io::session::DiskSource,
+    edits: CacheEdits,
 ) -> Result<Rebuild, CacheError> {
     match disk.plan {
         OpenPlan::Migrate | OpenPlan::Empty => return Ok(Rebuild::NoTextSource),
-        OpenPlan::Cache | OpenPlan::Forward => {
-            if verify_current_cache(root, project_id(root)?).is_ok() {
+        OpenPlan::Cache => {
+            if inspect_current_cache(root, project_id(root)?).is_ok() {
                 return Ok(Rebuild::Fresh);
+            }
+        }
+        OpenPlan::Forward => {
+            let damage = match inspect_current_cache(root, project_id(root)?) {
+                Ok(_) => return Ok(Rebuild::Fresh),
+                Err(damage) => damage,
+            };
+            let files = disk.text.as_ref().expect("Forward 계획에는 원본이 있음");
+            match repair_from_source(root, &damage, files)? {
+                Ok(repaired) => return Ok(repaired),
+                Err(reason) if edits == CacheEdits::Keep => {
+                    return Err(CacheError::CacheAhead(reason))
+                }
+                Err(_) => {}
             }
         }
         OpenPlan::FromText => {}
@@ -335,14 +399,245 @@ fn rebuild_observed(
 /// 길이·hash 확인(V.2.6). stamp 짝은 cache가 원본과 같은 의미라는 기록일 뿐 파일이 온전하다는 보장이 아니므로,
 /// `stellar cache rebuild`가 "fresh"라고 답하기 전에 이 검증을 합니다(ADR-0152 결정 2). 실패하면 이유 문장입니다.
 pub fn verify_current_cache(root: &Path, project_id: StableId) -> Result<LoadedGeneration, String> {
-    let loaded = load_current_generation(root, project_id).map_err(|error| error.to_string())?;
-    let store = ChunkStore::new(root);
-    for pointer in &loaded.manifest.chunk_pointers {
-        store
-            .read_chunk(&pointer.content_hash, pointer.kind)
-            .map_err(|error| error.to_string())?;
+    inspect_current_cache(root, project_id).map_err(|damage| damage.reason)
+}
+
+/// 검증하지 못한 current generation([`inspect_current_cache`]).
+#[derive(Debug, Clone)]
+pub struct CacheDamage {
+    /// 읽은 current generation. current pointer나 manifest를 읽을 수 없거나 다른 프로젝트의 것이면 `None`입니다.
+    pub loaded: Option<Box<LoadedGeneration>>,
+    /// 읽거나 검증할 수 없는 chunk pointer(파일 없음·손상, manifest 순서).
+    pub chunks: Vec<ChunkPointer>,
+    /// 첫 실패의 이유.
+    pub reason: String,
+}
+
+/// [`verify_current_cache`]와 같은 검증을 하되 실패를 끝까지 모읍니다: pointer와 manifest를 읽을 수 없으면 그 이유,
+/// 아니면 검증할 수 없는 모든 chunk pointer입니다(파일이 없는 chunk 포함). 쓰지 않습니다.
+pub fn inspect_current_cache(
+    root: &Path,
+    project_id: StableId,
+) -> Result<LoadedGeneration, CacheDamage> {
+    let unreadable = |reason: String| CacheDamage {
+        loaded: None,
+        chunks: Vec::new(),
+        reason,
+    };
+    let hash = read_current_pointer(root).map_err(|error| unreadable(error.to_string()))?;
+    let manifest =
+        read_manifest_file(root, &hash).map_err(|error| unreadable(error.to_string()))?;
+    if manifest.project_id != project_id {
+        return Err(unreadable(
+            LoadError::WrongProjectId {
+                expected: project_id,
+                found: manifest.project_id,
+            }
+            .to_string(),
+        ));
     }
-    Ok(loaded)
+    let store = ChunkStore::new(root);
+    let mut chunks = Vec::new();
+    let mut reason = None;
+    for pointer in &manifest.chunk_pointers {
+        if let Err(error) = store.read_chunk(&pointer.content_hash, pointer.kind) {
+            reason.get_or_insert_with(|| error.to_string());
+            chunks.push(*pointer);
+        }
+    }
+    let loaded = LoadedGeneration {
+        manifest_hash: hash,
+        manifest,
+    };
+    match reason {
+        None => Ok(loaded),
+        Some(reason) => Err(CacheDamage {
+            loaded: Some(Box::new(loaded)),
+            chunks,
+            reason,
+        }),
+    }
+}
+
+/// 원본을 cache chunk로 직렬화한 결과를 주소(payload hash·kind)로 찾는 표. chunk는 content-addressed라, 같은 주소의
+/// 원본 chunk는 손상 전 cache chunk와 bytes가 같습니다(ADR-0152 결정 1·2). 문서·추가 root 문서·문서가 참조하는 이미지
+/// record chunk를 담습니다([`plan_text_cache`]와 같은 직렬화).
+#[derive(Debug, Clone, Default)]
+pub struct SourceChunks {
+    by_address: BTreeMap<(ContentHash, u32), Vec<u8>>,
+}
+
+impl SourceChunks {
+    /// 원본 파일을 해석해 모든 root 문서와 이미지 record를 chunk로 직렬화합니다.
+    pub fn from_source(
+        files: &crate::document_io::session::SourceFiles,
+    ) -> Result<SourceChunks, CacheError> {
+        let (project, extras) = decode_source_with_extras(files)
+            .map_err(|error| CacheError::Source(error.to_string()))?;
+        let (model, library) = SourceLibrary::split(project);
+        let documents: Vec<&DocumentModel> = std::iter::once(&model).chain(&extras).collect();
+        let states = text_cache_states(&documents, &library.images)?;
+        let mut by_address = BTreeMap::new();
+        for state in states.states {
+            if let LogicalChunkState::Dirty { kind, payload, .. } = state {
+                by_address.insert((ContentHash::compute(&payload), kind.0), payload);
+            }
+        }
+        Ok(SourceChunks { by_address })
+    }
+
+    /// 이 주소(payload hash·kind)의 원본 chunk payload.
+    pub fn payload(&self, hash: &ContentHash, kind: ChunkKindCode) -> Option<&[u8]> {
+        self.by_address.get(&(*hash, kind.0)).map(Vec::as_slice)
+    }
+}
+
+/// 손상되거나 없는 chunk를 원본에서 같은 주소로 만든 chunk로 대신 읽는 원천(ADR-0152 결정 1). 온전한 chunk는 cache에서
+/// 읽으므로 결과는 cache revision 그대로입니다(원본에 없는 편집 포함). 대신 읽은 수를 셉니다.
+struct SourceBackedChunks<'a> {
+    lazy: &'a LazyGeneration,
+    pointers: BTreeMap<ChunkId, ChunkPointer>,
+    source: &'a SourceChunks,
+    replaced: usize,
+}
+
+impl crate::document_io::load::ChunkSource for SourceBackedChunks<'_> {
+    fn read_chunk(
+        &mut self,
+        chunk: ChunkId,
+    ) -> Result<Vec<u8>, crate::document_io::load::ChunkSourceError> {
+        match self
+            .lazy
+            .read_chunk_payload(chunk, &mut stellar_storage::generation::lazy::NoopRecorder)
+        {
+            Ok(payload) => Ok(payload),
+            Err(error) => {
+                let replacement = self
+                    .pointers
+                    .get(&chunk)
+                    .and_then(|pointer| self.source.payload(&pointer.content_hash, pointer.kind));
+                match replacement {
+                    Some(payload) => {
+                        self.replaced += 1;
+                        Ok(payload.to_vec())
+                    }
+                    None => Err(crate::document_io::load::ChunkSourceError {
+                        chunk,
+                        message: error.to_string(),
+                    }),
+                }
+            }
+        }
+    }
+}
+
+/// 열린 generation에서 문서 하나를 읽되, 손상되거나 없는 chunk는 원본에서 같은 주소로 만든 chunk로 대신 읽습니다
+/// (ADR-0152 결정 1). 같은 주소의 원본 chunk가 없는 손상은 그대로 오류입니다(원본의 다른 내용으로 채우지 않음). 성공하면
+/// 문서와 대신 읽은 chunk 수입니다.
+pub fn load_document_with_source_chunks(
+    lazy: &LazyGeneration,
+    document: StableId,
+    source: &SourceChunks,
+) -> Result<
+    (crate::document_io::load::LoadedDocument, usize),
+    crate::document_io::load::LoadDocumentError,
+> {
+    let payload = crate::document_io::load::find_document_manifest(lazy, document)?;
+    let mut chunks = SourceBackedChunks {
+        lazy,
+        pointers: lazy
+            .manifest()
+            .chunk_pointers
+            .iter()
+            .map(|pointer| (pointer.chunk_id, *pointer))
+            .collect(),
+        source,
+        replaced: 0,
+    };
+    let loaded = crate::document_io::load::load_document(payload, &mut chunks)?;
+    Ok((loaded, chunks.replaced))
+}
+
+/// cache가 원본보다 앞선 current generation의 손상을 원본으로 고칩니다(ADR-0152 결정 2). 손상되거나 없는 모든 chunk가
+/// 원본 직렬화에 같은 주소(hash·kind)로 있으면 그 bytes로 다시 쓰고(같은 자리의 손상 파일은 격리) 다시 검증해
+/// [`Rebuild::Repaired`]입니다. manifest·current pointer·stamp는 바꾸지 않습니다. 고칠 수 없으면 아무것도 쓰지 않고 안쪽
+/// `Err(이유)`입니다. 교차 프로세스 저장 잠금은 호출자가 잡습니다.
+fn repair_from_source(
+    root: &Path,
+    damage: &CacheDamage,
+    files: &crate::document_io::session::SourceFiles,
+) -> Result<Result<Rebuild, String>, CacheError> {
+    let Some(loaded) = &damage.loaded else {
+        return Ok(Err(format!(
+            "current generation을 읽을 수 없습니다: {}",
+            damage.reason
+        )));
+    };
+    let source = SourceChunks::from_source(files)?;
+    let missing = damage
+        .chunks
+        .iter()
+        .filter(|pointer| {
+            source
+                .payload(&pointer.content_hash, pointer.kind)
+                .is_none()
+        })
+        .count();
+    if missing > 0 {
+        return Ok(Err(format!(
+            "손상되거나 없는 chunk {}개 가운데 {missing}개는 원본에 같은 내용이 없습니다(처음 손상: {})",
+            damage.chunks.len(),
+            damage.reason
+        )));
+    }
+    let mut quarantined = Vec::new();
+    for pointer in &damage.chunks {
+        let payload = source
+            .payload(&pointer.content_hash, pointer.kind)
+            .expect("위에서 확인함");
+        write_repaired_chunk(root, pointer.kind, payload, &mut quarantined)?;
+    }
+    match inspect_current_cache(root, loaded.manifest.project_id) {
+        Ok(repaired) => Ok(Ok(Rebuild::Repaired {
+            generation: repaired.manifest.generation,
+            manifest: repaired.manifest_hash,
+            chunks: damage.chunks.len(),
+        })),
+        Err(still) => Ok(Err(format!(
+            "고친 뒤에도 검증하지 못했습니다: {}",
+            still.reason
+        ))),
+    }
+}
+
+/// chunk 하나를 chunk store로 씁니다: 같으면 재사용, 없으면 쓰고, 같은 자리의 손상 파일은 격리한 뒤 다시 씁니다.
+fn write_repaired_chunk(
+    root: &Path,
+    kind: ChunkKindCode,
+    payload: &[u8],
+    quarantined: &mut Vec<PathBuf>,
+) -> Result<(), CacheError> {
+    let store = ChunkStore::new(root);
+    loop {
+        match store.write_chunk(kind, payload) {
+            Ok(_) => return Ok(()),
+            Err(ChunkStoreError::CorruptExisting { path })
+                if quarantined.len() < MAX_QUARANTINE =>
+            {
+                let hash = ContentHash::compute(payload);
+                let Some(damaged) = damaged_chunk_at(root, &hash, kind, &path) else {
+                    return Err(CacheError::Write(
+                        ChunkStoreError::CorruptExisting { path }.to_string(),
+                    ));
+                };
+                quarantined.push(
+                    quarantine_cache_file(root, &damaged)
+                        .map_err(|error| CacheError::Write(error.to_string()))?,
+                );
+            }
+            Err(error) => return Err(CacheError::Write(error.to_string())),
+        }
+    }
 }
 
 /// 원본에서 해석한 문서로 만든 cache generation 쓰기 계획([`plan_text_cache`]).
@@ -409,40 +704,11 @@ pub fn plan_text_cache(
     documents: &[&DocumentModel],
     images: &BTreeMap<StableId, AssetRecord>,
 ) -> Result<TextCachePlan, CacheError> {
-    let source_error = |error: &dyn fmt::Display| CacheError::Source(error.to_string());
-    let mut states = Vec::new();
-    let mut referenced: BTreeSet<StableId> = BTreeSet::new();
-    let mut roots = Vec::with_capacity(documents.len());
-    let mut document_chunks = Vec::with_capacity(documents.len());
-    for document in documents {
-        let records = document.to_records().map_err(|e| source_error(&e))?;
-        referenced.extend(records.nodes.iter().filter_map(|node| match &node.payload {
-            NodePayload::Image(image) => Some(image.asset.id()),
-            _ => None,
-        }));
-        let serialized =
-            serialize_records_with_context(&records, &document.context().live(document))
-                .map_err(|e| source_error(&e))?;
-        document_chunks.push(
-            serialized
-                .chunks()
-                .iter()
-                .map(|chunk| chunk.chunk_id)
-                .collect(),
-        );
-        states.extend(serialized.to_dirty_states());
-        roots.push(document.document_id());
-    }
-    for (id, record) in images.iter().filter(|(id, _)| referenced.contains(*id)) {
-        states.push(LogicalChunkState::Dirty {
-            chunk_id: ChunkId::from_stable_id(*id),
-            kind: KIND_ASSET_METADATA,
-            schema_version: 1,
-            payload: record
-                .encode()
-                .map_err(|error| CacheError::Source(format!("이미지 record: {error:?}")))?,
-        });
-    }
+    let TextCacheStates {
+        states,
+        roots,
+        document_chunks,
+    } = text_cache_states(documents, images)?;
     let (base_hash, base_manifest, pointer_damaged) = match read_current_pointer(root) {
         Ok(hash) => {
             let manifest = read_manifest_file(root, &hash)
@@ -492,6 +758,63 @@ pub fn plan_text_cache(
         document_chunks,
         pointer_damaged,
         same_as_current,
+    })
+}
+
+/// 원본 문서들을 cache chunk로 직렬화한 결과([`text_cache_states`]).
+struct TextCacheStates {
+    /// 문서 chunk와 문서가 참조하는 이미지 record chunk(모두 Dirty).
+    states: Vec<LogicalChunkState>,
+    /// root 문서 id(입력 순서).
+    roots: Vec<StableId>,
+    /// 문서별(입력 순서) chunk id.
+    document_chunks: Vec<BTreeSet<ChunkId>>,
+}
+
+/// 문서들(첫 root 문서와 추가 root 문서)을 chunk로 직렬화하고 문서가 참조하는 이미지 record를 asset metadata chunk로
+/// 더합니다([`plan_text_cache`]·[`SourceChunks`] 공용).
+fn text_cache_states(
+    documents: &[&DocumentModel],
+    images: &BTreeMap<StableId, AssetRecord>,
+) -> Result<TextCacheStates, CacheError> {
+    let source_error = |error: &dyn fmt::Display| CacheError::Source(error.to_string());
+    let mut states = Vec::new();
+    let mut referenced: BTreeSet<StableId> = BTreeSet::new();
+    let mut roots = Vec::with_capacity(documents.len());
+    let mut document_chunks = Vec::with_capacity(documents.len());
+    for document in documents {
+        let records = document.to_records().map_err(|e| source_error(&e))?;
+        referenced.extend(records.nodes.iter().filter_map(|node| match &node.payload {
+            NodePayload::Image(image) => Some(image.asset.id()),
+            _ => None,
+        }));
+        let serialized =
+            serialize_records_with_context(&records, &document.context().live(document))
+                .map_err(|e| source_error(&e))?;
+        document_chunks.push(
+            serialized
+                .chunks()
+                .iter()
+                .map(|chunk| chunk.chunk_id)
+                .collect(),
+        );
+        states.extend(serialized.to_dirty_states());
+        roots.push(document.document_id());
+    }
+    for (id, record) in images.iter().filter(|(id, _)| referenced.contains(*id)) {
+        states.push(LogicalChunkState::Dirty {
+            chunk_id: ChunkId::from_stable_id(*id),
+            kind: KIND_ASSET_METADATA,
+            schema_version: 1,
+            payload: record
+                .encode()
+                .map_err(|error| CacheError::Source(format!("이미지 record: {error:?}")))?,
+        });
+    }
+    Ok(TextCacheStates {
+        states,
+        roots,
+        document_chunks,
     })
 }
 
@@ -590,45 +913,77 @@ fn repair_chunks(
     plan: &SavePlan,
     quarantined: &mut Vec<PathBuf>,
 ) -> Result<(), CacheError> {
-    let store = ChunkStore::new(root);
     for write in &plan.dirty_chunks {
-        loop {
-            match store.write_chunk(write.kind, &write.payload) {
-                Ok(_) => break,
-                Err(ChunkStoreError::CorruptExisting { path })
-                    if quarantined.len() < MAX_QUARANTINE =>
-                {
-                    let Some(damaged) = damaged_chunk(root, plan, &path) else {
-                        return Err(CacheError::Write(
-                            ChunkStoreError::CorruptExisting { path }.to_string(),
-                        ));
-                    };
-                    quarantined.push(
-                        quarantine_cache_file(root, &damaged)
-                            .map_err(|error| CacheError::Write(error.to_string()))?,
-                    );
-                }
-                Err(error) => return Err(CacheError::Write(error.to_string())),
-            }
-        }
+        write_repaired_chunk(root, write.kind, &write.payload, quarantined)?;
     }
     Ok(())
 }
 
-/// 쓰기가 거부한 chunk 자리(`path`)의 기존 파일이 손상이면 그 절대 경로를 돌려줍니다. 같은 payload의 다른 kind로 온전한
-/// chunk(진짜 충돌)이면 `None`입니다(격리하면 그 chunk를 쓰는 다른 세대가 깨지므로).
+/// 쓰기가 거부한 chunk 자리(`path`)의 기존 파일이 손상이면 그 절대 경로를 돌려줍니다([`damaged_chunk_at`]).
 fn damaged_chunk(root: &Path, plan: &SavePlan, path: &ChunkObjectPath) -> Option<PathBuf> {
     let write = plan
         .dirty_chunks
         .iter()
         .find(|write| ChunkObjectPath::for_hash(&ContentHash::compute(&write.payload)) == *path)?;
+    damaged_chunk_at(
+        root,
+        &ContentHash::compute(&write.payload),
+        write.kind,
+        path,
+    )
+}
+
+/// `hash`·`kind` chunk를 쓰려는데 거부된 자리(`path`)의 기존 파일이 손상이면 그 절대 경로, 진짜 충돌이면 `None`입니다.
+///
+/// 파일 header의 kind가 기대와 다를 때(KindMismatch)가 판단할 곳입니다. header의 kind 4 byte는 payload hash가 덮지
+/// 않으므로, byte 하나가 뒤집힌 손상 파일도 "같은 payload의 다른 kind인 온전한 chunk"처럼 읽힙니다. 그래서 그 파일을
+/// header의 kind로 다시 읽어 온전하고, cache의 어느 manifest가 그 (hash, kind)를 가리킬 때만 진짜 충돌로 봅니다(격리하면
+/// 그 세대가 깨지므로). 가리키는 manifest가 없으면 손상(또는 아무도 쓰지 않는 파일)이라 격리합니다(ADR-0152 결정 2).
+/// 정규 파일이 아니거나 다른 이유로 읽을 수 없으면 손상입니다.
+fn damaged_chunk_at(
+    root: &Path,
+    hash: &ContentHash,
+    kind: ChunkKindCode,
+    path: &ChunkObjectPath,
+) -> Option<PathBuf> {
     let absolute = root.join(path.to_relative_path());
     let regular = std::fs::symlink_metadata(&absolute).is_ok_and(|metadata| metadata.is_file());
-    let hash = ContentHash::compute(&write.payload);
-    match ChunkStore::new(root).read_chunk(&hash, write.kind) {
-        Err(ChunkStoreError::KindMismatch { .. }) if regular => None,
+    let store = ChunkStore::new(root);
+    match store.read_chunk(hash, kind) {
+        Err(ChunkStoreError::KindMismatch { found, .. })
+            if regular
+                && store.read_chunk(hash, found).is_ok()
+                && manifest_references(root, hash, found) =>
+        {
+            None
+        }
         _ => Some(absolute),
     }
+}
+
+/// cache의 manifest 파일 가운데 하나라도 `hash`·`kind` chunk를 가리키는지. 읽을 수 없는 manifest는 건너뜁니다.
+fn manifest_references(root: &Path, hash: &ContentHash, kind: ChunkKindCode) -> bool {
+    let dir = cache_dir(root).join(stellar_storage::location::GENERATIONS_DIR);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(manifest) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".starmanifest"))
+            .and_then(|stem| stem.split_once('-'))
+            .and_then(|(algo, hex)| format!("{algo}:{hex}").parse::<ContentHash>().ok())
+        else {
+            return false;
+        };
+        read_manifest_file(root, &manifest).is_ok_and(|manifest| {
+            manifest
+                .chunk_pointers
+                .iter()
+                .any(|pointer| pointer.content_hash == *hash && pointer.kind == kind)
+        })
+    })
 }
 
 /// cache 격리 폴더(프로젝트 root 기준).
@@ -766,7 +1121,11 @@ fn snapshot_from_text(
         _ => None,
     };
     let Some((store, key, project, source)) = reusable else {
-        return Ok(SnapshotCache::Built(rebuild_observed(root, disk)?));
+        return Ok(SnapshotCache::Built(rebuild_observed(
+            root,
+            disk,
+            CacheEdits::Keep,
+        )?));
     };
     if let Some((generation, manifest)) = store.restore(&key, root, project, source) {
         return Ok(SnapshotCache::Reused {
@@ -774,7 +1133,7 @@ fn snapshot_from_text(
             manifest,
         });
     }
-    let built = rebuild_observed(root, disk)?;
+    let built = rebuild_observed(root, disk, CacheEdits::Keep)?;
     if let Rebuild::Rebuilt { manifest, .. } = built {
         // 보관 실패는 다음 snapshot이 원본에서 다시 만들 뿐입니다.
         let _ = store.publish(&key, root, project, manifest, SystemTime::now());
@@ -1059,6 +1418,62 @@ mod tests {
     fn default_retention_reads_the_repository_config() {
         let policy = default_retention();
         assert!(policy.keep_recent_generations >= 1);
+    }
+
+    /// chunk header의 kind 필드(payload hash가 덮지 않음)가 뒤집힌 파일은 손상으로 보고 격리 대상입니다. 같은 payload의
+    /// 다른 kind chunk를 cache의 manifest가 가리키면 진짜 충돌이라 격리하지 않습니다(그 세대가 깨지므로).
+    #[test]
+    fn a_flipped_kind_field_is_damage_but_a_referenced_other_kind_is_a_collision() {
+        let root = std::env::temp_dir().join(format!("stellar-kind-field-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = StableId::new_v7(1, 0x0abc, 0x0123);
+        let payload = b"kind field fixture".to_vec();
+        let kind = KIND_ASSET_METADATA;
+        let other = ChunkKindCode(kind.0 ^ 0x40);
+        let plan = build_save_plan(
+            None,
+            project,
+            1,
+            &[LogicalChunkState::Dirty {
+                chunk_id: ChunkId::from_stable_id(StableId::new_v7(2, 0x0abc, 0x0123)),
+                kind,
+                schema_version: 1,
+                payload: payload.clone(),
+            }],
+            Vec::new(),
+        )
+        .unwrap();
+        run_save(
+            &root,
+            &plan,
+            &mut SavedGenerationState::new(None),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let hash = ContentHash::compute(&payload);
+        let path = ChunkObjectPath::for_hash(&hash);
+        let absolute = root.join(path.to_relative_path());
+
+        // current manifest가 (hash, kind)를 가리키므로 다른 kind로 쓰려는 것은 진짜 충돌입니다.
+        assert_eq!(damaged_chunk_at(&root, &hash, other, &path), None);
+
+        // kind 필드 byte 하나가 뒤집히면 그 kind를 가리키는 manifest가 없으므로 손상입니다.
+        let mut bytes = std::fs::read(&absolute).unwrap();
+        bytes[12] ^= 0xff;
+        std::fs::write(&absolute, &bytes).unwrap();
+        assert_eq!(
+            damaged_chunk_at(&root, &hash, kind, &path),
+            Some(absolute.clone())
+        );
+        let mut quarantined = Vec::new();
+        write_repaired_chunk(&root, kind, &payload, &mut quarantined).unwrap();
+        assert_eq!(quarantined.len(), 1);
+        assert_eq!(
+            ChunkStore::new(&root).read_chunk(&hash, kind).unwrap(),
+            payload
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

@@ -41,26 +41,52 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
   것으로 봅니다(계획 `FromText`, 이유는 `DiskSource::cache_damage`). 원본이 없는 chunk 프로젝트는 cache가 유일한 원본이라
   지금처럼 오류입니다.
 - `open_snapshot`은 원본이 있으면(읽을 수 없어도) generation·manifest·DocumentManifest chunk를 열지 못할 때 cache 없이
-  원본에서 읽습니다. 문서를 읽다가 chunk 손상을 만나면 열 때 메모리로 읽은 원본을 해석해 그 문서를 돌려줍니다(같은
-  snapshot 안에서 섞이지 않음). 둘 다 `cache-damaged` 경고를 남깁니다(`ProjectSnapshot::issues`).
-- 앱 창 열기(`ReadMode::Open`)도 Cache·Forward 계획에서 cache를 읽을 수 없으면 원본에서 읽고, 열기 맞춤 쓰기(결정 6)가
-  cache를 새로 씁니다(`ProjectWindowSession::cache_damage`). Forward 계획의 cache에만 있던 편집은 읽을 수 없으므로 잃습니다.
+  원본에서 읽습니다. cache와 원본이 짝인(Cache 계획) snapshot이 문서를 읽다가 chunk 손상을 만나면 열 때 메모리로 읽은
+  원본을 해석해 그 문서를 돌려줍니다(같은 의미라 같은 snapshot 안에서 섞이지 않음). 둘 다 `cache-damaged` 경고를 남깁니다
+  (`ProjectSnapshot::issues`).
+- cache가 원본보다 앞서면(Forward 계획: CLI·MCP의 chunk 전용 쓰기로 원본에 없는 편집이 cache에만 있음) 원본은 최신
+  상태가 아니므로 원본으로 대신 읽지 않습니다. 원본으로 대신 읽으면 그 편집이 결과에서 빠지고, 그 snapshot 위의 쓰기가
+  편집을 지우며, 손상 문서만 원본으로 읽으면 같은 snapshot 안에서 cache revision과 원본의 옛 내용이 섞이기 때문입니다.
+  - generation·manifest·DocumentManifest chunk를 열 수 없으면 열기가 `cache-ahead` 오류(exit 65)입니다
+    (`OpenError::CacheAhead`).
+  - 문서를 읽다가 chunk 손상을 만나면 손상되거나 없는 chunk만, 원본을 cache와 같은 방법으로 직렬화해 같은 주소(payload
+    hash·kind)로 나오는 chunk로 대신 읽습니다(`stellar_project::cache::load_document_with_source_chunks`). chunk는
+    content-addressed라 같은 주소의 bytes는 손상 전 cache chunk와 같고, 결과는 cache revision 그대로입니다(`cache-damaged`
+    경고). 같은 주소가 원본에 없으면(cache에만 있는 편집을 담은 chunk) 그 문서 읽기는 오류입니다.
+- 앱 창 열기(`ReadMode::Open`)도 Cache 계획에서 cache를 읽을 수 없으면 원본에서 읽고, 열기 맞춤 쓰기(결정 6)가 cache를
+  새로 씁니다(`ProjectWindowSession::cache_damage`). Forward 계획이면 원본으로 대신 열지 않고, 저장 잠금 안에서
+  `stellar cache rebuild`와 같은 고치기(결정 2)를 한 뒤 다시 읽습니다. 고칠 수 없으면 열지 않습니다
+  (`WindowSessionLoadError::CacheAhead`). 원본에서 다시 만들어 cache에만 있는 편집을 버릴지는 사용자가
+  `stellar cache rebuild --discard-cache-edits`로 정합니다.
+- current pointer 자체가 손상되면 cache가 원본보다 앞섰는지 알 수 없습니다(stamp와 비교할 current가 없음). 이때는 위
+  첫 항목대로 원본에서 읽고, 고치기는 손상 pointer를 격리한 뒤 원본에서 cache를 만듭니다. 그 pointer가 가리키던 cache에만
+  있는 편집은 Stellar가 찾아 읽을 수 없습니다(격리한 pointer와 옛 manifest·chunk는 GC 유예 동안 남음).
 - 다시 불러오기·외부 변경 반영(`ReadMode::Reload`)은 맞춤 쓰기를 다음 저장에 미루므로(ADR-0088 결정 4) 저장 base로 삼을
   cache가 필요합니다. 그래서 cache를 읽을 수 없으면 지금처럼 반영하지 않습니다(UX.4.4). 다시 열면 고쳐집니다.
 
 ### 2. cache 다시 만들기는 손상 chunk를 검증 없이 이어 쓰지 않고, 손상 파일은 격리한다
 
 - `stellar cache rebuild`는 stamp가 짝이어도 current generation의 모든 chunk를 읽어 검증한 뒤에만 "fresh"라고 답합니다
-  (`stellar_project::cache::verify_current_cache`). 검증이 실패하면 원본에서 다시 만듭니다.
+  (`stellar_project::cache::inspect_current_cache`). 검증이 실패하면 계획에 따라 다릅니다.
+  - Cache 계획(원본과 짝): 원본에서 다시 만듭니다. cache와 원본이 같은 의미라 잃는 것이 없습니다.
+  - Forward 계획(cache가 앞섬): 원본으로 덮지 않습니다. 손상되거나 없는 chunk가 모두 원본 직렬화에 같은 주소(payload
+    hash·kind)로 있으면 그 파일만 그 bytes로 다시 쓰고(같은 자리의 손상 파일은 아래처럼 격리) current generation·stamp는
+    그대로 둡니다(`Rebuild::Repaired`, CLI 결과의 `repaired_chunks`). cache에만 있는 편집과 Forward 상태가 남습니다. 하나라도
+    원본에 없거나 manifest를 읽을 수 없으면 아무것도 쓰지 않고 `cache-ahead` 오류(exit 65, `CacheError::CacheAhead`)입니다.
+    `stellar cache rebuild --discard-cache-edits`(`CacheEdits::Discard`)를 줄 때만 원본에서 다시 만들고, 그때 cache에만 있던
+    편집을 잃습니다.
 - 원본에서 cache를 만들 때(`plan_text_cache`·`write_text_cache`, rebuild·앱 창 열기·Git snapshot 공용) 옛 generation의 chunk를
   재사용 판단에 쓰지 않고 모든 chunk를 쓰기 계획에 둡니다. 이미 있는 object는 chunk store가 bytes를 비교해 재사용하므로,
   손상 object를 가리키는 새 generation은 생기지 않습니다. 옛 current pointer가 읽히면 쓰기 직전 base 확인에 쓰고, 그
   manifest가 읽히면 다음 번호를 씁니다. 그 manifest가 이미 같은 chunk 집합·root 문서·schema이면 새 generation을 쓰지 않고
   chunk 파일만 검증·복구한 뒤 stamp를 맞춥니다(generation 번호가 의미 변화 없이 늘지 않음).
 - 같은 hash 자리에 손상 파일(주소와 내용이 맞지 않는 chunk·manifest, 읽을 수 없는 current pointer)이 있으면 덮어쓰지 않고
-  `.stellar/cache/quarantine/`으로 옮긴 뒤 씁니다(기술 아키텍처 §22.4 손상 데이터 보존). 같은 payload의 다른 kind chunk처럼
-  그 파일이 온전하면 격리하지 않고 오류입니다. chunk store의 `write_chunk`는 지금처럼 기존 파일을 고치지 않습니다(격리는
-  cache를 다시 만드는 경로만 합니다).
+  `.stellar/cache/quarantine/`으로 옮긴 뒤 씁니다(기술 아키텍처 §22.4 손상 데이터 보존). chunk header의 kind 필드는 payload
+  hash가 덮지 않으므로, kind byte 하나가 뒤집힌 손상 파일도 "같은 payload의 다른 kind인 온전한 chunk"처럼 읽힙니다. 그래서
+  기대와 다른 kind의 파일은 그 kind로 다시 읽어 온전하고 cache의 어느 manifest가 그 (hash, kind)를 가리킬 때만 진짜 충돌로
+  보고 격리하지 않고 오류입니다(격리하면 그 세대가 깨지므로). 가리키는 manifest가 없으면 손상(또는 아무도 쓰지 않는
+  파일)이라 격리합니다. chunk store의 `write_chunk`는 지금처럼 기존 파일을 고치지 않습니다(격리는 cache를 다시 만들거나
+  고치는 경로만 합니다).
 - 격리 파일 이름은 원래 cache 상대 경로와 격리 시각이고, `stellar cache gc`가 보존 정책의 유예 시간(`grace_period_seconds`)이
   지난 것을 지웁니다. `stellar cache status`가 격리 파일 수를 보고합니다.
 
@@ -71,7 +97,7 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
 | code | 심각도 | 뜻 |
 |---|---|---|
 | `source-unreadable` | 오류 | 원본을 읽거나 해석할 수 없음(파일·줄·열이 있으면 함께) |
-| `cache-damaged` | 경고 | cache를 읽을 수 없어 원본에서 읽음 |
+| `cache-damaged` | 경고 | cache를 읽을 수 없어 원본에서 읽음(cache가 앞서면 손상 chunk만 원본의 같은 주소 chunk로 대신 읽음) |
 | `save-quarantined` | 경고 | 중단된 저장 복구가 판정하지 못한 대상을 남기고 거래를 보존함 |
 | `save-recovered` | 정보 | 중단된 저장을 정해진 방향으로 맞춤 |
 
@@ -79,6 +105,11 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
 - `diagnose`·`query project`·`inspect --structure`와 MCP 검증·진단·프로젝트 구조는 결과에 같은 `issues`를 싣습니다(명령
   자체는 성공). MCP 검증의 `valid`도 오류 진단이 있으면 `false`입니다.
 - `semantic-diff`·`semantic-merge`·`diff-summary`는 원본을 읽을 수 없는 입력을 `source-unreadable` 오류(exit 65)로 끝냅니다.
+- `cache-damaged` 경고는 실제로 cache를 고치는 길만 적습니다(`stellar cache rebuild`나 앱에서 프로젝트 열기). CLI·MCP 쓰기는
+  손상된 cache를 고치지 않기 때문입니다(manifest 손상 위의 쓰기는 원본만 쓰고, 읽을 수 없는 current pointer 위의 쓰기는
+  거부하며 `stellar cache rebuild`를 안내함). `stellar cache status`의 `cache_damage`는 읽을 수 없는 current pointer와, 열기와
+  같은 범위(manifest·DocumentManifest chunk)의 검사 실패를 보고합니다. 문서 내용 chunk까지 검증하는 것은
+  `stellar cache rebuild`입니다.
 
 ### 4. 문서 파일 없이 문서 원본 파일이 있으면 오류다
 
@@ -106,7 +137,9 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
   않습니다.
 - 공용 저장 잠금 안에서 current pointer가 읽을 때와 같을 때만 씁니다(그 사이 다른 writer가 쓴 cache를 덮지 않음). 앱 창
   writer 기록(ADR-0083 결정 2)은 pointer를 바꾸기 전에 남깁니다. 실패하면 읽을 수 있는 옛 cache를 base로 읽어 두고 다음
-  저장이 저장 경로로 맞춥니다.
+  저장이 저장 경로로 맞춥니다. 옛 cache의 이 문서도 손상으로 읽을 수 없지만 cache가 원본과 짝이면(stamp가 이 원본 digest와
+  current를 가리킴) current manifest만 base로 둡니다. base가 없으면 다음 저장이 디스크의 current와 달라 거부되어, 편집은
+  되는데 저장이 안 되는 상태가 되기 때문입니다.
 - 추가 root 문서도 원본에서 cache에 담으므로, 원본이 앞선 열기 뒤 cache의 추가 문서가 낡은 채 stamp만 맞춰지는 일이
   없습니다.
 
@@ -125,11 +158,18 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
 | 다시 불러오기·외부 변경 반영도 원본으로 대신 읽고 즉시 cache를 다시 만듦 | document thread에서 쓰지 않는다는 원칙(기술 아키텍처 §6.4, ADR-0088 결정 4)과 깨진 외부 변경은 반영하지 않는다는 UX.4.4와 어긋납니다. 다시 열기가 고칩니다. 미선택 |
 | journal이 잡혀 있으면 기다리지 않고 바로 읽기 | 진행 중 저장의 반쯤 쓴 파일을 읽습니다. 짧게 기다린 뒤 오류로 알립니다. 미선택 |
 | 원본 진단을 문서 진단(`document-load`)에 섞음 | 문서 목록이 빈 경우(cache 없음) 담을 곳이 없습니다. 프로젝트 수준 `issues`로 둡니다. 미선택 |
+| cache가 앞선(Forward) 손상도 원본에서 다시 만듦 | root 문서가 둘 이상인 프로젝트의 CLI·MCP 쓰기는 cache에만 쓰므로, 다른 문서의 chunk 하나만 손상돼도 읽을 수 있는 cache 전용 편집까지 조용히 지웁니다(반박 검토가 재현). 미선택 |
+| cache가 앞선 snapshot의 손상 문서를 원본의 그 문서로 읽음 | 같은 snapshot 안에서 cache revision과 원본의 옛 내용이 섞이고, 그 위의 쓰기가 옛 내용을 cache에 씁니다. 미선택 |
+| cache가 앞선 손상은 언제나 멈추고 명시적 선택을 요구 | 원본에서 똑같이 만들 수 있는 손상(편집하지 않은 문서의 chunk)까지 사용자에게 편집을 버릴지 묻게 됩니다. chunk는 content-addressed라 같은 주소의 원본 chunk는 bytes가 같으므로 고칩니다. 그대로 만들 수 없을 때만 멈춥니다. 미선택 |
+| kind가 다른 기존 chunk는 언제나 진짜 충돌로 봄(이전 안) | kind 필드는 payload hash가 덮지 않아, byte 하나 손상에도 rebuild가 매번 "불변성 위반"으로 실패하고 사용자가 cache를 손으로 지워야 합니다. manifest가 가리킬 때만 충돌로 봅니다. 미선택 |
 
 ## Consequences
 
 - 장점
-  - cache는 실제로 언제 지워지거나 깨져도 되는 사본이 됩니다. 사용자가 `.stellar/cache`를 손으로 지울 일이 없습니다.
+  - cache는 실제로 언제 지워지거나 깨져도 되는 사본이 됩니다. 원본과 짝이거나 원본이 앞선 cache의 손상(chunk header의 kind
+    필드 손상 포함)은 열기나 `stellar cache rebuild`가 고치므로 사용자가 `.stellar/cache`를 손으로 지울 일이 없습니다.
+  - cache에만 있는 편집(CLI·MCP의 chunk 전용 쓰기)을 손상 복구가 조용히 지우지 않습니다. 원본에서 똑같이 만들 수 있는
+    손상은 그 편집을 지킨 채 고치고, 아니면 사용자가 `--discard-cache-edits`로 정합니다.
   - cache가 있든 없든 같은 원본에 같은 판정을 냅니다. clone 직후 CI가 깨진 원본을 통과시키지 않습니다.
   - 중단된 저장 뒤 CLI·MCP 읽기가 섞인 원본을 보지 않고, 보존한 거래를 알리고 정리할 수 있습니다.
   - cache 없는 앱 창 열기가 원본을 다시 쓰지 않아 빨라지고, 손으로 쓴 원본을 바꾸지 않습니다.
@@ -139,20 +179,31 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
     한 번 더 읽습니다.
   - CLI·MCP 쓰기(`ops::snapshot::save`)는 base chunk를 검증하지 않습니다. 손상 chunk와 같은 hash로 다시 직렬화된 chunk는 계속
     그 object를 가리킬 수 있습니다. 읽기는 원본으로 대신 읽고 `stellar cache rebuild`나 다음 앱 창 열기가 고칩니다.
-  - 읽을 수 없는 current pointer 위의 CLI·MCP 쓰기는 지금처럼 거부됩니다(쓰기 경로는 이 결정 밖). `stellar cache rebuild`가
-    pointer를 격리하고 고칩니다.
+  - 읽을 수 없는 current pointer 위의 CLI·MCP 쓰기는 지금처럼 거부됩니다(쓰기 경로는 이 결정 밖). 오류 문장이
+    `stellar cache rebuild`를 안내하고, rebuild가 pointer를 격리하고 고칩니다.
+  - cache가 원본보다 앞서고 손상을 원본에서 똑같이 만들 수 없으면, CLI·MCP·앱은 그 cache를 열지 않거나(manifest·
+    DocumentManifest 손상) 그 문서를 읽지 않습니다. `stellar cache rebuild --discard-cache-edits`로 편집을 버리기 전까지
+    그 프로젝트(또는 문서)를 쓸 수 없습니다. 원본의 옛 상태를 최신처럼 보이는 것보다 낫다고 판단했습니다.
+  - current pointer가 손상되면 cache가 앞섰는지 알 수 없어(결정 1) 원본에서 읽고 고치기가 원본에서 cache를 만듭니다. 그
+    pointer가 가리키던 cache 전용 편집은 Stellar가 되살리지 않습니다(격리한 pointer와 옛 파일은 GC 유예 동안 남음).
+  - 앱 창 열기 맞춤 쓰기가 실패하고(잠금·I/O 등), 이 문서를 읽을 수 없고, cache가 원본과 짝도 아니면(stamp 없음 등)
+    base가 없어 다음 저장이 거부될 수 있습니다. 쓰기 경로(저장 함수)가 손상 cache를 격리하고 새로 쓰는 일은 이 결정
+    밖입니다.
 
 ## Compatibility
 
 - 저장 형식(원본·chunk·manifest·stamp·journal manifest)은 바꾸지 않습니다. 새 로컬 폴더 `.stellar/cache/quarantine/`은 Git 밖
   cache 안이고(`.stellar/cache/.gitignore`), 옛 버전은 이 폴더를 모릅니다(읽지 않음).
 - CLI 결과에 필드가 더해집니다: `validate`·`diagnose`·`query project`·`inspect --structure`의 `issues`, `cache status`의
-  `cache_damage`·`cache_quarantine`·`journal_quarantine`·`recovered`, `cache gc`의 `quarantine_deleted`. 새 명령
-  `cache clean-journal`. 새 오류 code `source-unreadable`·`save-in-progress`·`save-recovery`. MCP 검증·진단 page header와
-  프로젝트 구조에 `issues`가 더해집니다.
-- 공개 Rust API: `ObserveError::Journal`, `DiskSource::{cache_damage, recovered}`, `OpenError::Journal`,
-  `CompareError::Source`, `ValidationReport::issues`, `ProjectStructure::issues`, `SnapshotDiagnostics::issues`,
-  `GcReport::quarantine_deleted`, `WindowSessionLoadError::Journal`가 더해집니다.
+  `cache_damage`·`cache_quarantine`·`journal_quarantine`·`recovered`, `cache gc`의 `quarantine_deleted`, `cache rebuild` 결과
+  객체의 `repaired_chunks`(current를 그대로 두고 고쳤을 때만). 새 명령 `cache clean-journal`, `cache rebuild`의 새 선택
+  `--discard-cache-edits`. 새 오류 code `source-unreadable`·`save-in-progress`·`save-recovery`·`cache-ahead`(exit 65). MCP
+  검증·진단 page header와 프로젝트 구조에 `issues`가 더해집니다.
+- 공개 Rust API: `ObserveError::Journal`, `DiskSource::{cache_damage, recovered}`, `session::observe_reporting`,
+  `OpenError::{Journal, CacheAhead}`, `CompareError::Source`, `ValidationReport::issues`, `ProjectStructure::issues`,
+  `SnapshotDiagnostics::issues`, `GcReport::quarantine_deleted`, `WindowSessionLoadError::{Journal, CacheAhead}`,
+  `cache::{CacheError::CacheAhead, Rebuild::Repaired, CacheEdits, rebuild_from_text_with, inspect_current_cache, CacheDamage,
+  SourceChunks, load_document_with_source_chunks}`, `git_cache::rebuild_with`가 더해집니다.
 
 ## Performance
 

@@ -194,13 +194,28 @@ impl SnapshotIssue {
         }
     }
 
+    /// cache를 읽을 수 없어 텍스트 원본에서 읽었다는 경고. 고치는 길은 실제로 cache를 고치는 것만 적습니다(CLI·MCP
+    /// 쓰기는 손상된 cache를 고치지 않음).
     fn cache_damaged(reason: &str) -> SnapshotIssue {
         SnapshotIssue::plain(
             IssueSeverity::Warning,
             "cache-damaged",
             format!(
-                "로컬 cache(.stellar/cache)를 읽을 수 없어 텍스트 원본에서 읽었습니다. 다음 저장이나 \
-                 `stellar cache rebuild`가 cache를 새로 만듭니다: {reason}"
+                "로컬 cache(.stellar/cache)를 읽을 수 없어 텍스트 원본에서 읽었습니다. `stellar cache rebuild`나 앱에서 \
+                 프로젝트를 열면 cache를 새로 만듭니다: {reason}"
+            ),
+        )
+    }
+
+    /// cache가 원본보다 앞선 snapshot에서 손상된 chunk를 원본에서 같은 주소로 만든 chunk로 대신 읽었다는 경고.
+    fn cache_chunks_replaced(reason: &str) -> SnapshotIssue {
+        SnapshotIssue::plain(
+            IssueSeverity::Warning,
+            "cache-damaged",
+            format!(
+                "로컬 cache(.stellar/cache)의 chunk가 손상되어, 같은 내용(같은 hash)을 텍스트 원본에서 만들어 읽었습니다. \
+                 원본에 없는 cache의 편집은 그대로 읽었습니다. `stellar cache rebuild`가 손상 파일을 고칩니다(그 편집은 \
+                 유지): {reason}"
             ),
         )
     }
@@ -299,10 +314,12 @@ pub struct ProjectSnapshot {
     text: TextState,
     /// 열 때 정해진 진단(원본 읽기 실패·cache 손상·복구한 저장, ADR-0152).
     issues: Vec<SnapshotIssue>,
-    /// cache chunk를 읽지 못한 문서 읽기가 처음 만든 원본 해석 결과(ADR-0152 결정 1).
+    /// cache chunk를 읽지 못한 문서 읽기가 처음 만든 원본 해석 결과(ADR-0152 결정 1, Cache 계획).
     fallback: std::sync::OnceLock<Result<SourceFallback, SourceDiagnostic>>,
-    /// 원본으로 대신 읽게 만든 첫 cache 오류.
-    fallback_reason: std::sync::OnceLock<String>,
+    /// cache가 원본보다 앞선 snapshot에서 손상 chunk를 대신할 원본 chunk(ADR-0152 결정 1, Forward 계획).
+    source_chunks: std::sync::OnceLock<Result<stellar_project::cache::SourceChunks, String>>,
+    /// 원본으로 대신 읽게 만든 첫 cache 손상의 경고.
+    fallback_issue: std::sync::OnceLock<SnapshotIssue>,
 }
 
 impl ProjectSnapshot {
@@ -405,9 +422,9 @@ impl ProjectSnapshot {
     /// 함께 싣습니다. 원본을 읽을 수 없는 snapshot을 "문서 0개"로 보고하지 않기 위함입니다.
     pub fn issues(&self) -> Vec<SnapshotIssue> {
         let mut issues = self.issues.clone();
-        if let Some(reason) = self.fallback_reason.get() {
+        if let Some(issue) = self.fallback_issue.get() {
             if !issues.iter().any(|issue| issue.code == "cache-damaged") {
-                issues.push(SnapshotIssue::cache_damaged(reason));
+                issues.push(issue.clone());
             }
         }
         issues
@@ -420,8 +437,13 @@ impl ProjectSnapshot {
             .any(|issue| issue.severity == IssueSeverity::Error)
     }
 
-    /// cache chunk를 읽지 못한 문서를 원본에서 읽습니다(ADR-0152 결정 1). 원본은 열 때 메모리로 읽은 파일이라 같은
-    /// snapshot의 다른 결과와 섞이지 않습니다. 원본에 그 문서가 없으면 처음 오류를 돌려줍니다.
+    /// cache chunk를 읽지 못한 문서를 원본으로 대신 읽습니다(ADR-0152 결정 1). 원본은 열 때 메모리로 읽은 파일입니다.
+    ///
+    /// - cache가 원본과 짝(Cache 계획)이면 원본의 그 문서를 읽습니다. 같은 의미라 같은 snapshot의 다른 결과와 섞이지
+    ///   않습니다. 원본에 그 문서가 없으면 처음 오류를 돌려줍니다.
+    /// - cache가 원본보다 앞서면(Forward 계획) 원본의 문서는 cache revision보다 옛 내용일 수 있어 그대로 쓰지 않습니다.
+    ///   cache에서 읽되 손상 chunk만 원본에서 같은 주소(hash·kind)로 만든 chunk로 대신 읽고
+    ///   ([`stellar_project::cache::load_document_with_source_chunks`]), 같은 주소가 원본에 없으면 오류입니다.
     fn source_fallback(
         &self,
         document: StableId,
@@ -430,6 +452,9 @@ impl ProjectSnapshot {
         let Some(files) = self.source.as_ref() else {
             return Err(error);
         };
+        if self.plan == OpenPlan::Forward {
+            return self.source_chunk_fallback(files, document, error);
+        }
         let decoded = self.fallback.get_or_init(|| {
             let all = || files.files.keys().cloned().collect();
             let project = decode_source(files).map_err(|e| diagnose(&files.files, &all(), &e))?;
@@ -469,7 +494,43 @@ impl ProjectSnapshot {
             .map_err(|e| DocumentReadError::Records(format!("{e:?}")))?;
         model.replace_context(context.clone());
         model.set_style_defaults(self.style_defaults_name());
-        let _ = self.fallback_reason.set(error.to_string());
+        let _ = self
+            .fallback_issue
+            .set(SnapshotIssue::cache_damaged(&error.to_string()));
+        Ok(model)
+    }
+
+    /// cache가 원본보다 앞선 snapshot의 손상 문서 읽기([`Self::source_fallback`]의 Forward 분기).
+    fn source_chunk_fallback(
+        &self,
+        files: &SourceFiles,
+        document: StableId,
+        error: DocumentReadError,
+    ) -> Result<DocumentModel, DocumentReadError> {
+        let ahead = |why: String| {
+            DocumentReadError::Records(format!(
+                "로컬 cache에 텍스트 원본에 없는 편집이 있는데 이 문서의 cache chunk를 읽을 수 없고({error}), {why}. \
+                 원본의 옛 내용으로 대신 읽지 않았습니다. `stellar cache rebuild`로 고칠 수 있는지 확인하고, 고칠 수 \
+                 없으면 `stellar cache rebuild --discard-cache-edits`가 그 편집을 버리고 원본에서 다시 만듭니다"
+            ))
+        };
+        let Some(generation) = self.generation.as_ref().filter(|_| self.migrated.is_none()) else {
+            return Err(ahead("원본으로 고칠 수 없는 generation입니다".into()));
+        };
+        let chunks = self.source_chunks.get_or_init(|| {
+            stellar_project::cache::SourceChunks::from_source(files).map_err(|e| e.to_string())
+        });
+        let chunks = chunks
+            .as_ref()
+            .map_err(|why| ahead(format!("텍스트 원본도 읽을 수 없습니다({why})")))?;
+        let (loaded, _) =
+            stellar_project::cache::load_document_with_source_chunks(generation, document, chunks)
+                .map_err(|why| ahead(format!("원본에 같은 내용의 chunk가 없습니다({why})")))?;
+        let mut model = loaded.model;
+        model.set_style_defaults(self.style_defaults_name());
+        let _ = self
+            .fallback_issue
+            .set(SnapshotIssue::cache_chunks_replaced(&error.to_string()));
         Ok(model)
     }
 
@@ -648,7 +709,7 @@ fn observe_disk(root: &Path) -> Result<(DiskSource, Option<SourceDiagnostic>), O
 }
 
 /// 열린 cache generation과 거기서 읽은 문서 정의·revision·chunk 개수.
-struct CacheView {
+pub(crate) struct CacheView {
     generation: LazyGeneration,
     revision: ProjectRevision,
     documents: Vec<DocumentDefinition>,
@@ -656,7 +717,7 @@ struct CacheView {
 }
 
 /// current generation을 열고 DocumentManifest chunk의 문서 정의를 읽습니다(V.6.6 lazy: 다른 chunk는 읽지 않음).
-fn open_cache(root: &Path, project_id: StableId) -> Result<CacheView, OpenError> {
+pub(crate) fn open_cache(root: &Path, project_id: StableId) -> Result<CacheView, OpenError> {
     let generation =
         LazyGeneration::open(root, project_id, &mut NoopRecorder).map_err(OpenError::Storage)?;
     let manifest = generation.manifest();
@@ -743,6 +804,12 @@ pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
         None => None,
         Some(_) => match open_cache(&probe.root, project_id) {
             Ok(cache) => Some(cache),
+            // cache가 원본보다 앞서면(원본에 없는 편집이 cache에만 있음) 원본은 최신 상태가 아닙니다. 원본으로 대신
+            // 읽으면 그 편집이 보이지 않고 그 snapshot 위의 쓰기가 편집을 지우므로 열지 않습니다(ADR-0152 결정 1).
+            // `stellar cache rebuild`가 원본에서 똑같이 만들 수 있는 손상이면 고칩니다.
+            Err(error) if plan == OpenPlan::Forward => {
+                return Err(OpenError::CacheAhead(error.to_string()))
+            }
             Err(error) if has_source => {
                 cache_damage = Some(error.to_string());
                 None
@@ -869,7 +936,8 @@ pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
         text,
         issues,
         fallback: std::sync::OnceLock::new(),
-        fallback_reason: std::sync::OnceLock::new(),
+        source_chunks: std::sync::OnceLock::new(),
+        fallback_issue: std::sync::OnceLock::new(),
     })
 }
 
