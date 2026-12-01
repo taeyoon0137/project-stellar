@@ -995,6 +995,20 @@ fn source_files_without_the_document_file_are_an_error() {
         std::fs::write(path, "x: 1\n").unwrap();
     }
     assert!(read_source(&tmp.path).unwrap().is_none());
+
+    // AppleDouble 파일(exFAT 같은 볼륨에 macOS가 만드는 `._<이름>`)은 원본 목록처럼 문서 원본으로 보지 않습니다(ADR-0149
+    // 결정 7). 이름만 `._`로 시작하는 보통 파일은 문서 원본입니다.
+    let apple_double = tmp
+        .path
+        .join("design/pages/page-0123456789ab/._view-0123456789ab.stellar.yaml");
+    std::fs::create_dir_all(apple_double.parent().unwrap()).unwrap();
+    std::fs::write(&apple_double, [0x00, 0x05, 0x16, 0x07, 0x00, 0x02]).unwrap();
+    assert!(read_source(&tmp.path).unwrap().is_none());
+    std::fs::write(&apple_double, "format: x\n").unwrap();
+    assert!(read_source(&tmp.path)
+        .unwrap_err()
+        .to_string()
+        .contains("._view-0123456789ab.stellar.yaml"));
 }
 
 #[test]

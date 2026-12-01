@@ -225,8 +225,9 @@ pub fn read_source(root: &Path) -> Result<Option<SourceFiles>, TextSourceError> 
 
 /// 문서 파일이 없는 `design` 폴더에서 문서 원본 파일 하나를 찾습니다(`design/` 기준 경로, 이름 순서로 첫 파일).
 /// 내용은 읽지 않고 이름만 봅니다. 컴포넌트·token 원본([`is_library_path`])과 기본값 세트 파일은 문서 없이 있을 수
-/// 있으므로 뺍니다. symlink는 따르지 않고 건너뜁니다. 옛 배치 폴더(`generations/`·`objects/`)에는 원본 파일이 없으므로
-/// 내려가지 않습니다. `design` 폴더가 없으면 `None`입니다.
+/// 있으므로 뺍니다. 원본 목록처럼 AppleDouble 파일(`._<이름>`, ADR-0149 결정 7)도 원본이 아니므로 뺍니다(이 판정만 파일
+/// 머리 4 bytes를 읽음). symlink는 따르지 않고 건너뜁니다. 옛 배치 폴더(`generations/`·`objects/`)에는 원본 파일이
+/// 없으므로 내려가지 않습니다. `design` 폴더가 없으면 `None`입니다.
 fn document_source_without_document(design: &Path) -> Result<Option<String>, TextSourceError> {
     fn walk(dir: &Path, prefix: &str) -> io::Result<Option<String>> {
         let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
@@ -255,6 +256,7 @@ fn document_source_without_document(design: &Path) -> Result<Option<String>, Tex
             } else if kind.is_file()
                 && name.ends_with(".stellar.yaml")
                 && !is_library_path(&relative)
+                && !stellar_storage::source_file::is_apple_double(&entry.path())?
             {
                 return Ok(Some(relative));
             }
