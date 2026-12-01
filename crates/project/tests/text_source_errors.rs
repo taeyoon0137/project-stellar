@@ -309,6 +309,251 @@ fn validator_violations_point_at_the_node_item_and_the_earlier_copy() {
     assert_eq!((path.as_str(), line), (B, Some(8)));
 }
 
+/// node `node` 항목의 `modifiers` 줄 뒤에 `extra`를 넣습니다.
+fn insert_in_item(text: &str, node: u32, extra: &str) -> String {
+    let start = text.find(&format!("    id: \"{}\"", id(node))).unwrap();
+    let end =
+        start + text[start..].find("    modifiers: []\n").unwrap() + "    modifiers: []\n".len();
+    format!("{}{extra}{}", &text[..end], &text[end..])
+}
+
+/// node 항목의 `bindings` 목록. 항목은 (binding 번호, owner node 번호)이고 식은 리터럴 하나입니다.
+fn bindings(entries: &[(u32, u32)]) -> String {
+    let mut out = "    bindings:\n".to_owned();
+    for (n, owner) in entries {
+        out.push_str(&format!(
+            "      -\n        id: \"{}\"\n        property: \"0x0104\"\n        value_type: length\n        owner: \"node {}\"\n        expression: \"{}\"\n        type: length\n        value: \"16px\"\n",
+            id(*n),
+            id(*owner),
+            id(n + 0x1000)
+        ));
+    }
+    out
+}
+
+/// `text`에서 `needle`이 마지막으로 나오는 (줄, 열), 1부터.
+fn last_position(text: &str, needle: &str) -> (usize, usize) {
+    let offset = text.rfind(needle).unwrap_or_else(|| panic!("{needle:?}"));
+    let before = &text[..offset];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().unwrap().chars().count() + 1;
+    (line, col)
+}
+
+const PART: &str = "pages/page/a/p.stellar.yaml";
+
+/// A가 묶음 파일 하나(`parent` = A root, node 13)를 `$ref`로 참조하는 원본.
+fn with_part() -> BTreeMap<String, String> {
+    let mut files = files();
+    let view = format!("{}  -\n    \"$ref\": \"a/p.stellar.yaml\"\n", files[A]);
+    files.insert(A.to_owned(), view);
+    files.insert(
+        PART.to_owned(),
+        format!(
+            "format: stellar-part\nschema_version: \"4\"\nparent: \"{}\"\nnodes:\n{}",
+            id(0x10),
+            frame(0x13, Some(0x10), "30")
+        ),
+    );
+    files
+}
+
+/// StableId로 원본을 찾는 validator 위반(layout·modifier·가이드 등)도 그 node 항목을 가리킵니다. 고치기 전에는 reader가
+/// 문서 모델에 records를 넘긴 뒤 빈 records에서 id를 찾아 위치가 없었습니다(index로 찾는 id 중복·부모 순환만 위치가
+/// 있었음).
+#[test]
+fn violations_found_by_stable_id_point_at_the_node_item() {
+    let broken = edit(A, |t| {
+        insert_in_item(t, 0x11, "    layout:\n      width: \"10px\"\n")
+    });
+    let error = decode(&broken).unwrap_err();
+    assert!(
+        matches!(error.cause(), TextSourceError::Invalid(_)),
+        "{error}"
+    );
+    let (path, line, col, message) = located(&error);
+    let at = position(&broken[A], &format!("  -\n    id: \"{}\"", id(0x11)));
+    assert_eq!(
+        (path.as_str(), line, col),
+        (A, Some(at.0), Some(3)),
+        "{message}"
+    );
+    assert!(message.contains("payload 크기"), "{message}");
+}
+
+/// Binding 위반은 그 binding 항목의 해당 키를 가리킵니다. 위반의 보고 위치에는 node가 아니라 binding id가 있어, 고치기
+/// 전에는 View 파일과 묶음 파일 어디에 있어도 위치가 없었습니다.
+#[test]
+fn binding_violations_point_at_the_binding_entry() {
+    let binding_id = |n: u32| format!("        id: \"{}\"", id(n));
+    decode(&edit(A, |t| {
+        insert_in_item(t, 0x11, &bindings(&[(0x30, 0x11)]))
+    }))
+    .unwrap();
+
+    // binding id가 node id와 겹침: 그 binding의 `id` 줄.
+    let broken = edit(A, |t| insert_in_item(t, 0x11, &bindings(&[(0x10, 0x11)])));
+    let (path, line, col, message) = located(&decode(&broken).unwrap_err());
+    let at = position(&broken[A], &binding_id(0x10));
+    assert_eq!(
+        (path.as_str(), line, col),
+        (A, Some(at.0), Some(9)),
+        "{message}"
+    );
+    assert!(message.contains("binding id"), "{message}");
+
+    // 소유 node가 target node가 아님: `owner` 줄.
+    let broken = edit(A, |t| insert_in_item(t, 0x11, &bindings(&[(0x30, 0x12)])));
+    let (path, line, col, message) = located(&decode(&broken).unwrap_err());
+    let at = position(&broken[A], "        owner:");
+    assert_eq!(
+        (path.as_str(), line, col),
+        (A, Some(at.0), Some(9)),
+        "{message}"
+    );
+    assert!(message.contains("소유 node"), "{message}");
+
+    // 두 node의 binding id가 같음: validator가 위반으로 센 두 번째 항목의 `id` 줄.
+    let broken = edit(A, |t| {
+        let t = insert_in_item(t, 0x11, &bindings(&[(0x30, 0x11)]));
+        insert_in_item(&t, 0x12, &bindings(&[(0x30, 0x12)]))
+    });
+    let (path, line, col, message) = located(&decode(&broken).unwrap_err());
+    let at = last_position(&broken[A], &binding_id(0x30));
+    assert_eq!(
+        (path.as_str(), line, col),
+        (A, Some(at.0), Some(9)),
+        "{message}"
+    );
+
+    // 묶음 파일 안의 binding도 그 파일의 항목입니다.
+    let mut broken = with_part();
+    decode(&broken).unwrap();
+    let part = insert_in_item(&broken[PART], 0x13, &bindings(&[(0x10, 0x13)]));
+    broken.insert(PART.to_owned(), part);
+    let (path, line, col, message) = located(&decode(&broken).unwrap_err());
+    let at = position(&broken[PART], &binding_id(0x10));
+    assert_eq!(
+        (path.as_str(), line, col),
+        (PART, Some(at.0), Some(9)),
+        "{message}"
+    );
+}
+
+/// `bindings`는 node 항목의 정상 키이고, binding 항목 안의 모르는 키·오타 키와 node 자리의 `bindings` 오타는 그 키
+/// 줄입니다.
+#[test]
+fn unknown_keys_in_and_around_bindings_point_at_the_key() {
+    let with_binding = |extra: &dyn Fn(&str) -> String| {
+        edit(A, |t| {
+            extra(&insert_in_item(t, 0x11, &bindings(&[(0x30, 0x11)])))
+        })
+    };
+    for (change, needle, col) in [
+        (
+            (
+                "        type: length\n",
+                "        type: length\n        colour: red\n",
+            ),
+            "        colour: red",
+            9,
+        ),
+        (
+            ("        property: ", "        propery: "),
+            "        propery: ",
+            9,
+        ),
+        (("    bindings:\n", "    bindingz:\n"), "    bindingz:", 5),
+    ] {
+        let broken = with_binding(&|t: &str| t.replacen(change.0, change.1, 1));
+        let error = decode(&broken).unwrap_err();
+        assert!(
+            matches!(error.cause(), TextSourceError::Unsupported(_)),
+            "{error}"
+        );
+        let (path, line, column, message) = located(&error);
+        let at = position(&broken[A], needle);
+        assert_eq!(
+            (path.as_str(), line, column),
+            (A, Some(at.0), Some(col)),
+            "{message}"
+        );
+    }
+}
+
+/// 묶음 파일 머리의 오류는 그 파일의 해당 키입니다(`parent`, `format`, `schema_version`).
+#[test]
+fn part_file_header_errors_point_at_the_key() {
+    let files = with_part();
+    decode(&files).unwrap();
+    for (from, to, key, line) in [
+        (
+            format!("parent: \"{}\"", id(0x10)),
+            format!("parent: \"{}\"", id(0x99)),
+            "parent",
+            3,
+        ),
+        (
+            "format: stellar-part".to_owned(),
+            "format: stellar-chunk".to_owned(),
+            "stellar-chunk",
+            1,
+        ),
+        (
+            "schema_version: \"4\"".to_owned(),
+            "schema_version: \"5\"".to_owned(),
+            "버전",
+            2,
+        ),
+    ] {
+        let mut broken = files.clone();
+        broken.insert(PART.to_owned(), files[PART].replacen(&from, &to, 1));
+        let (path, at_line, col, message) = located(&decode(&broken).unwrap_err());
+        assert_eq!(
+            (path.as_str(), at_line, col),
+            (PART, Some(line), Some(1)),
+            "{message}"
+        );
+        assert!(message.contains(key), "{message}");
+    }
+}
+
+/// View 파일의 schema 5 표기와 버전이 맞지 않으면 `view`가 아니라 `schema_version` 줄입니다.
+#[test]
+fn view_notation_and_version_mismatch_points_at_the_version() {
+    let broken = edit(B, |t| {
+        t.replacen("schema_version: \"4\"", "schema_version: \"5\"", 1)
+    });
+    let (path, line, col, message) = located(&decode(&broken).unwrap_err());
+    assert_eq!(
+        (path.as_str(), line, col),
+        (B, Some(2), Some(1)),
+        "{message}"
+    );
+    assert!(message.contains("schema_version \"4\""), "{message}");
+}
+
+/// 식 문장 오류의 위치는 파일 줄·열처럼 1부터 센 문자 열입니다. 고치기 전에는 0부터 센 byte(`0번째 byte`)였습니다.
+#[test]
+fn formula_errors_count_characters_from_one() {
+    for (formula, expected) in [
+        ("x", "식 문장 1번째 문자: 모르는 이름 x"),
+        ("\\\"가나\\\" + x", "식 문장 8번째 문자: "),
+        ("1px + (2px", "식 문장 11번째 문자: "),
+    ] {
+        let broken = edit(A, |t| {
+            insert_in_item(t, 0x11, &bindings(&[(0x30, 0x11)])).replacen(
+                "        type: length\n        value: \"16px\"\n",
+                &format!("        formula: \"{formula}\"\n"),
+                1,
+            )
+        });
+        let (path, _, _, message) = located(&decode(&broken).unwrap_err());
+        assert_eq!(path, A);
+        assert!(message.contains(expected), "{formula}: {message}");
+    }
+}
+
 #[test]
 fn yaml_syntax_errors_keep_file_line_and_one_based_column() {
     // 첫 View node에 `kind` 줄을 한 번 더(키 시작은 열 5).
@@ -431,6 +676,25 @@ fn read_errors_name_the_file() {
     assert_eq!(
         (at.path.as_str(), at.line, at.column),
         (B, Some(line), Some(19))
+    );
+
+    // 맨 앞 BOM은 열에 넣지 않습니다(loader 열 기준과 같음). 고치기 전에는 BOM을 문자로 세어 1 컸습니다.
+    let mut bom = bytes(files());
+    let mut text = b"\xef\xbb\xbf".to_vec();
+    text.extend_from_slice(
+        files()[B]
+            .replacen("format: stellar-view\n", "format: stellar-view?\n", 1)
+            .as_bytes(),
+    );
+    let invalid = text.iter().position(|b| *b == b'?').unwrap();
+    text[invalid] = 0xff;
+    bom.insert(B.into(), text);
+    write(&bom);
+    let error = read_dir(&design).unwrap_err();
+    let at = error.location().unwrap();
+    assert_eq!(
+        (at.path.as_str(), at.line, at.column),
+        (B, Some(1), Some("format: stellar-view".len() + 1))
     );
 }
 

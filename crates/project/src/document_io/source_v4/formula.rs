@@ -236,8 +236,15 @@ fn parse_source_value(token: &str) -> Result<TypedValue, TextSourceError> {
     })
 }
 
-fn text_error(e: expression_text::TextError) -> TextSourceError {
-    invalid(e)
+/// 식 문장 `text`의 오류. 위치는 파일 줄·열과 같이 1부터 센 문자 열입니다(ADR-0149 결정 2). 문법 모듈의 오류 위치는
+/// 0부터 센 byte offset이라 여기서 바꿉니다.
+fn text_error(text: &str, e: expression_text::TextError) -> TextSourceError {
+    let column = text
+        .char_indices()
+        .take_while(|(offset, _)| *offset < e.at)
+        .count()
+        + 1;
+    invalid(format!("식 문장 {column}번째 문자: {}", e.message))
 }
 
 /// 식 하나의 정규 식 문장(root id는 따로 씀). 문장으로 쓸 수 없는 식(깊이 상한 초과 등)은 `Unsupported`입니다.
@@ -248,7 +255,7 @@ pub fn formula(ast: &ExpressionAst) -> Result<String, TextSourceError> {
 /// 정규 식 문장 하나를 root id `root`로 읽습니다.
 pub fn parse_formula(root: StableId, text: &str) -> Result<ExpressionAst, TextSourceError> {
     expression_text::parse_canonical(text, ExprNodeId::new(root), &SourceLiterals)
-        .map_err(text_error)
+        .map_err(|e| text_error(text, e))
 }
 
 /// 값 하나의 리터럴(불리언·문자열·enum 포함 모든 값 타입).
@@ -258,7 +265,7 @@ pub fn literal(value: &TypedValue) -> Result<String, TextSourceError> {
 
 /// [`literal`]의 역(정규형만 받음).
 pub fn parse_literal(text: &str) -> Result<TypedValue, TextSourceError> {
-    expression_text::parse_value_literal(text, &SourceLiterals).map_err(text_error)
+    expression_text::parse_value_literal(text, &SourceLiterals).map_err(|e| text_error(text, e))
 }
 
 /// 속성 경로 문장(`<root> 0x0108 … [3]`).
@@ -268,13 +275,13 @@ pub fn path(path: &PropertyPath) -> String {
 
 /// [`path`]의 역(정규형만 받음).
 pub fn parse_path(text: &str) -> Result<PropertyPath, TextSourceError> {
-    expression_text::parse_path_text(text).map_err(text_error)
+    expression_text::parse_path_text(text).map_err(|e| text_error(text, e))
 }
 
 /// 줄 앞의 속성 경로와 남은 문장(`<경로> = <값>` 줄용). 경로 끝은 경로 문법으로 찾으므로 경로 끝 문자열 key 안의
 /// ` = `에서 줄을 나누지 않습니다.
 pub fn parse_path_prefix(text: &str) -> Result<(PropertyPath, &str), TextSourceError> {
-    expression_text::parse_path_prefix(text).map_err(text_error)
+    expression_text::parse_path_prefix(text).map_err(|e| text_error(text, e))
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ use std::path::{Component, Path};
 
 use stellar_assets::record::AssetRecord;
 use stellar_core_types::ids::StableId;
+use stellar_document::binding_record::BindingViolation;
 use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
 use stellar_document::layout_record::LayoutRecord;
@@ -825,14 +826,37 @@ pub(crate) fn merge_conflict(files: &BTreeMap<String, String>) -> Option<TextSou
     })
 }
 
+/// node 항목 하나의 원본 위치.
+struct NodeOrigin {
+    id: StableId,
+    /// `Reader::origin_files` 번호.
+    file: usize,
+    /// `nodes` 항목 번호.
+    index: usize,
+}
+
+/// node 항목 `bindings` 목록의 항목 하나의 원본 위치.
+struct BindingOrigin {
+    id: StableId,
+    /// `Reader::origin_files` 번호.
+    file: usize,
+    /// 그 binding을 가진 `nodes` 항목 번호.
+    node: usize,
+    /// `bindings` 항목 번호.
+    index: usize,
+}
+
 struct Reader<'a> {
     files: &'a BTreeMap<String, String>,
     used: BTreeSet<String>,
     records: DocumentRecords,
-    /// 읽은 View·Frame 파일(`origins`의 파일 번호).
+    /// 읽은 View·Frame·묶음 파일(`origins`·`binding_origins`의 파일 번호).
     origin_files: Vec<String>,
-    /// `records.nodes` 순서의 원본 위치(파일 번호, `nodes` 항목 번호). validator 위반 위치에 씁니다.
-    origins: Vec<(usize, usize)>,
+    /// `records.nodes` 순서의 원본 위치. validator 위반 위치에 씁니다. 문서 모델을 만들 때 `records`를 넘겨주므로,
+    /// StableId로 찾는 위반(modifier·속성·layout·가이드)을 위해 id도 함께 둡니다.
+    origins: Vec<NodeOrigin>,
+    /// `records.bindings` 순서의 원본 위치. Binding 위반은 binding id만 알려 주므로 id로 찾습니다.
+    binding_origins: Vec<BindingOrigin>,
     /// View StableId → View 파일.
     view_paths: BTreeMap<StableId, String>,
     /// 페이지 StableId → `pages` 항목 번호.
@@ -898,7 +922,23 @@ impl Reader<'_> {
             last = Some(record.id);
             ids.insert(record.id);
             parents.push((record.id, record.parent, index));
-            self.origins.push((file, index));
+            self.origins.push(NodeOrigin {
+                id: record.id,
+                file,
+                index,
+            });
+            self.binding_origins
+                .extend(
+                    bindings
+                        .iter()
+                        .enumerate()
+                        .map(|(k, binding)| BindingOrigin {
+                            id: binding.id,
+                            file,
+                            node: index,
+                            index: k,
+                        }),
+                );
             self.records.nodes.push(record);
             self.records.modifier_stacks.extend(stack);
             self.records.layout_records.extend(layout);
@@ -1017,13 +1057,9 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// node 하나의 첫 원본 위치(파일 번호, 항목 번호).
-    fn origin_of(&self, node: StableId) -> Option<&(usize, usize)> {
-        self.records
-            .nodes
-            .iter()
-            .position(|record| record.id == node)
-            .and_then(|index| self.origins.get(index))
+    /// node 하나의 첫 원본 위치. `records`를 문서 모델에 넘긴 뒤에도 찾도록 `origins`의 id로 찾습니다.
+    fn origin_of(&self, node: StableId) -> Option<&NodeOrigin> {
+        self.origins.iter().find(|origin| origin.id == node)
     }
 
     /// validator 위반 위치를 원본 파일·줄로 바꿉니다.
@@ -1031,11 +1067,11 @@ impl Reader<'_> {
         &self,
         location: &ViolationLocation,
     ) -> Option<(String, Vec<Step<'static>>)> {
-        let node_item = |origin: Option<&(usize, usize)>| {
-            origin.map(|(file, index)| {
+        let node_item = |origin: Option<&NodeOrigin>| {
+            origin.map(|origin| {
                 (
-                    self.origin_files[*file].clone(),
-                    vec![Step::Key("nodes"), Step::Index(*index)],
+                    self.origin_files[origin.file].clone(),
+                    vec![Step::Key("nodes"), Step::Index(origin.index)],
                 )
             })
         };
@@ -1064,6 +1100,32 @@ impl Reader<'_> {
         }
     }
 
+    /// Binding 위반 위치: 그 binding 항목의 해당 키. 위반의 보고 위치(`ViolationLocation::Property`)에는 node 대신
+    /// binding id가 있어 node 원본으로는 찾지 못하므로 binding 원본에서 찾습니다. id가 겹친 위반은 validator가 위반으로
+    /// 센 두 번째 항목입니다(하나뿐이면 다른 영속 id와 겹친 그 항목).
+    fn binding_place(&self, violation: &BindingViolation) -> Option<(String, Vec<Step<'static>>)> {
+        let id = violation.binding();
+        let mut found = self.binding_origins.iter().filter(|origin| origin.id == id);
+        let first = found.next();
+        let (origin, key) = match violation {
+            BindingViolation::DuplicateId { .. } => (found.next().or(first)?, "id"),
+            BindingViolation::ForeignOwner { .. } => (first?, "owner"),
+            BindingViolation::TargetMissing { .. }
+            | BindingViolation::EmptyTarget { .. }
+            | BindingViolation::DuplicateTarget { .. } => (first?, "property"),
+        };
+        Some((
+            self.origin_files[origin.file].clone(),
+            vec![
+                Step::Key("nodes"),
+                Step::Index(origin.node),
+                Step::Key("bindings"),
+                Step::Index(origin.index),
+                Step::Key(key),
+            ],
+        ))
+    }
+
     /// 문서 모델을 만들지 못한 오류에 첫 위반의 원본 위치를 붙입니다. id 중복이면 먼저 나온 곳도 적습니다.
     fn model_error(&self, error: LoadModelError) -> TextSourceError {
         let LoadModelError::Invalid(validation) = &error else {
@@ -1083,7 +1145,11 @@ impl Reader<'_> {
                 message.push_str(&format!(" (먼저 나온 곳 {place})"));
             }
         }
-        match self.violation_place(&first.location()) {
+        let place = match first {
+            DocumentViolation::Binding { violation } => self.binding_place(violation),
+            _ => self.violation_place(&first.location()),
+        };
+        match place {
             Some((path, steps)) => locate_error(files, &path, &steps, None, invalid(message)),
             None => invalid(message),
         }
@@ -1122,6 +1188,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
         records: DocumentRecords::new(DocumentDefinition::new(StableId::NIL, String::new())),
         origin_files: Vec::new(),
         origins: Vec::new(),
+        binding_origins: Vec::new(),
         view_paths: BTreeMap::new(),
         page_indexes: BTreeMap::new(),
     };
@@ -1188,7 +1255,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
                 .into_iter()
                 .chain(super::view_data::VIEW_KEYS)
                 .collect();
-            let (view_definition, variants) = (|| {
+            let (view_definition, variant_fields) = (|| {
                 let view = field(&value, "view")?;
                 let mut view_keys = VIEW_REQUIRED_KEYS.to_vec();
                 view_keys.extend(
@@ -1201,14 +1268,17 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
                 let view_id = css::parse_id(get(view, "id")?)?;
                 Ok((
                     ViewDefinition::new(view_id, get(view, "display_name")?.to_owned(), root),
-                    super::view_data::parse_variant_fields(
-                        view,
-                        view_id,
-                        get(&value, "schema_version")?,
-                    )?,
+                    super::view_data::read_variant_fields(view)?,
                 ))
             })()
             .map_err(|e| at_view(&[Step::Key("view")], Some(&view_allowed), e))?;
+            // 표기와 버전이 맞지 않으면 `schema_version` 줄입니다.
+            get(&value, "schema_version")
+                .and_then(|version| variant_fields.check_version(version))
+                .map_err(|e| at_view(&[Step::Key("schema_version")], None, e))?;
+            let variants = variant_fields
+                .into_model(view_definition.id)
+                .map_err(|e| at_view(&[Step::Key("view")], None, e))?;
             let root = view_definition.root_frame;
             reader.view_paths.insert(view_definition.id, path.clone());
             page_definition
@@ -1363,9 +1433,11 @@ fn read_error(relative: &str, limit: u64, error: std::io::Error) -> TextSourceEr
     invalid(message).at(relative, None, Some("file-too-large"))
 }
 
-/// UTF-8이 아닌 원본의 첫 잘못된 byte 위치(줄, 그 줄에서 앞선 문자 수 + 1).
+/// UTF-8이 아닌 원본의 첫 잘못된 byte 위치(줄, 그 줄에서 앞선 문자 수 + 1). 열은 loader와 같이 맨 앞 BOM 다음
+/// 문자부터 셉니다(ADR-0149 결정 2).
 fn utf8_error(relative: &str, bytes: &[u8], error: &std::str::Utf8Error) -> TextSourceError {
     let valid = std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default();
+    let valid = valid.strip_prefix('\u{feff}').unwrap_or(valid);
     let line = valid.matches('\n').count() + 1;
     let col = valid
         .rsplit('\n')
@@ -1536,7 +1608,7 @@ fn file_too_large(path: &str, len: u64) -> TextSourceError {
 
 /// `design` 폴더의 `.stellar.yaml` 파일을 모두 읽습니다. symlink는 거부합니다. 내용을 읽기 전에 파일 수·파일 하나의
 /// 크기·전체 크기·컴포넌트 몫 상한을 먼저 검사하므로, 상한을 넘는 폴더는 읽지 않고 어느 상한인지 알립니다. 한도
-/// 오류는 그 파일(합계 한도면 처음 넘긴 파일) 경로와 `file-too-large` code를 붙입니다(ADR-0149 결정 5).
+/// 오류는 그 파일(합계 한도면 목록 순서로 처음 넘긴 파일) 경로와 `file-too-large` code를 붙입니다(ADR-0149 결정 5).
 /// AppleDouble 파일(`._` 이름과 그 머리)은 원본이 아니라 건너뜁니다.
 pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceError> {
     if fs::symlink_metadata(design)?.file_type().is_symlink() {
@@ -1552,7 +1624,8 @@ pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceErr
         size.add(&entry.relative, entry.len);
     }
     if let Err(error) = size.check() {
-        // 넘은 한도를 경로 순서로 처음 넘긴 파일에 붙입니다.
+        // 넘은 한도를 목록 순서로 처음 넘긴 파일에 붙입니다. 목록은 폴더마다 이름순이고 하위 폴더는 그 이름 자리에서
+        // 먼저 훑으므로, 경로 문자열 순서와 달리 `x/` 안 파일이 `x.stellar.yaml`보다 앞입니다.
         let limit = size
             .exceeded()
             .expect("검사가 실패하면 넘은 한도가 있습니다");

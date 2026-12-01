@@ -74,10 +74,15 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
      파일만입니다. 어떤 경우에도 같은 이름의 정상 키 줄을 오류 위치로 내지 않습니다(payload 안의 잘못된 `display_name`이
      node의 정상 `display_name` 줄을 가리키던 문제).
    - validator 위반은 첫 위반의 보고 위치(`ViolationLocation`)를 원본으로 옮깁니다. reader가 `records.nodes` 순서대로
-     원본 위치(파일, 항목 번호)를 기록하므로 node index로 정확히 짚습니다. View·페이지·문서 위반은 그 정의 위치입니다.
-     id 중복이면 먼저 나온 곳도 메시지에 적습니다.
+     원본 위치(node StableId, 파일, 항목 번호)를 기록하므로 node index로 정확히 짚고, StableId로 보고하는 위반(modifier·
+     속성·layout 기록·가이드)은 기록한 id로 찾습니다. 문서 모델을 만들 때 records를 넘겨주므로 records에서 찾지 않습니다.
+     Binding 위반은 binding id만 알려 주므로 reader가 `bindings` 항목 위치도 기록해 그 항목의 해당 키(`id`·`owner`·
+     `property`)를 가리킵니다. View·페이지·문서 위반은 그 정의 위치입니다. id 중복이면 먼저 나온 곳도 메시지에 적습니다.
+   - 식 문장(ADR-0161) 오류 메시지의 문장 안 위치는 파일 줄·열처럼 1부터 센 문자 열(`식 문장 N번째 문자`)입니다. 식 문법
+     모듈의 0부터 센 byte offset을 원본 reader가 바꿉니다.
    - 디스크 읽기(`read_dir`)의 실패(권한 등 I/O 포함)는 그 파일 경로를 붙입니다. 파일 하나 1 MiB 초과와 원본 전체 상한 초과는
-     `file-too-large` code의 Invalid(dataerr, exit 65)이고, UTF-8이 아니면 첫 잘못된 byte의 줄·열입니다.
+     `file-too-large` code의 Invalid(dataerr, exit 65)이고, UTF-8이 아니면 첫 잘못된 byte의 줄·열입니다(열은 결정 2처럼
+     맨 앞 BOM 다음 문자부터).
    - `diagnose`는 위치가 있으면 그대로 진단으로 옮깁니다. 그래서 열기·외부 변경·`stellar query`·앱이 같은 위치를
      보여 주고, "바뀐 파일" 추정에 기대지 않습니다. 위치가 없는 오류(다른 읽기 경로)만 예전 규칙을 씁니다.
    - `stellar text-source check-project`는 같은 위치를 오류 메시지 앞 `경로:줄:열`로 냅니다(`TextSourceOperationError`

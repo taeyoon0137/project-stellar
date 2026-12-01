@@ -347,6 +347,9 @@ tokens:                     # id 오름차순, 이름은 set 안에서 유일
   다시 쓰면 식 문장입니다. `"4"` 파일의 식 문장과 `"5"` 파일의 hex 표기는 거부합니다.
 - Context 원본은 key default를 `default_expression`·`default_formula`, provision 값을 `expression`·`formula`로 씁니다.
   컴포넌트 interface는 `<접두>_expression`·`<접두>_formula`(`default`·`initial`·`condition`·`to`)입니다.
+- 식 문장을 읽지 못하면 메시지에 문장 안 위치를 `식 문장 <N>번째 문자`로 적습니다. N은 파일 줄·열처럼 1부터 센 문자
+  열이고, 문장이 끝나서 난 오류는 문장 길이 + 1입니다. 파일 안 위치는 아래 읽기 오류 표를 따릅니다(node `bindings`의
+  식은 그 node 항목의 `-`, token·Context·interface 파일의 식은 줄 없이 파일만).
 
 ## View 변수·Variant(schema 5)
 
@@ -461,13 +464,14 @@ text-styles:                 # 문서 StableId 오름차순, 각 항목은 위 T
 |---|---|---|
 | 제한 YAML 문법 오류(중복 키, anchor, tag 등) | loader가 가리킨 곳 | `yaml-syntax` |
 | 남은 Git 병합 충돌 표시(줄 맨 앞 `<<<<<<<`·`\|\|\|\|\|\|\|`·`>>>>>>>`, 줄 전체 `=======`) | 경로 순서로 첫 파일의 첫 표시 줄, 열 1. 다른 원인보다 먼저 알림 | `merge-conflict` |
-| 파일 하나 1 MiB 초과, 원본 파일 수·전체 크기·컴포넌트 몫 상한 초과(ADR-0148) | 그 파일. 합계 한도는 경로 순서로 처음 넘긴 파일 | `file-too-large` |
+| 파일 하나 1 MiB 초과, 원본 파일 수·전체 크기·컴포넌트 몫 상한 초과(ADR-0148) | 그 파일. 합계 한도는 목록 순서로 처음 넘긴 파일, 1 MiB 초과가 여럿이면 같은 순서의 첫 파일. 목록은 폴더마다 이름순이고 하위 폴더는 그 이름 자리에서 먼저 훑음(경로 문자열 순서와 달리 `x/` 안 파일이 `x.stellar.yaml`보다 앞) | `file-too-large` |
 | 파일을 읽지 못함(권한 등 I/O) | 그 파일(줄 없음). `check-project` 종료 코드는 I/O 종류를 따름 | `io` |
-| UTF-8이 아님 | 첫 잘못된 byte의 줄·열 | `invalid-source` |
+| UTF-8이 아님 | 첫 잘못된 byte의 줄·열. 열은 loader처럼 맨 앞 BOM 다음 문자부터 셈 | `invalid-source` |
 | `nodes` 항목의 모르는 키 | 그 키. 같은 이름의 정상 키가 함께 있어 어느 쪽인지 정할 수 없으면 그 항목의 `-` | `unsupported-source` |
 | `nodes` 항목의 빠진 키, 값 정규형 위반, 모르는 node 종류, 순서 위반, 부모 위치 위반 | 그 항목의 `-`(메시지에 `node <id>`) | `invalid-source` 또는 `unsupported-source` |
-| View·문서·catalog·Context·컴포넌트·token 파일의 키·값 오류 | 그 파일의 해당 키. 키를 모르면 줄 없이 파일만 | 원인 종류 |
-| 문서 validator 위반(파일 사이 id 중복, 부모 순환, OrderKey 중복 등) | 첫 위반의 node 항목·View·페이지 정의. id 중복이면 먼저 나온 곳도 메시지에 적음 | `invalid-source` |
+| View·문서 파일의 키·값 오류 | 그 파일의 해당 키. View 변수·Variant 오류는 `view` 키이고, 그 표기와 파일 버전이 맞지 않으면 `schema_version` 키. 키를 모르면 줄 없이 파일만 | 원인 종류 |
+| catalog·Context·컴포넌트·token·interface 파일의 오류 | 모르는 키는 그 키(같은 이름이 직접 키와 안쪽 키로 함께 있거나 안쪽에 여러 번 있으면 파일만). 값·식 문장·버전 오류는 줄 없이 파일만(ADR-0149 결정 5). 파일 사이 검사인 catalog Text style 표 오류는 `text-styles` 키, 중복 token set id는 `set` 키 | 원인 종류 |
+| 문서 validator 위반(파일 사이 id 중복, 부모 순환, OrderKey 중복, layout 기록 등) | 첫 위반의 node 항목·View·페이지 정의. Binding 위반은 그 binding 항목의 해당 키(`id`·`owner`·`property`). id 중복이면 먼저 나온 곳도 메시지에 적음 | `invalid-source` |
 | 모르는 경로, 참조하지 않은 파일 | 그 파일(줄 없음) | `invalid-source` |
 
 모르는 키 오류는 같은 이름의 정상 키 줄을 가리키지 않습니다. 오류를 낸 mapping의 직접 키가 허용되지 않은 이름이면 그 키이고, 허용된 이름이면 더 안쪽에서 한 번만 나오는 같은 이름 키입니다(예: payload 안에 잘못 넣은 `display_name`은 node의 `display_name` 줄이 아니라 그 줄). 위치를 정할 수 없으면 오류를 낸 항목이나 파일만 가리킵니다.

@@ -689,6 +689,23 @@ pub(crate) fn parse_variant_fields(
     view: StableId,
     version: &str,
 ) -> Result<Option<ViewVariantModel>, TextSourceError> {
+    let fields = read_variant_fields(view_value)?;
+    fields.check_version(version)?;
+    fields.into_model(view)
+}
+
+/// View mapping에서 읽은 변수·Variant 목록과 그 표기. 표기와 파일 버전이 맞는지는 [`VariantFields::check_version`]이
+/// 따로 봅니다. 다중 파일 reader는 그 오류를 `schema_version` 키 위치에 붙입니다(ADR-0149 결정 5).
+pub(crate) struct VariantFields {
+    variables: Vec<ViewVariable>,
+    variants: Vec<ViewVariant>,
+    notation: Notation,
+}
+
+/// View mapping의 `variables`·`variants` 목록을 읽습니다. 버전 검사와 model 조립은 하지 않습니다.
+pub(crate) fn read_variant_fields(
+    view_value: &YamlValue,
+) -> Result<VariantFields, TextSourceError> {
     let mut notation = Notation::default();
     let variables = match view_value.get("variables") {
         Some(list) => {
@@ -716,38 +733,56 @@ pub(crate) fn parse_variant_fields(
         }
         None => Vec::new(),
     };
-    match version {
-        VERSION if notation.new => {
-            return Err(invalid(format!(
+    Ok(VariantFields {
+        variables,
+        variants,
+        notation,
+    })
+}
+
+impl VariantFields {
+    /// 표기와 파일 버전 `version`이 맞는지 봅니다(ADR-0161 결정 4).
+    pub(crate) fn check_version(&self, version: &str) -> Result<(), TextSourceError> {
+        let notation = self.notation;
+        match version {
+            VERSION if notation.new => Err(invalid(format!(
                 "View 파일: Variant override 목록·새 값 리터럴은 schema_version \"{FORMULA_VERSION}\" 파일에만 씁니다"
-            )))
-        }
-        FORMULA_VERSION if notation.old => {
-            return Err(invalid(format!(
+            ))),
+            FORMULA_VERSION if notation.old => Err(invalid(format!(
                 "View 파일: schema_version \"{FORMULA_VERSION}\" 파일은 overrides·bytes hex를 쓰지 않습니다"
-            )))
-        }
-        FORMULA_VERSION if !notation.new => {
-            return Err(invalid(format!(
+            ))),
+            FORMULA_VERSION if !notation.new => Err(invalid(format!(
                 "View 파일: schema 5 표기가 없는 파일은 schema_version \"{VERSION}\"입니다"
-            )))
+            ))),
+            VERSION | FORMULA_VERSION => Ok(()),
+            _ => Err(unsupported("View 파일 버전")),
         }
-        VERSION | FORMULA_VERSION => {}
-        _ => return Err(unsupported("View 파일 버전")),
     }
-    if variables.is_empty() && variants.is_empty() {
-        return Ok(None);
+
+    /// View `view`의 변수·Variant model(둘 다 없으면 `None`).
+    pub(crate) fn into_model(
+        self,
+        view: StableId,
+    ) -> Result<Option<ViewVariantModel>, TextSourceError> {
+        let VariantFields {
+            variables,
+            variants,
+            ..
+        } = self;
+        if variables.is_empty() && variants.is_empty() {
+            return Ok(None);
+        }
+        if variables.windows(2).any(|w| w[0].id() >= w[1].id())
+            || variants.windows(2).any(|w| w[0].id >= w[1].id)
+        {
+            return Err(invalid(
+                "View 변수·Variant는 StableId 오름차순, 중복 없이 씁니다",
+            ));
+        }
+        model_from_parts(view, variables, variants)
+            .map(Some)
+            .map_err(|e| invalid(format!("View 변수 model: {e}")))
     }
-    if variables.windows(2).any(|w| w[0].id() >= w[1].id())
-        || variants.windows(2).any(|w| w[0].id >= w[1].id)
-    {
-        return Err(invalid(
-            "View 변수·Variant는 StableId 오름차순, 중복 없이 씁니다",
-        ));
-    }
-    model_from_parts(view, variables, variants)
-        .map(Some)
-        .map_err(|e| invalid(format!("View 변수 model: {e}")))
 }
 
 #[cfg(test)]

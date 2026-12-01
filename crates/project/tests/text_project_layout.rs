@@ -29,6 +29,7 @@ use stellar_project::document_io::source_v4::project::{
     MAX_COMPONENT_BYTES, MAX_COMPONENT_FILES, MAX_PROJECT_BYTES, MAX_PROJECT_FILES,
     SPLIT_FILE_BYTES,
 };
+use stellar_project::document_io::text_source::TextSourceError;
 use stellar_project::yaml::loader::MAX_INPUT_BYTES;
 use stellar_storage::hash::ContentHash;
 
@@ -782,19 +783,22 @@ fn write_new_refuses_more_files_than_the_reader_accepts() {
 }
 
 /// 원본 저장(commit_files)은 디스크에 남을 다른 원본 파일(기본값 세트 등 읽기가 세는 파일)까지 더해 전체 크기 한도를
-/// 넘으면 아무것도 쓰지 않고 거부합니다. 같은 폴더를 읽으면 남은 예산이 아니라 전체 한도를 넘었다고 알립니다.
+/// 넘으면 아무것도 쓰지 않고 거부합니다. 같은 폴더를 읽으면 남은 예산이 아니라 전체 한도를 넘었다고 알리고, 목록 순서로
+/// 한도를 처음 넘긴 파일 위치와 `file-too-large` code(Invalid)를 붙입니다(ADR-0149 결정 5).
 #[test]
 fn saving_past_the_total_read_limit_is_refused_and_reading_names_the_limit() {
     let dir = TempDir::new("layout-total-limit");
     let root = dir.path.as_path();
     let filler = root.join("design/style-defaults");
-    std::fs::create_dir_all(&filler).unwrap();
-    // 1 MiB sparse 파일로 전체 한도를 채웁니다(디스크를 거의 쓰지 않음).
-    let count = (MAX_PROJECT_BYTES / MAX_INPUT_BYTES as u64) + 1;
+    std::fs::create_dir_all(filler.join("x")).unwrap();
+    // 1 MiB sparse 파일로 `x/` 안에서 전체 한도를 정확히 채우고(디스크를 거의 쓰지 않음), 옆의 `x.stellar.yaml` 1 byte가
+    // 한도를 넘깁니다. 목록은 폴더마다 이름순이고 하위 폴더는 그 이름 자리에서 먼저 훑으므로 `x/` 안 파일이 먼저입니다.
+    let count = MAX_PROJECT_BYTES / MAX_INPUT_BYTES as u64;
     for n in 0..count {
-        let file = std::fs::File::create(filler.join(format!("f{n:04}.stellar.yaml"))).unwrap();
+        let file = std::fs::File::create(filler.join(format!("x/f{n:04}.stellar.yaml"))).unwrap();
         file.set_len(MAX_INPUT_BYTES as u64).unwrap();
     }
+    std::fs::write(filler.join("x.stellar.yaml"), "x").unwrap();
     let doc = Doc::new("Page").view(sid(10), "Main", sid(11));
     let files = encode(&project(doc.model())).unwrap().files;
     let error = commit_files(root, &SourceBase::default(), &files)
@@ -802,8 +806,21 @@ fn saving_past_the_total_read_limit_is_refused_and_reading_names_the_limit() {
         .to_string();
     assert!(error.contains("전체"), "{error}");
     assert!(!root.join("design/document.stellar.yaml").exists());
-    let error = read_dir(&root.join("design")).unwrap_err().to_string();
-    assert!(error.contains("전체"), "{error}");
+    let error = read_dir(&root.join("design")).unwrap_err();
+    assert!(error.to_string().contains("전체"), "{error}");
+    assert!(
+        matches!(error.cause(), TextSourceError::Invalid(_)),
+        "{error}"
+    );
+    let at = error.location().unwrap();
+    assert_eq!(
+        (at.path.as_str(), at.line, at.code),
+        (
+            "style-defaults/x.stellar.yaml",
+            None,
+            Some("file-too-large")
+        )
+    );
 }
 
 /// 컴포넌트 원본만 읽는 경로(병합 적용, HEAD 컴포넌트 라이브러리, 원본 없는 변환)의 한도(`components/` 바로 아래 파일
@@ -828,8 +845,20 @@ fn component_sources_past_the_component_reader_limit_are_refused() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("컴포넌트 상한"), "{error}");
-    let error = read_dir(&design).unwrap_err().to_string();
-    assert!(error.contains("컴포넌트 상한"), "{error}");
+    let error = read_dir(&design).unwrap_err();
+    assert!(error.to_string().contains("컴포넌트 상한"), "{error}");
+    assert!(
+        matches!(error.cause(), TextSourceError::Invalid(_)),
+        "{error}"
+    );
+    let at = error.location().unwrap();
+    assert_eq!(
+        (at.path.as_str(), at.code),
+        (
+            format!("components/c{:03}-000000000000.stellar.yaml", count - 1).as_str(),
+            Some("file-too-large")
+        )
+    );
     // 이번 저장이 하나를 지우면 정확히 64 MiB라 통과합니다.
     let removed = BTreeSet::from(["components/c000-000000000000.stellar.yaml".to_owned()]);
     let size = check_write(&design, &BTreeMap::new(), &removed).unwrap();
