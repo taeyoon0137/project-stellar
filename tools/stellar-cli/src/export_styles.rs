@@ -156,12 +156,14 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         }
     }
     let result = JsonValue::object(fields);
-    let diagnostics: Vec<_> = web
+    let mut diagnostics: Vec<_> = web
         .diagnostics
         .into_iter()
         .chain(extra)
         .map(diagnostic)
         .collect();
+    // 문서를 읽다 cache 손상을 원본으로 대신 읽었으면 그 경고도 알립니다(ADR-0152 결정 1).
+    diagnostics.extend(views::issue_diagnostics(&snapshot.issues()));
     if exported {
         Ok(Success {
             result,

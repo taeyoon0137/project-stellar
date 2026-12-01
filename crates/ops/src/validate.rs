@@ -106,11 +106,18 @@ impl ValidationReport {
 /// 대신 읽었으면 그 경고도 담기 위해).
 pub fn validate_snapshot(snapshot: &ProjectSnapshot) -> ValidationReport {
     let definitions = std::sync::OnceLock::new();
-    let documents = snapshot
-        .documents()
-        .iter()
-        .map(|document| validate_with_definitions(snapshot, document.id, &definitions))
-        .collect();
+    // 원본을 읽을 수 없으면 원인은 `issues`의 source-unreadable 하나입니다. 문서마다 같은 원본 오류를 감싼
+    // `document-load`를 더 세지 않습니다. 그 문서 목록은 원본보다 뒤처질 수 있는 cache의 것이라, cache가 있든 없든 같은
+    // 원본에 같은 판정·같은 오류 수가 되게 합니다(ADR-0152 개정).
+    let documents = if snapshot.source_diagnostic().is_some() {
+        Vec::new()
+    } else {
+        snapshot
+            .documents()
+            .iter()
+            .map(|document| validate_with_definitions(snapshot, document.id, &definitions))
+            .collect()
+    };
     ValidationReport {
         revision: snapshot.revision(),
         documents,

@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         fields.push(("component_source_hash", JsonValue::string(hash.to_string())));
     }
     let result = JsonValue::object(fields);
-    let diagnostics: Vec<_> = report
+    let mut diagnostics: Vec<_> = report
         .diagnostics
         .into_iter()
         .map(|d| Diagnostic {
@@ -105,6 +105,8 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
             message: d.message,
         })
         .collect();
+    // 문서를 읽다 cache 손상을 원본으로 대신 읽었으면 그 경고도 알립니다(ADR-0152 결정 1).
+    diagnostics.extend(views::issue_diagnostics(&snapshot.issues()));
     if report.html.is_some() {
         Ok(Success {
             result,

@@ -789,16 +789,25 @@ pub struct ProjectStructure {
 }
 
 /// 프로젝트 구조를 조회합니다.
+///
+/// 문서를 원본에서 읽는 snapshot(FromText)이면 chunk 개수도 원본을 cache와 같은 방법으로 직렬화한 값입니다
+/// ([`ProjectSnapshot::read_chunk_kinds`], `stellar cache rebuild`가 만들 generation과 같음). 원본보다 뒤처진 cache의 값을
+/// 원본 revision과 함께 내지 않습니다(ADR-0152 개정). 원본을 읽을 수 없으면 문서 개요와 chunk 개수는 비고 그 이유가
+/// `issues`에 있습니다. cache가 있든 없든 같은 원본에는 같은 결과입니다.
 pub fn project_structure(snapshot: &ProjectSnapshot) -> ProjectStructure {
+    let broken = snapshot.source_diagnostic().is_some();
     ProjectStructure {
         revision: snapshot.revision(),
-        documents: snapshot
-            .documents()
-            .iter()
-            .map(DocumentOutline::from)
-            .collect(),
-        chunk_kinds: snapshot
-            .chunk_kinds()
+        documents: if broken {
+            Vec::new()
+        } else {
+            snapshot
+                .documents()
+                .iter()
+                .map(DocumentOutline::from)
+                .collect()
+        },
+        chunk_kinds: read_chunk_kinds(snapshot)
             .iter()
             .map(|k| (k.name, k.code, k.count))
             .collect(),
@@ -806,9 +815,14 @@ pub fn project_structure(snapshot: &ProjectSnapshot) -> ProjectStructure {
     }
 }
 
+/// 문서를 읽는 곳의 chunk kind별 개수([`ProjectSnapshot::read_chunk_kinds`]). 원본을 읽을 수 없으면 비어 있습니다.
+fn read_chunk_kinds(snapshot: &ProjectSnapshot) -> Vec<crate::snapshot::ChunkKindCount> {
+    snapshot.read_chunk_kinds().unwrap_or_default()
+}
+
 /// token·component 같은 정의 집합 조회 결과.
 ///
-/// generation의 token·component chunk pointer를 셉니다. 별도로 저장한 컴포넌트 YAML의
+/// 문서를 읽는 곳(cache, 원본에서 읽으면 원본을 직렬화한 chunk)의 token·component chunk pointer를 셉니다. 별도로 저장한 컴포넌트 YAML의
 /// 프로젝트 수준 조회는 [`crate::component_source::query`]로 수행합니다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionSet {
@@ -826,8 +840,7 @@ fn definition_set(snapshot: &ProjectSnapshot, kind: &'static str) -> DefinitionS
     DefinitionSet {
         revision: snapshot.revision(),
         chunk_kind: kind,
-        chunk_count: snapshot
-            .chunk_kinds()
+        chunk_count: read_chunk_kinds(snapshot)
             .iter()
             .find(|k| k.name == Some(kind))
             .map_or(0, |k| k.count),

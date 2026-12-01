@@ -295,6 +295,10 @@ pub fn query(args: &[String]) -> Result<Success, CliError> {
         [p, t, rest @ ..] => (Path::new(p.as_str()), t.as_str(), rest),
     };
     let plan = query_plan(target, rest)?;
+    let plan_kind = match plan {
+        QueryPlan::Project => PlanKind::Project,
+        _ => PlanKind::Other,
+    };
     let context = path.display().to_string();
     let mut diagnostics = Vec::new();
     let snapshot =
@@ -383,8 +387,19 @@ pub fn query(args: &[String]) -> Result<Success, CliError> {
             ])
         }
     };
+    // 문서를 읽은 조회도 프로젝트를 연 일의 진단(cache 손상을 원본으로 대신 읽음 등)을 함께 알립니다(ADR-0152 결정 1).
+    // 개요 조회(project)는 그 결과에 이미 담았습니다. 진단은 읽은 뒤 모아야 대신 읽은 경고가 들어갑니다.
+    if !matches!(plan_kind, PlanKind::Project) {
+        diagnostics.extend(views::issue_diagnostics(&snapshot.issues()));
+    }
     Ok(Success {
         result,
         diagnostics,
     })
+}
+
+/// [`query`]가 결과 뒤에 프로젝트 진단을 붙일지 정하는 조회 종류.
+enum PlanKind {
+    Project,
+    Other,
 }

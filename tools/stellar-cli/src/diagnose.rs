@@ -4,6 +4,11 @@
 //! 읽기 전용이며 파일을 쓰지 않습니다. 진단이 있어도 성공(0)입니다. 판정 실패가 아니라 목록이기 때문입니다.
 //!
 //! cursor는 프로젝트 revision token과 index cursor를 함께 담습니다. 프로젝트가 바뀌면 이전 cursor는 거부합니다.
+//!
+//! 프로젝트를 연 일의 진단(`issues`: 원본을 읽을 수 없음·cache 손상·복구한 저장)은 page `items`로 넘기지 않고 `issues`에
+//! 모두 싣습니다. 다만 `summary`(`total`·`by_severity`, 그 가운데 `issues` 수)와 `filter.matching`에는 함께 셉니다. 원본을
+//! 읽을 수 없는 프로젝트가 요약 수치만 보는 쪽에 "오류 0"으로 보이지 않게 하기 위함입니다(ADR-0152 개정). 종류
+//! (`--kind`)·source 조건이 있거나 특정 문서만 보면 프로젝트 진단은 그 조건에 맞지 않습니다.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -13,7 +18,7 @@ use stellar_ops::integrity::diagnose_snapshot;
 use stellar_ops::integrity::diagnostic::{Diagnostic, DiagnosticKind, Severity};
 use stellar_ops::integrity::index::{Cursor, DiagnosticFilter, PageError, MAX_PAGE_LIMIT};
 use stellar_ops::query::property_path_label;
-use stellar_ops::snapshot::open_snapshot;
+use stellar_ops::snapshot::{open_snapshot, IssueSeverity, SnapshotIssue};
 
 use crate::exit::ExitStatus;
 use crate::json::JsonValue;
@@ -143,6 +148,26 @@ fn diagnostic_json(d: &Diagnostic) -> JsonValue {
     ])
 }
 
+/// 프로젝트 진단의 심각도를 진단 심각도로 옮깁니다.
+fn issue_severity(issue: &SnapshotIssue) -> Severity {
+    match issue.severity {
+        IssueSeverity::Error => Severity::Error,
+        IssueSeverity::Warning => Severity::Warning,
+        IssueSeverity::Info => Severity::Info,
+    }
+}
+
+/// 프로젝트 진단이 `filter`에 맞는지(모듈 문서): 종류·source 조건이 없고, 문서 조건이 없거나 프로젝트 단위이며, 최소
+/// 심각도 이상입니다.
+fn issue_matches(filter: &DiagnosticFilter, issue: &SnapshotIssue) -> bool {
+    filter.kinds.is_empty()
+        && filter.source.is_none()
+        && filter.document.is_none_or(|document| document.is_none())
+        && filter
+            .min_severity
+            .is_none_or(|min| issue_severity(issue) >= min)
+}
+
 fn stale(message: &str) -> CliError {
     CliError::new(ExitStatus::DataErr, "stale-cursor", message.to_string())
 }
@@ -185,10 +210,22 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         .filter(|k| summary.kind(**k) > 0)
         .map(|k| (k.name(), views::count(summary.kind(*k))))
         .collect();
+    let issues_of = |severity: Severity| {
+        collected
+            .issues
+            .iter()
+            .filter(|issue| issue_severity(issue) == severity)
+            .count()
+    };
     let by_severity = Severity::ALL
         .iter()
-        .map(|s| (s.name(), views::count(summary.severity(*s))))
+        .map(|s| (s.name(), views::count(summary.severity(*s) + issues_of(*s))))
         .collect();
+    let matching_issues = collected
+        .issues
+        .iter()
+        .filter(|issue| issue_matches(&args.filter, issue))
+        .count();
     let unreadable = collected
         .unreadable
         .iter()
@@ -212,7 +249,11 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
             (
                 "summary",
                 JsonValue::object(vec![
-                    ("total", views::count(summary.total())),
+                    (
+                        "total",
+                        views::count(summary.total() + collected.issues.len()),
+                    ),
+                    ("issues", views::count(collected.issues.len())),
                     ("by_kind", JsonValue::object(by_kind)),
                     ("by_severity", JsonValue::object(by_severity)),
                 ]),
@@ -230,7 +271,11 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                             .min_severity
                             .map_or(JsonValue::Null, |s| JsonValue::string(s.name())),
                     ),
-                    ("matching", views::count(index.count(&args.filter))),
+                    (
+                        "matching",
+                        views::count(index.count(&args.filter) + matching_issues),
+                    ),
+                    ("matching_issues", views::count(matching_issues)),
                 ]),
             ),
             (

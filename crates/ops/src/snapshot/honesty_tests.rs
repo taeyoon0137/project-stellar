@@ -1122,6 +1122,38 @@ fn a_quarantined_recovery_is_reported_and_the_user_can_clean_it_up() {
         .is_empty());
 }
 
+/// 원본이 깨졌고 cache가 남아 있어도 cache가 없을 때와 같은 판정·같은 내용입니다(ADR-0152 개정): 개요(문서·chunk)는
+/// 비고, 오류는 source-unreadable 하나입니다. 고치기 전에는 낡은 cache의 문서 개요를 원본 revision과 함께 냈고, 같은 원본
+/// 오류를 감싼 document-load를 문서마다 더 셌습니다.
+#[test]
+fn a_broken_source_with_a_cache_counts_and_outlines_like_no_cache() {
+    let (_tmp, root, _) = text_project("broken-with-cache");
+    break_view(&root);
+    let snapshot = open_snapshot(&root).unwrap();
+    assert!(!snapshot.documents().is_empty(), "문서 읽기용 목록은 cache의 것");
+    let report = validate_snapshot(&snapshot);
+    assert_eq!(report.error_count(), 1, "{report:?}");
+    assert!(report.documents.is_empty(), "{report:?}");
+    let structure = crate::query::project_structure(&snapshot);
+    assert!(structure.documents.is_empty());
+    assert!(structure.chunk_kinds.is_empty());
+    assert_eq!(structure.issues[0].code, "source-unreadable");
+}
+
+/// 원본에서 읽는 snapshot(FromText)의 chunk 개수는 원본을 직렬화한 값입니다. cache가 없어도 비지 않고, 원본보다 뒤처진
+/// cache의 값을 내지 않습니다(ADR-0152 개정).
+#[test]
+fn chunk_counts_of_a_snapshot_read_from_the_source_come_from_the_source() {
+    let (_tmp, root, _) = text_project("chunks-from-text");
+    let cached = crate::query::project_structure(&open_snapshot(&root).unwrap()).chunk_kinds;
+    assert!(!cached.is_empty());
+    std::fs::remove_dir_all(root.join(".stellar")).unwrap();
+    let snapshot = open_snapshot(&root).unwrap();
+    assert!(snapshot.reads_from_text());
+    assert!(snapshot.chunk_kinds().is_empty(), "cache 없음");
+    assert_eq!(crate::query::project_structure(&snapshot).chunk_kinds, cached);
+}
+
 /// cache에만 있던 편집(Forward) 위로 원본도 바뀌면 원본이 이기고(FromText), 그 편집이 든 generation 번호를 진단·cache
 /// 상태·rebuild 결과에 알립니다(ADR-0152 개정). 고치기 전에는 진단 없이 그 편집이 결과에서 빠졌습니다.
 #[test]

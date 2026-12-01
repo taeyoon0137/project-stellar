@@ -82,10 +82,17 @@ fn validate_and_ci_fail_on_a_broken_source_without_cache() {
         ["source-unreadable"]
     );
     let diagnosed = envelope(&["diagnose", root], 0);
-    assert_eq!(
-        issue_codes(diagnosed.get("result").unwrap()),
-        ["source-unreadable"]
-    );
+    let result = diagnosed.get("result").unwrap();
+    assert_eq!(issue_codes(result), ["source-unreadable"]);
+    // 요약 수치와 필터 개수도 원본 오류를 셉니다(ADR-0152 개정). 고치기 전에는 오류 0이었습니다.
+    let summary = result.get("summary").unwrap();
+    let count = |value: &JsonValue, key: &str| value.get(key).unwrap().as_i64().unwrap();
+    assert_eq!(count(summary.get("by_severity").unwrap(), "error"), 1);
+    assert_eq!(count(summary, "issues"), 1);
+    let errors = envelope(&["diagnose", root, "--severity", "error"], 0);
+    let filter = errors.get("result").unwrap().get("filter").unwrap();
+    assert_eq!(count(filter, "matching"), 1);
+    assert_eq!(count(filter, "matching_issues"), 1);
 }
 
 #[test]
@@ -101,6 +108,25 @@ fn a_damaged_cache_is_read_from_the_source_with_a_warning() {
     let result = validated.get("result").unwrap();
     assert_eq!(result.get("valid"), Some(&JsonValue::Bool(true)));
     assert_eq!(issue_codes(result), ["cache-damaged"]);
+    // 문서를 읽는 조회도 cache 손상을 원본으로 대신 읽었다고 알립니다(ADR-0152 결정 1).
+    let structure = envelope(&["query", root, "project"], 0);
+    let document = structure.get("result").unwrap().get("documents").unwrap().as_array().unwrap()
+        [0]
+    .get("id")
+    .unwrap()
+    .as_str()
+    .unwrap()
+    .to_owned();
+    let tree = envelope(&["query", root, "tree", &document], 0);
+    let codes: Vec<&str> = tree
+        .get("diagnostics")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.get("code").unwrap().as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"cache-damaged"), "{tree:?}");
     let status = envelope(&["cache", "status", root], 0);
     let status = status.get("result").unwrap();
     assert_eq!(status.get("plan").unwrap().as_str(), Some("from-text"));

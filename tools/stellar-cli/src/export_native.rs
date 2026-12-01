@@ -64,7 +64,9 @@ pub fn run(kind: &str, args: &[String]) -> Result<Success, CliError> {
                 .map_or(JsonValue::Null, JsonValue::string),
         ),
     ]);
-    let diagnostics: Vec<_> = export.diagnostics.into_iter().map(diagnostic).collect();
+    let mut diagnostics: Vec<_> = export.diagnostics.into_iter().map(diagnostic).collect();
+    // 문서를 읽다 cache 손상을 원본으로 대신 읽었으면 그 경고도 알립니다(ADR-0152 결정 1).
+    diagnostics.extend(views::issue_diagnostics(&snapshot.issues()));
     if exported {
         Ok(Success {
             result,
