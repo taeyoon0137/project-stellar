@@ -518,6 +518,7 @@ mod tests {
 
     #[test]
     fn bridge_rejects_app_failing_policy_before_sending_any_data() {
+        let _turn = crate::test_support::code_check_turn();
         // 실제 Security framework 판정: 상대(이 테스트 프로세스, ad-hoc 서명)는 `anchor apple`을
         // 만족하지 않습니다. 브리지는 HELLO를 보내지 않고 nonce도 만들지 않습니다.
         let (bridge, mut app_side) = UnixStream::pair().unwrap();
@@ -597,6 +598,7 @@ mod tests {
 
     #[test]
     fn same_user_handshake_establishes_session() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let (registry, endpoint, handle) = app(&tmp, AppBehavior::Honest, 1);
         // registry 탐색의 생존 확인 연결은 앱이 무시합니다.
@@ -677,6 +679,7 @@ mod tests {
 
     #[test]
     fn app_rejects_other_user_bridge_before_sending_any_data() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let (_registry, endpoint, handle) = app(&tmp, AppBehavior::ForeignPeer, 1);
         let mut ledger = NonceLedger::new();
@@ -712,6 +715,7 @@ mod tests {
 
     #[test]
     fn bridge_maps_app_rejection() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let (_registry, endpoint, handle) = app(&tmp, AppBehavior::Reject("nonce-reused"), 1);
         let err = connect(&endpoint, &policy(), &mut NonceLedger::new()).unwrap_err();
@@ -726,6 +730,7 @@ mod tests {
 
     #[test]
     fn bridge_rejects_reused_session_nonce() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let (_registry, endpoint, handle) = app(&tmp, AppBehavior::FixedSession(n(5)), 3);
         let mut ledger = NonceLedger::new();
@@ -743,6 +748,7 @@ mod tests {
 
     #[test]
     fn bridge_rejects_wrong_echo_and_echoed_client_as_session() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let (_registry, endpoint, handle) = app(&tmp, AppBehavior::WrongEcho, 1);
         assert_eq!(
@@ -792,6 +798,7 @@ mod tests {
 
     #[test]
     fn malformed_silent_or_closing_apps_fail_cleanly() {
+        let _turn = crate::test_support::code_check_turn();
         for (behavior, expected) in [
             (AppBehavior::Garbage, HandshakeError::Malformed),
             (AppBehavior::Overlong, HandshakeError::Malformed),

@@ -318,6 +318,8 @@ mod tests {
 
     /// 앱 listener와 인증된 bridge session 한 쌍.
     fn pair(tmp: &TempDir) -> (AppListener, Session, AppConnection) {
+        // 양쪽 코드 서명 검사와 연결 대기가 다른 시험의 검사와 겹치지 않게 합니다.
+        let _turn = crate::test_support::code_check_turn();
         let registry = Registry::at(tmp.path.join("r"), os::current_uid());
         let endpoint = AppEndpoint::bind(&registry, InstanceId::from_bytes([3; 8])).unwrap();
         let ep = endpoint.endpoint().clone();

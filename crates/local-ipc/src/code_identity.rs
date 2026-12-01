@@ -415,6 +415,7 @@ mod tests {
 
     #[test]
     fn own_process_satisfies_development_rule_and_fails_stricter_rules() {
+        let _turn = crate::test_support::code_check_turn();
         let token = own_token();
         assert_eq!(
             check_peer_code(&token, &CodeRule::DevelopmentSigned),

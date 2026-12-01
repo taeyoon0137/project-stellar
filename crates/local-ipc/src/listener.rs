@@ -713,6 +713,7 @@ mod tests {
 
     #[test]
     fn authenticated_bridge_completes_handshake_on_io_thread() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
         let endpoint = Endpoint {
@@ -742,6 +743,7 @@ mod tests {
 
     #[test]
     fn fixture_auth_failure_exchanges_no_data() {
+        let _turn = crate::test_support::code_check_turn();
         for (policy, expected) in [
             (
                 PeerPolicy::new(
@@ -803,6 +805,7 @@ mod tests {
 
     #[test]
     fn reused_client_nonce_is_rejected_after_authentication() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
         let hello = Message::Hello {
@@ -855,6 +858,7 @@ mod tests {
 
     #[test]
     fn bound_bridge_is_tied_to_the_issuing_session_only() {
+        let _turn = crate::test_support::code_check_turn();
         // 검증 기준(XIX.1.8): 결합은 token을 만든 세션 하나에만 묶이고, 결합만으로 얻는 권한은 0입니다.
         use crate::binding::{BindingSession, BindingToken};
         use crate::handshake::connect_bound;
@@ -930,6 +934,7 @@ mod tests {
 
     #[test]
     fn listener_without_bindings_rejects_any_binding() {
+        let _turn = crate::test_support::code_check_turn();
         use crate::binding::BindingToken;
         use crate::handshake::connect_bound;
         let tmp = TempDir::new();
@@ -961,6 +966,7 @@ mod tests {
     /// I/O 스레드가 끝나고 drop이 돌아옵니다(IPC-02).
     #[test]
     fn drop_finishes_when_socket_file_was_removed_or_replaced() {
+        let _turn = crate::test_support::code_check_turn();
         for replace in [false, true] {
             let tmp = TempDir::new();
             let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
@@ -997,12 +1003,14 @@ mod tests {
     /// 인증을 통과한 상대가 HELLO를 1 byte씩 늦게 보내도 다른 bridge의 handshake가 막히지
     /// 않습니다(IPC-03).
     ///
-    /// I/O loop를 step 단위로 직접 돌리고, 각 step 전에 준비된 fd를 확인합니다. 벽시계 시간을 재지
-    /// 않으므로 코드 서명 검사(시스템 Security 서비스 왕복)가 부하로 느려져도 판정이 바뀌지 않습니다.
+    /// I/O loop를 step 단위로 직접 돌리고, 각 step 전에 준비된 fd를 확인합니다. 벽시계 시간을 재지 않고 step에는
+    /// accept 전 시각을 넘기므로 코드 서명 검사(시스템 Security 서비스 왕복)가 부하로 느려져도 판정이 바뀌지
+    /// 않습니다(이전에는 step에 현재 시각을 넘겨, 두 번째 연결의 검사가 기한보다 오래 걸리면 느린 상대가 만료됐습니다).
     /// 막히는 구현이라면 느린 상대가 먼저 accept됐으므로 그 HELLO가 끝나거나 기한이 지나기 전에는 bridge가
     /// WELCOME을 받지 못합니다. 여기서는 느린 상대가 아직 줄을 끝내지 않은 같은 step에서 bridge가 연결됩니다.
     #[test]
     fn slow_authenticated_peer_does_not_block_other_handshakes() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let policy = PeerPolicy::for_current_process().unwrap();
         let registry = Registry::at(tmp.path.join("r"), os::current_uid());
@@ -1016,6 +1024,9 @@ mod tests {
         set_timeouts(&bridge, DEFAULT_TIMEOUT).unwrap();
         let (_waker, wake_rx) = UnixStream::pair().unwrap();
         let (mut io_loop, events) = test_io_loop(endpoint, policy, wake_rx, DEFAULT_TIMEOUT);
+        // step에는 accept 전 시각을 넘깁니다. 두 연결의 기한은 각자 인증을 마친 시각 + timeout이라 이 시각보다 늦으므로,
+        // 코드 서명 검사가 얼마나 걸려도 기한 처리가 판정에 끼어들지 않습니다.
+        let start = Instant::now();
         let readable = |fd| os::poll_readable(&[fd], Some(Duration::ZERO)).unwrap()[0];
 
         // 두 연결 모두 실제 인증을 거쳐 HELLO를 기다리는 목록에 들어갑니다.
@@ -1031,7 +1042,7 @@ mod tests {
         let client = Nonce::from_bytes([31; 16]);
         write_message(&mut bridge, &Message::Hello { client }).unwrap();
         assert!(readable(slow_fd) && readable(bridge_fd));
-        assert!(io_loop.step(Instant::now()).is_ok());
+        assert!(io_loop.step(start).is_ok());
         assert_eq!(io_loop.pending.len(), 1, "느린 상대만 남음");
         assert_eq!(io_loop.pending[0].stream.as_raw_fd(), slow_fd);
         assert_eq!(io_loop.pending[0].line, &tag[..1]);
@@ -1049,7 +1060,7 @@ mod tests {
         // 느린 상대가 1 byte 더 보내도 줄이 끝나지 않았으므로 이벤트 없이 계속 기다립니다.
         slow.write_all(&tag[1..2]).unwrap();
         assert!(readable(slow_fd));
-        assert!(io_loop.step(Instant::now()).is_ok());
+        assert!(io_loop.step(start).is_ok());
         assert_eq!(io_loop.pending.len(), 1);
         assert_eq!(io_loop.pending[0].line, &tag[..2]);
         assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
@@ -1059,6 +1070,7 @@ mod tests {
     /// [`HandshakeError::TimedOut`]으로 닫습니다(IPC-03).
     #[test]
     fn trickling_hello_times_out_as_a_whole() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let registry = Registry::at(tmp.path.join("r"), os::current_uid());
         let endpoint = AppEndpoint::bind(&registry, id(1)).unwrap();
@@ -1109,6 +1121,7 @@ mod tests {
     /// backlog에서 기다리고, 자리가 나면 처리됩니다.
     #[test]
     fn pending_handshakes_are_capped_and_resume_when_one_finishes() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let policy = PeerPolicy::for_current_process().unwrap();
         let registry = Registry::at(tmp.path.join("r"), os::current_uid());
@@ -1128,16 +1141,11 @@ mod tests {
             let (stream, _other) = UnixStream::pair().unwrap();
             authenticate(&stream, &policy).unwrap()
         };
-        let (waker, wake_rx) = UnixStream::pair().unwrap();
-        let (done_tx, done_rx) = mpsc::channel();
-        // 준비 확인 뒤 오래 멈춰 pending이 전부 만료돼도 poll이 무기한 기다리지 않게 합니다.
-        // 정상 진행은 watchdog을 기다리지 않고, 실패로 완료 채널이 닫혀도 즉시 깨웁니다.
-        let watchdog = std::thread::spawn(move || {
-            if done_rx.recv_timeout(WAIT).is_err() {
-                let _ = waker.shutdown(Shutdown::Both);
-            }
-        });
+        let (_waker, wake_rx) = UnixStream::pair().unwrap();
         let (mut io_loop, events) = test_io_loop(endpoint, policy, wake_rx, DEFAULT_TIMEOUT);
+        // step에는 pending을 만들기 전 시각을 넘깁니다. 모든 기한이 이 시각 + timeout보다 늦으므로 backlog 연결의 코드
+        // 서명 검사가 얼마나 걸려도 pending이 만료되지 않고, pending이 비지 않으니 poll도 그 기한 안에 끝납니다.
+        let start = Instant::now();
         let mut silent = Vec::new();
         for _ in 0..MAX_PENDING_HANDSHAKES {
             let (stream, other) = UnixStream::pair().unwrap();
@@ -1152,7 +1160,7 @@ mod tests {
         silent[0].write_all(b"S").unwrap();
         assert!(readable(io_loop.pending[0].stream.as_raw_fd()));
         assert!(readable(listener_fd));
-        assert!(io_loop.step(Instant::now()).is_ok());
+        assert!(io_loop.step(start).is_ok());
         assert_eq!(io_loop.pending.len(), MAX_PENDING_HANDSHAKES);
         assert_eq!(io_loop.pending[0].line, b"S");
         assert!(
@@ -1166,17 +1174,17 @@ mod tests {
         let closing_fd = io_loop.pending.last().unwrap().stream.as_raw_fd();
         drop(silent.pop());
         assert!(readable(closing_fd));
-        assert!(io_loop.step(Instant::now()).is_ok());
+        assert!(io_loop.step(start).is_ok());
         assert_eq!(io_loop.pending.len(), MAX_PENDING_HANDSHAKES - 1);
         assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
         // 다음 step은 backlog 연결을 실제 인증하고, 그다음 step은 이미 도착한 HELLO에 답합니다.
         assert!(readable(listener_fd));
-        assert!(io_loop.step(Instant::now()).is_ok());
+        assert!(io_loop.step(start).is_ok());
         assert_eq!(io_loop.pending.len(), MAX_PENDING_HANDSHAKES);
         assert!(readable(listener_fd), "두 번째 연결은 backlog에 남음");
         assert!(readable(io_loop.pending.last().unwrap().stream.as_raw_fd()));
-        assert!(io_loop.step(Instant::now()).is_ok());
+        assert!(io_loop.step(start).is_ok());
         assert_eq!(io_loop.pending.len(), MAX_PENDING_HANDSHAKES - 1);
         assert!(
             readable(listener_fd),
@@ -1203,12 +1211,11 @@ mod tests {
         assert_eq!(connection.session_nonce(), session);
         assert_eq!(connection.peer(), peer);
         assert_eq!(processed, io_loop.thread);
-        done_tx.send(()).unwrap();
-        watchdog.join().unwrap();
     }
 
     #[test]
     fn probe_connections_are_ignored() {
+        let _turn = crate::test_support::code_check_turn();
         let tmp = TempDir::new();
         let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
         drop(UnixStream::connect(app.socket_path()).unwrap());

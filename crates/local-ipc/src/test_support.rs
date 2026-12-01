@@ -12,11 +12,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 
 use crate::handshake::{
-    read_line, set_timeouts, verify_peer, write_message, HandshakeError, Message, DEFAULT_TIMEOUT,
+    read_line, verify_peer, write_message, HandshakeError, Message, DEFAULT_TIMEOUT,
 };
 use crate::nonce::{Nonce, NonceLedger};
 use crate::os;
 use crate::registry::{Endpoint, InstanceId, Registry};
+
+/// 실제 코드 서명 검사(Security framework `SecCodeCheckValidity`)를 하는 시험이 한 번에 하나씩 돌게 하는 차례입니다.
+///
+/// 이 검사는 한 번에 약 0.6~0.8초가 걸리고, 같은 프로세스에서 동시에 부르면 나란히 처리되지 않고 차례로 처리됩니다(8개
+/// thread가 5번씩 부르면 한 번에 4~5초, 2026-12-01 측정). 병렬 시험 여럿이 함께 검사하면 한 시험의 검사가 앞 시험들의
+/// 검사 시간만큼 늦어져, 앱의 HELLO 기한(5초)이나 시험의 응답 대기를 넘깁니다. 그래서 검사를 하는 시험은 시작할 때 이
+/// 차례를 잡습니다. 앞 시험이 panic해도 차례는 이어집니다.
+pub(crate) fn code_check_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// socket 경로 한도를 넘지 않도록 짧은 이름을 쓰는 임시 디렉터리.
 pub(crate) struct TempDir {
@@ -153,7 +164,13 @@ fn serve(
     if peer.is_err() {
         return Some(AppOutcome::RejectedPeer);
     }
-    set_timeouts(&stream, DEFAULT_TIMEOUT).ok()?;
+    // HELLO는 기한 없이 기다립니다(줄이 오거나 bridge가 닫을 때까지). bridge는 HELLO를 보내기 전에 앱(이 double)의
+    // 코드 서명을 Security framework로 확인하는데, 이 확인은 혼자 돌 때 한 번에 약 0.6~0.8초, 같은 프로세스에서 8개가
+    // 동시에 돌면 한 번에 4~5초가 걸렸습니다(2026-12-01 측정). 앱의 HELLO 기한(DEFAULT_TIMEOUT 5초)을 여기 걸면 병렬
+    // 시험에서 double이 먼저 닫아 bridge가 `Closed`를 받습니다. 이 double을 쓰는 시험은 bridge 쪽 판정을 보며, 시험의
+    // bridge는 언제나 HELLO를 보내거나 stream을 닫으므로 읽기가 끝납니다. HELLO 기한은 실제 listener 시험
+    // (`trickling_hello_times_out_as_a_whole`)과 `read_timeout_bounds_the_whole_line`이 봅니다.
+    stream.set_write_timeout(Some(DEFAULT_TIMEOUT)).ok()?;
     let client = match read_line(&mut stream) {
         Err(HandshakeError::Closed) => return None,
         Err(_) => return Some(AppOutcome::Replied),

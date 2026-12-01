@@ -129,6 +129,7 @@ mod tests {
 
     #[test]
     fn same_process_peer_is_authenticated() {
+        let _turn = crate::test_support::code_check_turn();
         let (a, _b) = UnixStream::pair().unwrap();
         let policy = PeerPolicy::for_current_process().unwrap();
         let peer = authenticate(&a, &policy).unwrap();
@@ -152,6 +153,7 @@ mod tests {
 
     #[test]
     fn code_rule_failure_is_rejected_by_security_framework() {
+        let _turn = crate::test_support::code_check_turn();
         let (a, _b) = UnixStream::pair().unwrap();
         let policy =
             PeerPolicy::new(os::current_uid(), CodeRule::Custom("anchor apple".into())).unwrap();
