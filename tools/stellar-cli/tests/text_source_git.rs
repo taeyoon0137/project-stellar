@@ -542,7 +542,7 @@ fn a_change_to_a_node_deleted_on_the_other_branch_stays_a_conflict_with_the_driv
 
 /// 한 branch가 Frame 아래 이름 하나를 키워 그 Frame을 64 KiB 경계 너머 하위 파일로 옮기고(ADR-0147) 다른 branch가 그
 /// Frame을 지우면, View 파일만 보면 두 쪽이 같은 node 항목을 뺀 깨끗한 줄 병합입니다. driver는 그 결과를 받지 않고
-/// conflict 세션으로 넘겨야 합니다(ADR-0153 개정 2). 받으면 옮긴 쪽의 새 하위 파일 때문에 지운 Frame이 되살아납니다.
+/// conflict 세션으로 넘겨야 합니다(ADR-0153 개정 3). 받으면 옮긴 쪽의 새 하위 파일 때문에 지운 Frame이 되살아납니다.
 /// 반대 경계(하위 파일을 부모 파일로 되돌림 대 나뉜 Frame 삭제)도 같습니다.
 #[test]
 fn a_frame_moved_across_the_64_kib_boundary_and_deleted_on_the_other_branch_stays_a_conflict() {

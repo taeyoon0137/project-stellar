@@ -701,7 +701,7 @@ pub const LAYOUT_PATH: [&str; 3] = [".stellar", "cache", "text-source.layout"];
 
 /// 기록 파일 첫 줄. 버전 2부터 다음 항목이 기록을 만든 인코더 지문([`encoder_fingerprint`])입니다. 버전 3은 View마다
 /// 나뉜 Frame과 묶음 경계를 담습니다(ADR-0147 배치, ADR-0150 개정). 버전 4는 원본 전체 digest 뒤에 문서 파일만의
-/// digest를 담습니다(문서 밖 의미 파일만 바뀐 원본에도 기록을 쓰기 위함, ADR-0150 개정 2).
+/// digest를 담습니다(문서 밖 의미 파일만 바뀐 원본에도 기록을 쓰기 위함, ADR-0150 교차 검토 개정).
 const LAYOUT_MAGIC: &[u8] = b"stellar-text-source-layout 4\n";
 
 /// 기록 파일 읽기 상한(bytes).
@@ -1726,7 +1726,7 @@ mod tests {
         );
         assert_eq!(layout.rebased(&base_b, &base_b), None, "다른 원본의 기록");
         // 디스크 기록을 옮기지 않았어도(CLI 컴포넌트 쓰기) 문서 파일이 같으면 다음 저장이 그 기록을 씁니다. 바뀌었을 수
-        // 있는 문서 밖 의미 파일의 손 편집 판정은 버립니다(ADR-0150 개정 2).
+        // 있는 문서 밖 의미 파일의 손 편집 판정은 버립니다(ADR-0150 교차 검토 개정).
         let usable = layout.usable_for(&base_b).expect("문서 파일이 같음");
         assert!(usable.describes(&base_b));
         assert_eq!(usable.record, layout.record);

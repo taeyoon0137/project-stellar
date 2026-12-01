@@ -1466,7 +1466,7 @@ pub fn scene_invalidations(model: &DocumentModel, changes: &ChangeSet) -> Vec<Sc
 ///
 /// 계약: `options.library`는 `current`를 만든 변환([`document_scene_source`])과 같은 컴포넌트 정의 집합이어야 합니다.
 /// change set은 문서 변경만 담으므로, 정의만 바뀐 편집(정의 root 크기 등)은 인스턴스 상자·가상 subtree에 반영되지
-/// 않습니다. 정의 집합이 바뀌면 처음부터 변환합니다(ADR-0155 개정 2). debug build는 이 계약을 확인합니다. 정의
+/// 않습니다. 정의 집합이 바뀌면 처음부터 변환합니다(ADR-0155 교차 검토 개정). debug build는 이 계약을 확인합니다. 정의
 /// 집합을 비교하는 비용(정의 node 수에 비례)을 편집마다 내지 않으려고 release는 확인하지 않습니다.
 pub fn scene_edits<'a>(
     model: &'a DocumentModel,
@@ -1477,7 +1477,7 @@ pub fn scene_edits<'a>(
     #[cfg(debug_assertions)]
     debug_assert!(
         current.library.as_ref() == options.library,
-        "scene_edits: 정의 집합이 바뀌었습니다. document_scene_source로 처음부터 변환해야 합니다(ADR-0155 개정 2)"
+        "scene_edits: 정의 집합이 바뀌었습니다. document_scene_source로 처음부터 변환해야 합니다(ADR-0155 교차 검토 개정)"
     );
     let root = current.root;
     let removed: BTreeSet<StableId> = changes.removed_nodes().into_iter().collect();

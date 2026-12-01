@@ -1285,7 +1285,7 @@ pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourc
     decode_files(files, false).map_err(|error| merge_conflict(files).unwrap_or(error))
 }
 
-/// 파일 집합의 일부만 아는 문맥에서 읽습니다(Git merge driver의 줄 병합 결과 확인, ADR-0153 개정 2). [`decode`]와
+/// 파일 집합의 일부만 아는 문맥에서 읽습니다(Git merge driver의 줄 병합 결과 확인, ADR-0153 개정 3). [`decode`]와
 /// 같되 집합에 없는 View·Frame·묶음 참조 대상은 건너뛰고(그 아래 node는 결과에 없음), 어디서도 참조하지 않은 파일과
 /// 컴포넌트 정의가 집합에 없는 interface 파일은 거부하지 않습니다. 나머지(문법, 키, 순서, 부모, 같은 속성 binding
 /// 중복 같은 문서 검증, schema 표기)는 [`decode`]와 같이 거부합니다. 결과는 원본 전체의 의미가 아니므로 확인에만 씁니다.

@@ -843,7 +843,7 @@ impl DocumentLayout {
             if matches!(payload, NodePayload::Fragment(_)) {
                 hosts.extend(host);
                 // Fragment는 상자가 없어 옮겨도 부모 표에 없습니다. 그 아래 첫 상자 자손(중첩 Fragment는 그 아래까지)의
-                // 옛 상자 host도 다시 펼쳐, 옛 자식 목록에서 빠지게 합니다(ADR-0155 개정 2). 펼치지 않으면 옛 host에
+                // 옛 상자 host도 다시 펼쳐, 옛 자식 목록에서 빠지게 합니다(ADR-0155 교차 검토 개정). 펼치지 않으면 옛 host에
                 // 남은 상자가 숨긴 Frame 아래로 옮긴 뒤에도 남거나 새 host의 배치를 받지 못했습니다.
                 for below in first_boxes_below(model, id) {
                     if let Some(old) = self.parent.get(&below) {
@@ -933,7 +933,7 @@ impl DocumentLayout {
             }
         }
         // 펼친 자식 가운데 layout 부모가 바뀐 상자(Fragment가 옮겨 함께 옮겨진 상자 포함)는 다시 만들고(배치 입력이
-        // 부모에 따라 다름) 그 subtree 상자를 다시 확인합니다(ADR-0155 개정 2).
+        // 부모에 따라 다름) 그 subtree 상자를 다시 확인합니다(ADR-0155 교차 검토 개정).
         for (host, flat) in &flattened {
             for (child, _) in flat {
                 if self.parent.get(child).is_some_and(|old| old != host) {

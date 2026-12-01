@@ -543,7 +543,7 @@ fn bindings_added_to_one_property_before_and_after_the_list_are_not_merged() {
 
 /// 한쪽은 Binding의 속성을, 다른 쪽은 같은 Binding의 값을 바꾸면 두 줄이 떨어져 있어 줄 병합은 충돌이 없지만 결과는
 /// 어느 쪽도 쓰지 않은 조합입니다. 의미 병합은 같은 binding을 두 쪽이 다르게 바꾼 conflict로 보므로(ADR-0162 결정 5)
-/// driver도 그 줄 병합을 받지 않습니다(ADR-0153 개정 2: `bindings` 항목은 통째 한 값).
+/// driver도 그 줄 병합을 받지 않습니다(ADR-0153 개정 3: `bindings` 항목은 통째 한 값).
 #[test]
 fn one_binding_changed_on_different_lines_by_both_sides_is_not_line_merged() {
     let base = binding_files(vec![root_binding(500, 0x0105, true)]);
@@ -572,7 +572,7 @@ fn one_binding_changed_on_different_lines_by_both_sides_is_not_line_merged() {
 }
 
 /// 의미 병합이 한쪽을 문맥과 함께 읽지 못해 줄 병합으로 물러설 때도, 줄 병합 결과 자체가 원본 reader의 검증을 어기면
-/// (같은 속성에 binding 둘) 받지 않습니다(ADR-0153 개정 2). 문맥에 없는 하위 파일 참조만 건너뛰고 읽어 봅니다.
+/// (같은 속성에 binding 둘) 받지 않습니다(ADR-0153 개정 3). 문맥에 없는 하위 파일 참조만 건너뛰고 읽어 봅니다.
 #[test]
 fn the_fallback_line_merge_is_refused_when_the_result_itself_is_invalid() {
     use crate::test_support::{wide_document, with_child_names};

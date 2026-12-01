@@ -1125,7 +1125,7 @@ fn a_rename_inside_one_split_file_renders_only_that_file() {
 }
 
 /// 컴포넌트·token 파일만 바뀐 원본(CLI 컴포넌트 쓰기 뒤, 디스크 기록은 옮기지 않음)에서도 다음 저장은 디스크 기록을
-/// 써서 바뀐 파일 수 수준만 렌더링합니다(ADR-0150 개정 2). 고치기 전에는 기록이 원본 전체 digest로 묶여 모든 문서
+/// 써서 바뀐 파일 수 수준만 렌더링합니다(ADR-0150 교차 검토 개정). 고치기 전에는 기록이 원본 전체 digest로 묶여 모든 문서
 /// 파일을 렌더링했습니다.
 #[test]
 fn a_save_after_a_library_only_change_still_uses_the_disk_record() {

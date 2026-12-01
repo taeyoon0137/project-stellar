@@ -279,7 +279,7 @@ fn the_same_deletion_inside_repeated_lines_is_applied_once() {
 
 /// Myers 탐색 반경 상한에 닿는 영역(큰 View 파일의 node 줄 수만 줄이 묶음 파일로 옮겨 가고 몇 줄만 남는 편집, ADR-0147)은
 /// 충돌로 답하지 않고 영역 전체를 바뀐 줄로 봅니다. 다른 쪽이 그 영역 밖만 바꿨으면 Git과 같이 두 변경을 모두 받습니다
-/// (ADR-0153 개정 2). 그 영역 안을 다른 쪽도 바꿨으면 충돌입니다.
+/// (ADR-0153 개정 3). 그 영역 안을 다른 쪽도 바꿨으면 충돌입니다.
 #[test]
 fn a_region_beyond_the_myers_radius_is_one_changed_block() {
     let repeated = 2 * MAX_EDIT_DISTANCE + 5_000;

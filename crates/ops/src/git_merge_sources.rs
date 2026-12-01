@@ -99,7 +99,7 @@ pub fn merge_source_file(
     // interface 줄 병합 결과는 작업 트리 문맥과 함께 원본 reader를 통과해야 받습니다. 줄 병합은 표기를 모르므로 옛 hex
     // 표기(schema 4)와 식 문장(schema 5)이 섞인 결과(머리 "5"에 hex 항목)를 깨끗이 낼 수 있기 때문입니다(ADR-0161). 세 쪽
     // 중 하나라도 문맥과 함께 읽히지 않으면(작업 트리에 없는 다른 쪽 정의를 참조하는 등) 결과가 문맥에 없는 대상만 빼고
-    // 읽힐 때 받습니다([`merge_text_file`]과 같은 규칙, ADR-0153 개정 2: 결과 자체의 오류는 받지 않음).
+    // 읽힐 때 받습니다([`merge_text_file`]과 같은 규칙, ADR-0153 개정 3: 결과 자체의 오류는 받지 않음).
     let readable = |bytes: &[u8]| reads_with(context, relative, bytes);
     or_clean_lines(
         merge_interface(context, relative, base, ours, theirs),

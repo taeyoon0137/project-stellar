@@ -652,7 +652,7 @@ impl Session {
     }
 }
 
-/// 증분 scene이 새로 만든 변환(layout 포함)과 처음 달라진 단계를 seed마다 모읍니다(ADR-0155 개정 2). 그 seed에서
+/// 증분 scene이 새로 만든 변환(layout 포함)과 처음 달라진 단계를 seed마다 모읍니다(ADR-0155 교차 검토 개정). 그 seed에서
 /// Fragment를 Frame으로 바꾸는 command를 이미 적용했으면 남은 차이로 알고 따로 셉니다(ADR-0155 Consequences). 그 밖의
 /// 차이는 실패입니다. 처음 차이 뒤의 단계는 같은 seed에서 차이가 이어지므로 세지 않습니다.
 #[derive(Default)]
@@ -1923,7 +1923,7 @@ fn edit_strictly(
     );
 }
 
-/// 교차 검토 재현(ADR-0155 개정 2): Fragment를 숨긴 Frame 아래로 옮기면 그 아래 상자 자식(Frame 35·Rectangle 36)의 옛
+/// 교차 검토 재현(ADR-0155 교차 검토 개정): Fragment를 숨긴 Frame 아래로 옮기면 그 아래 상자 자식(Frame 35·Rectangle 36)의 옛
 /// 상자가 남아, 그 안 operand를 읽는 보이는 Boolean host가 전체 변환과 달랐습니다(react-native 세트, 기준 커밋에도
 /// 있음). 옮긴 Fragment의 옛 상자 host도 다시 펼쳐야 합니다.
 #[test]
@@ -1953,7 +1953,7 @@ fn a_fragment_moved_under_a_hidden_frame_drops_the_boxes_below_it() {
     }
 }
 
-/// 교차 검토 재현(ADR-0155 개정 2, css seed 2437 step 128을 줄인 것): 중첩 Fragment 안의 Fragment를 grid root로 옮기면
+/// 교차 검토 재현(ADR-0155 교차 검토 개정, css seed 2437 step 128을 줄인 것): 중첩 Fragment 안의 Fragment를 grid root로 옮기면
 /// 증분 layout이 root grid 배치를 반영하지 않아 보이는 node 위치가 전체 변환과 달랐습니다(기준 커밋에도 있음).
 #[test]
 fn a_fragment_moved_out_of_a_nested_fragment_into_a_grid_root_is_laid_out_like_a_full_conversion() {
@@ -1983,7 +1983,7 @@ fn a_fragment_moved_out_of_a_nested_fragment_into_a_grid_root_is_laid_out_like_a
     }
 }
 
-/// 증분 변환은 처음 변환과 같은 정의 집합을 받아야 합니다(ADR-0155 개정 2). change set은 문서 변경만 담아 정의만 바뀐
+/// 증분 변환은 처음 변환과 같은 정의 집합을 받아야 합니다(ADR-0155 교차 검토 개정). change set은 문서 변경만 담아 정의만 바뀐
 /// 편집을 반영하지 못하므로, debug build는 다른 정의 집합으로 부르면 멈춥니다(정의 집합이 바뀌면 처음부터 변환).
 #[cfg(debug_assertions)]
 #[test]
