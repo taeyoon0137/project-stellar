@@ -94,9 +94,11 @@ impl InsetDrag {
         };
         let node = *node;
         let document_layout = layout.layout();
-        let set = document_layout
-            .style_set()
-            .ok_or(TransformError::Disabled("layout-unavailable"))?;
+        let Some(set) = document_layout.style_set() else {
+            // layout이 세트를 풀지 못했으면 그 원인(세트 오류)을 그대로 돌려줍니다(ADR-0154 결정 2).
+            stellar_commands::arrange::align::model_style_set(model)?;
+            return Err(TransformError::Disabled("layout-unavailable"));
+        };
         let payload = model.payload(node).ok_or(TransformError::Stale)?;
         let resolved =
             resolve(set, payload, model.layout_record(node)).ok_or(TransformError::Stale)?;

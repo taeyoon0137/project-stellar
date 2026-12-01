@@ -208,6 +208,7 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                 views::count(collected.documents_checked),
             ),
             ("unreadable", JsonValue::Array(unreadable)),
+            ("issues", views::snapshot_issues(&collected.issues)),
             (
                 "summary",
                 JsonValue::object(vec![
@@ -243,6 +244,6 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                 }),
             ),
         ]),
-        diagnostics: Vec::new(),
+        diagnostics: views::issue_diagnostics(&collected.issues),
     })
 }

@@ -54,11 +54,13 @@ pub struct ResizeUpdate {
 
 /// node의 `aspect-ratio`가 `auto`가 아닌지. 생략값은 활성 기본값 세트로 풉니다(ADR-0082).
 fn ratio_locked(model: &DocumentModel, node: StableId) -> bool {
-    let set = model_style_set(model);
+    let Ok(set) = model_style_set(model) else {
+        return false;
+    };
     model
         .payload(node)
         .and_then(|payload| {
-            stellar_document::css::style_defaults::resolve(&set, payload, model.layout_record(node))
+            stellar_document::css::style_defaults::resolve(set, payload, model.layout_record(node))
         })
         .is_some_and(|layout| {
             !matches!(
@@ -168,14 +170,14 @@ impl ResizeGesture {
         update: &ResizeUpdate,
         new_modifier: &mut dyn FnMut() -> StableId,
     ) -> Result<Vec<Command>, TransformError> {
-        let set = model_style_set(model);
+        let set = model_style_set(model)?;
         let mut commands = Vec::new();
         match self.space {
             ResizeSpace::Local => {
                 let target = &self.targets[0];
                 let [x, y, w, h] = update.rect;
                 commands.extend(place::set_size(model, target.id, w, h)?);
-                if flow_parent(model, &set, target.id).is_flow() {
+                if flow_parent(model, set, target.id).is_flow() {
                     // 흐름 자식: 조절한 축의 크기만 씁니다.
                     return Ok(commands);
                 }
@@ -226,7 +228,7 @@ impl ResizeGesture {
                     if sized {
                         commands.extend(place::set_size(model, target.id, nw, nh)?);
                     }
-                    if flow_parent(model, &set, target.id).is_flow() {
+                    if flow_parent(model, set, target.id).is_flow() {
                         continue;
                     }
                     let linear_ok = place::accepts_linear(model, target.id);

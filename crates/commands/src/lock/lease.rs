@@ -896,7 +896,7 @@ pub fn preview(
     let (mut copy, _) = DocumentModel::from_records(before.clone())
         .map_err(|e| PreviewError::Copy(format!("{e:?}")))?;
     copy.replace_context(state.model().context().clone());
-    copy.set_style_defaults(state.model().style_defaults());
+    copy.replace_style_defaults(state.model().style_defaults_state().clone());
     let before_context = state.model().context().live(state.model());
     let mut scratch = DocumentState::with_revision(copy, state.revision());
     let applied = scratch

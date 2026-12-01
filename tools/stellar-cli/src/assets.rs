@@ -38,21 +38,11 @@ fn paths(paths: &[std::path::PathBuf]) -> JsonValue {
     )
 }
 
+/// cache 맞춤 결과. 다시 만든 결과는 `cache rebuild`와 같은 모양입니다(ADR-0152의 `Repaired`·`Restored` 포함).
 fn cache_json(cache: &Option<Result<Rebuild, String>>) -> JsonValue {
     match cache {
         None => JsonValue::Null,
-        Some(Ok(Rebuild::Fresh)) => JsonValue::string("fresh"),
-        Some(Ok(Rebuild::NoTextSource)) => JsonValue::string("no-text-source"),
-        Some(Ok(Rebuild::Rebuilt {
-            generation,
-            manifest,
-        })) => JsonValue::object(vec![
-            (
-                "generation",
-                JsonValue::int(i64::try_from(*generation).unwrap_or(i64::MAX)),
-            ),
-            ("manifest", JsonValue::string(manifest.to_string())),
-        ]),
+        Some(Ok(rebuild)) => crate::cache::rebuild_json(*rebuild),
         Some(Err(error)) => JsonValue::object(vec![("error", JsonValue::string(error.clone()))]),
     }
 }

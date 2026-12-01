@@ -98,15 +98,34 @@ impl LayoutInputHasher {
 
     /// 바이트를 그대로(프리픽스 없이) 두 hash에 섞습니다.
     fn mix(&mut self, bytes: &[u8]) {
+        let (mut state, mut check) = (self.state, self.check);
         for byte in bytes {
-            self.state ^= u64::from(*byte);
-            self.state = self.state.wrapping_mul(LayoutInputHasher::PRIME);
-            // 두 피연산자가 2^61 미만이라 u128 곱이 넘치지 않고, 나머지는 2^61 - 1 미만입니다.
-            let next = (u128::from(self.check) * u128::from(LayoutInputHasher::CHECK_BASE)
-                + u128::from(*byte)
-                + 1)
-                % u128::from(LayoutInputHasher::CHECK_MODULUS);
-            self.check = next as u64;
+            state ^= u64::from(*byte);
+            state = state.wrapping_mul(LayoutInputHasher::PRIME);
+            // 두 피연산자가 2^61 미만이라 u128 곱이 넘치지 않습니다(합 < 2^122 + 2^8).
+            check = LayoutInputHasher::reduce(
+                u128::from(check) * u128::from(LayoutInputHasher::CHECK_BASE)
+                    + u128::from(*byte)
+                    + 1,
+            );
+        }
+        self.state = state;
+        self.check = check;
+    }
+
+    /// `x mod (2^61 - 1)`. `x < 2^123`이면 `%`(u128 나눗셈, 소프트웨어 구현)와 bit 단위로 같은 값입니다.
+    ///
+    /// `2^61 ≡ 1`이므로 `x = q·2^61 + s`(`s < 2^61`)는 `q + s`와 법이 같습니다. 한 번 접으면 `2^62 + 2^61` 미만,
+    /// 두 번 접으면 `2^61 + 2` 미만이 되어 많아야 한 번 빼면 법 미만입니다.
+    #[inline]
+    const fn reduce(x: u128) -> u64 {
+        const M: u64 = LayoutInputHasher::CHECK_MODULUS;
+        let folded = (x as u64 & M) + (x >> 61) as u64;
+        let folded = (folded & M) + (folded >> 61);
+        if folded >= M {
+            folded - M
+        } else {
+            folded
         }
     }
 
@@ -590,6 +609,62 @@ mod tests {
         assert_eq!(hash, input_hash(120.0, 40.0, 3));
         assert!(hash.check() < (1 << 61) - 1);
         assert_eq!(LayoutInputHash::from_raw(5).check(), 0);
+    }
+
+    /// 이전 구현(u128 `%`)의 check hash. Mersenne 축약이 bit 단위로 같은지 비교하는 기준입니다.
+    fn check_by_remainder(bytes: &[u8]) -> u64 {
+        let modulus = u128::from(LayoutInputHasher::CHECK_MODULUS);
+        bytes.iter().fold(0u64, |check, byte| {
+            ((u128::from(check) * u128::from(LayoutInputHasher::CHECK_BASE)
+                + u128::from(*byte)
+                + 1)
+                % modulus) as u64
+        })
+    }
+
+    #[test]
+    fn mersenne_reduction_matches_the_remainder_bit_for_bit() {
+        // 고정 seed xorshift로 만든 무작위 입력과 경계값(법 근처, 최댓값)을 `%`와 비교합니다.
+        let m = LayoutInputHasher::CHECK_MODULUS;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut inputs: Vec<u128> = vec![
+            0,
+            1,
+            u128::from(m) - 1,
+            u128::from(m),
+            u128::from(m) + 1,
+            u128::from(m) * 2,
+            u128::from(m) * 2 + 1,
+            (u128::from(m) - 1) * u128::from(m - 1) + 256,
+            (1u128 << 122) + 256,
+            (1u128 << 123) - 1,
+        ];
+        for _ in 0..200_000 {
+            let check = u128::from(next() % m);
+            let byte = u128::from(next() as u8);
+            inputs.push(check * u128::from(LayoutInputHasher::CHECK_BASE) + byte + 1);
+            inputs.push(((u128::from(next()) << 64) | u128::from(next())) >> 5);
+        }
+        for x in inputs {
+            assert_eq!(
+                u128::from(LayoutInputHasher::reduce(x)),
+                x % u128::from(m),
+                "{x}"
+            );
+        }
+        // hasher 전체도 이전 식과 같은 check를 냅니다(cache key·가상 node id가 바뀌지 않음).
+        for length in [0usize, 1, 7, 64, 4096] {
+            let bytes: Vec<u8> = (0..length).map(|_| next() as u8).collect();
+            let mut hasher = LayoutInputHasher::new();
+            hasher.mix(&bytes);
+            assert_eq!(hasher.finish().check(), check_by_remainder(&bytes));
+        }
     }
 
     #[test]

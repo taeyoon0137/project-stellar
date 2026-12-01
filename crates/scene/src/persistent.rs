@@ -143,6 +143,36 @@ impl<T> PersistentVec<T> {
         }
     }
 
+    /// `old`와 같은 위치의 chunk를 공유하지 않는 원소만 앞에서부터 넘깁니다. 경로 복사로 만든 다음 version과 이전
+    /// version을 비교하면 바뀐 경로의 leaf 원소만 봅니다. 길이나 높이가 다르면 모든 원소를 넘깁니다.
+    pub fn for_each_unshared<'s>(&'s self, old: &PersistentVec<T>, mut f: impl FnMut(&'s T)) {
+        fn all<'c, T>(chunk: &'c Chunk<T>, f: &mut impl FnMut(&'c T)) {
+            match chunk {
+                Chunk::Leaf(leaf) => leaf.iter().for_each(f),
+                Chunk::Branch(branch) => branch.iter().for_each(|c| all(c, f)),
+            }
+        }
+        fn walk<'c, T>(new: &'c Chunk<T>, old: &Chunk<T>, f: &mut impl FnMut(&'c T)) {
+            match (new, old) {
+                (Chunk::Leaf(a), Chunk::Leaf(b)) if Arc::ptr_eq(a, b) => {}
+                (Chunk::Branch(a), Chunk::Branch(b)) if Arc::ptr_eq(a, b) => {}
+                (Chunk::Branch(a), Chunk::Branch(b)) if a.len() == b.len() => {
+                    for (x, y) in a.iter().zip(b.iter()) {
+                        walk(x, y, f);
+                    }
+                }
+                _ => all(new, f),
+            }
+        }
+        match (&self.root, &old.root) {
+            (Some(new), Some(previous)) if self.len == old.len && self.shift == old.shift => {
+                walk(new, previous, &mut f)
+            }
+            (Some(new), _) => all(new, &mut f),
+            (None, _) => {}
+        }
+    }
+
     /// vector를 해제하면서, 이 vector가 마지막 참조인 chunk의 원소만 `out`으로 옮깁니다.
     ///
     /// 다른 vector와 공유하는 chunk는 참조만 하나 줄이고 내려가지 않습니다. 그래서 경로 복사로

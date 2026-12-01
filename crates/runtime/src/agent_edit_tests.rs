@@ -331,6 +331,132 @@ fn write_set(root: &std::path::Path, name: &str, text: &str) {
 }
 
 #[test]
+fn window_model_resolves_the_user_style_set_like_the_headless_snapshot() {
+    // ADR-0154 결정 2: 창 모델은 세트 이름과 사용자 세트 원본을 함께 들고 평탄화합니다. 캔버스 편집 판정·scene이
+    // 쓰는 세트가 사용자 세트이고(이전에는 조용히 css), headless 스냅샷 모델과 같습니다.
+    use stellar_document::css::style_defaults::NodeClass;
+    use stellar_document::layout_record::{LayoutLonghand, LayoutValue};
+    let project = saved_project("window-user-style-set");
+    write_set(
+        project.path(),
+        "brand",
+        "extends: react-native\nrow-gap: 4px\n",
+    );
+    stellar_project::manifest_style_defaults::set_active(project.path(), "brand").unwrap();
+    let session = ProjectWindowSession::load(identity(project.path()), window(5)).unwrap();
+    let model = session.document().unwrap().model();
+    let set = stellar_commands::arrange::align::model_style_set(model).unwrap();
+    assert_eq!(set.name(), "brand");
+    assert_eq!(
+        set.value(NodeClass::Frame, LayoutLonghand::Display),
+        &LayoutValue::Keyword("flex")
+    );
+    assert_eq!(
+        set.value(NodeClass::Frame, LayoutLonghand::RowGap),
+        &LayoutValue::Length(4.0)
+    );
+    let snapshot = stellar_ops::snapshot::open_snapshot(project.path()).unwrap();
+    let headless = snapshot.document_model(model.document_id()).unwrap();
+    assert_eq!(headless.style_set().unwrap(), set);
+}
+
+#[test]
+fn window_model_keeps_builtin_sets_and_names_the_broken_file_for_user_sets() {
+    // ADR-0154 결정 2: 창이 사용자 세트 파일을 읽지 못하면 그 이유를 모델 거울에 둡니다. 내장 세트 프로젝트는 관계없는
+    // 파일 하나 때문에 배치를 잃지 않고, 사용자 세트 프로젝트의 세트 오류(모델 거울 오류, 창 캔버스 layout 오류,
+    // 캔버스 편집 거부 `TransformError::StyleDefaults`)에는 "세트가 없습니다" 대신 깨진 파일과 그 code가 남습니다.
+    // headless 스냅샷 모델과 같습니다.
+    use stellar_document::css::style_defaults::StyleDefaultsError;
+    let project = saved_project("window-broken-style-set");
+    write_set(project.path(), "brand", "extends: react-native\n");
+    stellar_project::manifest_style_defaults::set_active(project.path(), "react-native").unwrap();
+    write_set(project.path(), "wip", "extends: css\nnot-a-longhand: 1px\n");
+    let mut session = ProjectWindowSession::load(identity(project.path()), window(6)).unwrap();
+    let model = session.document().unwrap().model();
+    let set = stellar_commands::arrange::align::model_style_set(model).unwrap();
+    assert_eq!(set.name(), "react-native");
+    let snapshot = stellar_ops::snapshot::open_snapshot(project.path()).unwrap();
+    let headless = snapshot.document_model(model.document_id()).unwrap();
+    assert_eq!(
+        headless.style_defaults_state(),
+        model.style_defaults_state()
+    );
+    session.open_view(sid(3)).unwrap();
+    let layout = crate::canvas::scene_layout::CanvasLayout::current(
+        &session,
+        &mut crate::canvas::CanvasCache::default(),
+    )
+    .unwrap();
+    assert_eq!(layout.source().layout().error(), None);
+    assert!(layout.source().layout().is_available());
+    drop(session);
+
+    std::fs::remove_file(
+        project
+            .path()
+            .join(stellar_project::manifest_style_defaults::STYLE_DEFAULTS_DIR)
+            .join("wip.stellar.yaml"),
+    )
+    .unwrap();
+    stellar_project::manifest_style_defaults::set_active(project.path(), "brand").unwrap();
+    write_set(project.path(), "wip", "extends: css\nnot-a-longhand: 1px\n");
+    let mut session = ProjectWindowSession::load(identity(project.path()), window(7)).unwrap();
+    let model = session.document().unwrap().model();
+    let error = stellar_commands::arrange::align::model_style_set(model).unwrap_err();
+    let StyleDefaultsError::UnreadableUserSets { name, cause } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(name, "brand");
+    assert_eq!(cause.code, "style-defaults-unknown-longhand");
+    assert!(error.to_string().contains("wip.stellar.yaml"), "{error}");
+    let snapshot = stellar_ops::snapshot::open_snapshot(project.path()).unwrap();
+    let headless = snapshot.document_model(model.document_id()).unwrap();
+    assert_eq!(
+        headless.style_defaults_state(),
+        model.style_defaults_state()
+    );
+
+    // 창 캔버스 경로: layout 오류와 편집 거부가 고정 code만이 아니라 깨진 파일과 그 code를 담습니다.
+    session.open_view(sid(3)).unwrap();
+    session
+        .select(stellar_commands::selection::Selection::new(
+            [sid(11)],
+            Some(sid(11)),
+        ))
+        .unwrap();
+    let layout = crate::canvas::scene_layout::CanvasLayout::current(
+        &session,
+        &mut crate::canvas::CanvasCache::default(),
+    )
+    .unwrap();
+    let reason = layout.source().layout().error().expect("layout 오류");
+    assert!(
+        reason.contains("style-defaults-user-sets-unreadable")
+            && reason.contains("wip.stellar.yaml")
+            && reason.contains("style-defaults-unknown-longhand"),
+        "{reason}"
+    );
+    let inset = crate::canvas::flow_inset::InsetDrag::begin(&session, &layout).unwrap_err();
+    let rejected = crate::canvas::transform::arrange::order(
+        &mut session,
+        stellar_document::model::SiblingOrder::Front,
+    )
+    .unwrap_err();
+    assert_eq!(inset, rejected, "inset 이동도 같은 원인으로 거부");
+    let crate::canvas::transform::TransformError::StyleDefaults(error) = &rejected else {
+        panic!("{rejected:?}");
+    };
+    assert_eq!(error.code(), "style-defaults-user-sets-unreadable");
+    assert!(
+        error.to_string().contains("wip.stellar.yaml")
+            && error
+                .to_string()
+                .contains("style-defaults-unknown-longhand"),
+        "{error}"
+    );
+}
+
+#[test]
 fn window_revision_matches_the_headless_revision_for_each_style_defaults_choice() {
     // ADR-0135 결정 3: 창 revision과 headless revision은 같은 디스크 상태에서 같은 표기입니다. 기본 세트, 내장
     // 세트, 사용자 세트(파일 편집 포함) 모두 봅니다.

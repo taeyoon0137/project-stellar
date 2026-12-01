@@ -17,11 +17,14 @@
 //!
 //! # 배치 규칙([`PlacementRule`])
 //!
-//! - **Layout**: 흐름 컨테이너(flex·grid, `commands::arrange::align::flow_parent`) 자식과 layout record에 `position`을
-//!   명시한 node. 위치는 layout 결과 border box 원점이고, 저장 transform(Frame transform, 도형 Transform modifier,
-//!   인스턴스 배치)은 그 뒤 CSS `translate`·`transform`처럼 합성합니다(`css_node_transform`, origin `0 0`). 크기는
-//!   layout 결과 크기입니다.
-//! - **Stored**: 그 밖의 자식(옛 자유 배치). IX.11.9 migration 전 위치 원본이 저장 transform이므로 이전처럼 저장
+//! 규칙은 내보내기·조회와 같은 판정 `commands::arrange::align::placement` 하나에서 나옵니다(ADR-0154 결정 1).
+//!
+//! - **Layout**: 판정 `flow`(흐름 컨테이너 flex·grid의 정적 위치 자식, `position`을 명시한 정적 위치 node)와 `inset`
+//!   (`position`이나 inset을 명시한 absolute node). 위치는 layout 결과 border box 원점이고, 저장 transform(Frame
+//!   transform, 도형 Transform modifier, 인스턴스 배치)은 그 뒤 CSS `translate`·`transform`처럼 합성합니다
+//!   (`css_node_transform`, origin `0 0`). 크기는 layout 결과 크기입니다. ComponentInstance 상자는 정의 root 크기가
+//!   명시 `width`·`height`입니다(ADR-0154 결정 3).
+//! - **Stored**: 판정 `free`, 그 밖의 자식(옛 자유 배치). IX.11.9 migration 전 위치 원본이 저장 transform이므로 이전처럼 저장
 //!   transform·payload 크기로 그립니다. layout 입력에서는 `position: absolute; left: 0; top: 0`으로 두어 부모 흐름에
 //!   참여하지 않게 합니다. migration이 그 node에 `position: absolute; left; top`과 선형 `transform`을 쓰면 Layout
 //!   규칙으로 같은 화면 위치에 그려집니다.
@@ -30,16 +33,17 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 pub use stellar_layout as engine;
 
-use stellar_commands::arrange::align::{flow_parent, model_style_set, FlowParent};
+use stellar_commands::arrange::align::{self as placement, instance_layout_record, Placement};
 use stellar_commands::change::{node_keys, ChangeSet};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::value::{Length, Size2, Transform2D};
 use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::component::instance::placed_free_frame;
-use stellar_document::css::style_defaults::{resolve, FlatSet};
+use stellar_document::css::style_defaults::{resolve, resolve_longhand, FlatSet};
 use stellar_document::frame::keys as frame_keys;
 use stellar_document::layout_record::{payload_size, LayoutLonghand, LayoutValue};
 use stellar_document::model::DocumentModel;
@@ -72,25 +76,22 @@ pub enum PlacementRule {
     Layout,
 }
 
-/// `id`의 배치 규칙. `set`은 활성 기본값 세트입니다.
+/// `id`의 배치 규칙. `set`은 활성 기본값 세트입니다. 판정은 scene·내보내기·조회가 함께 쓰는
+/// `commands::arrange::align::placement` 하나입니다(ADR-0154 결정 1): Flow·Inset은 Layout, Free는 Stored입니다.
 pub fn placement_rule(
     model: &DocumentModel,
     set: &FlatSet,
     root: StableId,
     id: StableId,
 ) -> PlacementRule {
-    if id == root {
-        return PlacementRule::Root;
-    }
-    if model
-        .layout_record(id)
-        .is_some_and(|record| record.get(LayoutLonghand::Position).is_some())
-    {
-        return PlacementRule::Layout;
-    }
-    match flow_parent(model, set, id) {
-        FlowParent::Flex { .. } | FlowParent::Grid => PlacementRule::Layout,
-        FlowParent::Free | FlowParent::Legacy => PlacementRule::Stored,
+    rule_of(placement::placement(model, set, root, id))
+}
+
+fn rule_of(placement: Placement) -> PlacementRule {
+    match placement {
+        Placement::Root => PlacementRule::Root,
+        Placement::Flow | Placement::Inset => PlacementRule::Layout,
+        Placement::Free => PlacementRule::Stored,
     }
 }
 
@@ -153,9 +154,13 @@ struct DocumentSource<'a> {
     set: &'a FlatSet,
     inputs: &'a LayoutInputs<'a>,
     texts: &'a HashMap<StableId, Size2>,
-    /// payload 크기·종류·배치 규칙이 같고 record가 없는 node의 style(대부분의 node).
-    styles: RefCell<HashMap<(NodeKind, u32, u32, bool), LayoutStyle>>,
+    /// payload 크기(없으면 `None`)·종류·배치 규칙이 같고 record가 없는 node의 style(대부분의 node). 크기가 없는
+    /// 종류(Line·Path·Text …)와 0×0 크기는 다른 key입니다.
+    styles: RefCell<HashMap<StyleKey, LayoutStyle>>,
 }
+
+/// record 없는 node style cache key: (종류, payload 크기 bit, Stored 규칙인지).
+type StyleKey = (NodeKind, Option<(u32, u32)>, bool);
 
 impl DocumentSource<'_> {
     fn error(node: StableId, reason: impl Into<String>) -> LayoutSourceError {
@@ -185,12 +190,39 @@ impl DocumentSource<'_> {
             .ok_or_else(|| Self::error(id, "payload가 없습니다"))
     }
 
+    /// ComponentInstance 정의 root Frame의 크기. 정의를 찾지 못하면 `None`입니다.
+    fn definition_size(&self, payload: &NodePayload) -> Option<Size2> {
+        let NodePayload::ComponentInstance(instance) = payload else {
+            return None;
+        };
+        let entry = self.inputs.library?.get(instance.component())?;
+        let tree = entry.tree();
+        let root = tree.node(tree.tree_root()?)?;
+        placed_free_frame(root, None).map(|frame| frame.size)
+    }
+
     /// 활성 세트로 푼 style에 배치 규칙을 더합니다.
     fn style(&self, id: StableId, payload: &NodePayload) -> Result<LayoutStyle, LayoutSourceError> {
-        let record = self.model.layout_record(id);
+        let instance;
+        let record = match payload {
+            // 인스턴스 상자는 정의 root Frame 크기가 명시 width·height입니다(ADR-0154 결정 3).
+            NodePayload::ComponentInstance(_) => {
+                instance = instance_layout_record(
+                    id,
+                    self.model.layout_record(id),
+                    self.definition_size(payload)
+                        .map(|size| (size.width(), size.height())),
+                );
+                instance.as_ref()
+            }
+            _ => self.model.layout_record(id),
+        };
         let stored = placement_rule(self.model, self.set, self.root, id) == PlacementRule::Stored;
-        let size = payload_size(payload).unwrap_or((0.0, 0.0));
-        let key = (payload.kind(), size.0.to_bits(), size.1.to_bits(), stored);
+        let key = (
+            payload.kind(),
+            payload_size(payload).map(|(w, h)| (w.to_bits(), h.to_bits())),
+            stored,
+        );
         if record.is_none() {
             if let Some(style) = self.styles.borrow().get(&key) {
                 return Ok(style.clone());
@@ -264,16 +296,7 @@ impl DocumentSource<'_> {
                     .and_then(|aabb| Size2::new(aabb.width(), aabb.height()).ok())
                     .and_then(intrinsic)
             }
-            NodePayload::ComponentInstance(instance) => self
-                .inputs
-                .library
-                .and_then(|library| library.get(instance.component()))
-                .and_then(|entry| {
-                    let tree = entry.tree();
-                    tree.node(tree.tree_root()?)
-                })
-                .and_then(|root| placed_free_frame(root, None))
-                .and_then(|frame| intrinsic(frame.size)),
+            NodePayload::ComponentInstance(_) => self.definition_size(payload).and_then(intrinsic),
             _ => None,
         };
         content.unwrap_or_default()
@@ -334,8 +357,8 @@ impl LayoutSource for DocumentSource<'_> {
 #[derive(Debug, Clone)]
 pub struct DocumentLayout {
     root: StableId,
-    set: Option<FlatSet>,
-    set_name: String,
+    /// 계산에 쓴 활성 기본값 세트(모델의 평탄화 결과). 풀지 못했으면 `None`이고 [`Self::error`]에 이유가 있습니다.
+    set: Option<Arc<FlatSet>>,
     measured_text: bool,
     session: Option<IncrementalLayout>,
     error: Option<String>,
@@ -346,6 +369,8 @@ pub struct DocumentLayout {
     fragment_hidden: HashSet<StableId>,
     /// 입력에 쓴 View Variant 표시 patch.
     visibility: HashMap<StableId, bool>,
+    /// 입력에 쓴 Boolean operand(상자가 없음).
+    operands: HashSet<StableId>,
     last: UpdateStats,
     /// 마지막 갱신에서 위치·크기가 바뀐 상자(scene layout rect 무효화의 원천).
     last_rects: Vec<LayoutRectChange>,
@@ -396,7 +421,7 @@ impl LayoutRectChange {
 impl PartialEq for DocumentLayout {
     fn eq(&self, other: &DocumentLayout) -> bool {
         self.root == other.root
-            && self.set_name == other.set_name
+            && self.set == other.set
             && self.error == other.error
             && self.boxes == other.boxes
     }
@@ -408,7 +433,6 @@ impl Default for DocumentLayout {
         DocumentLayout {
             root: StableId::NIL,
             set: None,
-            set_name: String::new(),
             measured_text: false,
             session: None,
             error: None,
@@ -416,6 +440,7 @@ impl Default for DocumentLayout {
             parent: HashMap::new(),
             fragment_hidden: HashSet::new(),
             visibility: HashMap::new(),
+            operands: HashSet::new(),
             last: UpdateStats::default(),
             last_rects: Vec::new(),
             rebuilds: 0,
@@ -481,22 +506,32 @@ fn is_container_key(key: u32) -> bool {
 
 impl DocumentLayout {
     /// View root subtree 전체를 처음부터 계산합니다. 입력을 만들지 못하거나 계산이 실패하면 오류를 남기고 결과가
-    /// 없는 상태입니다(Layout 규칙 node는 scene에서 빠짐).
+    /// 없는 상태입니다(Layout 규칙 node는 scene에서 빠짐). 모델의 활성 기본값 세트를 풀지 못했으면 다른 세트로 바꾸지
+    /// 않고 그 이유를 오류로 남깁니다. 그때는 배치 규칙도 정할 수 없어 root 밖 node가 모두 빠집니다(ADR-0154 결정 2).
     pub fn build(
         model: &DocumentModel,
         root: StableId,
         inputs: &LayoutInputs<'_>,
         texts: &mut TextSizes<'_>,
     ) -> DocumentLayout {
-        let set = model_style_set(model);
         let mut layout = DocumentLayout {
             root,
-            set: Some(set),
-            set_name: model.style_defaults().to_string(),
             measured_text: inputs.text_measure.is_some(),
             visibility: inputs.visibility.clone(),
+            operands: inputs.operands.clone(),
             ..DocumentLayout::default()
         };
+        match model.style_defaults_state().shared() {
+            Ok(set) => layout.set = Some(Arc::clone(set)),
+            Err(error) => {
+                layout.error = Some(format!(
+                    "기본값 세트 {}를 풀 수 없습니다({}): {error}",
+                    model.style_defaults(),
+                    error.code()
+                ));
+                return layout;
+            }
+        }
         let sizes = if inputs.text_measure.is_some() {
             HashMap::new()
         } else {
@@ -512,7 +547,7 @@ impl DocumentLayout {
             }
             sizes
         };
-        let set = layout.set.as_ref().expect("방금 넣음");
+        let set = layout.set.as_deref().expect("방금 넣음");
         let source = DocumentSource {
             model,
             root,
@@ -563,7 +598,8 @@ impl DocumentLayout {
         self.root
     }
 
-    /// 입력을 만들거나 계산하지 못한 이유. 결과가 있으면 `None`입니다.
+    /// 입력을 만들거나 계산하지 못한 이유. 결과가 있으면 `None`입니다. 활성 기본값 세트를 풀지 못했으면 그 code와
+    /// 문장(사용자 세트 파일을 읽지 못했으면 깨진 파일과 그 code)이 있습니다.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -573,9 +609,9 @@ impl DocumentLayout {
         self.session.is_some()
     }
 
-    /// 활성 기본값 세트.
+    /// 활성 기본값 세트. 풀지 못했으면 `None`입니다.
     pub fn style_set(&self) -> Option<&FlatSet> {
-        self.set.as_ref()
+        self.set.as_deref()
     }
 
     /// 표시되는 node의 layout 결과 상자(부모 border box 좌표).
@@ -598,11 +634,12 @@ impl DocumentLayout {
         self.session.as_ref()
     }
 
-    /// `id`의 배치 규칙.
+    /// `id`의 배치 규칙. 세트를 풀지 못했으면 root 밖 node는 규칙을 정할 수 없어 Layout(결과 없음)입니다.
     pub fn rule(&self, model: &DocumentModel, id: StableId) -> PlacementRule {
         match &self.set {
             Some(set) => placement_rule(model, set, self.root, id),
-            None => PlacementRule::Stored,
+            None if id == self.root => PlacementRule::Root,
+            None => PlacementRule::Layout,
         }
     }
 
@@ -639,9 +676,16 @@ impl DocumentLayout {
     /// Text를 그릴 줄 너비. 풀린 `width`가 `max-content`면 줄바꿈 없음(`None`), 그 밖에는 layout content box 너비
     /// (`<length>`는 그 px, 흐름이 줄이거나 늘린 값 포함)입니다.
     pub fn text_width(&self, model: &DocumentModel, id: StableId, placed: &Placed) -> Option<f32> {
-        let set = self.set.as_ref()?;
-        let resolved = resolve(set, model.payload(id)?, model.layout_record(id))?;
-        match resolved.get(LayoutLonghand::Width).value {
+        let set = self.set.as_deref()?;
+        let payload = model.payload(id)?;
+        let (width, _) = resolve_longhand(
+            set,
+            payload.kind(),
+            model.layout_record(id),
+            payload_size(payload),
+            LayoutLonghand::Width,
+        )?;
+        match width.as_ref() {
             LayoutValue::Keyword("max-content") => None,
             _ => Some(placed.content_width),
         }
@@ -656,8 +700,9 @@ impl DocumentLayout {
         inputs: &LayoutInputs<'_>,
         texts: &mut TextSizes<'_>,
     ) -> BTreeSet<StableId> {
+        // 세트는 이름이 아니라 평탄화한 내용으로 비교합니다(사용자 세트 파일이 바뀌어도 다시 계산).
         let rebuild = self.session.is_none()
-            || self.set_name != model.style_defaults()
+            || self.set.as_deref() != model.style_set().ok()
             || self.measured_text != inputs.text_measure.is_some();
         if rebuild {
             return self.replace(DocumentLayout::build(model, self.root, inputs, texts));
@@ -741,6 +786,14 @@ impl DocumentLayout {
                 dirty.insert(*id);
             }
         }
+        // Boolean operand가 되거나 operand에서 벗어난 node(operand는 결과에 흡수되어 상자가 없음). 바뀐 node가 host뿐이어도
+        // operand 자신과 그 흐름 형제를 다시 배치합니다.
+        dirty.extend(
+            inputs
+                .operands
+                .symmetric_difference(&self.operands)
+                .copied(),
+        );
         let paths = changes.changed_properties();
         let mut keys_of: HashMap<StableId, Vec<u32>> = HashMap::new();
         for path in &paths {
@@ -755,6 +808,9 @@ impl DocumentLayout {
         // 자식 목록을 다시 펼칠 box, 다시 만들 box.
         let mut hosts: BTreeSet<StableId> = BTreeSet::new();
         let mut build: BTreeSet<StableId> = BTreeSet::new();
+        // layout 부모가 바뀐 box. 숨긴 subtree로 옮기면 node 입력은 그대로라 다시 만든 box에 없지만 그 subtree 상자는
+        // 사라집니다(반대로 옮겨 나오면 생김).
+        let mut reparented: Vec<StableId> = Vec::new();
         for id in &dirty {
             let id = *id;
             if removed.contains(&id) || !in_layout_tree(model, root, id) {
@@ -784,6 +840,9 @@ impl DocumentLayout {
                     .contains(k)
                 })
             }) || self.parent.get(&id).copied() != host;
+            if self.parent.contains_key(&id) && self.parent.get(&id).copied() != host {
+                reparented.push(id);
+            }
             if structural {
                 hosts.extend(host);
                 if let Some(old) = self.parent.get(&id) {
@@ -812,6 +871,7 @@ impl DocumentLayout {
         }
         hosts.retain(|h| model.payload(*h).is_some() && in_layout_tree(model, root, *h));
         let set = self.set.clone().ok_or(LayoutError::LayoutUnavailable)?;
+        let set: &FlatSet = &set;
         let mut sizes: HashMap<StableId, Size2> = HashMap::new();
         let empty_sizes: HashMap<StableId, Size2> = HashMap::new();
         // 펼친 자식 목록과 표시 여부.
@@ -820,7 +880,7 @@ impl DocumentLayout {
             let source = DocumentSource {
                 model,
                 root,
-                set: &set,
+                set,
                 inputs,
                 texts: &empty_sizes,
                 styles: RefCell::new(HashMap::new()),
@@ -860,7 +920,7 @@ impl DocumentLayout {
             let source = DocumentSource {
                 model,
                 root,
-                set: &set,
+                set,
                 inputs,
                 texts: &empty_sizes,
                 styles: RefCell::new(HashMap::new()),
@@ -889,7 +949,7 @@ impl DocumentLayout {
         let source = DocumentSource {
             model,
             root,
-            set: &set,
+            set,
             inputs,
             texts: &sizes,
             styles: RefCell::new(HashMap::new()),
@@ -974,6 +1034,7 @@ impl DocumentLayout {
         }
         if edits.is_empty() {
             self.visibility = inputs.visibility.clone();
+            self.operands = inputs.operands.clone();
             self.last_rects.clear();
             return Ok(BTreeSet::new());
         }
@@ -1008,6 +1069,7 @@ impl DocumentLayout {
             }
         }
         self.visibility = inputs.visibility.clone();
+        self.operands = inputs.operands.clone();
         // 상자가 바뀌었을 수 있는 node: 다시 배치한 node와 그 자식, 다시 만든 node, 지운 node.
         let mut check: BTreeSet<StableId> = BTreeSet::new();
         for id in session.last_arranged() {
@@ -1019,6 +1081,7 @@ impl DocumentLayout {
         check.extend(built_nodes.keys().copied());
         check.extend(removed_layout.iter().copied());
         let mut stack = display_changed;
+        stack.extend(reparented);
         while let Some(id) = stack.pop() {
             check.insert(id);
             if let Some(node) = session.node(id) {

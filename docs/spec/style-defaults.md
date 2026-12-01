@@ -217,6 +217,15 @@ text:
   - 순환하는 `extends`, 없는 세트, 모르는 longhand, 모르는 구획 이름, 한 구획에 같은 longhand 두 번
   - 문법 오류, `var()`, 계산식, 전역 keyword(`inherit` 등). 기본값은 값 자체여야 합니다.
 - 파일 크기와 깊이 제한은 다른 텍스트 원본과 같습니다(제한 YAML loader).
+- 세트 파일 하나라도 읽지 못하면(ADR-0154 결정 2):
+  - 내장 세트를 고른 프로젝트는 그대로 풀립니다. 캔버스 엔진, `render`(PNG·SVG), 내보내기, 조회가 모두 같은 결과를
+    냅니다. 깨진 파일은 `stellar style-defaults list`·`show`가 파일 오류로 알립니다.
+  - 사용자 세트를 고른 프로젝트는 세트를 풀지 못합니다(`style-defaults-user-sets-unreadable`). 모든 경로가 같은 판정입니다.
+    - 캔버스 엔진은 배치를 정할 수 없어 root 밖 node를 빼고 배치 편집을 거부합니다. layout 오류와 편집 거부 오류에 깨진
+      파일과 그 code가 들어갑니다. macOS 앱 화면은 아직 이 문장을 보여 주지 않습니다.
+    - `render`는 거부하고, 거부 문장에 깨진 파일과 그 code가 들어갑니다.
+    - 내보내기는 `invalid-style-defaults` 진단을 내고, 진단 문장에 깨진 파일과 그 code가 들어갑니다.
+    - 조회는 `layout` 대신 code `style-defaults-user-sets-unreadable`의 `error`입니다.
 
 ## 5. 출처 표시
 
@@ -231,6 +240,19 @@ text:
 - 명시를 지우는 일은 `UnsetProperty` command입니다.
 - CLI: `stellar style-defaults resolve <프로젝트> <문서 id> <node id>`와 `stellar query <프로젝트> node <문서 id> <node id>`의
   `layout`. 두 결과는 같은 `ops::query::node_layout`입니다.
+- 조회 결과의 `placement`는 scene·내보내기가 실제로 쓰는 배치입니다(ADR-0154 결정 1). 판정 함수는
+  `commands::arrange::align::placement` 하나입니다.
+
+| 배치 | 조건 | 위치 |
+|---|---|---|
+| `root` | View root(내보내기는 내보내는 root) | 캔버스 배치(저장 transform) |
+| `flow` | 풀린 `position`이 `static`·`relative`이고, 부모의 풀린 `display`가 `flex`·`grid`이거나 `position`을 명시함 | layout 결과. 저장 transform은 뒤에 더하는 시각 이동 |
+| `inset` | 풀린 `position`이 `absolute`이고, `position`이나 inset을 명시함 | record inset(없으면 정적 위치). 저장 transform은 시각 이동 |
+| `free` | 그 밖 | 저장 transform 이동(CSS로는 `position: absolute` + `left`·`top`) |
+
+- 흐름 컨테이너는 풀린 값으로 정합니다. `display: block`을 명시한 부모도 흐름 컨테이너가 아닙니다.
+- ComponentInstance의 `width`·`height`는 정의 root 크기이고 출처는 `explicit`입니다. 인스턴스 record에 값이 있으면 그
+  값입니다(ADR-0154 결정 3).
 
 ## 6. codegen 차이 출력
 

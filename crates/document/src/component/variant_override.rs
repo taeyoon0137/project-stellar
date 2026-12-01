@@ -409,7 +409,7 @@ impl<'s, 'a> FinalStructure<'s, 'a> {
         let base = self.base;
         let mut stack = vec![(node, depth)];
         while let Some((current, current_depth)) = stack.pop() {
-            for &child in base.children(current) {
+            for &child in base.children(current).iter() {
                 if self.moved.contains_key(&child) || self.removed.contains(&child) {
                     continue;
                 }

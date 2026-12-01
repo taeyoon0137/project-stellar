@@ -13,7 +13,11 @@
 //! 1. edit마다 node 입력 차이([`changed_properties`])로 dirty class를 구합니다(X.7.1 규칙과 같음). 레이아웃에 영향이
 //!    없는 class(PaintOnly, 예: transform)만 바뀐 node는 다시 배치하지 않습니다. transform은 subtree hash에도 없습니다.
 //! 2. dirty node `D`의 크기·부모 안 참여가 바뀔 수 있으면(SelfSize·ParentFlow) 부모부터, 아니면(자식에게 주는 제약만,
-//!    DescendantConstraint) `D`부터 시작합니다.
+//!    DescendantConstraint) `D`부터 시작합니다. 표시되는 `D`가 부모의 이전 배치에 자리가 없으면(새로 넣었거나 다른
+//!    부모에서 옮겨 옴, 숨긴 subtree를 거친 node 포함) 부모부터 시작합니다. 시작 node에 이전 배치가 없으면(한 번도
+//!    배치되지 않음) 이전 배치가 있는 가장 가까운 조상부터 시작합니다.
+//!    inset이 정해진 absolute node는 부모 안 자리만 다시 구합니다(부모의 이전 배치에 자리가 있을 때). 그 node가 자식
+//!    변경으로 relayout root가 되어 이전 자리에 다시 배치됐으면 그 뒤 자리를 다시 구합니다.
 //! 3. 시작 node에서 위로 올라가며 처음 만나는 **배치 경계**나 root를 relayout root로 씁니다. 배치 경계는 부모 배치가 그
 //!    node에서 border-box 크기만 읽는 node입니다: `width`·`height`가 모두 `<length>`이고(`min-*`·`max-*`에 콘텐츠
 //!    keyword 없음) `position: absolute`이거나 부모가 `display: block`입니다. 이때 크기와 min-content·max-content 기여가
@@ -37,7 +41,7 @@
 //! 대신하는 것([`FullLayoutReason::UnexpectedFallback`])은 증분 불변식이 깨졌다는 뜻이라 metric을 남기고 debug build에서는
 //! assertion으로 실패합니다(release는 결과 정확성을 위해 전체 레이아웃으로 계속).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use stellar_core_types::ids::StableId;
@@ -46,9 +50,10 @@ use crate::cache::LayoutInputHash;
 use crate::dirty::{changed_properties, node_dirty_classes, ALL_LAYOUT_CLASSES};
 use crate::engine::{
     at, content_rect, prepare, prepare_all, size_of, with_layout_stack, Engine, LayoutStats,
-    LengthP, NodeLayout, Prepared, Request, SizeP,
+    LengthP, NodeLayout, Prepared, Request, SizeP, INLINE_LAYOUT_DEPTH,
 };
 use crate::error::LayoutError;
+use crate::fast_hash::{FastMap, FastSet};
 use crate::geometry::LayoutRect;
 use crate::input::{
     validate_in_parent, validate_node_values, LayoutInput, LayoutNode, TreeIndex, MAX_LAYOUT_DEPTH,
@@ -142,6 +147,8 @@ pub struct LayoutMetrics {
     pub diagnostic: u64,
     /// 일반 edit 중 예상치 못한 전체 레이아웃 대체(0이어야 함).
     pub unexpected_fallback: u64,
+    /// 전용 깊은 stack thread에서 계산한 횟수([`crate::engine::INLINE_LAYOUT_DEPTH`]보다 깊은 재귀가 필요한 계산).
+    pub deep_stack_runs: u64,
 }
 
 impl LayoutMetrics {
@@ -245,7 +252,7 @@ pub struct IncrementalLayout {
     last_arranged: Vec<StableId>,
     metrics: LayoutMetrics,
     /// 이번 edit 앞뒤 모두 inset이 정해진 absolute node(표시 상태 유지). 부모를 다시 배치하지 않는 대상입니다.
-    stable_absolute: HashSet<StableId>,
+    stable_absolute: FastSet<StableId>,
 }
 
 impl IncrementalLayout {
@@ -273,7 +280,7 @@ impl IncrementalLayout {
             finals: vec![None; count],
             last_arranged: Vec::new(),
             metrics: LayoutMetrics::default(),
-            stable_absolute: HashSet::new(),
+            stable_absolute: FastSet::default(),
         };
         let stats =
             session.relayout_all(measurer, UpdateStats::default(), FullLayoutReason::Initial)?;
@@ -396,7 +403,7 @@ impl IncrementalLayout {
 
     fn stage(&self, edits: Vec<LayoutEdit>) -> Result<Staged, LayoutError> {
         let mut order: Vec<StableId> = Vec::new();
-        let mut last: HashMap<StableId, Option<LayoutNode>> = HashMap::new();
+        let mut last: FastMap<StableId, Option<LayoutNode>> = FastMap::default();
         for edit in edits {
             let (id, value) = match edit {
                 LayoutEdit::Upsert(node) => (node.id, Some(*node)),
@@ -409,7 +416,7 @@ impl IncrementalLayout {
         let root = self.tree.root;
         let root_id = self.input.nodes[root].id;
         let mut staged = Staged::default();
-        let mut overrides: HashMap<StableId, Option<&LayoutNode>> = HashMap::new();
+        let mut overrides: FastMap<StableId, Option<&LayoutNode>> = FastMap::default();
         for id in &order {
             let value = &last[id];
             match (self.tree.index.get(id), value) {
@@ -433,7 +440,7 @@ impl IncrementalLayout {
                 (None, None) => return Err(LayoutError::UnknownNode { node: *id }),
             }
         }
-        let mut child_of: HashMap<StableId, StableId> = HashMap::new();
+        let mut child_of: FastMap<StableId, StableId> = FastMap::default();
         for (id, value) in &overrides {
             if let Some(node) = value {
                 for child in &node.children {
@@ -494,8 +501,8 @@ impl IncrementalLayout {
         order: &[StableId],
     ) -> Result<Vec<(StableId, usize)>, LayoutError> {
         let root_id = self.input.nodes[self.tree.root].id;
-        let mut detached: HashSet<StableId> = HashSet::new();
-        let mut attached: HashMap<StableId, StableId> = HashMap::new();
+        let mut detached: FastSet<StableId> = FastSet::default();
+        let mut attached: FastMap<StableId, StableId> = FastMap::default();
         let mut attach_order: Vec<(StableId, StableId)> = Vec::new();
         let mut inserted: Vec<StableId> = Vec::new();
         for id in order {
@@ -505,10 +512,10 @@ impl IncrementalLayout {
                 .get(id)
                 .map(|&index| &self.input.nodes[index]);
             let new = view.node(*id);
-            let old_children: HashSet<StableId> = old
+            let old_children: FastSet<StableId> = old
                 .map(|node| node.children.iter().map(|c| c.id).collect())
                 .unwrap_or_default();
-            let mut new_children: HashSet<StableId> = HashSet::new();
+            let mut new_children: FastSet<StableId> = FastSet::default();
             if let Some(node) = new {
                 if old.is_none() {
                     inserted.push(*id);
@@ -736,7 +743,7 @@ impl IncrementalLayout {
         for index in removed {
             self.remove_index(index);
         }
-        let mut pending: HashMap<usize, usize> = HashMap::new();
+        let mut pending: FastMap<usize, usize> = FastMap::default();
         for id in rehash {
             let Some(&start) = self.tree.index.get(&id) else {
                 continue;
@@ -829,6 +836,9 @@ impl IncrementalLayout {
             ..
         } = self;
         let depth = tree.depth;
+        if depth > INLINE_LAYOUT_DEPTH {
+            self.metrics.deep_stack_runs = self.metrics.deep_stack_runs.saturating_add(1);
+        }
         let stats = with_layout_stack(depth, move || {
             let mut engine = Engine::new(input, tree, prepared, subtree, measurer, Some(cache));
             let root = tree.root;
@@ -873,21 +883,47 @@ impl IncrementalLayout {
             let Some(&index) = self.tree.index.get(&id) else {
                 continue;
             };
+            // 부모의 이전 배치에 이 node 자리가 있는지. 표시되는 node인데 자리가 없으면 새로 넣었거나 다른 부모에서
+            // 옮겨 온 node입니다(숨긴 subtree를 거쳐 옛 배치가 남은 node 포함). 그 node는 부모가 처음 배치해야 하므로
+            // 부모부터 다시 배치하고, inset이 정해진 absolute라도 부모 안 자리만 고치는 빠른 경로를 쓰지 않습니다.
+            let placed = self.tree.parent[index].is_none_or(|parent| {
+                self.finals[parent].as_ref().is_some_and(|fin| {
+                    fin.layout
+                        .placements
+                        .iter()
+                        .any(|placed| placed.child == id)
+                })
+            });
+            let arrived = !placed && displayed(&self.input, &self.tree, index);
             if let Some(parent) = self.tree.parent[index] {
                 if self.stable_absolute.contains(&id)
                     && self.finals[index].is_some()
                     && self.finals[parent].is_some()
+                    && !arrived
                 {
                     absolutes.push(index);
                     continue;
                 }
             }
-            let outer =
-                classes.contains(DirtyClass::SelfSize) || classes.contains(DirtyClass::ParentFlow);
-            let start = match (outer, self.tree.parent[index]) {
+            let outer = classes.contains(DirtyClass::SelfSize)
+                || classes.contains(DirtyClass::ParentFlow)
+                || arrived;
+            let mut start = match (outer, self.tree.parent[index]) {
                 (true, Some(parent)) => parent,
                 _ => index,
             };
+            // 표시되는데 이전 배치가 없는 node(숨긴 subtree에서 옮겨 와 처음 보이는 node 등)에서는 relayout root를 찾을
+            // 수 없습니다. 이전 배치가 있는 가장 가까운 조상부터 다시 배치하면 그 배치가 이 node subtree를 처음 씁니다.
+            // 부모가 inset이 정해진 absolute node면 그 부모는 아래 `absolutes`로 가므로 다른 start가 먼저 처리되면서
+            // 이 node를 만나 전체 레이아웃으로 대신하던 경우입니다(X.7.6).
+            if displayed(&self.input, &self.tree, start) {
+                while self.finals[start].is_none() {
+                    match self.tree.parent[start] {
+                        Some(parent) => start = parent,
+                        None => break,
+                    }
+                }
+            }
             starts.insert((depth_of(&self.tree, start), start));
         }
         if starts.is_empty() && absolutes.is_empty() {
@@ -902,106 +938,39 @@ impl IncrementalLayout {
             cache,
             finals,
             last_arranged,
+            metrics,
             ..
         } = self;
         let depth = tree.depth;
-        let outcome = with_layout_stack(depth, move || {
-            let mut engine =
-                Engine::new_partial(input, tree, prepared, subtree, measurer, Some(cache));
-            let mut done: HashSet<usize> = HashSet::new();
-            // 얕은 시작 node부터 처리합니다. 앞선 relayout이 이미 다시 배치한 node는 건너뜁니다.
-            let mut written: HashSet<StableId> = HashSet::new();
-            while let Some(entry) = starts.pop_first() {
-                let start = entry.1;
-                if !displayed(input, tree, start) || written.contains(&input.nodes[start].id) {
-                    continue;
-                }
-                let Some(root) = relayout_root(tree, prepared, finals, start) else {
-                    return Ok(None);
-                };
-                if !done.insert(root) {
-                    continue;
-                }
-                let Some(previous) = finals[root].clone() else {
-                    return Ok(None);
-                };
-                stats.relayout_roots = stats.relayout_roots.saturating_add(1);
-                let first = last_arranged.len();
-                let layout = engine.layout(root, previous.request)?;
-                write_subtree(
-                    &mut engine,
-                    finals,
-                    last_arranged,
-                    &mut stats,
-                    root,
-                    (previous.x, previous.y),
-                    previous.request,
-                    layout.clone(),
-                )?;
-                written.extend(last_arranged[first..].iter().copied());
-                let Some(parent) = tree.parent[root] else {
-                    continue;
-                };
-                if layout.size != previous.layout.size
-                    || layout.baseline != previous.layout.baseline
-                {
-                    // 부모가 읽는 값이 바뀌었습니다. 부모에서 다시 relayout root를 찾습니다.
-                    done.remove(&root);
-                    written.remove(&input.nodes[parent].id);
-                    starts.insert((depth_of(tree, parent), parent));
-                    continue;
-                }
-                refresh_overflow(input, tree, finals, &mut stats, parent)?;
+        let mut engine = Engine::new_partial(input, tree, prepared, subtree, measurer, Some(cache));
+        let initial = stats;
+        let mut work = DirtyWork {
+            starts,
+            absolutes,
+            next_absolute: 0,
+            done: FastSet::default(),
+            written: FastSet::default(),
+            stats,
+        };
+        // 재귀 깊이는 다시 배치하는 subtree의 높이를 넘지 않습니다. 그 높이가 호출 thread 한도 안인 relayout root는
+        // 여기서 처리하고, 더 깊은 계산이 필요한 root를 만나면 남은 일만 전용 stack thread로 넘깁니다(P25).
+        let outcome = match work.drain(
+            &mut engine,
+            finals,
+            last_arranged,
+            Some(INLINE_LAYOUT_DEPTH),
+        )? {
+            Drain::Finished(outcome) => outcome,
+            Drain::NeedsDeepStack => {
+                metrics.deep_stack_runs = metrics.deep_stack_runs.saturating_add(1);
+                with_layout_stack(depth, || {
+                    match work.drain(&mut engine, finals, last_arranged, None)? {
+                        Drain::Finished(outcome) => Ok(outcome),
+                        Drain::NeedsDeepStack => Err(LayoutError::LayoutUnavailable),
+                    }
+                })?
             }
-            for index in absolutes {
-                if !displayed(input, tree, index) || written.contains(&input.nodes[index].id) {
-                    continue;
-                }
-                let Some(parent) = tree.parent[index] else {
-                    return Ok(None);
-                };
-                let Some(previous) = finals[parent].clone() else {
-                    return Ok(None);
-                };
-                // 부모가 쓰는 containing block은 자기 border-box 크기입니다(block·flex·grid 모두). inset이 정해진 축은
-                // static position을 읽지 않습니다.
-                let rect = StaticRect {
-                    start: [LayoutUnit::ZERO; 2],
-                    size: [LayoutUnit::ZERO; 2],
-                    align: [StaticAlign::Start; 2],
-                };
-                let placement = place_absolute(&mut engine, index, previous.layout.size, rect)?;
-                stats.relayout_roots = stats.relayout_roots.saturating_add(1);
-                let layout = engine.layout(index, placement.request)?;
-                let first = last_arranged.len();
-                write_subtree(
-                    &mut engine,
-                    finals,
-                    last_arranged,
-                    &mut stats,
-                    index,
-                    (placement.x, placement.y),
-                    placement.request,
-                    layout,
-                )?;
-                written.extend(last_arranged[first..].iter().copied());
-                let mut patched = (*previous.layout).clone();
-                let Some(slot) = patched
-                    .placements
-                    .iter_mut()
-                    .find(|p| p.child == placement.child)
-                else {
-                    return Ok(None);
-                };
-                *slot = placement;
-                if let Some(fin) = finals[parent].as_mut() {
-                    fin.layout = Arc::new(patched);
-                }
-                refresh_overflow(input, tree, finals, &mut stats, parent)?;
-            }
-            stats.absorb(&engine.stats);
-            Ok(Some(stats))
-        })?;
+        };
         match outcome {
             Some(stats) => {
                 self.valid = true;
@@ -1009,13 +978,154 @@ impl IncrementalLayout {
             }
             None => {
                 let stats =
-                    self.relayout_all(measurer, stats, FullLayoutReason::UnexpectedFallback)?;
+                    self.relayout_all(measurer, initial, FullLayoutReason::UnexpectedFallback)?;
                 if cfg!(debug_assertions) {
                     panic!("증분 레이아웃이 일반 edit에서 전체 레이아웃으로 대체되었습니다(X.7.6)");
                 }
                 Ok(stats)
             }
         }
+    }
+}
+
+/// [`DirtyWork::drain`] 결과.
+enum Drain {
+    /// 모든 일을 마쳤습니다. `None`이면 증분 불변식이 깨져 전체 레이아웃으로 대신해야 합니다.
+    Finished(Option<UpdateStats>),
+    /// 다음 relayout root는 호출 thread 한도보다 깊은 재귀가 필요합니다. 그 root부터 남은 일이 그대로 있습니다.
+    NeedsDeepStack,
+}
+
+/// relayout_dirty의 남은 일(시작 node, 고정 inset absolute node)과 진행 상태. 호출 thread에서 일부를 처리한 뒤 남은
+/// 일을 전용 stack thread에서 이어 처리할 수 있게 상태를 한곳에 둡니다(P25).
+struct DirtyWork {
+    starts: BTreeSet<(usize, usize)>,
+    absolutes: Vec<usize>,
+    next_absolute: usize,
+    done: FastSet<usize>,
+    written: FastSet<StableId>,
+    stats: UpdateStats,
+}
+
+impl DirtyWork {
+    /// 얕은 시작 node부터 다시 배치합니다. 앞선 relayout이 이미 다시 배치한 node는 건너뜁니다. `limit`이 있으면 그보다
+    /// 깊은 재귀가 필요한 root를 만났을 때 그 root를 처리하지 않고 [`Drain::NeedsDeepStack`]을 돌려줍니다. 재귀 깊이는
+    /// root subtree의 높이를 넘지 않으므로 `tree.depth - root 깊이`로 위를 잡습니다.
+    fn drain(
+        &mut self,
+        engine: &mut Engine<'_>,
+        finals: &mut Vec<Option<Final>>,
+        last_arranged: &mut Vec<StableId>,
+        limit: Option<usize>,
+    ) -> Result<Drain, LayoutError> {
+        let tree = engine.tree;
+        let input = engine.input;
+        let prepared = engine.nodes;
+        let too_deep = |index: usize| {
+            limit.is_some_and(|limit| tree.depth.saturating_sub(depth_of(tree, index)) > limit)
+        };
+        while let Some(entry) = self.starts.pop_first() {
+            let start = entry.1;
+            if !displayed(input, tree, start) || self.written.contains(&input.nodes[start].id) {
+                continue;
+            }
+            let Some(root) = relayout_root(tree, prepared, finals, start) else {
+                return Ok(Drain::Finished(None));
+            };
+            if self.done.contains(&root) {
+                continue;
+            }
+            if too_deep(root) {
+                self.starts.insert(entry);
+                return Ok(Drain::NeedsDeepStack);
+            }
+            self.done.insert(root);
+            let Some(previous) = finals[root].clone() else {
+                return Ok(Drain::Finished(None));
+            };
+            self.stats.relayout_roots = self.stats.relayout_roots.saturating_add(1);
+            let first = last_arranged.len();
+            let layout = engine.layout(root, previous.request)?;
+            write_subtree(
+                engine,
+                finals,
+                last_arranged,
+                &mut self.stats,
+                root,
+                (previous.x, previous.y),
+                previous.request,
+                layout.clone(),
+            )?;
+            self.written.extend(last_arranged[first..].iter().copied());
+            let Some(parent) = tree.parent[root] else {
+                continue;
+            };
+            if layout.size != previous.layout.size || layout.baseline != previous.layout.baseline {
+                // 부모가 읽는 값이 바뀌었습니다. 부모에서 다시 relayout root를 찾습니다.
+                self.done.remove(&root);
+                self.written.remove(&input.nodes[parent].id);
+                self.starts.insert((depth_of(tree, parent), parent));
+                continue;
+            }
+            refresh_overflow(input, tree, finals, &mut self.stats, parent)?;
+        }
+        while let Some(&index) = self.absolutes.get(self.next_absolute) {
+            // 조상 배치가 이미 이 node를 새 자리에 썼으면 건너뜁니다. 이 node 자신이 relayout root였으면(자식 변경) 이전
+            // 자리에 썼으므로 자기 inset 변경을 반영하도록 자리를 다시 구합니다.
+            let placed_by_ancestor =
+                self.written.contains(&input.nodes[index].id) && !self.done.contains(&index);
+            if !displayed(input, tree, index) || placed_by_ancestor {
+                self.next_absolute += 1;
+                continue;
+            }
+            if too_deep(index) {
+                return Ok(Drain::NeedsDeepStack);
+            }
+            self.next_absolute += 1;
+            let Some(parent) = tree.parent[index] else {
+                return Ok(Drain::Finished(None));
+            };
+            let Some(previous) = finals[parent].clone() else {
+                return Ok(Drain::Finished(None));
+            };
+            // 부모가 쓰는 containing block은 자기 border-box 크기입니다(block·flex·grid 모두). inset이 정해진 축은
+            // static position을 읽지 않습니다.
+            let rect = StaticRect {
+                start: [LayoutUnit::ZERO; 2],
+                size: [LayoutUnit::ZERO; 2],
+                align: [StaticAlign::Start; 2],
+            };
+            let placement = place_absolute(engine, index, previous.layout.size, rect)?;
+            self.stats.relayout_roots = self.stats.relayout_roots.saturating_add(1);
+            let layout = engine.layout(index, placement.request)?;
+            let first = last_arranged.len();
+            write_subtree(
+                engine,
+                finals,
+                last_arranged,
+                &mut self.stats,
+                index,
+                (placement.x, placement.y),
+                placement.request,
+                layout,
+            )?;
+            self.written.extend(last_arranged[first..].iter().copied());
+            let mut patched = (*previous.layout).clone();
+            let Some(slot) = patched
+                .placements
+                .iter_mut()
+                .find(|p| p.child == placement.child)
+            else {
+                return Ok(Drain::Finished(None));
+            };
+            *slot = placement;
+            if let Some(fin) = finals[parent].as_mut() {
+                fin.layout = Arc::new(patched);
+            }
+            refresh_overflow(input, tree, finals, &mut self.stats, parent)?;
+        }
+        self.stats.absorb(&engine.stats);
+        Ok(Drain::Finished(Some(self.stats)))
     }
 }
 
@@ -1105,7 +1215,8 @@ fn write_subtree(
     arranged.push(id);
     let size = size_of(id, layout.size)?;
     let mut overflow = LayoutRect::at_origin(size);
-    let mut placed: HashSet<StableId> = HashSet::with_capacity(layout.placements.len());
+    let mut placed: FastSet<StableId> =
+        FastSet::with_capacity_and_hasher(layout.placements.len(), Default::default());
     for placement in &layout.placements {
         let child = engine.index_of(placement.child)?;
         placed.insert(placement.child);
@@ -1212,8 +1323,8 @@ fn refresh_overflow(
 /// 검증 중 최종 상태 조회(기존 입력 + batch override).
 struct FinalView<'s> {
     session: &'s IncrementalLayout,
-    overrides: &'s HashMap<StableId, Option<&'s LayoutNode>>,
-    child_of: &'s HashMap<StableId, StableId>,
+    overrides: &'s FastMap<StableId, Option<&'s LayoutNode>>,
+    child_of: &'s FastMap<StableId, StableId>,
 }
 
 impl FinalView<'_> {

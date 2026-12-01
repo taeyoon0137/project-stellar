@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn four_order_commands_move_selected_blocks_and_keep_relative_order() {
         let model = shapes();
-        let set = model_style_set(&model);
+        let set = model_style_set(&model).expect("내장 세트").clone();
         // 뒤 → 앞: 11, 12, 13, 14, 15, 16.
         let cases = [
             (SiblingOrder::Front, vec![11, 12, 14, 16, 13, 15]),
@@ -196,7 +196,7 @@ mod tests {
         flex.set(LayoutLonghand::Display, LayoutValue::Keyword("flex"))
             .unwrap();
         model.set_layout_record(flex).unwrap();
-        let set = model_style_set(&model);
+        let set = model_style_set(&model).expect("내장 세트").clone();
         let plan = order_commands(&model, &set, &[sid(30)], SiblingOrder::Forward).unwrap();
         assert_eq!(plan.commands.len(), 1);
         assert!(plan.flow_order_changed);

@@ -473,7 +473,17 @@ fn apply_recovery(
         ));
     }
     let p = recovery.payload;
-    let model = recovery.model;
+    let mut model = recovery.model;
+    // 복구 payload에는 기본값 세트가 없습니다. 창이 디스크에서 연 활성 세트 거울(이름·사용자 세트·읽기 오류)을 그대로
+    // 옮겨, 캔버스 layout·편집 판정이 열 때와 같은 세트로 풀리고 저장이 `stellar.yaml`을 되쓰지 않게 합니다(ADR-0154
+    // 결정 2). 위 확인으로 창 문서는 디스크에서 연 그대로입니다.
+    model.replace_style_defaults(
+        w.document()
+            .expect("checked document")
+            .model()
+            .style_defaults_state()
+            .clone(),
+    );
     let mut history = WindowHistory::new(w.window());
     let tabs = history.view_mut().tabs_mut();
     for tab in &p.open_tabs {

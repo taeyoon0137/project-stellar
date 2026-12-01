@@ -340,7 +340,7 @@ mod tests {
         );
         assert_eq!(geometry.world_bounds(sid(14)), Some([5.0, 5.0, 20.0, 10.0]));
         assert_eq!(geometry.world_bounds(sid(16)), None);
-        let set = model_style_set(&model);
+        let set = model_style_set(&model).expect("내장 세트").clone();
         let mut ids = ids();
         let commands = align(
             &model,

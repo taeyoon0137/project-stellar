@@ -154,3 +154,44 @@ fn resolution_is_cached_and_deterministic_and_matches_expansion_ids() {
     assert!(visited >= 7);
     assert_ne!(sid(N), StableId::NIL);
 }
+
+#[test]
+fn model_scene_index_expands_like_the_payload_bytes_index() {
+    // ADR-0155 결정 1: 문서 모델을 그대로 읽는 index는 payload bytes로 만든 index와 같은 가상 subtree(소유 slot node
+    // 포함)와 같은 node 값을 냅니다.
+    let (model, library) = sample_world();
+    let mut payloads = ScenePayloads::new();
+    for id in model.columns().iter_live() {
+        let stable = model.stable_id(id).unwrap();
+        payloads.insert(stable, encode_payload(model.payload(stable).unwrap()));
+    }
+    let bytes = SceneIndex::build(model.columns(), &payloads);
+    let direct = SceneIndex::from_model(&model);
+    let a = InstanceExpansion::new(&library, &bytes, sid(CARD_INSTANCE)).unwrap();
+    let b = InstanceExpansion::new(&library, &direct, sid(CARD_INSTANCE)).unwrap();
+    assert_eq!(a.payload(), b.payload());
+    let walk = a.walk().unwrap();
+    assert_eq!(walk, b.walk().unwrap());
+    let mut owned = 0;
+    for id in &walk {
+        let (x, y) = (a.node(id).unwrap(), b.node(id).unwrap());
+        assert_eq!(x.kind(), y.kind(), "{id:?}");
+        assert_eq!(
+            (x.visible(), x.locked()),
+            (y.visible(), y.locked()),
+            "{id:?}"
+        );
+        assert_eq!(x.payload_value(), y.payload_value(), "{id:?}");
+        assert!(x.payload_value().is_some(), "{id:?}");
+        assert_eq!(a.parent(id).unwrap(), b.parent(id).unwrap(), "{id:?}");
+        owned += usize::from(matches!(id, ExpandedNodeId::Owned(_)));
+    }
+    assert!(owned >= 1, "소유 slot node가 있는 fixture여야 합니다");
+    for id in model.columns().iter_live() {
+        let stable = model.stable_id(id).unwrap();
+        assert_eq!(bytes.parent(stable), direct.parent(stable));
+        assert_eq!(*bytes.children(stable), *direct.children(stable));
+        assert_eq!(bytes.kind(stable), direct.kind(stable));
+    }
+    assert_eq!(bytes.len(), direct.len());
+}

@@ -6,15 +6,17 @@
 //!
 //! # 규칙
 //!
-//! - **입력은 저장 generation뿐입니다.** 앱의 미저장 편집·활성 View Variant는 입력이 아닙니다.
+//! - **입력은 저장 generation뿐입니다.** 앱의 미저장 편집·활성 View Variant는 입력이 아닙니다. 텍스트 원본이 있는
+//!   프로젝트를 cache 없이(또는 손상·뒤처진 cache 대신) 원본에서 연 snapshot(FromText)은 원본의 문서와 원본 catalog의
+//!   이미지 record를 입력으로 씁니다. 같은 원본이면 cache가 있을 때와 같은 결과입니다(ADR-0152 개정).
 //! - **scene 변환**: 앱과 같은 [`document_scene_source`]입니다(ADR-0116 결정 1). 변환이 넣지 못한 node([`SkipReason`],
 //!   예: headless Text layout 없음)는 기본 거부([`ViewExportError::SkippedNodes`])이고 `omit_skipped`로 확인합니다.
 //! - **사전 진단**: 확인이 필요한 진단(없는 이미지, 검사하지 못한 target profile)은 기본 거부
 //!   ([`ViewExportError::ConfirmationRequired`])이고 `accept_issues`로 확인합니다. headless scene은 target profile을
 //!   평가하지 않으므로 profile key는 [`BASE_PROFILE`]이며, `stellar.yaml`에 target profile이 있으면 검사하지 못한
 //!   profile로 진단합니다.
-//! - **이미지**: generation의 asset metadata chunk와 asset content store에서 PNG 내용을 읽습니다(symlink를 따르지
-//!   않는 저장소 읽기). PNG가 아닌 이미지는 CPU target·SVG writer 모두 해석하지 못하므로
+//! - **이미지**: generation의 asset metadata chunk(원본에서 읽은 snapshot은 원본 catalog의 record)와 asset content
+//!   store에서 PNG 내용을 읽습니다(symlink를 따르지 않는 저장소 읽기). PNG가 아닌 이미지는 CPU target·SVG writer 모두 해석하지 못하므로
 //!   [`ViewExportError::UnsupportedImage`]로 거부합니다.
 //! - **이미지 해석 위치(ADR-0160)**: 준비 단계가 그리는 이미지 asset마다 PNG를 한 번 끝까지 decode해 검사합니다. 위치는
 //!   호출자가 넘긴 정책([`crate::parser_isolation`])이고, 기본 진입점은 사용자 설정과 프로젝트 신뢰로 정합니다(신뢰하지
@@ -30,7 +32,8 @@
 //! - **래스터 경계(SVG)**: headless 도구에는 offscreen rasterizer가 없습니다([`NoRasterizer`]). 래스터 경계가 필요한
 //!   기능(shadow·blur·Normal이 아닌 blend)은 사전 진단이 형식 차단으로 거부합니다([`ViewExportError::Rejected`]).
 //!   CPU target도 그 효과를 그리지 않으므로 근사하지 않습니다(ADR-0142 결정 1).
-//! - asset·font revision은 generation 번호로 고정합니다. 저장된 font는 headless Text layout이 없어 쓰지 않습니다.
+//! - asset·font revision은 generation 번호(원본에서 읽고 cache generation이 없으면 0)로 고정합니다. 저장된 font는
+//!   headless Text layout이 없어 쓰지 않습니다.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -113,7 +116,7 @@ pub struct SkippedNode {
 /// 그대로 옮깁니다.
 #[derive(Debug)]
 pub enum ViewExportError {
-    /// 저장된 generation이 없습니다.
+    /// 저장된 generation도 텍스트 원본도 없습니다.
     Unsaved,
     /// 문서를 읽지 못했습니다.
     Document(DocumentReadError),
@@ -173,11 +176,19 @@ impl std::error::Error for ViewExportError {}
 /// 이미지 asset 하나의 검사 결과. `Ok(None)`은 읽을 수 없는 이미지(없음·PNG 아님·typed 거부)입니다.
 type CheckedImage = Result<Option<EncodedImage>, WorkerDiagnostic>;
 
-/// generation의 이미지 asset 내용(asset id → metadata chunk hash).
+/// 이미지 asset record를 읽는 곳.
+enum AssetRecords {
+    /// cache generation의 asset metadata chunk(asset id → chunk hash).
+    Chunks(BTreeMap<StableId, ContentHash>),
+    /// 원본 catalog의 record(원본에서 읽은 snapshot).
+    Source(BTreeMap<StableId, AssetRecord>),
+}
+
+/// 내보낼 문서의 이미지 asset 내용(record와 asset content store).
 pub(crate) struct GenerationAssets {
     root: PathBuf,
     revision: AssetRevision,
-    chunks: BTreeMap<StableId, ContentHash>,
+    records: AssetRecords,
     /// PNG 해석 위치(ADR-0160).
     parsers: ParserIsolation,
     /// asset마다 한 번 만든 검사 결과(사전 진단·렌더·SVG writer가 같이 씀).
@@ -236,7 +247,10 @@ impl GenerationAssets {
     }
 
     fn record(&self, asset: StableId) -> Option<AssetRecord> {
-        let hash = self.chunks.get(&asset)?;
+        let hash = match &self.records {
+            AssetRecords::Chunks(chunks) => chunks.get(&asset)?,
+            AssetRecords::Source(records) => return records.get(&asset).cloned(),
+        };
         let bytes = ChunkStore::new(&self.root)
             .read_chunk(hash, KIND_ASSET_METADATA)
             .ok()?;
@@ -289,8 +303,13 @@ pub(crate) fn prepare_view(
     format: ExportFormat,
     parsers: &ParserIsolation,
 ) -> Result<PreparedView, ViewExportError> {
-    let generation = snapshot.generation().ok_or(ViewExportError::Unsaved)?;
-    let generation_number = generation.manifest().generation;
+    // 원본에서 읽은 문서는 cache generation(없거나 원본보다 뒤처짐)의 asset chunk를 보지 않습니다(모듈 문서).
+    let generation = if snapshot.reads_from_text() {
+        None
+    } else {
+        Some(snapshot.generation().ok_or(ViewExportError::Unsaved)?)
+    };
+    let generation_number = generation.map_or(0, |generation| generation.manifest().generation);
     let scale = ExportScale::new(request.scale).map_err(|error| {
         ViewExportError::InvalidRequest(format!("배율이 잘못되었습니다: {error}"))
     })?;
@@ -316,6 +335,15 @@ pub(crate) fn prepare_view(
     let model = snapshot
         .document_model(request.document)
         .map_err(ViewExportError::Document)?;
+    // 배치는 scene이 쓰는 모델의 활성 세트 거울 하나로 정합니다. 그 세트를 풀지 못하면 다른 세트로 바꾸지 않고
+    // 거부합니다. 내장 세트를 고른 프로젝트는 관계없는 사용자 세트 파일이 깨져도 앱 캔버스처럼 그립니다(ADR-0154
+    // 결정 2).
+    if let Err(error) = model.style_set() {
+        return Err(ViewExportError::Rejected(format!(
+            "활성 기본값 세트를 풀 수 없습니다({}): {error}",
+            error.code()
+        )));
+    }
     let root = model
         .definition()
         .pages
@@ -355,16 +383,27 @@ pub(crate) fn prepare_view(
         &ManualClock::new(0),
     )
     .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
+    let records = match generation {
+        Some(generation) => AssetRecords::Chunks(
+            generation
+                .manifest()
+                .chunk_pointers
+                .iter()
+                .filter(|p| p.kind == KIND_ASSET_METADATA && p.schema_version == 1)
+                .map(|p| (p.chunk_id.stable_id(), p.content_hash))
+                .collect(),
+        ),
+        None => AssetRecords::Source(
+            snapshot
+                .decoded_library()
+                .map(|library| library.images.clone())
+                .unwrap_or_default(),
+        ),
+    };
     let assets = GenerationAssets {
         root: snapshot.root().to_path_buf(),
         revision: AssetRevision(generation_number),
-        chunks: generation
-            .manifest()
-            .chunk_pointers
-            .iter()
-            .filter(|p| p.kind == KIND_ASSET_METADATA && p.schema_version == 1)
-            .map(|p| (p.chunk_id.stable_id(), p.content_hash))
-            .collect(),
+        records,
         parsers: parsers.clone(),
         images: Mutex::new(BTreeMap::new()),
     };

@@ -10,6 +10,11 @@
 //! 반영 job을 만듭니다(V.10.6·V.10.7, ADR-0088). 저장 journal 한 거래의 여러 파일 event는 마지막 event 뒤 조용한
 //! 구간([`QUIET`])이 지나면 하나로 보냅니다. 자기 저장도 job 하나를 만들지만 창이 파일 hash로 걸러냅니다.
 //!
+//! job은 지난 job 뒤 event가 알린 원본 파일 목록(`design/` 기준)을 함께 보냅니다(ADR-0151 결정 4). 창은 디스크가 자기
+//! base와 같았던 뒤라면 그 파일만 읽어 확인합니다(자기 저장 뒤 원본 전체를 다시 읽지 않음). 넘침, `design` 폴더 자체나
+//! 그 아래 `.stellar.yaml`이 아닌 항목의 event, 감시 시작 직후, job을 보내지 못한 뒤에는 목록을 모르는 것으로 보내고
+//! 창은 원본 전체를 읽습니다.
+//!
 //! 신뢰된 프로젝트는 외부 symlink target 감시 root를 [`ExternalTargetSync::sync`]로 맞춥니다(XIII.4.4). 처음 열 때
 //! 한 번, 그 뒤에는 넘침·링크 변화 event에서 다시 맞춥니다. 파일 감시기를 만들 수 없는 플랫폼·상황에서는 같은
 //! 주기로 current pointer bytes와 원본 파일 metadata(경로·크기·수정 시각)만 비교합니다.
@@ -93,6 +98,46 @@ struct ProjectWatch {
     source_pending: Option<Duration>,
     /// 감시를 시작하기 전(창을 연 뒤 감시가 붙기까지)의 변화를 놓치지 않도록 첫 poll에서 한 번 반영합니다.
     initial: bool,
+    /// 지난 job 뒤 event가 알린 원본 파일(`design/` 기준). `None`이면 목록을 모릅니다(창이 원본 전체를 읽음).
+    hint: Option<std::collections::BTreeSet<String>>,
+}
+
+/// event 하나를 원본 파일 목록에 더합니다. 정확한 파일을 알 수 없는 event면 목록을 모르는 것(`None`)으로 바꿉니다.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn note_source_event(
+    hint: &mut Option<std::collections::BTreeSet<String>>,
+    event: &stellar_project::watcher::FileWatchEvent,
+) {
+    use stellar_project::watcher::FileWatchEvent;
+    if matches!(event, FileWatchEvent::Overflow(_)) {
+        *hint = None;
+        return;
+    }
+    let design = stellar_project::document_io::session::DESIGN_DIR;
+    for path in event.paths() {
+        if !path.root().is_project() {
+            continue;
+        }
+        let relative = path.relative();
+        if relative == design {
+            *hint = None;
+            return;
+        }
+        let Some(rest) = relative
+            .strip_prefix(design)
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        if !rest.ends_with(".stellar.yaml") {
+            // 폴더 이동 등은 안의 파일을 하나씩 알리지 않을 수 있습니다.
+            *hint = None;
+            return;
+        }
+        if let Some(paths) = hint.as_mut() {
+            paths.insert(rest.to_owned());
+        }
+    }
 }
 
 fn nanos(duration: Duration) -> u64 {
@@ -123,6 +168,7 @@ impl ProjectWatch {
             last_source: source_fingerprint(&root),
             source_pending: None,
             initial: true,
+            hint: None,
             root,
         };
         #[cfg(target_os = "macos")]
@@ -140,7 +186,8 @@ impl ProjectWatch {
         }
     }
 
-    /// 쌓인 event를 처리하고, 창에 반영할 변화가 있으면 `true`입니다.
+    /// 쌓인 event를 처리하고, 창에 반영할 변화가 있으면 `true`입니다. 보낼 job의 원본 파일 목록은 [`Self::take_hint`]가
+    /// 돌려줍니다.
     fn poll(&mut self, now: Duration) -> bool {
         let initial = std::mem::take(&mut self.initial);
         #[cfg(target_os = "macos")]
@@ -149,6 +196,9 @@ impl ProjectWatch {
             let events = watcher.drain();
             if !events.is_empty() {
                 let resync = self.targets.needs_resync(&events, watcher.roots());
+                for event in &events {
+                    note_source_event(&mut self.hint, event);
+                }
                 if events.iter().any(|event| event.affects_text_source()) {
                     self.source_pending = Some(now);
                 }
@@ -168,8 +218,13 @@ impl ProjectWatch {
             if source {
                 self.source_pending = None;
             }
+            if initial {
+                self.hint = None;
+            }
             return changed || source || initial;
         }
+        // 감시기가 없으면 바뀐 파일을 모르므로 job은 언제나 목록을 모르는 것으로 보냅니다.
+        self.hint = None;
         let pointer = read_current_pointer(&self.root).ok();
         let source = source_fingerprint(&self.root);
         if pointer != self.last_pointer || source != self.last_source {
@@ -178,6 +233,18 @@ impl ProjectWatch {
             return true;
         }
         initial
+    }
+}
+
+impl ProjectWatch {
+    /// 보낼 job의 원본 파일 목록을 꺼내고, 다음 목록을 빈 목록으로 시작합니다.
+    fn take_hint(&mut self) -> Option<std::collections::BTreeSet<String>> {
+        self.hint.replace(std::collections::BTreeSet::new())
+    }
+
+    /// job을 보내지 못했으면 다음 job이 목록을 모르는 것으로 보냅니다(이번 목록을 잃지 않게).
+    fn lost_hint(&mut self) {
+        self.hint = None;
     }
 }
 
@@ -244,13 +311,80 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
             .collect();
         for project in due {
             let job_shared = Arc::clone(&app);
-            // 반영은 편집 command와 같은 lane에서 순서대로 합니다. 대기열이 차면 다음 변화가 다시 알립니다.
-            let _ = sender.try_submit(
+            let Some(watch) = watches.get_mut(&project) else {
+                continue;
+            };
+            let hint = watch.take_hint();
+            // 반영은 편집 command와 같은 lane에서 순서대로 합니다. 대기열이 차면 다음 변화가 다시 알립니다(그 job은
+            // 목록을 모르는 것으로 보내 원본 전체를 읽게 함).
+            let submitted = sender.try_submit(
                 SubmitOptions::command(),
-                move |ctx: &mut DocumentContext| sync_project(ctx, &job_shared, project),
+                move |ctx: &mut DocumentContext| {
+                    sync_project_hinted(ctx, &job_shared, project, hint.as_ref())
+                },
             );
+            if submitted.is_err() {
+                watch.lost_hint();
+            }
         }
         drop(app);
         std::thread::sleep(POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::note_source_event;
+    use stellar_project::watcher::event::{OverflowReason, WatchPath};
+    use stellar_project::watcher::FileWatchEvent;
+
+    fn path(relative: &str) -> WatchPath {
+        WatchPath::project(relative).unwrap()
+    }
+
+    #[test]
+    fn source_events_name_design_files_and_unknown_events_drop_the_list() {
+        let mut hint = Some(std::collections::BTreeSet::new());
+        note_source_event(
+            &mut hint,
+            &FileWatchEvent::Modified(path("design/pages/p/v.stellar.yaml")),
+        );
+        note_source_event(
+            &mut hint,
+            &FileWatchEvent::Created(path(".stellar/cache/chunks/current")),
+        );
+        note_source_event(
+            &mut hint,
+            &FileWatchEvent::Renamed {
+                from: path("design/a.stellar.yaml"),
+                to: path("design/b.stellar.yaml"),
+            },
+        );
+        assert_eq!(
+            hint.as_ref()
+                .unwrap()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["a.stellar.yaml", "b.stellar.yaml", "pages/p/v.stellar.yaml"]
+        );
+        // 폴더 event와 넘침은 바뀐 파일을 모두 알리지 않을 수 있습니다.
+        let mut folder = hint.clone();
+        note_source_event(
+            &mut folder,
+            &FileWatchEvent::Removed(path("design/pages/p")),
+        );
+        assert_eq!(folder, None);
+        let mut whole = hint.clone();
+        note_source_event(&mut whole, &FileWatchEvent::Modified(path("design")));
+        assert_eq!(whole, None);
+        note_source_event(&mut hint, &FileWatchEvent::Overflow(OverflowReason::ALL[0]));
+        assert_eq!(hint, None);
+        // 모르는 목록은 그 뒤 event가 와도 모르는 채로 남습니다.
+        note_source_event(
+            &mut hint,
+            &FileWatchEvent::Modified(path("design/document.stellar.yaml")),
+        );
+        assert_eq!(hint, None);
     }
 }

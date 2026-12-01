@@ -25,6 +25,7 @@ use stellar_document::component::instance::ComponentInstancePayload;
 use stellar_document::frame::{keys as frame_keys, FramePayload};
 use stellar_document::modifier::{ModifierEntry, ModifierId, ModifierStack};
 use stellar_document::node_kind::NodeKind;
+use stellar_document::record_codec::encode_payload;
 use stellar_document::records::NodeRecord;
 use stellar_document::shape::{RectangleParams, ShapeGeometry};
 
@@ -441,7 +442,8 @@ fn component_instances_expand_to_virtual_scene_nodes() {
 #[test]
 fn flow_child_instances_have_layout_boxes_in_world_bounds() {
     // ADR-0134 결정 2: 흐름 컨테이너 자식 ComponentInstance는 layout 결과 위치(저장 배치는 뒤 translate)와 크기로 정의
-    // root를 그리고, Fragment인 인스턴스 key의 world 경계는 그 상자입니다.
+    // root를 그리고, Fragment인 인스턴스 key의 world 경계는 그 상자입니다. 상자 크기 규칙은 Frame과 같아 정의 root
+    // 크기가 명시 width·height입니다(ADR-0154 결정 3).
     use stellar_document::layout_record::{LayoutLonghand, LayoutRecord};
     let (library, component) = component_library();
     let mut model = instance_document(component);
@@ -468,12 +470,22 @@ fn flow_child_instances_have_layout_boxes_in_world_bounds() {
     // 정의 root 60×30이 intrinsic 크기입니다. 60은 흐름 위치 0, 61은 60에 놓이고 저장 배치 (n, 100)이 translate로 더해집니다.
     assert_eq!(bounds(60), [60., 100., 60., 30.]);
     assert_eq!(bounds(61), [121., 100., 60., 30.]);
-    // 교차축 stretch(기본 align-items)는 인스턴스 상자를 늘리고 정의 root도 그 크기로 그립니다(Frame과 같은 규칙).
+    // 교차축 stretch는 payload 크기가 명시인 Frame을 늘리지 않듯 인스턴스도 늘리지 않습니다(정의 root 크기가 명시).
     let mut record = model.layout_record(sid(10)).cloned().unwrap();
     let align = LayoutLonghand::from_name("align-items").unwrap();
     record.set(align, align.parse("stretch").unwrap()).unwrap();
     drop(built);
     model.set_layout_record(record).unwrap();
+    let built = document_scene_source(&model, sid(10), options(&library)).unwrap();
+    let b = built.world_bounds(SceneKey::node(sid(60)), None).unwrap();
+    assert_eq!([b.width(), b.height()], [60., 30.]);
+    // 인스턴스 record에 `height: auto`를 명시하면 그 축은 정의 크기 대신 record 값이라 늘어나고, 정의 root도 그 크기로
+    // 그립니다.
+    let height = LayoutLonghand::from_name("height").unwrap();
+    let mut own = LayoutRecord::new(sid(60));
+    own.set(height, height.parse("auto").unwrap()).unwrap();
+    drop(built);
+    model.set_layout_record(own).unwrap();
     let built = document_scene_source(&model, sid(10), options(&library)).unwrap();
     let b = built.world_bounds(SceneKey::node(sid(60)), None).unwrap();
     assert_eq!([b.width(), b.height()], [60., 600.]);
@@ -539,7 +551,7 @@ fn ix9_component_fixture_expands_structurally() {
     let root = stellar_document::test_support::component_fixtures::sid(
         stellar_document::test_support::component_fixtures::SCENE_ROOT,
     );
-    for instance in index.children(root) {
+    for instance in index.children(root).iter() {
         let expansion = InstanceExpansion::new(&fixture.library, &index, *instance).unwrap();
         let walk = expansion.walk().unwrap();
         assert!(!walk.is_empty());
@@ -1016,4 +1028,49 @@ fn repeated_single_value_effects_and_non_effect_frame_modifiers_are_skipped() {
         .unwrap();
     let built = document_scene_source(&model, sid(10), options()).unwrap();
     assert!(!built.skipped.contains_key(&SceneKey::node(sid(21))));
+}
+
+#[test]
+fn cropped_and_nearest_images_become_scene_images() {
+    // P19: 문서 Image의 crop과 Nearest sampling은 scene `ImageCrop`·`ImageSampling`으로 옮깁니다(전에는 skip).
+    use crate::node::{ImageCrop, ImageSampling};
+    use stellar_core_types::reference::AssetRef;
+    use stellar_document::image::{CropRect, ImagePayload, SamplingMode};
+    let mut model = sample_document();
+    model
+        .set_payload(sid(10), NodePayload::Frame(frame(800., 600., 0., 0.)))
+        .unwrap();
+    let mut cropped = ImagePayload::new(AssetRef::new(sid(900)), Size2::new(40., 30.).unwrap());
+    cropped.crop = CropRect::from_components(0.25, 0.25, 0.5, 0.5).unwrap();
+    let mut nearest = cropped.clone();
+    nearest.crop = CropRect::FULL;
+    nearest.sampling = SamplingMode::Nearest;
+    let mut overridden = nearest.clone();
+    overridden.sampling = SamplingMode::Linear;
+    overridden.color_space_override = Some(ColorSpace::DisplayP3);
+    for (n, payload) in [(41u64, cropped), (42, nearest), (43, overridden)] {
+        model
+            .insert_node(record(n, 11, n as u8, true, NodePayload::Image(payload)))
+            .unwrap();
+    }
+    let built = document_scene_source(&model, sid(10), options()).unwrap();
+    let image = |n: u64| match &built.source.get(SceneKey::node(sid(n))).unwrap().kind {
+        SourceKind::Image(input) => input.clone(),
+        other => panic!("Image 아님: {other:?}"),
+    };
+    assert_eq!(
+        image(41).crop,
+        ImageCrop::new(0.25, 0.25, 0.5, 0.5).unwrap()
+    );
+    assert_eq!(image(41).sampling, ImageSampling::Linear);
+    assert_eq!(image(42).crop, ImageCrop::FULL);
+    assert_eq!(image(42).sampling, ImageSampling::Nearest);
+    // 색공간 override는 아직 그리지 않습니다(renderer가 읽지 않음).
+    assert_eq!(
+        built.skipped,
+        BTreeMap::from([(SceneKey::node(sid(43)), SkipReason::UnsupportedModifiers)])
+    );
+    // root 10, Frame 11·12, Image 41·42.
+    let (scene, _) = IncrementalScene::build(built.source, DocumentRevision(1), &clock()).unwrap();
+    assert_eq!(scene.snapshot().node_count(), 5);
 }

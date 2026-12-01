@@ -22,8 +22,11 @@ use stellar_core_types::typed_value::TypedValue;
 
 use super::definition::{ComponentEntry, ComponentLibrary, DefinitionNode};
 use super::instance::{keys, ComponentInstancePayload, InstancePayloadError, OverrideKey};
+use crate::model::DocumentModel;
 use crate::node_columns::{NodeColumns, NodeFields};
 use crate::node_kind::NodeKind;
+use crate::record_codec::decode_payload;
+use crate::records::NodePayload;
 
 /// 인스턴스 중첩 깊이 상한(문서 depth ≤ 64 정책과 같은 값).
 pub const MAX_INSTANCE_NESTING: usize = 64;
@@ -118,15 +121,33 @@ impl std::error::Error for ExpansionError {}
 
 /// scene node를 StableId로 조회하는 읽기 전용 index.
 ///
-/// [`NodeColumns`]는 런타임 핸들 기반이라, expansion이 쓸 수 있게 StableId ↔ 핸들과
-/// 정렬된 자식 목록(OrderKey, 동일 시 StableId — VI.2.4와 같은 규칙)을 한 번 색인합니다.
+/// 두 가지로 만듭니다.
+///
+/// - [`SceneIndex::build`]: [`NodeColumns`]와 canonical payload bytes([`ScenePayloads`])로 StableId ↔ 핸들과 정렬된 자식
+///   목록(OrderKey, 동일 시 StableId — VI.2.4와 같은 규칙)을 한 번 색인합니다. 저장 record·slot 명령처럼 문서 모델이
+///   없는 경로가 씁니다.
+/// - [`SceneIndex::from_model`]: [`DocumentModel`]이 이미 가진 색인(StableId ↔ 핸들, OrderKey 순 자식)과 해석한 payload를
+///   그대로 읽습니다. 만드는 비용이 없고 payload를 bytes로 다시 encode하지 않으므로, 편집마다 인스턴스를 다시 펼치는
+///   scene 변환이 문서 크기에 비례하지 않습니다(ADR-0155 결정 1). bytes가 없으므로 [`SceneIndex::payload`]는 `None`이고
+///   [`SceneIndex::payload_value`]로 읽습니다.
 #[derive(Debug)]
 pub struct SceneIndex<'a> {
     columns: &'a NodeColumns,
-    payloads: &'a ScenePayloads,
-    by_stable: HashMap<StableId, RuntimeEntityId>,
-    stable_by_runtime: HashMap<RuntimeEntityId, StableId>,
-    children: HashMap<StableId, Vec<StableId>>,
+    source: IndexSource<'a>,
+}
+
+/// [`SceneIndex`]의 원천.
+#[derive(Debug)]
+enum IndexSource<'a> {
+    /// column과 bytes에서 만든 색인.
+    Built {
+        payloads: &'a ScenePayloads,
+        by_stable: HashMap<StableId, RuntimeEntityId>,
+        stable_by_runtime: HashMap<RuntimeEntityId, StableId>,
+        children: HashMap<StableId, Vec<StableId>>,
+    },
+    /// 문서 모델의 색인을 그대로 읽습니다.
+    Model(&'a DocumentModel),
 }
 
 impl<'a> SceneIndex<'a> {
@@ -158,16 +179,29 @@ impl<'a> SceneIndex<'a> {
             .collect();
         SceneIndex {
             columns,
-            payloads,
-            by_stable,
-            stable_by_runtime,
-            children,
+            source: IndexSource::Built {
+                payloads,
+                by_stable,
+                stable_by_runtime,
+                children,
+            },
+        }
+    }
+
+    /// 문서 모델을 그대로 읽는 index(만드는 비용 없음, 모듈 문서).
+    pub fn from_model(model: &'a DocumentModel) -> SceneIndex<'a> {
+        SceneIndex {
+            columns: model.columns(),
+            source: IndexSource::Model(model),
         }
     }
 
     /// StableId의 런타임 핸들.
     pub fn runtime_id(&self, id: StableId) -> Option<RuntimeEntityId> {
-        self.by_stable.get(&id).copied()
+        match &self.source {
+            IndexSource::Built { by_stable, .. } => by_stable.get(&id).copied(),
+            IndexSource::Model(model) => model.runtime_id(id),
+        }
     }
 
     /// 공통 필드.
@@ -175,30 +209,73 @@ impl<'a> SceneIndex<'a> {
         self.columns.get(self.runtime_id(id)?)
     }
 
+    /// node 종류(이름·순서 키를 복제하지 않음).
+    pub fn kind(&self, id: StableId) -> Option<NodeKind> {
+        self.columns.kind(self.runtime_id(id)?)
+    }
+
     /// 부모 StableId(root면 `None`).
     pub fn parent(&self, id: StableId) -> Option<StableId> {
-        let parent = self.fields(id)?.parent?;
-        self.stable_by_runtime.get(&parent).copied()
+        let parent = self.columns.parent(self.runtime_id(id)?)?;
+        match &self.source {
+            IndexSource::Built {
+                stable_by_runtime, ..
+            } => stable_by_runtime.get(&parent).copied(),
+            IndexSource::Model(model) => model.stable_id(parent),
+        }
     }
 
     /// 자식(OrderKey 순).
-    pub fn children(&self, id: StableId) -> &[StableId] {
-        self.children.get(&id).map(Vec::as_slice).unwrap_or(&[])
+    pub fn children(&self, id: StableId) -> Cow<'_, [StableId]> {
+        match &self.source {
+            IndexSource::Built { children, .. } => {
+                Cow::Borrowed(children.get(&id).map(Vec::as_slice).unwrap_or(&[]))
+            }
+            IndexSource::Model(model) => Cow::Owned(model.children_in_order(id)),
+        }
     }
 
-    /// node의 payload bytes.
+    /// node의 payload bytes. [`SceneIndex::from_model`]로 만든 index는 bytes가 없어 `None`입니다
+    /// ([`SceneIndex::payload_value`]를 씁니다).
     pub fn payload(&self, id: StableId) -> Option<&'a [u8]> {
-        self.payloads.get(&id).map(Vec::as_slice)
+        match &self.source {
+            IndexSource::Built { payloads, .. } => payloads.get(&id).map(Vec::as_slice),
+            IndexSource::Model(_) => None,
+        }
+    }
+
+    /// node의 해석한 payload. 문서 모델 index는 모델 값을 빌려 주고, bytes index는 bytes를 해석합니다(해석할 수 없으면
+    /// `None`).
+    pub fn payload_value(&self, id: StableId) -> Option<Cow<'a, NodePayload>> {
+        match &self.source {
+            IndexSource::Built { payloads, .. } => {
+                let kind = self.kind(id)?;
+                let bytes = payloads.get(&id)?;
+                decode_payload(kind, bytes).ok().map(Cow::Owned)
+            }
+            IndexSource::Model(model) => model.payload(id).map(Cow::Borrowed),
+        }
+    }
+
+    /// 문서 모델 index면 모델의 해석한 payload(bytes index면 `None`).
+    fn model_payload(&self, id: StableId) -> Option<&'a NodePayload> {
+        match &self.source {
+            IndexSource::Built { .. } => None,
+            IndexSource::Model(model) => model.payload(id),
+        }
     }
 
     /// node 수.
     pub fn len(&self) -> usize {
-        self.by_stable.len()
+        match &self.source {
+            IndexSource::Built { by_stable, .. } => by_stable.len(),
+            IndexSource::Model(model) => model.node_count(),
+        }
     }
 
     /// 비어 있는지.
     pub fn is_empty(&self) -> bool {
-        self.by_stable.is_empty()
+        self.len() == 0
     }
 
     /// scene ComponentInstance node의 payload를 해석합니다.
@@ -206,21 +283,27 @@ impl<'a> SceneIndex<'a> {
         &self,
         id: StableId,
     ) -> Result<ComponentInstancePayload, ExpansionError> {
-        let fields = self.fields(id).ok_or(ExpansionError::NodeNotFound { id })?;
-        if fields.kind != NodeKind::ComponentInstance {
-            return Err(ExpansionError::NotAnInstance {
-                id,
-                kind: fields.kind,
-            });
+        let kind = self.kind(id).ok_or(ExpansionError::NodeNotFound { id })?;
+        if kind != NodeKind::ComponentInstance {
+            return Err(ExpansionError::NotAnInstance { id, kind });
         }
-        let bytes = self.payload(id).ok_or(ExpansionError::Payload {
+        let missing = ExpansionError::Payload {
             node: id,
             error: InstancePayloadError::Malformed {
                 reason: "인스턴스 payload 없음",
             },
-        })?;
-        ComponentInstancePayload::decode(bytes)
-            .map_err(|error| ExpansionError::Payload { node: id, error })
+        };
+        match &self.source {
+            IndexSource::Built { payloads, .. } => {
+                let bytes = payloads.get(&id).ok_or(missing)?;
+                ComponentInstancePayload::decode(bytes)
+                    .map_err(|error| ExpansionError::Payload { node: id, error })
+            }
+            IndexSource::Model(model) => match model.payload(id) {
+                Some(NodePayload::ComponentInstance(payload)) => Ok(payload.clone()),
+                _ => Err(missing),
+            },
+        }
     }
 }
 
@@ -260,8 +343,16 @@ enum NodeSource<'a> {
     Owned {
         fields: NodeFields,
         payload: Option<&'a [u8]>,
+        /// 문서 모델 index의 해석한 payload(bytes index면 `None`).
+        value: ModelPayload<'a>,
     },
 }
+
+/// 문서 모델이 가진 해석한 payload 참조. payload 값은 유한 수만 담으므로 값 비교가 반사적입니다(`Eq`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ModelPayload<'a>(Option<&'a NodePayload>);
+
+impl Eq for ModelPayload<'_> {}
 
 /// expansion 안 node 한 개(읽기 전용).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,11 +416,32 @@ impl<'a> ExpandedNode<'a> {
         }
     }
 
-    /// 종류별 payload bytes(scene node에 payload가 없으면 `None`).
+    /// 종류별 payload bytes(scene node에 payload가 없으면 `None`). 문서 모델 index([`SceneIndex::from_model`])의 소유
+    /// node는 bytes가 없어 `None`이므로 [`ExpandedNode::payload_value`]를 씁니다.
     pub fn payload(&self) -> Option<&'a [u8]> {
         match &self.source {
             NodeSource::Definition(node) => Some(&node.payload),
             NodeSource::Owned { payload, .. } => *payload,
+        }
+    }
+
+    /// 해석한 payload. 정의 node는 저장 bytes를 해석하고, 문서 모델 index의 소유 node는 모델 값을 빌려 줍니다. 해석할
+    /// 수 없거나 없으면 `None`입니다.
+    pub fn payload_value(&self) -> Option<Cow<'a, NodePayload>> {
+        match &self.source {
+            NodeSource::Definition(node) => decode_payload(node.kind, &node.payload)
+                .ok()
+                .map(Cow::Owned),
+            NodeSource::Owned {
+                fields,
+                payload,
+                value,
+            } => match value.0 {
+                Some(value) => Some(Cow::Borrowed(value)),
+                None => decode_payload(fields.kind, (*payload)?)
+                    .ok()
+                    .map(Cow::Owned),
+            },
         }
     }
 }
@@ -556,6 +668,7 @@ impl<'a> InstanceExpansion<'a> {
                     source: NodeSource::Owned {
                         fields,
                         payload: self.scene.payload(*node),
+                        value: ModelPayload(self.scene.model_payload(*node)),
                     },
                 })
             }

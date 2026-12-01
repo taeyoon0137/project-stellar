@@ -283,7 +283,7 @@ fn visual_of_scene(
         payload: bytes,
         component: None,
     });
-    for child in index.children(node) {
+    for child in index.children(node).iter() {
         visual_of_scene(library, index, *child, depth + 1, visible, out);
     }
 }
@@ -402,7 +402,7 @@ fn detach_preserves_visual_meaning_and_undo_restores() {
     validate_scene_slot_overrides(&library, &index, new_of(106)).unwrap();
     // slot content는 복제가 아니라 복제 host 아래로 이동(투영 순서 = 자식 순서).
     assert_eq!(
-        index.children(new_of(102)),
+        &*index.children(new_of(102)),
         &[stable(1003), stable(1005), stable(1002)]
     );
     assert_eq!(index.parent(stable(1004)), Some(stable(1003)));
@@ -599,7 +599,7 @@ fn nested_slot_host_content_is_reparented_and_undo_restores() {
     let inner_host = copy_of(&record, 503).unwrap();
     let index = SceneIndex::build(&columns, &payloads);
     assert_eq!(
-        index.children(inner_host),
+        &*index.children(inner_host),
         &[stable(1103), stable(1102)],
         "안쪽 host 복제본 아래 투영 순서대로"
     );
@@ -662,7 +662,7 @@ fn empty_hidden_override_detaches_and_undo_restores() {
     );
     let index = SceneIndex::build(&columns, &payloads);
     assert_eq!(
-        index.children(copy_of(&record, 502).unwrap()),
+        &*index.children(copy_of(&record, 502).unwrap()),
         &[stable(1102), stable(1103)]
     );
     drop(index);

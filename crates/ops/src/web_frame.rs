@@ -1,4 +1,9 @@
 //! 저장 generation의 지정 View → 고정 Free Frame HTML+CSS. 쓰기·schema 변환 없음.
+//!
+//! 텍스트 원본이 있는 프로젝트를 cache 없이(또는 손상·뒤처진 cache 대신) 원본에서 연 snapshot(FromText)은 원본의 문서를
+//! 내보냅니다. 지원하지 않는 record 판정은 원본을 cache와 같은 방법으로 직렬화한 chunk 종류로 하고
+//! ([`ProjectSnapshot::read_chunk_kinds`]), cache generation의 schema 판정은 하지 않습니다(원본은 현재 schema로
+//! 해석됨). 그래서 같은 원본이면 cache가 있을 때와 결과가 같습니다(ADR-0152 개정).
 
 use std::collections::BTreeMap;
 
@@ -50,7 +55,7 @@ pub struct HtmlDiagnostic {
 /// HTML을 만들기 전 입력을 읽거나 찾지 못했습니다.
 #[derive(Debug)]
 pub enum HtmlError {
-    /// 저장된 generation 없음.
+    /// 저장된 generation도 텍스트 원본도 없음.
     Unsaved,
     /// 이 도구가 해석하지 않는 generation 스키마.
     UnsupportedSchema(u32),
@@ -164,11 +169,18 @@ pub fn export_web_frame_node(
     view: StableId,
     frame: Option<StableId>,
 ) -> Result<WebFrameHtml, HtmlError> {
-    let generation = snapshot.generation().ok_or(HtmlError::Unsaved)?;
-    if generation.manifest().schema_version != crate::migrate::CURRENT_SCHEMA_VERSION {
-        return Err(HtmlError::UnsupportedSchema(
-            generation.manifest().schema_version,
-        ));
+    // 원본에서 읽은 문서는 cache generation(없거나 원본보다 뒤처짐)의 schema·pointer를 보지 않습니다(모듈 문서).
+    let generation = if snapshot.reads_from_text() {
+        None
+    } else {
+        Some(snapshot.generation().ok_or(HtmlError::Unsaved)?)
+    };
+    if let Some(generation) = generation {
+        if generation.manifest().schema_version != crate::migrate::CURRENT_SCHEMA_VERSION {
+            return Err(HtmlError::UnsupportedSchema(
+                generation.manifest().schema_version,
+            ));
+        }
     }
     let model = snapshot
         .document_model(document)
@@ -218,7 +230,7 @@ pub fn export_web_frame_node(
         styles: Vec::new(),
         base_rules: String::new(),
     };
-    let defaults = match crate::export_css::StyleContext::load(snapshot) {
+    let defaults = match crate::export_css::StyleContext::load(&model) {
         Ok(defaults) => defaults,
         Err(error) => {
             result.note(true, "invalid-style-defaults", root, error);
@@ -236,7 +248,14 @@ pub fn export_web_frame_node(
             "저장 profile을 해석할 수 없어 선택 View의 시각 결과를 확정할 수 없습니다",
         );
     }
-    for kind in snapshot.chunk_kinds() {
+    let kinds = match snapshot.read_chunk_kinds() {
+        Ok(kinds) => kinds,
+        Err(error) => {
+            result.note(true, "unsupported-record", root, error);
+            return Ok(result);
+        }
+    };
+    for kind in &kinds {
         if !matches!(kind.name, Some("document-manifest" | "view-tree")) {
             result.note(
                 true,
@@ -250,11 +269,13 @@ pub fn export_web_frame_node(
             );
         }
     }
-    if !generation.manifest().chunk_pointers.iter().all(|p| {
-        matches!(
-            (p.kind, p.schema_version),
-            (_, 1) | (KIND_DOCUMENT_MANIFEST, 2)
-        )
+    if !generation.is_none_or(|generation| {
+        generation.manifest().chunk_pointers.iter().all(|p| {
+            matches!(
+                (p.kind, p.schema_version),
+                (_, 1) | (KIND_DOCUMENT_MANIFEST, 2)
+            )
+        })
     }) {
         result.note(
             true,
@@ -515,7 +536,18 @@ pub fn export_web_frame_node(
                 for note in notes {
                     result.note_source(&components, note.error, note.code, id, note.message);
                 }
-                child_layout = Some(plan.children);
+                // 펼친 정의 node는 인스턴스 root 아래 모든 단계가 `components.sources`에 있습니다.
+                let in_definition = instance || components.sources.contains_key(&id);
+                child_layout = Some(if in_definition {
+                    // 인스턴스 안쪽(정의 subtree 전체)은 scene처럼 흐름 배치를 열지 않고 정의의 저장 배치로
+                    // 냅니다(ADR-0154 결정 3). 손자 이하도 부모 문맥이 흐름 밖입니다.
+                    crate::export_css::ParentLayout {
+                        context: stellar_commands::arrange::align::FlowParent::Free,
+                        ..plan.children
+                    }
+                } else {
+                    plan.children
+                });
                 plans.insert(id, plan);
                 styles.insert(id, style);
                 Some(if rectangle {
@@ -657,8 +689,8 @@ pub fn export_web_frame_node(
                 crate::export_css::Placement::Flow | crate::export_css::Placement::Inset
             )
         }) {
-            result.note(false, "layout-not-on-canvas", root,
-                "캔버스는 아직 CSS 레이아웃 결과로 그리지 않아 흐름·inset 배치 결과가 캔버스와 다를 수 있습니다");
+            result.note(false, "layout-browser-measurement", root,
+                "흐름·inset 배치는 캔버스와 같은 배치 규칙으로 냅니다. 브라우저의 글꼴·텍스트 측정과 subpixel 반올림 차이로 위치가 조금 다를 수 있습니다");
         }
     }
     for issue in check_document(&mapped.document) {

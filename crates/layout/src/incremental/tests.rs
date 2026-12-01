@@ -9,6 +9,7 @@ use crate::style::{
     Size,
 };
 use crate::test_support::{finite, fixed, id, key, len, size_px, style};
+use std::collections::HashMap;
 use stellar_core_types::value::{Insets, Length, Percentage, Transform2D};
 
 /// SplitMix64(테스트 결정적 난수).
@@ -860,4 +861,153 @@ fn moving_an_absolute_child_does_not_relayout_its_parent() {
         session.result().unwrap(),
         compute_layout(session.input()).unwrap()
     );
+}
+
+/// `parent`의 자식 목록에서 `child`를 빼거나(`add`가 거짓) 끝에 넣는 edit.
+fn reparent(session: &IncrementalLayout, parent: u64, child: u64, add: bool) -> LayoutEdit {
+    edited(session, parent, |n| {
+        n.children.retain(|c| c.id != id(child));
+        if add {
+            n.children.push(LayoutChild {
+                id: id(child),
+                order_key: key(9),
+            });
+        }
+    })
+}
+
+#[test]
+fn an_absolute_node_moved_through_a_hidden_subtree_is_placed_by_its_new_parent() {
+    // scene 무작위 시험 재현: inset이 정해진 absolute leaf가 숨긴 card로 옮겨졌다가(그동안 옛 배치가 남음) 보이는 다른
+    // absolute card로 옮겨지면, 빠른 경로가 새 부모의 이전 배치에서 그 leaf 자리를 찾지 못해 전체 레이아웃으로
+    // 대신했습니다(X.7.6, debug는 panic). edit 순서와 관계없이 새 부모가 배치합니다.
+    for leaf_first in [true, false] {
+        let (mut session, _) = IncrementalLayout::new(absolute_cards(3), &DefaultMeasurer).unwrap();
+        let hide = edited(&session, 12, |n| n.style.display = Display::None);
+        session.apply(vec![hide], &DefaultMeasurer).unwrap();
+        let hidden = vec![
+            reparent(&session, 10, 11, false),
+            reparent(&session, 12, 11, true),
+        ];
+        session.apply(hidden, &DefaultMeasurer).unwrap();
+        assert_matches_full(&session, "숨긴 card로 옮김");
+        let leaf = edited(&session, 11, |n| {
+            n.style.left = LengthPercentageAuto::Length(len(5.0))
+        });
+        let mut shown = vec![
+            reparent(&session, 12, 11, false),
+            reparent(&session, 14, 11, true),
+        ];
+        if leaf_first {
+            shown.insert(0, leaf);
+        } else {
+            shown.push(leaf);
+        }
+        let stats = session.apply(shown, &DefaultMeasurer).unwrap();
+        assert_eq!(stats.full_layouts, 0, "leaf_first {leaf_first}");
+        assert_matches_full(
+            &session,
+            &format!("보이는 card로 옮김(leaf_first {leaf_first})"),
+        );
+    }
+}
+
+#[test]
+fn a_node_never_laid_out_is_placed_when_moved_out_of_a_hidden_subtree() {
+    // scene 무작위 시험 재현: 숨긴 card 안에 넣어 한 번도 배치되지 않은 node를 보이는 absolute card로 옮기면서 자식
+    // 제약만 바꾸면(DescendantConstraint) 그 node에서 relayout root를 찾지 못해 전체 레이아웃으로 대신했습니다(X.7.6).
+    let (mut session, _) = IncrementalLayout::new(absolute_cards(2), &DefaultMeasurer).unwrap();
+    let hide = edited(&session, 12, |n| n.style.display = Display::None);
+    session.apply(vec![hide], &DefaultMeasurer).unwrap();
+    let insert = vec![
+        reparent(&session, 12, 50, true),
+        LayoutEdit::upsert(LayoutNode::new(id(50)).with_style(fixed(7.0, 7.0))),
+    ];
+    session.apply(insert, &DefaultMeasurer).unwrap();
+    assert!(session.layout_box(id(50)).is_none());
+    let moved = vec![
+        edited(&session, 50, |n| {
+            n.style.flex_wrap = crate::style::FlexWrap::Wrap
+        }),
+        reparent(&session, 12, 50, false),
+        reparent(&session, 10, 50, true),
+    ];
+    let stats = session.apply(moved, &DefaultMeasurer).unwrap();
+    assert_eq!(stats.full_layouts, 0);
+    assert!(session.layout_box(id(50)).is_some());
+    assert_matches_full(&session, "숨긴 card 밖으로 옮김");
+}
+
+/// 깊이가 [`crate::engine::INLINE_LAYOUT_DEPTH`]를 넘는 tree라도 relayout root 아래 높이가 그 안이면 호출 thread에서
+/// 계산합니다(P25). 전용 stack thread는 root 근처부터 다시 배치해야 할 때만 씁니다.
+#[test]
+fn deep_tree_edits_near_the_leaves_stay_on_the_calling_thread() {
+    use crate::engine::INLINE_LAYOUT_DEPTH;
+    // 깊이 INLINE + 8인 사슬. 모든 node가 block 부모 안 px 크기라 배치 경계입니다.
+    let length = INLINE_LAYOUT_DEPTH as u64 + 8;
+    let nodes: Vec<LayoutNode> = (1..=length)
+        .map(|n| {
+            let node = LayoutNode::new(id(n)).with_style(fixed(500.0 - n as f32, 400.0));
+            if n < length {
+                node.with_child(id(n + 1), key(1))
+            } else {
+                node
+            }
+        })
+        .collect();
+    let (mut session, _) =
+        IncrementalLayout::new(LayoutInput::new(id(1), nodes), &DefaultMeasurer).unwrap();
+    assert!(session.tree.depth > INLINE_LAYOUT_DEPTH);
+    let deep_runs = session.metrics().deep_stack_runs;
+    assert_eq!(
+        deep_runs, 1,
+        "세션 시작 전체 배치는 깊은 stack이 필요합니다"
+    );
+    // 가장 깊은 node 크기 변경: relayout root는 그 부모라 높이가 1입니다.
+    let change = edited(&session, length, |n| n.style.width = size_px(30.0));
+    session.apply(vec![change], &DefaultMeasurer).unwrap();
+    assert_matches_full(&session, "deep leaf edit");
+    assert_eq!(session.metrics().deep_stack_runs, deep_runs);
+    // root 바로 아래 node 크기 변경은 깊은 subtree 전체를 다시 배치하므로 전용 thread를 씁니다.
+    let change = edited(&session, 2, |n| n.style.height = size_px(300.0));
+    let change_root = edited(&session, 1, |n| n.style.width = size_px(600.0));
+    session
+        .apply(vec![change, change_root], &DefaultMeasurer)
+        .unwrap();
+    assert_matches_full(&session, "shallow edit");
+    assert_eq!(session.metrics().deep_stack_runs, deep_runs + 1);
+}
+
+#[test]
+fn an_absolute_relayout_root_still_applies_its_own_inset_change() {
+    // inset이 정해진 absolute node A의 inset과 그 흐름 자식 C의 크기를 한 batch에서 바꾸면, C의 변경이 A를 relayout
+    // root로 이전 자리에 다시 배치하고 A의 빠른 경로(자리만 다시 구함)는 "이미 씀"으로 건너뛰어 A의 새 inset이
+    // 빠졌습니다(전체 계산과 다름). edit 순서와 관계없이 전체 계산과 같아야 합니다.
+    let input = LayoutInput::new(
+        id(1),
+        vec![
+            LayoutNode::new(id(1))
+                .with_style(fixed(400.0, 300.0))
+                .with_child(id(2), key(1)),
+            LayoutNode::new(id(2))
+                .with_style(style(|s| {
+                    *s = fixed(100.0, 100.0);
+                    s.position = Position::Absolute;
+                    s.left = LengthPercentageAuto::Length(len(10.0));
+                    s.top = LengthPercentageAuto::Length(len(10.0));
+                }))
+                .with_child(id(3), key(1)),
+            LayoutNode::new(id(3)).with_style(fixed(10.0, 10.0)),
+        ],
+    );
+    for child_first in [true, false] {
+        let (mut session, _) = IncrementalLayout::new(input.clone(), &DefaultMeasurer).unwrap();
+        let a = edited(&session, 2, |n| {
+            n.style.left = LengthPercentageAuto::Length(len(50.0))
+        });
+        let c = edited(&session, 3, |n| n.style.width = size_px(20.0));
+        let edits = if child_first { vec![c, a] } else { vec![a, c] };
+        session.apply(edits, &DefaultMeasurer).unwrap();
+        assert_matches_full(&session, &format!("child_first {child_first}"));
+    }
 }

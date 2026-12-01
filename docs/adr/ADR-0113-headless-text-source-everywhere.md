@@ -193,3 +193,28 @@ ADR-0153이 결정 5와 결정 7의 다음 부분을 바꿉니다. 나머지 본
   원본입니다. 세 쪽 commit을 정할 수 없거나 index가 세 쪽 commit으로 설명되지 않으면(손으로 해결·수정·stage·삭제, merge
   commit의 `-m 2` cherry-pick, 가상 merge base 등) 작업 트리 문맥에 stage blob을 더합니다(ADR-0153 결정 2·개정 2).
 - **결정 7, driver의 텍스트 줄 merge fallback.** 이제 합니다(위 driver 항목).
+
+## 개정(2026-12-01, root 문서가 여럿인 원본의 쓰기, ADR-0151)
+
+- 결정 3의 "root 문서가 둘 이상인 프로젝트는 generation만 씁니다"는 원본이 없는 프로젝트에만 해당합니다. 원본이 있으면
+  root 문서 수와 관계없이 원본에 씁니다. 원본 첫 문서(`document.stellar.yaml`)는 그 파일들에, 추가 root 문서는 바꾼
+  문서일 때 `documents/`에 씁니다(ADR-0151 결정 2). `SourceWrite::ChunkOnly`는 원본이 없는 chunk 프로젝트뿐입니다.
+- 결정 3의 4번 "바뀐 원본 파일만"은 의미가 바뀐 파일만입니다. 손 편집(주석·표기)만 다른 파일과 컴포넌트·token 파일은
+  쓰지 않습니다(ADR-0150 결정 4). 저장 뒤 base·stamp는 저장 전 base에 이번 변경을 적용한 것입니다(ADR-0151 결정 1).
+- 결정 3의 1번 "문서 밖 의미는 원본 것": 원본이 있으면 컴포넌트·token 파일은 다루지 않고 catalog 이미지 record만 원본
+  catalog에서 읽습니다(원본 전체를 해석하지 않음).
+- 원본에서 읽은 snapshot(FromText)의 쓰기는 cache를 `cache rebuild`처럼 원본의 모든 root 문서로 새로 만듭니다(ADR-0151
+  결정 3).
+
+## 개정(2026-12-01, ADR-0152)
+
+- 결정 1의 `open_snapshot`은 원본이 있는 프로젝트에서 cache(current pointer·manifest·DocumentManifest chunk)를 읽을 수 없으면
+  열기를 실패시키지 않고 원본에서 읽습니다. 문서 읽기에서 chunk 손상을 만나도 열 때 읽은 원본으로 대신 읽습니다. 둘 다
+  `cache-damaged` 경고입니다(ADR-0152 결정 1).
+- 예외: cache가 원본보다 앞서면(Forward 계획, 읽을 수 없는 current pointer 위에 stamp보다 새 generation이 남은 경우 포함)
+  원본으로 대신 열지 않습니다. cache를 열 수 없으면 `cache-ahead` 오류(exit 65)입니다. 문서 읽기에서 chunk 손상을 만나면
+  손상되거나 없는 chunk만 원본을 cache와 같은 방법으로 직렬화한 같은 주소(payload hash·kind)의 chunk로 대신 읽고(cache
+  revision 그대로, `cache-damaged` 경고), 같은 주소가 원본에 없으면 그 문서 읽기가 오류입니다(ADR-0152 결정 1).
+- 원본을 읽을 수 없는 snapshot은 문서 목록이 비어도 `source-unreadable` 오류 진단을 가집니다(`ProjectSnapshot::issues`).
+  `validate`·`ci`는 실패하고, 조회·진단 결과에 실리며, 비교·병합은 그 입력을 오류로 끝냅니다(ADR-0152 결정 3).
+- 관찰은 원본을 읽기 전에 중단된 원본 저장을 복구합니다(ADR-0152 결정 5).

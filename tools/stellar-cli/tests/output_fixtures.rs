@@ -561,7 +561,8 @@ fn inspect_structure_and_query_success_fixtures() {
             "dependencies",
             "revision",
             "documents",
-            "chunks"
+            "chunks",
+            "issues"
         ]
     );
 

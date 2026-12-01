@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use stellar_core_types::ids::StableId;
 
@@ -26,6 +27,47 @@ use crate::builder::{
 };
 use crate::codec::ByteSink;
 use crate::snapshot::Fnv1a128;
+
+/// scene key map의 빠른 hasher(crate 내부, ADR-0155 결정 5). key는 16 byte StableId라 표준 SipHash의 비용이 크게
+/// 보입니다. Fx 계열(곱셈·회전) 혼합이며 map 순회 순서는 결과에 쓰지 않습니다(조회만). 문서가 고른 id로 충돌을 노린
+/// 입력은 node 수 상한(열기 한도) 안에서 조회를 느리게 할 뿐 결과를 바꾸지 않습니다.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FastHasher {
+    hash: u64,
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ value).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+
+    /// 곱셈은 낮은 bit를 잘 섞지 못하므로 잘 섞인 높은 bit를 낮은 쪽으로 돌려 bucket index에 씁니다.
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash.rotate_left(26)
+    }
+}
+
+/// [`FastHasher`]를 쓰는 HashMap.
+pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+
+/// [`FastHasher`]를 쓰는 HashSet.
+pub(crate) type FastSet<K> = HashSet<K, BuildHasherDefault<FastHasher>>;
 
 /// source tree node 식별자.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -230,9 +272,10 @@ impl SourceEdit {
 /// 증분 scene build 입력 tree.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneSource {
-    nodes: HashMap<SceneKey, SourceNode>,
+    nodes: FastMap<SceneKey, SourceNode>,
     roots: Vec<SceneKey>,
-    parents: HashMap<SceneKey, SceneKey>,
+    /// 자식 → (부모, 부모 자식 목록 안 위치).
+    parents: FastMap<SceneKey, (SceneKey, usize)>,
 }
 
 impl SceneSource {
@@ -258,15 +301,20 @@ impl SceneSource {
 
     fn upsert(&mut self, key: SceneKey, node: SourceNode) -> Vec<(SceneKey, SceneKey)> {
         if let Some(old) = self.nodes.get(&key) {
+            // 자식 목록이 그대로면 부모 색인도 그대로입니다(속성 하나 편집, ADR-0155 결정 5).
+            if old.children == node.children {
+                self.nodes.insert(key, node);
+                return Vec::new();
+            }
             for child in &old.children {
-                if self.parents.get(child) == Some(&key) {
+                if self.parents.get(child).map(|p| p.0) == Some(key) {
                     self.parents.remove(child);
                 }
             }
         }
         let mut displaced = Vec::new();
-        for child in &node.children {
-            if let Some(previous) = self.parents.insert(*child, key) {
+        for (index, child) in node.children.iter().enumerate() {
+            if let Some((previous, _)) = self.parents.insert(*child, (key, index)) {
                 if previous != key {
                     displaced.push((*child, previous));
                 }
@@ -279,7 +327,7 @@ impl SceneSource {
     fn remove(&mut self, key: SceneKey) {
         if let Some(old) = self.nodes.remove(&key) {
             for child in &old.children {
-                if self.parents.get(child) == Some(&key) {
+                if self.parents.get(child).map(|p| p.0) == Some(key) {
                     self.parents.remove(child);
                 }
             }
@@ -307,7 +355,7 @@ impl SceneSource {
                     displaced.extend(self.upsert(*key, (**node).clone()));
                 }
                 SourceEdit::Remove(key) => {
-                    removed.push((*key, self.parents.get(key).copied()));
+                    removed.push((*key, self.parent(*key)));
                     self.remove(*key);
                 }
                 SourceEdit::SetRoots(roots) => {
@@ -339,8 +387,8 @@ impl SceneSource {
     fn rebuild_parents(&mut self) {
         self.parents.clear();
         for (key, node) in &self.nodes {
-            for child in &node.children {
-                self.parents.insert(*child, *key);
+            for (index, child) in node.children.iter().enumerate() {
+                self.parents.insert(*child, (*key, index));
             }
         }
     }
@@ -371,7 +419,7 @@ impl SceneSource {
     ) -> Result<(), SourceError> {
         // 다른 node가 가져간 자식을 이전 부모가 아직 나열하면 부모가 둘입니다.
         for (child, previous) in displaced {
-            if self.parents.get(child) != Some(previous)
+            if self.parent(*child) != Some(*previous)
                 && self
                     .nodes
                     .get(previous)
@@ -394,10 +442,17 @@ impl SceneSource {
         // 부모를 잃었을 수 있는 node.
         let mut orphans: Vec<SceneKey> = Vec::new();
         for (key, previous) in undo {
+            let node = self.nodes.get(key);
+            // 자식 목록이 그대로인 node는 자식 관계가 바뀌지 않았습니다. 그 자식이 이번 편집에서 지워지거나 다른
+            // 부모로 갔으면 check_removed·displaced 검사가 잡습니다.
+            let same_children =
+                matches!((previous, node), (Some(p), Some(n)) if p.children == n.children);
             if let Some(previous) = previous {
-                orphans.extend(previous.children.iter().copied());
+                if !same_children {
+                    orphans.extend(previous.children.iter().copied());
+                }
             }
-            let Some(node) = self.nodes.get(key) else {
+            let Some(node) = node else {
                 continue;
             };
             if !node.children.is_empty() && !node.kind.allows_children() {
@@ -408,15 +463,15 @@ impl SceneSource {
             {
                 return Err(SourceError::BooleanNotAllowed { key: *key });
             }
-            let mut listed = HashSet::new();
-            for child in &node.children {
+            let mut listed = FastSet::default();
+            for child in node.children.iter().filter(|_| !same_children) {
                 if !self.nodes.contains_key(child) {
                     return Err(SourceError::MissingNode { key: *child });
                 }
                 if !listed.insert(*child) || roots.contains(child) {
                     return Err(SourceError::MultipleParents { key: *child });
                 }
-                if self.parents.get(child) != Some(key) {
+                if self.parent(*child) != Some(*key) {
                     return Err(SourceError::MultipleParents { key: *child });
                 }
             }
@@ -452,10 +507,10 @@ impl SceneSource {
     fn check_no_cycle(&self, key: SceneKey) -> Result<(), SourceError> {
         let mut current = key;
         for _ in 0..=self.nodes.len() {
-            match self.parents.get(&current) {
+            match self.parent(current) {
                 None => return Ok(()),
-                Some(parent) if *parent == key => return Err(SourceError::Cycle { key }),
-                Some(parent) => current = *parent,
+                Some(parent) if parent == key => return Err(SourceError::Cycle { key }),
+                Some(parent) => current = parent,
             }
         }
         Err(SourceError::Cycle { key })
@@ -463,7 +518,8 @@ impl SceneSource {
 
     /// tree 불변식: 모든 자식·root가 있고, 부모가 하나이며, 순환이 없고, 모든 node가 root에서 닿습니다.
     pub fn validate(&self) -> Result<(), SourceError> {
-        let mut seen: HashSet<SceneKey> = HashSet::with_capacity(self.nodes.len());
+        let mut seen: FastSet<SceneKey> =
+            FastSet::with_capacity_and_hasher(self.nodes.len(), Default::default());
         let mut stack: Vec<SceneKey> = Vec::new();
         for root in self.roots.iter().rev() {
             if !self.nodes.contains_key(root) {
@@ -512,6 +568,11 @@ impl SceneSource {
 
     /// 부모(root면 `None`).
     pub fn parent(&self, key: SceneKey) -> Option<SceneKey> {
+        self.parents.get(&key).map(|p| p.0)
+    }
+
+    /// 부모와 부모 자식 목록 안 위치(root면 `None`).
+    pub fn position(&self, key: SceneKey) -> Option<(SceneKey, usize)> {
         self.parents.get(&key).copied()
     }
 

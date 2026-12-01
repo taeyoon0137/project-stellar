@@ -15,7 +15,7 @@
 //! [`LayoutInput::encode`]/[`LayoutInput::decode`]는 runtime·fixture 비교용 little-endian 형식
 //! (magic `SLYI`, version 2)입니다. 저장 포맷이 아니며, 디코딩은 비유한 float과 비정규 OrderKey를 거부합니다.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap;
 
 use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
@@ -166,7 +166,7 @@ pub struct LayoutInput {
 #[derive(Debug, Clone)]
 pub(crate) struct TreeIndex {
     /// StableId → `nodes` index.
-    pub(crate) index: HashMap<StableId, usize>,
+    pub(crate) index: FastMap<StableId, usize>,
     /// 부모 index.
     pub(crate) parent: Vec<Option<usize>>,
     /// visual order로 정렬한 자식 index.
@@ -195,7 +195,7 @@ impl LayoutInput {
 
     /// 검증하고 tree index를 만듭니다.
     pub(crate) fn tree(&self) -> Result<TreeIndex, LayoutError> {
-        let mut index = HashMap::with_capacity(self.nodes.len());
+        let mut index = FastMap::with_capacity_and_hasher(self.nodes.len(), Default::default());
         for (position, node) in self.nodes.iter().enumerate() {
             if index.insert(node.id, position).is_some() {
                 return Err(LayoutError::DuplicateNode { node: node.id });

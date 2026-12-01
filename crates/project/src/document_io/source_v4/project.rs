@@ -34,19 +34,18 @@ use stellar_document::layout_record::LayoutRecord;
 use stellar_document::model::{DocumentModel, LoadModelError};
 use stellar_document::modifier::ModifierStack;
 use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
-use stellar_document::validate::{
-    validate_document, DocumentViolation, ViolationLocation, MAX_NODE_DEPTH,
-};
+use stellar_document::validate::{DocumentViolation, ViolationLocation, MAX_NODE_DEPTH};
+use stellar_document::view_variant::commands::ViewVariantModel;
 use stellar_storage::hash::ContentHash;
 use stellar_storage::source_file;
 
 use super::super::component_source::{self, ComponentSource};
-use super::super::text_codec::{field, fields, mapping, scalar, text, unknown_key_name};
+use super::super::text_codec::{field, fields, scalar, text, unknown_key_name};
 use super::super::text_source::TextSourceError;
-use super::catalog::{self, AssetCatalog, CATALOG_PATH};
+use super::catalog::{self, CATALOG_PATH};
 use super::context::{self, CONTEXT_PATH};
 use super::css::{self, invalid, unsupported};
-use super::slug::{id_suffix, slug, unique_slugs};
+use super::slug::{id_suffix, slug};
 use super::span::{
     canonical_node_spans, conflict_marker, locate, locate_unknown_key, node_spans, SourceSpan,
     SpanTable, Step,
@@ -54,9 +53,7 @@ use super::span::{
 use super::token::{self, TokenSetSource};
 use super::{documents, interface, node, VERSION};
 use crate::yaml::loader::MAX_INPUT_BYTES;
-use crate::yaml::{
-    load_restricted, write_canonical, write_canonical_checked, LoaderError, Position, YamlValue,
-};
+use crate::yaml::{load_restricted, LoaderError, Position, YamlValue};
 
 /// 문서 파일 경로(`design/` 기준).
 pub const DOCUMENT_PATH: &str = "document.stellar.yaml";
@@ -79,16 +76,16 @@ pub const MAX_COMPONENT_FILES: usize = component_source::MAX_COMPONENT_FILES;
 /// `components/` 바로 아래 컴포넌트 정의 파일 bytes 합 상한(64 MiB). [`MAX_COMPONENT_FILES`]와 같은 이유입니다.
 pub const MAX_COMPONENT_BYTES: u64 = component_source::MAX_PROJECT_SOURCE_BYTES;
 
-const EXT: &str = ".stellar.yaml";
-const REF: &str = "$ref";
+pub(super) const EXT: &str = ".stellar.yaml";
+pub(super) const REF: &str = "$ref";
 /// 하위 파일(Frame·묶음) 형식 이름.
-const FRAME_FORMAT: &str = "stellar-frame";
-const PART_FORMAT: &str = "stellar-part";
+pub(super) const FRAME_FORMAT: &str = "stellar-frame";
+pub(super) const PART_FORMAT: &str = "stellar-part";
 /// 파일 머리(형식·버전·`frame`·`parent` 줄)와 크기 어림의 여유(bytes).
-const FILE_MARGIN: usize = 1024;
+pub(super) const FILE_MARGIN: usize = 1024;
 /// `$ref` 항목 하나의 bytes 상한. 경로는 View slug(최대 77자)와 하위 파일 이름(최대 108자: 둘째 이후 묶음 파일)이라
 /// 이 안에 듭니다.
-const REF_BYTES: usize = 256;
+pub(super) const REF_BYTES: usize = 256;
 
 // 파일·mapping마다 허용하는 키. 읽기 검사와 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
 const DOCUMENT_FILE_KEYS: [&str; 4] = ["format", "schema_version", "document", "pages"];
@@ -154,25 +151,28 @@ pub struct EncodedProject {
     pub spans: SpanTable,
 }
 
-fn line(value: impl Into<String>) -> YamlValue {
+pub(super) fn line(value: impl Into<String>) -> YamlValue {
     YamlValue::scalar(value.into())
 }
 
-fn get<'a>(value: &'a YamlValue, key: &str) -> Result<&'a str, TextSourceError> {
+pub(super) fn get<'a>(value: &'a YamlValue, key: &str) -> Result<&'a str, TextSourceError> {
     text(field(value, key)?)
 }
 
-fn sequence<'a>(value: &'a YamlValue, key: &str) -> Result<&'a [YamlValue], TextSourceError> {
+pub(super) fn sequence<'a>(
+    value: &'a YamlValue,
+    key: &str,
+) -> Result<&'a [YamlValue], TextSourceError> {
     field(value, key)?
         .as_sequence()
         .ok_or_else(|| invalid(format!("{key}는 sequence여야 합니다")))
 }
 
-fn header(format: &str) -> Vec<(YamlValue, YamlValue)> {
+pub(super) fn header(format: &str) -> Vec<(YamlValue, YamlValue)> {
     header_version(format, VERSION)
 }
 
-fn header_version(format: &str, version: &str) -> Vec<(YamlValue, YamlValue)> {
+pub(super) fn header_version(format: &str, version: &str) -> Vec<(YamlValue, YamlValue)> {
     vec![
         (scalar("format"), line(format)),
         (scalar("schema_version"), line(version)),
@@ -180,7 +180,7 @@ fn header_version(format: &str, version: &str) -> Vec<(YamlValue, YamlValue)> {
 }
 
 /// 파일 머리(`format`·`schema_version`)를 확인합니다. 오류는 그 키 위치를 붙입니다.
-fn check_header(
+pub(super) fn check_header(
     files: &BTreeMap<String, String>,
     path: &str,
     value: &YamlValue,
@@ -202,7 +202,7 @@ fn check_header(
 }
 
 /// `dir/name` 형식으로 이어 붙입니다(빈 dir은 name 그대로).
-fn join(dir: &str, name: &str) -> String {
+pub(super) fn join(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_owned()
     } else {
@@ -210,12 +210,12 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
-fn parent_dir(path: &str) -> &str {
+pub(super) fn parent_dir(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 /// 참조 파일 기준 상대 `$ref`를 `design/` 기준 경로로 바꿉니다. 아래쪽 상대 경로만 받습니다.
-fn resolve_ref(from: &str, target: &str) -> Result<String, TextSourceError> {
+pub(super) fn resolve_ref(from: &str, target: &str) -> Result<String, TextSourceError> {
     if target.is_empty()
         || target.starts_with('/')
         || target.contains('\\')
@@ -233,18 +233,21 @@ fn resolve_ref(from: &str, target: &str) -> Result<String, TextSourceError> {
 
 // --- 쓰기 ---
 
-struct ViewLayout<'a> {
-    records: &'a BTreeMap<StableId, &'a NodeRecord>,
-    children: BTreeMap<StableId, Vec<StableId>>,
-    stacks: &'a BTreeMap<StableId, &'a ModifierStack>,
-    layouts: &'a BTreeMap<StableId, &'a LayoutRecord>,
-    guides: &'a BTreeMap<StableId, &'a stellar_document::guides::NodeGuides>,
-    bindings: &'a BTreeMap<StableId, Vec<&'a stellar_document::binding_record::BindingRecord>>,
-    sizes: BTreeMap<StableId, usize>,
+/// 분할 계획의 입력: 문서 node와 그 쓰기 입력(stack·layout·가이드·Binding), 자식 표, node 크기 추정.
+pub(super) struct ViewLayout<'a> {
+    pub(super) records: &'a BTreeMap<StableId, &'a NodeRecord>,
+    pub(super) children: BTreeMap<StableId, Vec<StableId>>,
+    pub(super) stacks: &'a BTreeMap<StableId, &'a ModifierStack>,
+    pub(super) layouts: &'a BTreeMap<StableId, &'a LayoutRecord>,
+    pub(super) guides: &'a BTreeMap<StableId, &'a stellar_document::guides::NodeGuides>,
+    pub(super) bindings:
+        &'a BTreeMap<StableId, Vec<&'a stellar_document::binding_record::BindingRecord>>,
+    /// node → `nodes:` 아래 그 node 항목 하나만 담은 문서의 bytes.
+    pub(super) sizes: BTreeMap<StableId, usize>,
 }
 
 impl ViewLayout<'_> {
-    fn node_value(&self, id: StableId) -> Result<YamlValue, TextSourceError> {
+    pub(super) fn node_value(&self, id: StableId) -> Result<YamlValue, TextSourceError> {
         node::document_node(
             self.records[&id],
             Some(self.stacks.get(&id).copied()),
@@ -262,8 +265,10 @@ impl ViewLayout<'_> {
     ///    상한을 넘으면 그 node의 자식 목록 전체를 묶음 파일로 나눕니다([`partition`]). 나뉜 Frame 자식은 `$ref` 한 줄로
     ///    묶음에 들어가므로, 그 node의 파일에는 묶음 `$ref`만 남습니다.
     ///
-    /// `header_bytes`는 View 파일 머리(View 변수·Variant 포함)의 크기이고 `view_path`는 오류 문장에 씁니다.
-    fn plan(
+    /// `header_bytes`는 View 파일 머리(View 변수·Variant 포함)의 크기이고 `view_path`는 오류 문장에 씁니다. 결과는 View
+    /// tree(node 크기 추정 포함)와 `header_bytes`만의 함수입니다. 증분 인코딩(ADR-0150 결정 1)은 이 성질로 바뀌지 않은
+    /// View의 계획을 다시 세우지 않습니다.
+    pub(super) fn plan(
         &self,
         view_root: StableId,
         view_path: &str,
@@ -275,16 +280,7 @@ impl ViewLayout<'_> {
                 "{view_path}: View 파일 머리(View 변수·Variant)가 약 {header_bytes} bytes로 1 MiB 파일 상한을 넘습니다"
             )));
         }
-        let mut order = Vec::new();
-        let mut kids: HashMap<StableId, Vec<StableId>> = HashMap::new();
-        let mut pending = vec![view_root];
-        while let Some(id) = pending.pop() {
-            order.push(id);
-            let mut children = self.children.get(&id).cloned().unwrap_or_default();
-            children.sort();
-            pending.extend(children.iter().copied());
-            kids.insert(id, children);
-        }
+        let (order, kids) = view_tree(&self.children, view_root);
         // 전위 순서를 거꾸로 돌면 자식이 부모보다 먼저 나옵니다.
         let mut subtree: HashMap<StableId, usize> = HashMap::with_capacity(order.len());
         for id in order.iter().rev() {
@@ -356,12 +352,105 @@ impl ViewLayout<'_> {
             record.display_name
         ))
     }
+}
+
+/// `root`에서 시작한 tree의 전위 순서와 node마다 자식(StableId 순). `children`에 없는 node는 자식이 없습니다.
+fn view_tree(
+    children: &BTreeMap<StableId, Vec<StableId>>,
+    root: StableId,
+) -> (Vec<StableId>, HashMap<StableId, Vec<StableId>>) {
+    let mut order = Vec::new();
+    let mut kids: HashMap<StableId, Vec<StableId>> = HashMap::new();
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        order.push(id);
+        let mut list = children.get(&id).cloned().unwrap_or_default();
+        list.sort();
+        pending.extend(list.iter().copied());
+        kids.insert(id, list);
+    }
+    (order, kids)
+}
+
+/// View 하나의 파일 배치.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ViewPlan {
+    pub(super) root: StableId,
+    /// node → 자식(StableId 순).
+    pub(super) kids: HashMap<StableId, Vec<StableId>>,
+    /// 자기 하위 파일이 되는 Frame.
+    pub(super) frames: BTreeSet<StableId>,
+    /// 자식 목록을 묶음 파일로 나눈 node → 묶음마다 자식(StableId 순).
+    pub(super) parts: BTreeMap<StableId, Vec<Vec<StableId>>>,
+}
+
+/// 계획한 파일 하나의 구성([`ViewPlan::files`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlannedFile {
+    /// `design/` 기준 경로.
+    pub(super) path: String,
+    /// View·Frame 파일은 root node, 묶음 파일은 자식들의 부모. 파일 머리는 이 값과 (View 파일이면) View 머리만의
+    /// 함수입니다.
+    pub(super) root: FileRoot,
+    /// 담은 node(StableId 순).
+    pub(super) members: Vec<StableId>,
+    /// `$ref`로 가리키는 파일(`design/` 기준 경로, 경로 순).
+    pub(super) targets: Vec<String>,
+}
+
+impl ViewPlan {
+    /// 기록한 배치(나뉜 Frame과 묶음마다 첫 자식)를 `children` tree 위에 다시 세웁니다. 기록이 그 tree와 맞지 않으면
+    /// (tree 밖 node, View root를 나눔, 묶음 첫 자식이 그 부모의 자식 순서와 맞지 않음) `None`입니다.
+    pub(super) fn rebuild(
+        children: &BTreeMap<StableId, Vec<StableId>>,
+        root: StableId,
+        frames: &BTreeSet<StableId>,
+        starts: &BTreeMap<StableId, Vec<StableId>>,
+    ) -> Option<ViewPlan> {
+        let (_, kids) = view_tree(children, root);
+        if frames.contains(&root) || frames.iter().any(|id| !kids.contains_key(id)) {
+            return None;
+        }
+        let mut parts = BTreeMap::new();
+        for (owner, first) in starts {
+            let list = kids.get(owner)?;
+            if first.first() != list.first() || list.is_empty() {
+                return None;
+            }
+            let mut groups: Vec<Vec<StableId>> = Vec::with_capacity(first.len());
+            let mut next = first.iter().peekable();
+            for child in list {
+                if next.peek() == Some(&child) {
+                    next.next();
+                    groups.push(Vec::new());
+                }
+                groups.last_mut()?.push(*child);
+            }
+            if next.next().is_some() {
+                return None;
+            }
+            parts.insert(*owner, groups);
+        }
+        Some(ViewPlan {
+            root,
+            kids,
+            frames: frames.clone(),
+            parts,
+        })
+    }
+
+    /// 묶음마다 첫 자식(기록에 남기는 묶음 경계).
+    pub(super) fn part_starts(&self) -> BTreeMap<StableId, Vec<StableId>> {
+        self.parts
+            .iter()
+            .map(|(owner, groups)| (*owner, groups.iter().map(|group| group[0]).collect()))
+            .collect()
+    }
 
     /// 파일 하나의 node(StableId 순)와 그 파일이 참조할 하위 파일. `starts`는 이 파일에 쓰는 root node이고, `refs`는
     /// 이 파일이 따로 참조할 나뉜 Frame(묶음에 든 나뉜 Frame 자식)입니다.
     fn file_nodes(
         &self,
-        plan: &ViewPlan,
         starts: &[StableId],
         mut refs: Vec<SubFile>,
     ) -> (Vec<StableId>, Vec<SubFile>) {
@@ -369,14 +458,14 @@ impl ViewLayout<'_> {
         let mut pending = starts.to_vec();
         while let Some(id) = pending.pop() {
             members.push(id);
-            match plan.parts.get(&id) {
+            match self.parts.get(&id) {
                 // 자식 목록을 나눈 node는 나뉜 Frame 자식도 묶음 파일이 참조합니다.
                 Some(groups) => {
                     refs.extend((0..groups.len()).map(|index| SubFile::Part(id, index)))
                 }
                 None => {
-                    for child in &plan.kids[&id] {
-                        if plan.frames.contains(child) {
+                    for child in &self.kids[&id] {
+                        if self.frames.contains(child) {
                             refs.push(SubFile::Frame(*child));
                         } else {
                             pending.push(*child);
@@ -389,86 +478,62 @@ impl ViewLayout<'_> {
         (members, refs)
     }
 
-    /// View 하나의 파일(View 파일, Frame 하위 파일, 묶음 파일)을 `files`에 더합니다. `head`는 View 파일의 `nodes`
-    /// 앞 항목입니다.
-    fn write_view(
+    /// View 하나의 파일(View 파일, Frame 하위 파일, 묶음 파일)과 그 구성. 첫 항목이 View 파일입니다. 파일 이름은
+    /// `records`의 표시 이름과 StableId로 정합니다(ADR-0147 결정 2·4).
+    pub(super) fn files(
         &self,
-        view_root: StableId,
+        records: &BTreeMap<StableId, &NodeRecord>,
         view_path: &str,
         view_dir: &str,
-        head: Vec<(YamlValue, YamlValue)>,
-        files: &mut BTreeMap<String, String>,
-    ) -> Result<(), TextSourceError> {
-        let head_bytes = write_canonical(&YamlValue::Mapping(head.clone())).len();
-        let plan = self.plan(view_root, view_path, head_bytes)?;
+    ) -> Vec<PlannedFile> {
         let path_of = |file: SubFile| -> String {
             let name = match file {
-                SubFile::Frame(id) => frame_file_name(self.records[&id]),
+                SubFile::Frame(id) => frame_file_name(records[&id]),
                 SubFile::Part(owner, index) => {
-                    part_file_name(self.records[&owner], &plan.parts[&owner], index)
+                    part_file_name(records[&owner], &self.parts[&owner], index)
                 }
             };
             join(view_dir, &format!("{name}{EXT}"))
         };
+        let mut out = Vec::new();
         let mut pending = vec![(view_path.to_owned(), None)];
         while let Some((path, file)) = pending.pop() {
-            let (members, refs, mut content) = match file {
-                None => {
-                    let (members, refs) = self.file_nodes(&plan, &[plan.root], Vec::new());
-                    (members, refs, head.clone())
-                }
+            let (root, (members, refs)) = match file {
+                None => (
+                    FileRoot::Node(self.root),
+                    self.file_nodes(&[self.root], Vec::new()),
+                ),
                 Some(SubFile::Frame(id)) => {
-                    let (members, refs) = self.file_nodes(&plan, &[id], Vec::new());
-                    let mut content = header(FRAME_FORMAT);
-                    content.push((scalar("frame"), line(css::id(id))));
-                    (members, refs, content)
+                    (FileRoot::Node(id), self.file_nodes(&[id], Vec::new()))
                 }
                 Some(SubFile::Part(owner, index)) => {
                     // 묶음의 나뉜 Frame 자식은 node가 아니라 `$ref`로 씁니다.
-                    let (frames, nodes): (Vec<StableId>, Vec<StableId>) = plan.parts[&owner][index]
+                    let (frames, nodes): (Vec<StableId>, Vec<StableId>) = self.parts[&owner][index]
                         .iter()
                         .copied()
-                        .partition(|child| plan.frames.contains(child));
+                        .partition(|child| self.frames.contains(child));
                     let frames = frames.into_iter().map(SubFile::Frame).collect();
-                    let (members, refs) = self.file_nodes(&plan, &nodes, frames);
-                    let mut content = header(PART_FORMAT);
-                    content.push((scalar("parent"), line(css::id(owner))));
-                    (members, refs, content)
+                    (FileRoot::Part(owner), self.file_nodes(&nodes, frames))
                 }
             };
-            let mut items = members
-                .into_iter()
-                .map(|id| self.node_value(id))
-                .collect::<Result<Vec<_>, _>>()?;
-            let prefix = format!("{}/", parent_dir(&path));
             let mut targets: Vec<(String, SubFile)> =
                 refs.into_iter().map(|sub| (path_of(sub), sub)).collect();
             targets.sort();
-            items.extend(targets.iter().map(|(target, _)| {
-                let relative = target
-                    .strip_prefix(&prefix)
-                    .expect("하위 파일은 참조 파일 아래에 있습니다");
-                YamlValue::Mapping(vec![(scalar(REF), line(relative))])
-            }));
-            content.push((scalar("nodes"), YamlValue::Sequence(items)));
-            if files.insert(path.clone(), file_text(content)?).is_some() {
-                return Err(invalid(format!("두 파일의 경로가 같습니다: {path}")));
-            }
-            pending.extend(targets.into_iter().map(|(target, sub)| (target, Some(sub))));
+            pending.extend(
+                targets
+                    .iter()
+                    .rev()
+                    .map(|(target, sub)| (target.clone(), Some(*sub))),
+            );
+            out.push(PlannedFile {
+                path,
+                root,
+                members,
+                targets: targets.into_iter().map(|(target, _)| target).collect(),
+            });
         }
-        Ok(())
+        out
     }
-}
-
-/// View 하나의 파일 배치.
-struct ViewPlan {
-    root: StableId,
-    /// node → 자식(StableId 순).
-    kids: HashMap<StableId, Vec<StableId>>,
-    /// 자기 하위 파일이 되는 Frame.
-    frames: BTreeSet<StableId>,
-    /// 자식 목록을 묶음 파일로 나눈 node → 묶음마다 자식(StableId 순).
-    parts: BTreeMap<StableId, Vec<Vec<StableId>>>,
 }
 
 /// View 파일이 아닌 하위 파일.
@@ -547,176 +612,31 @@ fn partition(
     groups
 }
 
-fn file_text(fields_: Vec<(YamlValue, YamlValue)>) -> Result<String, TextSourceError> {
-    write_canonical_checked(&YamlValue::Mapping(fields_)).map_err(invalid)
-}
-
 /// 프로젝트 전체 의미를 다중 파일 v4로 씁니다. 정확히 복원할 수 없는 의미가 있으면 거부합니다.
+///
+/// 본체는 [`super::incremental::encode_files`]이고 기준 없이(모든 파일을 렌더링) 부릅니다. 렌더링한 파일은 모두 다시
+/// 읽어 의미가 입력과 같은지 확인합니다(손실 저장 없음, ADR-0150 결정 2).
 pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> {
+    use super::incremental::{encode_files, LibraryInput, ProjectInput};
     let records = project.document.to_records().map_err(invalid)?;
-    validate_document(&records).map_err(invalid)?;
-    let definition = &records.definition;
-    let mut files = BTreeMap::new();
-
-    let by_id: BTreeMap<StableId, &NodeRecord> = records
-        .nodes
-        .iter()
-        .map(|record| (record.id, record))
-        .collect();
-    let stacks: BTreeMap<StableId, &ModifierStack> = records
-        .modifier_stacks
-        .iter()
-        .map(|stack| (stack.node, stack))
-        .collect();
-    let layouts: BTreeMap<StableId, &LayoutRecord> = records
-        .layout_records
-        .iter()
-        .map(|record| (record.node, record))
-        .collect();
-    let guides: BTreeMap<StableId, &stellar_document::guides::NodeGuides> = records
-        .node_guides
-        .iter()
-        .map(|record| (record.owner(), record))
-        .collect();
-    let mut children: BTreeMap<StableId, Vec<StableId>> = BTreeMap::new();
-    for record in &records.nodes {
-        if let Some(parent) = record.parent {
-            children.entry(parent).or_default().push(record.id);
-        }
-    }
-    let mut bindings: BTreeMap<StableId, Vec<&stellar_document::binding_record::BindingRecord>> =
-        BTreeMap::new();
-    for binding in &records.bindings {
-        bindings.entry(binding.node()).or_default().push(binding);
-    }
-    let mut sizes = BTreeMap::new();
-    for record in &records.nodes {
-        let value = node::document_node(
-            record,
-            Some(stacks.get(&record.id).copied()),
-            layouts.get(&record.id).copied(),
-            guides.get(&record.id).copied(),
-            bindings.get(&record.id).map_or(&[][..], Vec::as_slice),
-        )?;
-        let text = write_canonical(&YamlValue::Mapping(vec![(
-            scalar("nodes"),
-            YamlValue::Sequence(vec![value]),
-        )]));
-        sizes.insert(record.id, text.len());
-    }
-    let layout = ViewLayout {
-        records: &by_id,
-        children,
-        stacks: &stacks,
-        layouts: &layouts,
-        guides: &guides,
-        bindings: &bindings,
-        sizes,
-    };
-
-    let page_slugs = unique_slugs(
-        definition.pages.iter().map(|p| (p.id, p.display_name())),
-        "page",
-    );
-    let mut pages = Vec::new();
-    for page in &definition.pages {
-        let page_dir = join("pages", &page_slugs[&page.id]);
-        let view_slugs = unique_slugs(page.views.iter().map(|v| (v.id, v.display_name())), "view");
-        let mut view_refs = Vec::new();
-        for view in &page.views {
-            let view_path = join(&page_dir, &format!("{}{EXT}", view_slugs[&view.id]));
-            let view_dir = join(&page_dir, &view_slugs[&view.id]);
-            let model = records
-                .view_variants
-                .iter()
-                .find(|m| m.variables().view() == view.id);
-            let mut head = header_version("stellar-view", super::view_data::view_version(model));
-            let mut view_fields = vec![
-                (scalar("id"), line(css::id(view.id))),
-                (scalar("display_name"), line(view.display_name())),
-                (scalar("root_frame"), line(css::id(view.root_frame))),
-            ];
-            view_fields.extend(
-                super::view_data::variant_fields(model)?
-                    .into_iter()
-                    .map(|(k, v)| (scalar(k), v)),
-            );
-            head.push((scalar("view"), YamlValue::Mapping(view_fields)));
-            layout.write_view(view.root_frame, &view_path, &view_dir, head, &mut files)?;
-            view_refs.push(line(view_path));
-        }
-        pages.push(mapping([
-            ("id", line(css::id(page.id))),
-            ("display_name", line(page.display_name())),
-            ("views", YamlValue::Sequence(view_refs)),
-        ]));
-    }
-    let mut document = header("stellar-document");
-    document.push((
-        scalar("document"),
-        mapping([
-            ("id", line(css::id(definition.id))),
-            ("display_name", line(definition.display_name())),
-        ]),
-    ));
-    document.push((scalar("pages"), YamlValue::Sequence(pages)));
-    files.insert(DOCUMENT_PATH.to_owned(), file_text(document)?);
-
-    // 컴포넌트: 정의 하나 = 파일 하나. 파일 이름은 컴포넌트 원본 규칙(이름과 StableId 접미사)입니다. Property·Slot·
-    // 상태 머신은 같은 이름의 interface 파일에 씁니다(ADR-0131 결정 1).
-    for entry in project.components.iter() {
-        let source =
-            ComponentSource::from_records(entry.definition().clone(), definition_records(entry)?)?;
-        files.insert(
-            format!("components/{}", source.filename()?),
-            source.to_text()?,
-        );
-        if let Some(text) = interface::encode(entry)? {
-            files.insert(interface::interface_path(entry.definition())?, text);
-        }
-    }
-    let token_slugs = unique_slugs(
-        project
-            .token_sets
-            .iter()
-            .map(|set| (set.id, set.name.as_str())),
-        "tokens",
-    );
-    if token_slugs.len() != project.token_sets.len() {
-        return Err(invalid("중복 token set id"));
-    }
-    for set in &project.token_sets {
-        files.insert(
-            format!("tokens/{}{EXT}", token_slugs[&set.id]),
-            token::encode(set)?,
-        );
-    }
-    let mut catalog_value = AssetCatalog {
-        images: project.images.clone(),
-        ..AssetCatalog::default()
-    };
-    if !definition.text_styles.is_empty() {
-        catalog_value
-            .text_styles
-            .insert(definition.id, definition.text_styles.clone());
-    }
-    files.insert(CATALOG_PATH.to_owned(), catalog::encode(&catalog_value)?);
-    let context_set = project.document.context().live(&project.document);
-    if !context_set.is_empty() {
-        files.insert(CONTEXT_PATH.to_owned(), context::encode(&context_set)?);
-    }
-
-    let encoded = EncodedProject {
+    let context = project.document.context().live(&project.document);
+    let encoded = encode_files(
+        &ProjectInput {
+            records: &records,
+            context: &context,
+            library: Some(LibraryInput {
+                components: &project.components,
+                token_sets: &project.token_sets,
+            }),
+            images: &project.images,
+        },
+        None,
+    )?;
+    let files = encoded.into_rendered()?;
+    Ok(EncodedProject {
         spans: span_table(&files, canonical_node_spans),
         files,
-    };
-    // 다시 읽은 의미가 같아야 씁니다(손실 저장 없음).
-    if decode(&encoded.files)?.semantic_key()? != project.semantic_key()? {
-        return Err(unsupported(
-            "다중 파일 원본으로 정확히 복원할 수 없는 의미가 있습니다",
-        ));
-    }
-    Ok(encoded)
+    })
 }
 
 /// 파일 집합의 node 위치 표. 손으로 고친 디스크 파일도 그 파일 기준 줄입니다([`node_spans`]).
@@ -743,9 +663,11 @@ fn span_table(
 // --- 읽기 ---
 
 /// 읽는 파일의 root: View·Frame 파일은 root node, 묶음 파일은 자식들의 부모(참조한 파일에 있음).
-#[derive(Debug, Clone, Copy)]
-enum FileRoot {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FileRoot {
+    /// View·Frame 파일의 root node.
     Node(StableId),
+    /// 묶음 파일의 `parent`.
     Part(StableId),
 }
 
@@ -753,7 +675,7 @@ enum FileRoot {
 /// 그 값(mapping)의 직접 키로 허용된 이름입니다(모르면 `None`). 모르는 키 오류는 [`locate_unknown_key`]로 그 키를
 /// 찾고, 정할 수 없거나 다른 오류면 `steps` 위치입니다. `steps`가 비었거나 첫 단계도 닿지 못하면 줄 없이 파일만
 /// 붙입니다. 파일을 다시 읽는 일은 오류 경로에서만 합니다.
-fn locate_error(
+pub(super) fn locate_error(
     files: &BTreeMap<String, String>,
     path: &str,
     steps: &[Step<'_>],
@@ -1020,37 +942,10 @@ impl Reader<'_> {
             let value = self
                 .load(&target)
                 .map_err(|e| item_error(files, path, index, &items[index], e))?;
-            let at =
-                |steps: &[Step<'_>], keys, error| locate_error(files, &target, steps, keys, error);
-            let format = get(&value, "format").map_err(|e| at(&[Step::Key("format")], None, e))?;
-            let (root, outer) = match format {
-                FRAME_FORMAT => {
-                    fields(&value, &FRAME_FILE_KEYS)
-                        .map_err(|e| at(&[], Some(&FRAME_FILE_KEYS), e))?;
-                    check_header(files, &target, &value, FRAME_FORMAT)?;
-                    let frame = get(&value, "frame")
-                        .and_then(css::parse_id)
-                        .map_err(|e| at(&[Step::Key("frame")], None, e))?;
-                    (FileRoot::Node(frame), frame_outer.as_ref().unwrap_or(&ids))
-                }
-                PART_FORMAT => {
-                    fields(&value, &PART_FILE_KEYS)
-                        .map_err(|e| at(&[], Some(&PART_FILE_KEYS), e))?;
-                    check_header(files, &target, &value, PART_FORMAT)?;
-                    let owner = get(&value, "parent")
-                        .and_then(css::parse_id)
-                        .map_err(|e| at(&[Step::Key("parent")], None, e))?;
-                    (FileRoot::Part(owner), &ids)
-                }
-                other => {
-                    return Err(at(
-                        &[Step::Key("format")],
-                        None,
-                        unsupported(format!(
-                            "하위 파일 형식(stellar-frame·stellar-part)이 아닙니다: {other}"
-                        )),
-                    ))
-                }
+            let root = parse_sub_head(files, &target, &value)?;
+            let outer = match root {
+                FileRoot::Node(_) => frame_outer.as_ref().unwrap_or(&ids),
+                FileRoot::Part(_) => &ids,
             };
             self.nodes(&target, &value, root, outer, depth + 1)?;
         }
@@ -1156,6 +1051,199 @@ impl Reader<'_> {
     }
 }
 
+/// 문서 파일(`document.stellar.yaml`)의 키·머리·문서 정의를 읽고 페이지 목록을 돌려줍니다. 오류는 그 위치를 붙입니다
+/// (ADR-0149 결정 5). [`decode`]와 쓰기 확인([`super::incremental`])이 함께 씁니다.
+pub(super) fn parse_document_head<'v>(
+    files: &BTreeMap<String, String>,
+    document: &'v YamlValue,
+) -> Result<(DocumentDefinition, &'v [YamlValue]), TextSourceError> {
+    let at_document =
+        |steps: &[Step<'_>], keys, error| locate_error(files, DOCUMENT_PATH, steps, keys, error);
+    fields(document, &DOCUMENT_FILE_KEYS)
+        .map_err(|e| at_document(&[], Some(&DOCUMENT_FILE_KEYS), e))?;
+    check_header(files, DOCUMENT_PATH, document, "stellar-document")?;
+    let definition = (|| {
+        let doc = field(document, "document")?;
+        fields(doc, &DOCUMENT_KEYS)?;
+        Ok(DocumentDefinition::new(
+            css::parse_id(get(doc, "id")?)?,
+            get(doc, "display_name")?.to_owned(),
+        ))
+    })()
+    .map_err(|e| at_document(&[Step::Key("document")], Some(&DOCUMENT_KEYS), e))?;
+    let pages =
+        sequence(document, "pages").map_err(|e| at_document(&[Step::Key("pages")], None, e))?;
+    Ok((definition, pages))
+}
+
+/// 문서 파일 `pages`의 `page_index`번째 항목: 페이지 정의와 View 참조 목록.
+pub(super) fn parse_page_head<'v>(
+    files: &BTreeMap<String, String>,
+    page_index: usize,
+    page: &'v YamlValue,
+) -> Result<(PageDefinition, &'v [YamlValue]), TextSourceError> {
+    let page_at = [Step::Key("pages"), Step::Index(page_index)];
+    (|| {
+        fields(page, &PAGE_KEYS)?;
+        Ok((
+            PageDefinition::new(
+                css::parse_id(get(page, "id")?)?,
+                get(page, "display_name")?.to_owned(),
+            ),
+            sequence(page, "views")?,
+        ))
+    })()
+    .map_err(|e| locate_error(files, DOCUMENT_PATH, &page_at, Some(&PAGE_KEYS), e))
+}
+
+/// 문서 파일의 View 참조 하나: `pages/` 아래 View 파일 경로(`design/` 기준).
+pub(super) fn parse_view_ref(
+    files: &BTreeMap<String, String>,
+    page_index: usize,
+    view_index: usize,
+    view_ref: &YamlValue,
+) -> Result<String, TextSourceError> {
+    let ref_at = [
+        Step::Key("pages"),
+        Step::Index(page_index),
+        Step::Key("views"),
+        Step::Index(view_index),
+    ];
+    (|| {
+        let path = text(view_ref)?.to_owned();
+        if !path.starts_with("pages/") {
+            return Err(invalid(format!(
+                "View 파일은 pages/ 아래에 있어야 합니다: {path}"
+            )));
+        }
+        resolve_ref(DOCUMENT_PATH, &path)?;
+        Ok(path)
+    })()
+    .map_err(|e| locate_error(files, DOCUMENT_PATH, &ref_at, None, e))
+}
+
+/// View 파일 `path`의 머리: 키·형식·버전, View 정의, 변수·Variant(없으면 `None`). View schema 5(ADR-0161 결정 4)도
+/// 받고, 표기와 버전이 맞지 않으면 `schema_version` 줄의 오류입니다.
+pub(super) fn parse_view_head(
+    files: &BTreeMap<String, String>,
+    path: &str,
+    value: &YamlValue,
+) -> Result<(ViewDefinition, Option<ViewVariantModel>), TextSourceError> {
+    let at_view = |steps: &[Step<'_>], keys, error| locate_error(files, path, steps, keys, error);
+    fields(value, &VIEW_FILE_KEYS).map_err(|e| at_view(&[], Some(&VIEW_FILE_KEYS), e))?;
+    check_header(files, path, value, "stellar-view")?;
+    // View mapping의 키: 필수 셋과 있을 때만 쓰는 [`super::view_data::VIEW_KEYS`].
+    let view_allowed: Vec<&str> = VIEW_REQUIRED_KEYS
+        .into_iter()
+        .chain(super::view_data::VIEW_KEYS)
+        .collect();
+    let (view_definition, variant_fields) = (|| {
+        let view = field(value, "view")?;
+        let mut view_keys = VIEW_REQUIRED_KEYS.to_vec();
+        view_keys.extend(
+            super::view_data::VIEW_KEYS
+                .iter()
+                .filter(|k| view.get(k).is_some()),
+        );
+        fields(view, &view_keys)?;
+        let root = css::parse_id(get(view, "root_frame")?)?;
+        let view_id = css::parse_id(get(view, "id")?)?;
+        Ok((
+            ViewDefinition::new(view_id, get(view, "display_name")?.to_owned(), root),
+            super::view_data::read_variant_fields(view)?,
+        ))
+    })()
+    .map_err(|e| at_view(&[Step::Key("view")], Some(&view_allowed), e))?;
+    // 표기와 버전이 맞지 않으면 `schema_version` 줄입니다.
+    get(value, "schema_version")
+        .and_then(|version| variant_fields.check_version(version))
+        .map_err(|e| at_view(&[Step::Key("schema_version")], None, e))?;
+    let variants = variant_fields
+        .into_model(view_definition.id)
+        .map_err(|e| at_view(&[Step::Key("view")], None, e))?;
+    Ok((view_definition, variants))
+}
+
+/// `$ref`로 닿은 하위 파일 `path`의 머리(ADR-0147 결정 5): Frame 하위 파일(`stellar-frame`)이면 root Frame, 묶음
+/// 파일(`stellar-part`)이면 `parent`. 그 밖의 형식은 거부합니다.
+pub(super) fn parse_sub_head(
+    files: &BTreeMap<String, String>,
+    path: &str,
+    value: &YamlValue,
+) -> Result<FileRoot, TextSourceError> {
+    let at = |steps: &[Step<'_>], keys, error| locate_error(files, path, steps, keys, error);
+    let format = get(value, "format").map_err(|e| at(&[Step::Key("format")], None, e))?;
+    match format {
+        FRAME_FORMAT => {
+            fields(value, &FRAME_FILE_KEYS).map_err(|e| at(&[], Some(&FRAME_FILE_KEYS), e))?;
+            check_header(files, path, value, FRAME_FORMAT)?;
+            let frame = get(value, "frame")
+                .and_then(css::parse_id)
+                .map_err(|e| at(&[Step::Key("frame")], None, e))?;
+            Ok(FileRoot::Node(frame))
+        }
+        PART_FORMAT => {
+            fields(value, &PART_FILE_KEYS).map_err(|e| at(&[], Some(&PART_FILE_KEYS), e))?;
+            check_header(files, path, value, PART_FORMAT)?;
+            let owner = get(value, "parent")
+                .and_then(css::parse_id)
+                .map_err(|e| at(&[Step::Key("parent")], None, e))?;
+            Ok(FileRoot::Part(owner))
+        }
+        other => Err(at(
+            &[Step::Key("format")],
+            None,
+            unsupported(format!(
+                "하위 파일 형식(stellar-frame·stellar-part)이 아닙니다: {other}"
+            )),
+        )),
+    }
+}
+
+/// `files`의 컴포넌트(interface 포함)·token set 파일을 읽어 library를 만듭니다(다른 경로는 건너뜀). token set은 id
+/// 순이고 같은 id가 둘이면 뒤 파일의 `set` 줄 오류입니다. 파일을 읽다 난 오류는 그 파일 위치를 붙입니다.
+pub(super) fn decode_library(
+    files: &BTreeMap<String, String>,
+) -> Result<(ComponentLibrary, Vec<TokenSetSource>), TextSourceError> {
+    let mut components = ComponentLibrary::new();
+    let mut token_sets = Vec::new();
+    let mut token_paths = Vec::new();
+    for (path, source) in files {
+        let at_file = |error| locate_error(files, path, &[], None, error);
+        if path.starts_with("components/") {
+            ComponentSource::from_text(source)
+                .and_then(|component| component.add_to(&mut components))
+                .map_err(at_file)?;
+        } else if path.starts_with("tokens/") {
+            token_sets.push(token::decode(source).map_err(at_file)?);
+            token_paths.push(path);
+        }
+    }
+    let mut interfaces = false;
+    for (path, source) in files {
+        if interface::is_interface_path(path) {
+            interface::apply(&mut components, path, source)
+                .map_err(|e| locate_error(files, path, &[], None, e))?;
+            interfaces = true;
+        }
+    }
+    if interfaces {
+        components = interface::validate_library(components)?;
+    }
+    let mut ids = BTreeSet::new();
+    if let Some(index) = token_sets.iter().position(|set| !ids.insert(set.id)) {
+        return Err(locate_error(
+            files,
+            token_paths[index],
+            &[Step::Key("set")],
+            None,
+            invalid("중복 token set id"),
+        ));
+    }
+    token_sets.sort_by_key(|set| set.id);
+    Ok((components, token_sets))
+}
+
 /// 다중 파일 v4를 읽어 프로젝트 의미를 재구축합니다.
 ///
 /// 오류에는 파일·줄·열을 붙입니다(ADR-0149 결정 5). 읽지 못한 원본에 Git 병합 충돌 표시가 남아 있으면 다른 원인보다
@@ -1197,33 +1285,10 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
     let document = reader
         .load(DOCUMENT_PATH)
         .map_err(|e| e.at(DOCUMENT_PATH, None, None))?;
-    fields(&document, &DOCUMENT_FILE_KEYS)
-        .map_err(|e| at_document(&[], Some(&DOCUMENT_FILE_KEYS), e))?;
-    check_header(files, DOCUMENT_PATH, &document, "stellar-document")?;
-    let mut definition = (|| {
-        let doc = field(&document, "document")?;
-        fields(doc, &DOCUMENT_KEYS)?;
-        Ok(DocumentDefinition::new(
-            css::parse_id(get(doc, "id")?)?,
-            get(doc, "display_name")?.to_owned(),
-        ))
-    })()
-    .map_err(|e| at_document(&[Step::Key("document")], Some(&DOCUMENT_KEYS), e))?;
-    let pages =
-        sequence(&document, "pages").map_err(|e| at_document(&[Step::Key("pages")], None, e))?;
+    let (mut definition, pages) = parse_document_head(files, &document)?;
     for (page_index, page) in pages.iter().enumerate() {
         let page_at = [Step::Key("pages"), Step::Index(page_index)];
-        let (mut page_definition, view_refs) = (|| {
-            fields(page, &PAGE_KEYS)?;
-            Ok((
-                PageDefinition::new(
-                    css::parse_id(get(page, "id")?)?,
-                    get(page, "display_name")?.to_owned(),
-                ),
-                sequence(page, "views")?,
-            ))
-        })()
-        .map_err(|e| at_document(&page_at, Some(&PAGE_KEYS), e))?;
+        let (mut page_definition, view_refs) = parse_page_head(files, page_index, page)?;
         reader.page_indexes.insert(page_definition.id, page_index);
         for (view_index, view_ref) in view_refs.iter().enumerate() {
             let ref_at = [
@@ -1232,53 +1297,13 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
                 Step::Key("views"),
                 Step::Index(view_index),
             ];
-            let path = (|| {
-                let path = text(view_ref)?.to_owned();
-                if !path.starts_with("pages/") {
-                    return Err(invalid(format!(
-                        "View 파일은 pages/ 아래에 있어야 합니다: {path}"
-                    )));
-                }
-                resolve_ref(DOCUMENT_PATH, &path)?;
-                Ok(path)
-            })()
-            .map_err(|e| at_document(&ref_at, None, e))?;
+            let path = parse_view_ref(files, page_index, view_index, view_ref)?;
             let value = reader
                 .load(&path)
                 .map_err(|e| at_document(&ref_at, None, e))?;
             let at_view =
                 |steps: &[Step<'_>], keys, error| locate_error(files, &path, steps, keys, error);
-            fields(&value, &VIEW_FILE_KEYS).map_err(|e| at_view(&[], Some(&VIEW_FILE_KEYS), e))?;
-            check_header(files, &path, &value, "stellar-view")?;
-            // View mapping의 키: 필수 셋과 있을 때만 쓰는 [`super::view_data::VIEW_KEYS`].
-            let view_allowed: Vec<&str> = VIEW_REQUIRED_KEYS
-                .into_iter()
-                .chain(super::view_data::VIEW_KEYS)
-                .collect();
-            let (view_definition, variant_fields) = (|| {
-                let view = field(&value, "view")?;
-                let mut view_keys = VIEW_REQUIRED_KEYS.to_vec();
-                view_keys.extend(
-                    super::view_data::VIEW_KEYS
-                        .iter()
-                        .filter(|k| view.get(k).is_some()),
-                );
-                fields(view, &view_keys)?;
-                let root = css::parse_id(get(view, "root_frame")?)?;
-                let view_id = css::parse_id(get(view, "id")?)?;
-                Ok((
-                    ViewDefinition::new(view_id, get(view, "display_name")?.to_owned(), root),
-                    super::view_data::read_variant_fields(view)?,
-                ))
-            })()
-            .map_err(|e| at_view(&[Step::Key("view")], Some(&view_allowed), e))?;
-            // 표기와 버전이 맞지 않으면 `schema_version` 줄입니다.
-            get(&value, "schema_version")
-                .and_then(|version| variant_fields.check_version(version))
-                .map_err(|e| at_view(&[Step::Key("schema_version")], None, e))?;
-            let variants = variant_fields
-                .into_model(view_definition.id)
-                .map_err(|e| at_view(&[Step::Key("view")], None, e))?;
+            let (view_definition, variants) = parse_view_head(files, &path, &value)?;
             let root = view_definition.root_frame;
             reader.view_paths.insert(view_definition.id, path.clone());
             page_definition
@@ -1319,48 +1344,17 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
         }
         definition.text_styles = styles.clone();
     }
-    let mut components = ComponentLibrary::new();
-    let mut token_sets = Vec::new();
-    let mut token_paths = Vec::new();
-    for (path, source) in files {
-        let at_file = |error| locate_error(files, path, &[], None, error);
-        if path.starts_with("components/") {
-            ComponentSource::from_text(source)
-                .and_then(|component| component.add_to(&mut components))
-                .map_err(at_file)?;
-            reader.used.insert(path.clone());
-        } else if path.starts_with("tokens/") {
-            token_sets.push(token::decode(source).map_err(at_file)?);
-            token_paths.push(path);
-            reader.used.insert(path.clone());
-        } else if documents::is_documents_path(path) {
-            // 추가 root 문서는 [`documents::decode`]가 읽습니다. 이 문서 하나의 의미에는 들어가지 않습니다.
+    let (components, token_sets) = decode_library(files)?;
+    for path in files.keys() {
+        // 추가 root 문서는 [`documents::decode`]가 읽습니다. 이 문서 하나의 의미에는 들어가지 않습니다.
+        if path.starts_with("components/")
+            || path.starts_with("tokens/")
+            || interface::is_interface_path(path)
+            || documents::is_documents_path(path)
+        {
             reader.used.insert(path.clone());
         }
     }
-    let mut interfaces = false;
-    for (path, source) in files {
-        if interface::is_interface_path(path) {
-            interface::apply(&mut components, path, source)
-                .map_err(|e| locate_error(files, path, &[], None, e))?;
-            reader.used.insert(path.clone());
-            interfaces = true;
-        }
-    }
-    if interfaces {
-        components = interface::validate_library(components)?;
-    }
-    let mut ids = BTreeSet::new();
-    if let Some(index) = token_sets.iter().position(|set| !ids.insert(set.id)) {
-        return Err(locate_error(
-            files,
-            token_paths[index],
-            &[Step::Key("set")],
-            None,
-            invalid("중복 token set id"),
-        ));
-    }
-    token_sets.sort_by_key(|set| set.id);
     let context_set = match files.get(CONTEXT_PATH) {
         Some(source) => {
             reader.used.insert(CONTEXT_PATH.to_owned());

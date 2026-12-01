@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use stellar_ops::core_types::ids::StableId;
 use stellar_ops::query::{project_structure, DocumentOutline, DocumentTree, ProjectStructure};
 use stellar_ops::revision::ProjectRevision;
-use stellar_ops::snapshot::ProjectSnapshot;
+use stellar_ops::snapshot::{ProjectSnapshot, SnapshotIssue};
 use stellar_ops::trusted::{TrustedProject, TrustedReadError};
 
 use crate::catalog::paging::{self, PageSource};
@@ -493,7 +493,26 @@ fn document_outline(outline: &DocumentOutline) -> JsonValue {
     ])
 }
 
-/// 프로젝트 구조의 `documents`·`chunks` 항목.
+/// 프로젝트를 연 일의 진단 목록(원본을 읽을 수 없음·cache 손상·복구한 저장, ADR-0152 결정 3). CLI `issues`와 같은 모양입니다.
+pub(super) fn snapshot_issues(issues: &[SnapshotIssue]) -> JsonValue {
+    JsonValue::Array(
+        issues
+            .iter()
+            .map(|issue| {
+                JsonValue::object(vec![
+                    ("severity", JsonValue::string(issue.severity.name())),
+                    ("code", JsonValue::string(issue.code)),
+                    ("message", JsonValue::string(issue.message.clone())),
+                    ("path", JsonValue::opt_string(issue.path.as_deref())),
+                    ("line", issue.line.map_or(JsonValue::Null, count)),
+                    ("column", issue.column.map_or(JsonValue::Null, count)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// 프로젝트 구조의 `documents`·`chunks`·`issues` 항목.
 fn structure_fields(structure: &ProjectStructure) -> Vec<(&'static str, JsonValue)> {
     vec![
         ("revision", revision(structure.revision)),
@@ -517,6 +536,7 @@ fn structure_fields(structure: &ProjectStructure) -> Vec<(&'static str, JsonValu
                     .collect(),
             ),
         ),
+        ("issues", snapshot_issues(&structure.issues)),
     ]
 }
 
