@@ -372,4 +372,107 @@ mod tests {
         let bytes = format!("typography_bytes({})", css::hex(readable.as_bytes()));
         assert!(parse_literal(&bytes).is_err());
     }
+
+    /// 검증 기준(ADR-0161 Security): 텍스트 원본의 값 리터럴 표기(CSS 값·생성자 리터럴)까지 거치는 읽기 함수
+    /// (`parse_formula`, `parse_literal`, `parse_path`, `parse_path_prefix`)는 문법 조각을 무작위로 이어 붙인 문장 10만 개에서
+    /// panic하지 않습니다.
+    #[test]
+    fn malformed_source_text_returns_errors_without_panicking() {
+        let uuid = css::id(sid(9));
+        let fragments: Vec<String> = [
+            "(",
+            ")",
+            "null(",
+            "enum(",
+            "enum(3329) 1",
+            "length",
+            "1",
+            "-",
+            "-1",
+            ".5",
+            "16px",
+            "16.0px",
+            "50%",
+            "45deg",
+            "200ms",
+            "#",
+            "#ff0000",
+            "#00000040",
+            "color(display-p3 ",
+            "0.25 0.5 1",
+            " / ",
+            "0.75",
+            "\"",
+            "\\",
+            "\\u{",
+            "}",
+            "{token ",
+            "{property ",
+            "{env viewport_width}",
+            " 0x0108",
+            " [",
+            "]",
+            "^",
+            "@",
+            ", ",
+            " => ",
+            "else",
+            "if(",
+            "match(",
+            "abs(",
+            "not ",
+            " + ",
+            " * ",
+            " == ",
+            "true",
+            " ",
+            "gradient(",
+            "shadow(",
+            "0px 2px 4px ",
+            "typography(",
+            "font-family: \"Inter\"",
+            "; ",
+            "font-size: 16px",
+            "typography_bytes(",
+            "0102",
+            "010",
+            "resource(",
+            "한",
+            "é",
+            "\u{0}",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain([uuid.clone(), format!("^{uuid}"), format!("@{uuid}")])
+        .collect();
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut panicked = Vec::new();
+        for _ in 0..100_000 {
+            let mut text = String::new();
+            for _ in 0..1 + below(10) {
+                text.push_str(&fragments[below(fragments.len())]);
+            }
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = parse_formula(sid(1), &text);
+                let _ = parse_literal(&text);
+                let _ = parse_path(&text);
+                let _ = parse_path_prefix(&text);
+            }));
+            if outcome.is_err() {
+                panicked.push(text);
+            }
+        }
+        assert!(
+            panicked.is_empty(),
+            "panic {}건, 처음 다섯: {:?}",
+            panicked.len(),
+            &panicked[..panicked.len().min(5)]
+        );
+    }
 }

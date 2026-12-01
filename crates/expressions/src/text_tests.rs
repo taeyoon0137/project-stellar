@@ -117,11 +117,17 @@ impl LiteralSyntax for TestSyntax {
                     Ok(TypedValue::Gradient(Gradient::new(stops)))
                 }
                 "typography" => {
+                    // 잘못된 입력 시험(`malformed_text_returns_errors_without_panicking`)이 이 표기도 지나가므로 범위를
+                    // 확인해 자릅니다.
                     let bytes = (0..inner.len())
                         .step_by(2)
-                        .map(|i| u8::from_str_radix(&inner[i..i + 2], 16))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|_| "hex".to_string())?;
+                        .map(|i| {
+                            inner
+                                .get(i..i + 2)
+                                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| "hex".to_string())?;
                     Ok(TypedValue::Typography(TypographyValue::new(bytes)))
                 }
                 "resource" => Ok(TypedValue::ResourceRef(ResourceRef::new(
@@ -673,6 +679,157 @@ fn deep_formulas_are_bounded_on_small_stacks() {
     ] {
         assert!(parse_on_stack(nesting_stack, accepted));
     }
+}
+
+/// 검증 기준(ADR-0161 Security): 닫히지 않은 `null(` 타입 이름은 panic하지 않고 위치와 함께 오류입니다. 예전에는
+/// `null(enum(`처럼 `enum(` 뒤에 `)`가 없으면 범위 밖을 잘라 process가 멈췄습니다.
+#[test]
+fn unclosed_null_type_is_an_error_not_a_panic() {
+    for text in [
+        "null(",
+        "null(color",
+        "null(enum(",
+        "null(enum(3",
+        "null(enum(3)",
+        "1 + null(enum(",
+        "if(true, null(enum(, 1)",
+    ] {
+        let error = parse(text, node_id(1), &TestSyntax).unwrap_err();
+        assert!(
+            error.message.contains("괄호가 닫히지 않았습니다"),
+            "{text}: {error}"
+        );
+        assert_eq!(
+            error.at,
+            text.find("null(").unwrap() + "null(".len(),
+            "{text}"
+        );
+        assert!(
+            parse_canonical(text, node_id(1), &TestSyntax).is_err(),
+            "{text}"
+        );
+        assert!(parse_value_literal(text, &TestSyntax).is_err(), "{text}");
+    }
+    // 닫힌 타입 이름은 그대로 읽습니다.
+    for text in ["null(color)", "null(enum(3329))", "1 + null(enum(3))"] {
+        let ast = read(text);
+        assert_eq!(format(&ast, &TestSyntax).unwrap(), text);
+    }
+    assert!(parse("null(enum(3)))", node_id(1), &TestSyntax).is_err());
+    assert!(parse("null(planet)", node_id(1), &TestSyntax).is_err());
+}
+
+/// 검증 기준(ADR-0161 Security): 문법 조각을 무작위로 이어 붙인 문장 20만 개를 읽기 함수 다섯 개(`parse`,
+/// `parse_canonical`, `parse_value_literal`, `parse_path_text`, `parse_path_prefix`)에 넣어도 panic하지 않습니다. 조각에는
+/// 닫히지 않은 괄호·문자열·escape, 여러 byte 글자, 깊은 식 머리가 섞여 있습니다.
+#[test]
+fn malformed_text_returns_errors_without_panicking() {
+    let id = sid(9);
+    let uuid = id.to_string();
+    let fragments: Vec<String> = [
+        "(",
+        ")",
+        "((",
+        "))",
+        "null(",
+        "null",
+        "enum(",
+        "enum(3329)",
+        "enum(3329) 1",
+        "color",
+        "length?",
+        "1",
+        "-",
+        "-1",
+        ".5",
+        "16px",
+        "50%",
+        "#",
+        "\"",
+        "\"a\"",
+        "\\",
+        "\\u{",
+        "\\u{41}",
+        "}",
+        "{",
+        "{token ",
+        "{property ",
+        "{env ",
+        "{env viewport_width}",
+        "{context ",
+        "{component-property ",
+        " 0x",
+        " 0x0108",
+        " [",
+        " [3]",
+        " [\"",
+        "]",
+        "^",
+        "@",
+        ",",
+        ", ",
+        " => ",
+        "else",
+        "if(",
+        "match(",
+        "abs(",
+        "clamp(",
+        "not ",
+        "and",
+        " or ",
+        " + ",
+        " * ",
+        " == ",
+        "<",
+        "true",
+        "false",
+        " ",
+        "color(",
+        "gradient(",
+        "shadow(",
+        "typography(",
+        "resource(",
+        "한",
+        "é",
+        "\u{0}",
+        "\n",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain([uuid.clone(), format!("^{uuid}"), format!("@{uuid}")])
+    .collect();
+    let mut rng = Rng(0x5eed_1234_abcd_ef01);
+    let mut panicked = Vec::new();
+    let mut read_some = 0usize;
+    for _ in 0..200_000 {
+        let mut text = String::new();
+        for _ in 0..1 + rng.below(12) {
+            text.push_str(&fragments[rng.below(fragments.len() as u64) as usize]);
+        }
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut read = 0;
+            read += usize::from(parse(&text, node_id(1), &TestSyntax).is_ok());
+            read += usize::from(parse_canonical(&text, node_id(1), &TestSyntax).is_ok());
+            read += usize::from(parse_value_literal(&text, &TestSyntax).is_ok());
+            read += usize::from(parse_path_text(&text).is_ok());
+            read += usize::from(parse_path_prefix(&text).is_ok());
+            read
+        }));
+        match outcome {
+            Ok(read) => read_some += usize::from(read > 0),
+            Err(_) => panicked.push(text),
+        }
+    }
+    assert!(
+        panicked.is_empty(),
+        "panic {}건, 처음 다섯: {:?}",
+        panicked.len(),
+        &panicked[..panicked.len().min(5)]
+    );
+    assert!(
+        read_some > 1_000,
+        "읽히는 문장도 섞여야 합니다: {read_some}"
+    );
 }
 
 /// 문장 앞의 속성 경로는 경로 문법으로 끝을 찾습니다(문자열 key 안의 ` = `에서 나누지 않음).

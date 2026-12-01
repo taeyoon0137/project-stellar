@@ -732,14 +732,20 @@ impl Parser<'_> {
                 self.at += name.len();
                 self.expect("(")?;
                 let rest = self.rest();
-                let end = rest.find(')').unwrap_or(rest.len());
-                // enum(…) 안의 `)`까지 포함합니다.
+                // 타입 이름 끝은 닫는 `)` 앞입니다. `enum(…)` 이름은 안의 `)`까지 포함합니다. 찾은 `)` 위치에서만 다시
+                // 찾으므로 범위 밖을 자르지 않습니다.
+                let first = rest.find(')');
                 let end = if rest.starts_with("enum(") {
-                    rest[end + 1..]
-                        .find(')')
-                        .map_or(rest.len(), |more| end + 1 + more)
+                    first.and_then(|first| {
+                        rest.get(first + 1..)?
+                            .find(')')
+                            .map(|more| first + 1 + more)
+                    })
                 } else {
-                    end
+                    first
+                };
+                let Some(end) = end else {
+                    return self.error("`null(…)`의 괄호가 닫히지 않았습니다");
                 };
                 let name = &rest[..end];
                 let Some(value_type) = ExpressionType::from_source_name(name) else {

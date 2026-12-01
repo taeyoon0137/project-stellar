@@ -441,4 +441,26 @@ mod tests {
             assert!(read(file(terms)).is_err(), "{terms}");
         }
     }
+
+    /// 검증 기준(ADR-0161 Security): 손으로 고친 token 파일의 식 문장에 닫히지 않은 `null(enum(`가 있어도 읽기는 panic하지
+    /// 않고 오류입니다. 예전에는 범위 밖을 잘라 process가 멈췄습니다.
+    #[test]
+    fn unclosed_null_type_in_formula_is_an_error() {
+        let file = |formula: &str| {
+            format!(
+                "format: stellar-tokens\nschema_version: \"5\"\nset:\n  id: \"{}\"\n  name: Brand\ntokens:\n  -\n    id: \"{}\"\n    name: \"space/sum\"\n    value_type: length\n    expression: \"{}\"\n    formula: \"{formula}\"\n",
+                sid(1),
+                sid(2),
+                sid(3)
+            )
+        };
+        assert_eq!(decode(&file("1px + 2px")).unwrap().computed.len(), 1);
+        for formula in ["1px + null(enum(", "null(enum(3", "1px + null(length"] {
+            let error = decode(&file(formula)).unwrap_err();
+            assert!(
+                error.to_string().contains("괄호가 닫히지 않았습니다"),
+                "{formula}: {error}"
+            );
+        }
+    }
 }
