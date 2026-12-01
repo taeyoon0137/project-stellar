@@ -291,8 +291,7 @@ fn copy_model(model: &DocumentModel) -> DocumentModel {
     copy
 }
 
-/// root 문서가 둘인 텍스트 원본 프로젝트와 원본에서 만든 cache(Cache 짝). CLI·MCP 쓰기는 이 프로젝트에 chunk 전용으로
-/// 씁니다(원본은 root 문서 하나만 담는 저장 경로라 cache만 앞섬).
+/// root 문서가 둘인 텍스트 원본 프로젝트와 원본에서 만든 cache(Cache 짝).
 fn two_root_project(tag: &str) -> (TempDir, PathBuf, DocumentModel, DocumentModel) {
     let tmp = TempDir::new(tag);
     let root = tmp.path.join("project");
@@ -320,7 +319,10 @@ fn two_root_project(tag: &str) -> (TempDir, PathBuf, DocumentModel, DocumentMode
     (tmp, root, first, second)
 }
 
-/// 첫 문서의 node 하나의 이름을 CLI·MCP 쓰기 경로로 바꿉니다. root 문서가 둘이라 cache에만 씁니다(Forward).
+/// 첫 문서의 node 하나의 이름을 바꾼 generation을 cache에만 씁니다. 원본과 stamp는 그대로라 cache가 원본보다 앞섭니다
+/// (Forward). CLI·MCP 쓰기는 원본이 있으면 root 문서 수와 관계없이 원본에 쓰므로(ADR-0151 결정 2) 이 상태를 만들지
+/// 않습니다. 원본을 쓰지 않는 writer(원본 이전 판의 앱·CLI, 원본 쓰기 전에 멈춘 저장 등)가 남긴 앞선 cache를 cache
+/// 쓰기로 직접 만듭니다.
 fn edit_first_in_cache_only(root: &Path, first: &DocumentModel, name: &str) -> StableId {
     let node = first
         .to_records()
@@ -331,25 +333,28 @@ fn edit_first_in_cache_only(root: &Path, first: &DocumentModel, name: &str) -> S
         .unwrap()
         .id;
     let snapshot = open_snapshot(root).unwrap();
-    let outcome = crate::apply::apply(
-        root,
-        &crate::apply::ApplyRequest {
-            base_revision: snapshot.revision(),
-            document: first.document_id(),
-            commands: vec![crate::apply::CommandInput::Rename {
-                node,
-                name: name.into(),
-            }],
-        },
-        crate::apply::ApplyMode::Write,
-        &LockPolicy::None,
-    )
-    .unwrap();
-    assert!(
-        matches!(outcome.source, Some(save::SourceWrite::ChunkOnly { .. })),
-        "{:?}",
-        outcome.source
-    );
+    let documents: Vec<DocumentModel> = snapshot
+        .documents()
+        .iter()
+        .map(|definition| {
+            let model = snapshot.document_model(definition.id).unwrap();
+            if definition.id != first.document_id() {
+                return model;
+            }
+            let mut records = model.to_records().unwrap();
+            records
+                .nodes
+                .iter_mut()
+                .find(|record| record.id == node)
+                .unwrap()
+                .display_name = name.into();
+            let (mut edited, _) = DocumentModel::from_records(records).unwrap();
+            edited.replace_context(model.context().live(&model));
+            edited
+        })
+        .collect();
+    let documents: Vec<&DocumentModel> = documents.iter().collect();
+    crate::test_support::save_documents(root, &documents);
     assert_eq!(observe(root).unwrap().plan, OpenPlan::Forward);
     node
 }
