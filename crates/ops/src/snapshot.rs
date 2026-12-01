@@ -498,7 +498,7 @@ impl ProjectSnapshot {
         let (mut model, _) = DocumentModel::from_records(records.clone())
             .map_err(|e| DocumentReadError::Records(format!("{e:?}")))?;
         model.replace_context(context.clone());
-        model.set_style_defaults(self.style_defaults_name());
+        model.replace_style_defaults(self.model_style_defaults());
         let _ = self
             .fallback_issue
             .set(SnapshotIssue::cache_damaged(&error.to_string()));
@@ -532,7 +532,7 @@ impl ProjectSnapshot {
             stellar_project::cache::load_document_with_source_chunks(generation, document, chunks)
                 .map_err(|why| ahead(format!("원본에 같은 내용의 chunk가 없습니다({why})")))?;
         let mut model = loaded.model;
-        model.set_style_defaults(self.style_defaults_name());
+        model.replace_style_defaults(self.model_style_defaults());
         let _ = self
             .fallback_issue
             .set(SnapshotIssue::cache_chunks_replaced(&error.to_string()));

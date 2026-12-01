@@ -221,6 +221,57 @@ fn a_damaged_cache_is_read_from_the_source_and_rebuild_repairs_it() {
     }
 }
 
+/// 사용자 기본값 세트 `brand`를 만들어 활성 세트로 고릅니다(원본 파일 집합 밖이라 열기 계획은 그대로).
+fn select_user_style_set(root: &Path) {
+    let sets = root.join("design/style-defaults");
+    std::fs::create_dir_all(&sets).unwrap();
+    std::fs::write(
+        sets.join("brand.stellar.yaml"),
+        "extends: react-native\nrow-gap: 4px\n",
+    )
+    .unwrap();
+    stellar_project::manifest_style_defaults::set_active(root, "brand").unwrap();
+}
+
+/// 문서 모델의 기본값 세트 거울이 snapshot이 열 때 읽은 사용자 세트로 풀리는지 확인합니다.
+fn assert_user_style_set(snapshot: &ProjectSnapshot, model: &DocumentModel, label: &str) {
+    let opened = snapshot.model_style_defaults();
+    assert_eq!(model.style_defaults(), "brand", "{label}");
+    let set = model
+        .style_set()
+        .unwrap_or_else(|e| panic!("{label}: 사용자 세트를 풀지 못함: {e}"));
+    assert_eq!(Some(set), opened.set().ok(), "{label}: 열 때 읽은 세트와 같음");
+}
+
+#[test]
+fn a_document_read_from_the_source_after_cache_damage_keeps_the_user_style_set() {
+    // ADR-0152 결정 1·ADR-0154 결정 2: cache 손상으로 원본에서 대신 읽은 문서도 다른 읽기와 같이 열 때 읽은 사용자
+    // 기본값 세트를 모델 거울로 받습니다. 이름만 넣으면 모델이 사용자 세트를 몰라 layout·배치 판정이 세트 오류가 됩니다.
+    let (_tmp, root, model) = text_project("cache-damage-style-set");
+    select_user_style_set(&root);
+    let snapshot = open_snapshot(&root).unwrap();
+    assert_eq!(snapshot.open_plan(), OpenPlan::Cache);
+    assert_user_style_set(
+        &snapshot,
+        &snapshot.document_model(model.document_id()).unwrap(),
+        "온전한 cache",
+    );
+
+    damage(&root, Damage::FlippedChunk);
+    let snapshot = open_snapshot(&root).unwrap();
+    assert_eq!(snapshot.open_plan(), OpenPlan::Cache);
+    let read = snapshot.document_model(model.document_id()).unwrap();
+    assert!(
+        snapshot
+            .issues()
+            .iter()
+            .any(|issue| issue.code == "cache-damaged"),
+        "원본으로 대신 읽음: {:?}",
+        snapshot.issues()
+    );
+    assert_user_style_set(&snapshot, &read, "원본으로 대신 읽은 문서");
+}
+
 /// 둘째 root 문서(첫 문서 fixture와 id가 겹치지 않음).
 fn second_document() -> DocumentModel {
     let id = |n: u64| StableId::new_v7(2_000_000_000_000 + n, 0x0456, n);
