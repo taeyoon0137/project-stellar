@@ -9,9 +9,12 @@
 //! # 규칙
 //!
 //! - 숨긴 node도 넣습니다(scene은 숨김을 `Visibility::Hidden`으로 남겨 표시 전환이 구조 변경이 되지 않음).
-//! - 위치·크기는 [`layout::DocumentLayout`] 결과 하나로 정합니다(ADR-0125). 흐름 컨테이너(flex·grid) 자식과 layout
-//!   record에 `position`을 명시한 node는 layout 결과 위치·크기로, 그 밖의 옛 자유 배치 node는 저장 transform·payload
-//!   크기로 그립니다([`layout::PlacementRule`]). layout 결과가 없으면(입력·계산 실패) Layout 규칙 node는
+//! - 위치·크기는 [`layout::DocumentLayout`] 결과 하나로 정합니다(ADR-0125). 배치는 내보내기·조회와 같은 판정
+//!   `commands::arrange::align::placement` 하나로 정합니다(ADR-0154 결정 1): 판정 `flow`(풀린 `position`이
+//!   `static`·`relative`이고 흐름 컨테이너 flex·grid의 자식이거나 `position`을 명시함)와 `inset`(풀린 `position`이
+//!   `absolute`이고 `position`이나 inset을 명시함)은 layout 결과 위치·크기로, `free`(그 밖, 흐름 컨테이너 자식이어도
+//!   풀린 `position`이 `absolute`이고 명시가 없으면 여기)는 저장 transform·payload 크기로 그립니다
+//!   ([`layout::PlacementRule`]). layout 결과가 없으면(입력·계산 실패) Layout 규칙 node는
 //!   [`SkipReason::LayoutNotEvaluated`]로 뺍니다. Text는 layout content box 너비(풀린 `width`가 `max-content`면 줄바꿈
 //!   없음)로 Text hook을 부릅니다.
 //! - 옛 layout 정의 참조 Frame(`layout_mode`)은 subtree를 넣지 않습니다([`SkipReason::LayoutNotEvaluated`]). Path clip
@@ -242,7 +245,8 @@ impl DocumentSceneSource {
             SourceKind::Text(input) => Rect::new(Vec2::ZERO, input.size),
             SourceKind::Image(input) => Rect::new(Vec2::ZERO, input.size),
             // Fragment(문서 Fragment, ComponentInstance)는 자기 상자가 없어 자식 경계를 합칩니다. 인스턴스는 정의 root
-            // 하나가 자식이라 그 상자(layout 결과 위치·크기)가 인스턴스 상자입니다(ADR-0134 결정 2).
+            // 하나가 자식이라 그 상자(layout 결과 위치·크기)가 인스턴스 상자입니다(ADR-0134 결정 2). 인스턴스 상자
+            // 크기는 정의 root의 명시 크기이고 흐름 컨테이너가 늘이지 않습니다(ADR-0154 결정 3).
             SourceKind::Fragment(_) => {
                 let node = self.source.get(key)?;
                 return node
@@ -767,6 +771,7 @@ impl<'a, 'o> Converter<'a, 'o> {
         let kind = match payload {
             NodePayload::ComponentInstance(_) => {
                 // Layout 규칙 인스턴스는 layout 결과 위치와 크기로 정의 root를 그립니다(Frame과 같은 규칙, ADR-0134 결정 2).
+                // 그 크기는 정의 root의 명시 크기입니다(ADR-0154 결정 3).
                 let (placement, size) = match frame_instance_transform(stack) {
                     Some(stored) => match self.place(id, &stored) {
                         Ok(Some(placed)) => (Some(placed.transform), Some(placed.size)),
@@ -1438,7 +1443,8 @@ pub fn scene_invalidations(model: &DocumentModel, changes: &ChangeSet) -> Vec<Sc
 /// - 바뀐 node(삽입 포함), View Variant 표시 patch가 바뀐 node, Boolean 참조가 바뀐 operand와 결과를 다시 계산할 host.
 /// - 배치 규칙이 바뀐 자식: 바뀐 컨테이너의 자식 배치 문맥([`ChildContext`])이 마지막 변환 때와 다르면 그 자식
 ///   (Fragment는 투명하므로 그 아래까지). 기록 종류와 무관하게 값을 비교하므로 modifier 편집이나 자식 하나 삽입·삭제는
-///   다른 자식을 다시 변환하지 않습니다.
+///   다른 자식을 다시 변환하지 않습니다. 자식 자신의 `position`·inset 편집은 그 자식의 편집이라 자기 재변환으로
+///   잡힙니다(ADR-0154 결정 1).
 /// - layout 결과 상자가 바뀐 node 중 마지막 변환에서 상자를 읽은 node([`DocumentSceneSource::layout_free`]에 없는 node).
 /// - 인스턴스 소유 node(slot 투영)가 바뀌면 가장 바깥 인스턴스의 가상 subtree 전체.
 ///
@@ -2033,9 +2039,13 @@ fn locate(model: &DocumentModel, root: StableId, id: StableId) -> Option<Located
     Some(Located { depth, instance })
 }
 
-/// 자식의 배치 규칙을 정하는 컨테이너 값(ADR-0155 결정 2). 자식의 배치 규칙(`layout::placement_rule`)은 자식 자신의
-/// `position`과 컨테이너 판정(`flow_parent`)으로 정해지고, 컨테이너 판정은 Fragment를 건너뛴 첫 상자 조상에서 이
-/// 값만 읽습니다. 기본값 세트가 바뀌면 source 전체를 다시 변환하므로 세트는 넣지 않고 명시 값만 둡니다.
+/// 자식의 배치 규칙을 정하는 컨테이너 값(ADR-0155 결정 2). 자식의 배치 규칙(`layout::placement_rule`)은 배치 판정
+/// `commands::arrange::align::placement`(ADR-0154 결정 1)입니다. 그 판정은 자식 자신의 값(`classify`: 풀린
+/// `position`, `position`·inset 명시 여부)과 컨테이너 문맥(`container_flow`)으로 정해집니다. 자식 자신의 값은 자식의
+/// 편집이라 자기 재변환으로 잡히므로, 여기에는 컨테이너 쪽 입력만 둡니다: Fragment를 건너뛴 첫 상자 조상의 종류,
+/// 옛 `layout_mode`, 명시 `display`·`flex-direction`·`flex-wrap`. 옛 `layout_mode` Frame은 흐름 컨테이너가 아니지만
+/// (`FlowParent::Legacy`) 그 값도 비교에 넣습니다(비교 범위가 넓어질 뿐임). 기본값 세트가 바뀌면 source 전체를 다시
+/// 변환하므로 세트는 넣지 않고 명시 값만 둡니다.
 #[derive(Debug, Clone, PartialEq)]
 struct ChildContext {
     /// 상자 조상이 Frame인지.
