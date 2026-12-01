@@ -1982,3 +1982,22 @@ fn a_fragment_moved_out_of_a_nested_fragment_into_a_grid_root_is_laid_out_like_a
         }
     }
 }
+
+/// 증분 변환은 처음 변환과 같은 정의 집합을 받아야 합니다(ADR-0155 개정 2). change set은 문서 변경만 담아 정의만 바뀐
+/// 편집을 반영하지 못하므로, debug build는 다른 정의 집합으로 부르면 멈춥니다(정의 집합이 바뀌면 처음부터 변환).
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "정의 집합이 바뀌었습니다")]
+fn incremental_edits_with_another_component_library_are_refused_in_debug() {
+    let (library, component) = library();
+    let mut session = Session::with_set(component, &library, "css");
+    let changes = run_all(&mut session.state, vec![move_to(30, 12)], 1).unwrap();
+    let other = ComponentLibrary::new();
+    let variant = VariantOverrideSet::new();
+    let _ = scene_edits(
+        session.state.model(),
+        &mut session.built,
+        &changes,
+        options(&other, &variant),
+    );
+}

@@ -160,7 +160,9 @@ impl CanvasLayout {
     }
 
     /// command change set을 반영합니다(증분 layout과 증분 scene source 편집). 변환 때와 같은 창 자료를 넘깁니다(Text
-    /// hook 유무가 바뀌면 layout을 처음부터 다시 계산합니다).
+    /// hook 유무가 바뀌면 layout을 처음부터 다시 계산합니다). 컴포넌트 정의 집합은 변환 때와 같아야 합니다. 정의 집합이
+    /// 바뀌면 이 함수가 아니라 처음부터 다시 만듭니다(`CanvasCache::replace_library`처럼, `scene_edits` 계약, ADR-0155
+    /// 개정 2).
     pub fn apply_with(
         &mut self,
         model: &DocumentModel,
