@@ -579,8 +579,8 @@ pub fn commit_files(
         });
     }
     write_limit(root, &changes)?;
-    let report = match journal::commit(root, &changes, MAX_INPUT_BYTES as u64) {
-        Ok(report) => report,
+    let (written, deleted) = match journal::commit(root, &changes, MAX_INPUT_BYTES as u64) {
+        Ok(report) => (report.written, report.deleted),
         Err(JournalError::Stale { paths }) => {
             let prefix = format!("{DESIGN_DIR}/");
             return Err(SourceCommitError::Stale {
@@ -593,14 +593,54 @@ pub fn commit_files(
                     .collect(),
             });
         }
-        Err(error) => return Err(SourceCommitError::Journal(error)),
+        Err(error) => match landed(root, &changes) {
+            Some(counts) => (counts.written, counts.deleted),
+            None => return Err(SourceCommitError::Journal(error)),
+        },
     };
     Ok(SourceCommit {
         base: next,
-        written: report.written,
-        deleted: report.deleted,
+        written,
+        deleted,
         layout_error: None,
     })
+}
+
+/// journal 오류 뒤에도 쓴 것으로 보는 변경 수(쓴 파일, 지운 파일).
+struct Landed {
+    written: usize,
+    deleted: usize,
+}
+
+/// journal 오류 뒤 대상 파일이 모두 새 상태인지(쓴 파일은 새 bytes, 지운 파일은 없음) 다시 봅니다. journal은 marker를
+/// 기록한 뒤의 오류(marker 정리 실패 등)를 새 세대로 확정된 채 돌려줄 수 있어 호출자가 실제 파일을 다시 읽어야
+/// 합니다(journal 모듈 문서, ADR-0078). 모두 새 상태면 저장은 확정된 것이므로 그 수를, 아니면 `None`입니다(ADR-0150
+/// 개정: 확정된 저장을 실패로 보고해 앱이 기본값 세트를 되돌리고 다음 저장이 Stale이 되던 경우).
+fn landed(root: &Path, changes: &[JournalChange]) -> Option<Landed> {
+    let mut counts = Landed {
+        written: 0,
+        deleted: 0,
+    };
+    for change in changes {
+        let path = root.join(change.path());
+        match change.kind() {
+            ChangeKind::Write(bytes) => {
+                let disk =
+                    stellar_storage::source_file::read(&path, MAX_INPUT_BYTES as u64).ok()?;
+                if &disk != bytes {
+                    return None;
+                }
+                counts.written += 1;
+            }
+            ChangeKind::Delete => {
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    return None;
+                }
+                counts.deleted += 1;
+            }
+        }
+    }
+    Some(counts)
 }
 
 /// 저장 journal 변경을 쓴 뒤의 `design/`도 읽기 한도(전체 크기·파일 수·컴포넌트 몫, ADR-0148) 안인지 쓰기 전에
@@ -1120,7 +1160,10 @@ pub fn commit_source_plan(
                         .collect(),
                 });
             }
-            Err(error) => return Err(SourceCommitError::Journal(error)),
+            Err(error) => match landed(root, &plan.changes) {
+                Some(counts) => (counts.written, counts.deleted),
+                None => return Err(SourceCommitError::Journal(error)),
+            },
         }
     };
     let layout_error = plan
@@ -1472,6 +1515,32 @@ mod tests {
 
     fn hash(n: u8) -> ContentHash {
         ContentHash::compute(&[n])
+    }
+
+    /// journal 오류 뒤 실제 파일이 모두 새 상태면 확정된 저장으로 봅니다(ADR-0150 개정). marker 단계 실패 주입은
+    /// storage의 Observer가 crate 밖에 없어 이 판정 함수를 직접 봅니다.
+    #[test]
+    fn a_journal_error_after_the_files_landed_counts_as_a_commit() {
+        let temp = crate::saved_project::tests::TempDir::new();
+        let root = temp.path.as_path();
+        std::fs::create_dir_all(root.join("design/pages")).unwrap();
+        std::fs::write(root.join("design/pages/a.stellar.yaml"), b"new a").unwrap();
+        let changes = vec![
+            JournalChange::write("design/pages/a.stellar.yaml", b"new a".to_vec(), None),
+            JournalChange::delete("design/pages/b.stellar.yaml", hash(1)),
+        ];
+        let landed = landed(root, &changes).expect("모두 새 상태");
+        assert_eq!((landed.written, landed.deleted), (1, 1));
+        // 지울 파일이 남았거나 쓴 bytes가 다르면 확정되지 않은 것입니다.
+        std::fs::write(root.join("design/pages/b.stellar.yaml"), b"old b").unwrap();
+        assert!(landed_none(root, &changes));
+        std::fs::remove_file(root.join("design/pages/b.stellar.yaml")).unwrap();
+        std::fs::write(root.join("design/pages/a.stellar.yaml"), b"old a").unwrap();
+        assert!(landed_none(root, &changes));
+    }
+
+    fn landed_none(root: &Path, changes: &[JournalChange]) -> bool {
+        landed(root, changes).is_none()
     }
 
     #[test]
