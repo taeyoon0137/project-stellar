@@ -53,6 +53,14 @@ pub enum CompareError {
         /// 원본 검증 오류.
         error: crate::text_source::TextSourceOperationError,
     },
+    /// 입력의 텍스트 원본을 읽거나 해석할 수 없습니다(ADR-0152 결정 3). cache가 없을 때 그 입력을 빈 프로젝트로 보아
+    /// 문서 전체 삭제를 결과로 내지 않습니다.
+    Source {
+        /// 입력 이름.
+        side: &'static str,
+        /// 원본 진단(파일·줄).
+        issue: crate::snapshot::SnapshotIssue,
+    },
     /// 입력들이 같은 프로젝트(project id)가 아닙니다.
     ProjectMismatch {
         /// 기준 project id.
@@ -74,6 +82,9 @@ impl fmt::Display for CompareError {
             CompareError::Open { side, error } => write!(f, "{side} 프로젝트: {error}"),
             CompareError::Document { side, error } => write!(f, "{side} 프로젝트: {error}"),
             CompareError::ComponentSource { side, error } => write!(f, "{side} 컴포넌트: {error}"),
+            CompareError::Source { side, issue } => {
+                write!(f, "{side} 프로젝트: {}", issue.located_message())
+            }
             CompareError::ProjectMismatch {
                 expected,
                 found,
@@ -122,6 +133,12 @@ fn document_builder(
     snapshot: &ProjectSnapshot,
     side: &'static str,
 ) -> Result<(SnapshotBuilder, Vec<DocumentSource>), CompareError> {
+    if let Some(diagnostic) = snapshot.source_diagnostic() {
+        return Err(CompareError::Source {
+            side,
+            issue: crate::snapshot::SnapshotIssue::source(diagnostic),
+        });
+    }
     let mut builder = SnapshotBuilder::new();
     let mut documents = Vec::new();
     for definition in snapshot.documents() {

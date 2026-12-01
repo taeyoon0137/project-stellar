@@ -117,7 +117,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "cache",
-        "status|rebuild|gc|migrate [--convert] <프로젝트>: Git 밖 로컬 chunk cache(.stellar/cache/chunks)의 상태를 보고, 텍스트 원본에서 다시 만들고(clone 직후·pull 뒤), 보존 정책 밖 파일을 지우고, 옛 배치(design/current 등)를 cache로 옮겨 Git index에서 뺍니다. --convert는 원본 없는 옛 chunk 프로젝트를 텍스트 원본으로 바꿔 Git index에 넣습니다(그 밖에는 원본을 쓰지 않음)",
+        "status|rebuild [--discard-cache-edits]|gc|migrate [--convert] <프로젝트> | clean-journal <프로젝트> [--all | <거래 ID>...]: Git 밖 로컬 chunk cache(.stellar/cache/chunks)의 상태(손상·격리 파일·보존한 저장 거래 포함)를 보고, 텍스트 원본에서 다시 만들고(clone 직후·pull 뒤·cache가 손상됐을 때, 이미 짝이면 모든 chunk를 검증한 뒤 fresh. cache에 원본에 없는 편집이 있으면 원본에서 똑같이 만들 수 있는 손상만 고치고, 아니면 --discard-cache-edits가 있을 때만 그 편집을 버리고 다시 만듦), 보존 정책 밖 파일과 유예가 지난 격리 파일을 지우고, 옛 배치(design/current 등)를 cache로 옮겨 Git index에서 뺍니다. --convert는 원본 없는 옛 chunk 프로젝트를 텍스트 원본으로 바꿔 Git index에 넣습니다(그 밖에는 원본을 쓰지 않음). clean-journal은 중단된 저장 복구가 판정하지 못해 남긴 거래(.stellar/journal/quarantine-<id>)를 보이고, 고른 ID나 --all을 지웁니다",
     ),
     (
         "diagnostics",

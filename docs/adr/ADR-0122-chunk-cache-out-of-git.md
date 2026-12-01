@@ -192,3 +192,15 @@ rebuild·gc는 저장 잠금 안에서 4번 함수를, migrate는 옛 배치 이
   바꾼 뒤 옮기는 변환 경로가 후속입니다.
 - 저장소의 창 session 시험 fixture(`crates/runtime/tests/fixtures/window-session-project`)는 텍스트 원본만 담도록 다시
   만들었습니다. 열면 chunk cache를 원본에서 다시 만듭니다.
+
+## 개정(2026-12-01, ADR-0152)
+
+- 결정 4의 `stellar cache rebuild`는 stamp가 짝이어도 current generation의 모든 chunk를 읽어 검증한 뒤에만 `fresh`이고, 검증이
+  실패하면 원본에서 다시 만듭니다. 원본에서 다시 만들 때 옛 chunk를 검증 없이 이어 쓰지 않습니다(ADR-0152 결정 2).
+- cache 배치에 격리 폴더가 더해집니다. 같은 hash 자리의 손상 파일과 읽을 수 없는 current pointer를 지우지 않고 옮깁니다.
+  `stellar cache gc`가 유예 시간이 지난 격리 파일을 지웁니다.
+
+```text
+<프로젝트>/.stellar/cache/
+└── quarantine/<cache 상대 경로를 _로 이은 이름>.<격리 시각 ns>-<순번>
+```

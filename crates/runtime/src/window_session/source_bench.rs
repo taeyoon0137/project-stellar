@@ -298,3 +298,54 @@ fn measure_multi_view_save_and_sync() {
         );
     }
 }
+
+/// clone 직후(cache 없음)의 열기와, 짝인 cache의 `stellar cache rebuild`(fresh 판정) 실측(ADR-0152 결정 2·6).
+///
+/// ```text
+/// cargo test -p stellar-runtime --release --lib window_session::source_bench::measure_open_without_cache -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "실측(release로 실행)"]
+fn measure_open_without_cache() {
+    for (groups, per) in [(10, 100), (100, 100), (200, 250)] {
+        let model = large_document(groups, per);
+        let nodes = model.node_count();
+        let project = saved_project_with("bench-no-cache", &[&model]);
+        let locks = TempDir::new("bench-no-cache-locks");
+        let dir = locks.path().to_path_buf();
+        let lock = LockDir::new(move || Ok(dir.clone()));
+        let open = || {
+            ProjectWindowSession::load_with_lock_dir(
+                identity(project.path()),
+                window(1),
+                lock.clone(),
+            )
+            .unwrap()
+        };
+        // 처음 열기가 chunk 프로젝트를 텍스트 원본으로 옮깁니다.
+        drop(open());
+        let mut opens = Vec::new();
+        let mut fresh = Vec::new();
+        for _ in 0..5 {
+            std::fs::remove_dir_all(project.path().join(".stellar")).unwrap();
+            let (session, elapsed) = time(open);
+            assert_eq!(session.open_plan(), OpenPlan::FromText);
+            assert!(!session.reconcile_pending(), "열기 맞춤 쓰기가 끝남");
+            drop(session);
+            opens.push(elapsed);
+            let (rebuilt, elapsed) =
+                time(|| stellar_project::cache::rebuild_from_text(project.path()).unwrap());
+            assert_eq!(rebuilt, stellar_project::cache::Rebuild::Fresh);
+            fresh.push(elapsed);
+        }
+        let median = |values: &mut Vec<f64>| {
+            values.sort_by(f64::total_cmp);
+            values[values.len() / 2]
+        };
+        println!(
+            "nodes={nodes} open_without_cache_p50={:.1}ms rebuild_fresh_p50={:.1}ms",
+            median(&mut opens),
+            median(&mut fresh),
+        );
+    }
+}

@@ -783,6 +783,9 @@ pub struct ProjectStructure {
     pub documents: Vec<DocumentOutline>,
     /// chunk kind별 개수(kind code 순, 이름 없는 kind 포함).
     pub chunk_kinds: Vec<(Option<&'static str>, u32, usize)>,
+    /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음·cache 손상·복구한 저장, ADR-0152 결정 3). 원본을 읽을 수 없어
+    /// 문서 목록이 비었으면 그 이유가 여기에 있습니다.
+    pub issues: Vec<crate::snapshot::SnapshotIssue>,
 }
 
 /// 프로젝트 구조를 조회합니다.
@@ -799,6 +802,7 @@ pub fn project_structure(snapshot: &ProjectSnapshot) -> ProjectStructure {
             .iter()
             .map(|k| (k.name, k.code, k.count))
             .collect(),
+        issues: snapshot.issues(),
     }
 }
 

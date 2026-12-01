@@ -243,15 +243,36 @@ pub fn export_project(
     Ok(project_outcome(&text, &encoded.files))
 }
 
-/// 다중 파일 원본 `design` 폴더를 읽기 전용으로 검사합니다.
-pub fn check_project(design: &Path) -> Result<TextProjectOutcome, TextSourceOperationError> {
-    use stellar_project::document_io::source_v4::project as text_project;
-    let files = text_project::read_dir(design)?;
-    let project = text_project::decode(&files)?;
-    Ok(project_outcome(&project, &files))
+/// `design` 폴더를 프로젝트 열기와 같은 원본 집합으로 읽고 같은 검증으로 해석합니다(ADR-0152 결정 7): 기본값 세트 파일
+/// (`style-defaults/`, ADR-0082 결정 4)은 원본 집합에서 빼고, 추가 root 문서(ADR-0131 결정 3)도 검사합니다.
+fn read_design(
+    design: &Path,
+) -> Result<
+    (
+        stellar_project::document_io::session::SourceFiles,
+        stellar_project::document_io::source_v4::project::TextProject,
+    ),
+    TextSourceOperationError,
+> {
+    use stellar_project::document_io::session::{
+        decode_source, read_source_dir, SourceBase, SourceFiles,
+    };
+    let files = read_source_dir(design)?;
+    let files = SourceFiles {
+        base: SourceBase::of(&files),
+        files,
+    };
+    let project = decode_source(&files)?;
+    Ok((files, project))
 }
 
-/// 다중 파일 원본에서 node의 파일·줄 범위(V.10.10).
+/// 다중 파일 원본 `design` 폴더를 읽기 전용으로 검사합니다. 검사 범위는 프로젝트 열기와 같습니다([`read_design`]).
+pub fn check_project(design: &Path) -> Result<TextProjectOutcome, TextSourceOperationError> {
+    let (files, project) = read_design(design)?;
+    Ok(project_outcome(&project, &files.files))
+}
+
+/// 다중 파일 원본에서 node의 파일·줄 범위(V.10.10). 원본 집합과 검증은 프로젝트 열기와 같습니다([`read_design`]).
 pub fn source_span(
     design: &Path,
     node: StableId,
@@ -259,7 +280,8 @@ pub fn source_span(
     Option<stellar_project::document_io::source_v4::span::SourceSpan>,
     TextSourceOperationError,
 > {
-    let (_, spans) = stellar_project::document_io::source_v4::project::open_dir(design)?;
+    let (files, _) = read_design(design)?;
+    let spans = stellar_project::document_io::source_v4::project::spans(&files.files);
     Ok(spans.get(&node).cloned())
 }
 
@@ -392,5 +414,35 @@ mod tests {
         ));
         assert!(!output.exists());
         assert_eq!(file_digest(&dir.path), before);
+    }
+
+    #[test]
+    fn check_project_and_source_span_read_the_same_source_set_as_opening() {
+        // ADR-0152 결정 7: 기본값 세트 파일은 원본 집합 밖이고(ADR-0082 결정 4), 추가 root 문서 목록은 열기처럼 검사합니다.
+        let dir = TempDir::new("text-source-set");
+        scaffold_project(&dir.path);
+        let model = large_document(4);
+        crate::test_support::save_text_document(&dir.path, &model);
+        let design = dir.path.join("design");
+        let sets = design.join("style-defaults");
+        std::fs::create_dir_all(&sets).unwrap();
+        std::fs::write(
+            sets.join("dense.stellar.yaml"),
+            "extends: css\nrow-gap: \"4px\"\n",
+        )
+        .unwrap();
+        let checked = check_project(&design).unwrap();
+        assert_eq!(checked.document, model.document_id());
+        let root_frame = model.definition().pages[0].views[0].root_frame;
+        let span = source_span(&design, root_frame)
+            .unwrap()
+            .expect("root Frame 범위");
+        assert!(span.file.starts_with("pages/"), "{span:?}");
+
+        std::fs::write(design.join("documents.stellar.yaml"), "garbage: [\n").unwrap();
+        assert!(
+            check_project(&design).is_err(),
+            "추가 root 문서 목록도 검사"
+        );
     }
 }

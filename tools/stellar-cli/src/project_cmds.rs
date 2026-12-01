@@ -95,23 +95,27 @@ fn validation_json(report: &ValidationReport) -> JsonValue {
                     .collect(),
             ),
         ),
+        ("issues", views::snapshot_issues(&report.issues)),
     ])
 }
 
 fn finding_diagnostics(report: &ValidationReport) -> Vec<Diagnostic> {
-    report
-        .documents
-        .iter()
-        .flat_map(|doc| doc.findings.iter())
-        .map(|f| Diagnostic {
-            severity: match f.severity {
-                FindingSeverity::Error => Severity::Error,
-                FindingSeverity::Warning => Severity::Warning,
-            },
-            code: f.code,
-            message: format!("문서 {}: {}", f.document, f.message),
-        })
-        .collect()
+    let mut diagnostics = views::issue_diagnostics(&report.issues);
+    diagnostics.extend(
+        report
+            .documents
+            .iter()
+            .flat_map(|doc| doc.findings.iter())
+            .map(|f| Diagnostic {
+                severity: match f.severity {
+                    FindingSeverity::Error => Severity::Error,
+                    FindingSeverity::Warning => Severity::Warning,
+                },
+                code: f.code,
+                message: format!("문서 {}: {}", f.document, f.message),
+            }),
+    );
+    diagnostics
 }
 
 /// `validate <경로>`.
@@ -152,6 +156,14 @@ fn compare_error(error: &CompareError) -> CliError {
             cli
         }
         CompareError::Document { error: e, .. } => views::document_error(e),
+        CompareError::Source { issue, .. } => {
+            CliError::new(ExitStatus::DataErr, "source-unreadable", error.to_string())
+                .with_diagnostic(Diagnostic {
+                    severity: Severity::Error,
+                    code: issue.code,
+                    message: issue.located_message(),
+                })
+        }
         CompareError::ProjectMismatch { .. } => {
             CliError::new(ExitStatus::DataErr, "project-mismatch", error.to_string())
         }

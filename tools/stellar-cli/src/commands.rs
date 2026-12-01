@@ -80,10 +80,11 @@ pub fn inspect(args: &[String]) -> Result<Success, CliError> {
     }
     let snapshot = open_snapshot(path).map_err(|e| views::open_error(&e).with_context(context))?;
     let mut fields = probe_fields(snapshot.git_link(), snapshot.manifest());
-    fields.extend(views::structure_fields(&project_structure(&snapshot)));
+    let structure = project_structure(&snapshot);
+    fields.extend(views::structure_fields(&structure));
     Ok(Success {
         result: JsonValue::object(fields),
-        diagnostics: Vec::new(),
+        diagnostics: views::issue_diagnostics(&structure.issues),
     })
 }
 
@@ -285,7 +286,9 @@ pub fn query(args: &[String]) -> Result<Success, CliError> {
                     ("name", JsonValue::string(manifest.project.name.clone())),
                 ]),
             )];
-            fields.extend(views::structure_fields(&project_structure(&snapshot)));
+            let structure = project_structure(&snapshot);
+            fields.extend(views::structure_fields(&structure));
+            diagnostics = views::issue_diagnostics(&structure.issues);
             JsonValue::object(fields)
         }
         QueryPlan::Tree {

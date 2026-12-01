@@ -216,3 +216,14 @@ DEV-MAC(Apple Silicon, release, 다른 lane 5개가 동시에 빌드·시험하�
 - 결정 6: 감시 job은 event가 알린 원본 파일 목록을 함께 보내고, 창은 디스크가 base와 같았던 뒤라면 그 파일만 확인합니다
   (ADR-0151 결정 4). 원본 전체 판정은 원본을 한 번만 읽습니다.
 - Performance의 "codec의 증분 인코딩(바뀐 View·Frame 파일만)"은 ADR-0150이 합니다.
+
+## 개정(2026-12-01, ADR-0152)
+
+- 결정 4의 열기 전 journal 복구는 열기 관찰(`document_io::session::observe`)로 옮겼습니다. 앱 창·CLI·MCP·semantic Git이 모두
+  원본을 읽기 전에 남은 거래를 복구하고 그 결과를 알립니다(앱 창 `recovered_saves`). 다른 저장이 journal을 잡고 있으면 최대
+  5초 기다리고, 복구하지 못하면 반쯤 쓴 원본을 읽지 않고 열기를 실패시킵니다(ADR-0152 결정 5).
+- 결정 4의 열기 맞춤 쓰기는 원본에서 읽은 열기(`FromText`)에서 저장 경로를 쓰지 않습니다. 방금 읽은 원본을 다시 인코딩·
+  저장하지 않고 cache generation과 stamp만 원본에서 다시 만듭니다(ADR-0152 결정 6). Forward·Migrate 계획은 지금처럼 저장 경로로
+  원본을 씁니다.
+- 결정 1의 열기에서 원본이 있으면 cache를 읽을 수 없는 Cache·Forward 계획도 원본에서 읽습니다(ADR-0152 결정 1). 다시
+  불러오기·외부 변경 반영은 지금처럼 그 경우 반영하지 않습니다.

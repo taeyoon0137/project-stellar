@@ -10,6 +10,7 @@ use stellar_ops::query::{
     ProjectStructure, QueryError, TreePage,
 };
 use stellar_ops::revision::ProjectRevision;
+use stellar_ops::snapshot::{IssueSeverity, SnapshotIssue};
 use stellar_ops::types::RootError;
 
 use crate::exit::ExitStatus;
@@ -102,7 +103,42 @@ pub fn document_outline(outline: &DocumentOutline) -> JsonValue {
     ])
 }
 
-/// 프로젝트 구조의 `documents`·`chunks` 항목.
+/// 프로젝트를 연 일의 진단 목록(ADR-0152 결정 3): `severity`·`code`·`message`·`path`·`line`·`column`.
+pub fn snapshot_issues(issues: &[SnapshotIssue]) -> JsonValue {
+    JsonValue::Array(
+        issues
+            .iter()
+            .map(|issue| {
+                JsonValue::object(vec![
+                    ("severity", JsonValue::string(issue.severity.name())),
+                    ("code", JsonValue::string(issue.code)),
+                    ("message", JsonValue::string(issue.message.clone())),
+                    ("path", JsonValue::opt_string(issue.path.as_deref())),
+                    ("line", issue.line.map_or(JsonValue::Null, count)),
+                    ("column", issue.column.map_or(JsonValue::Null, count)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// 프로젝트를 연 일의 진단을 stderr·envelope 진단으로 바꿉니다(파일·줄을 앞에 붙임).
+pub fn issue_diagnostics(issues: &[SnapshotIssue]) -> Vec<Diagnostic> {
+    issues
+        .iter()
+        .map(|issue| Diagnostic {
+            severity: match issue.severity {
+                IssueSeverity::Error => Severity::Error,
+                IssueSeverity::Warning => Severity::Warning,
+                IssueSeverity::Info => Severity::Info,
+            },
+            code: issue.code,
+            message: issue.located_message(),
+        })
+        .collect()
+}
+
+/// 프로젝트 구조의 `documents`·`chunks`·`issues` 항목.
 pub fn structure_fields(structure: &ProjectStructure) -> Vec<(&'static str, JsonValue)> {
     vec![
         ("revision", revision(structure.revision)),
@@ -126,6 +162,7 @@ pub fn structure_fields(structure: &ProjectStructure) -> Vec<(&'static str, Json
                     .collect(),
             ),
         ),
+        ("issues", snapshot_issues(&structure.issues)),
     ]
 }
 
@@ -363,6 +400,23 @@ pub fn open_error(error: &OpenError) -> CliError {
             code: "migration",
             message: e.clone(),
         }),
+        // cache에만 있는 편집이 있어 원본으로 대신 읽지 않음(ADR-0152 결정 1). `stellar cache rebuild`로 고칩니다.
+        OpenError::CacheAhead(_) => {
+            CliError::new(ExitStatus::DataErr, "cache-ahead", error.to_string())
+        }
+        OpenError::Journal { busy, message } => CliError::new(
+            if *busy {
+                ExitStatus::Unavailable
+            } else {
+                ExitStatus::DataErr
+            },
+            if *busy {
+                "save-in-progress"
+            } else {
+                "save-recovery"
+            },
+            message.clone(),
+        ),
     }
 }
 

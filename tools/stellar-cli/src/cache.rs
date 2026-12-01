@@ -1,12 +1,17 @@
-//! `stellar cache status|rebuild|gc|migrate [--convert] <프로젝트>`(ADR-0122, ADR-0131). 동작은
-//! `stellar_ops::git_cache`가 합니다.
+//! `stellar cache status|rebuild [--discard-cache-edits]|gc|migrate [--convert] <프로젝트>`(ADR-0122, ADR-0131, ADR-0152)와
+//! `stellar cache clean-journal <프로젝트> [--all | <거래 ID>...]`(ADR-0152 결정 5). 동작은 `stellar_ops::git_cache`가
+//! 합니다.
 
 use crate::exit::ExitStatus;
 use crate::json::JsonValue;
 use crate::output::{CliError, Success};
-use stellar_ops::git_cache::{self, CacheCommandError, GcReport, LegacyConversion, Rebuild};
+use stellar_ops::git_cache::{
+    self, CacheCommandError, CacheEdits, CacheError, GcReport, JournalCleanup, LegacyConversion,
+    Rebuild, RecoveredTransaction, RecoveryOutcome,
+};
 
-const USAGE: &str = "cache status|rebuild|gc|migrate [--convert] <프로젝트>";
+const USAGE: &str =
+    "cache status|rebuild [--discard-cache-edits]|gc|migrate [--convert] <프로젝트> | cache clean-journal <프로젝트> [--all | <거래 ID>...]";
 
 fn count(n: usize) -> JsonValue {
     JsonValue::int(i64::try_from(n).unwrap_or(i64::MAX))
@@ -26,6 +31,33 @@ fn rebuild_json(rebuild: Rebuild) -> JsonValue {
             ),
             ("manifest", JsonValue::string(manifest.to_string())),
         ]),
+        // cache가 원본보다 앞서 current generation을 그대로 두고 손상 chunk만 다시 씀(ADR-0152 결정 2).
+        Rebuild::Repaired {
+            generation,
+            manifest,
+            chunks,
+        } => JsonValue::object(vec![
+            (
+                "generation",
+                JsonValue::int(i64::try_from(generation).unwrap_or(i64::MAX)),
+            ),
+            ("manifest", JsonValue::string(manifest.to_string())),
+            ("repaired_chunks", count(chunks)),
+        ]),
+        // 읽을 수 없던 current pointer를 cache에만 있는 편집을 담은 가장 새 generation으로 되돌림(ADR-0152 결정 1·2).
+        Rebuild::Restored {
+            generation,
+            manifest,
+            chunks,
+        } => JsonValue::object(vec![
+            (
+                "generation",
+                JsonValue::int(i64::try_from(generation).unwrap_or(i64::MAX)),
+            ),
+            ("manifest", JsonValue::string(manifest.to_string())),
+            ("restored_current", JsonValue::Bool(true)),
+            ("repaired_chunks", count(chunks)),
+        ]),
     }
 }
 
@@ -35,6 +67,31 @@ fn gc_json(gc: &GcReport) -> JsonValue {
         ("deleted", count(gc.deleted)),
         ("kept_in_grace", count(gc.kept_in_grace)),
         ("carry_over", count(gc.carry_over.len())),
+        ("quarantine_deleted", count(gc.quarantine_deleted)),
+    ])
+}
+
+fn strings(values: &[String]) -> JsonValue {
+    JsonValue::Array(
+        values
+            .iter()
+            .map(|v| JsonValue::string(v.clone()))
+            .collect(),
+    )
+}
+
+fn recovery_json(transaction: &RecoveredTransaction) -> JsonValue {
+    let (outcome, conflicts): (&str, &[String]) = match &transaction.outcome {
+        RecoveryOutcome::Discarded => ("discarded", &[]),
+        RecoveryOutcome::RolledBack => ("rolled-back", &[]),
+        RecoveryOutcome::RolledForward => ("rolled-forward", &[]),
+        RecoveryOutcome::Quarantined { conflicts } => ("quarantined", conflicts),
+        RecoveryOutcome::Unreadable => ("unreadable", &[]),
+    };
+    JsonValue::object(vec![
+        ("id", JsonValue::string(transaction.id.clone())),
+        ("outcome", JsonValue::string(outcome)),
+        ("conflicts", strings(conflicts)),
     ])
 }
 
@@ -53,14 +110,30 @@ fn conversion_json(converted: Option<&LegacyConversion>) -> JsonValue {
     }
 }
 
-/// 인자를 `(작업, --convert 여부, 프로젝트)`로 읽습니다. `--convert`는 `migrate`에만 받습니다.
+/// 인자를 `(작업, 선택 flag 여부, 프로젝트)`로 읽습니다. flag는 `migrate`의 `--convert`와 `rebuild`의
+/// `--discard-cache-edits`만 받습니다.
 fn parse(args: &[String]) -> Option<(&str, bool, &String)> {
     match args {
         [operation, project] if !project.starts_with("--") => {
             Some((operation.as_str(), false, project))
         }
-        [operation, flag, project] if operation == "migrate" && flag == "--convert" => {
+        [operation, flag, project]
+            if (operation == "migrate" && flag == "--convert")
+                || (operation == "rebuild" && flag == "--discard-cache-edits") =>
+        {
             Some((operation.as_str(), true, project))
+        }
+        _ => None,
+    }
+}
+
+/// `clean-journal <프로젝트> [--all | <거래 ID>...]`의 지울 것.
+fn parse_cleanup(rest: &[String]) -> Option<JournalCleanup> {
+    match rest {
+        [] => Some(JournalCleanup::List),
+        [all] if all == "--all" => Some(JournalCleanup::All),
+        ids if ids.iter().all(|id| !id.starts_with('-')) => {
+            Some(JournalCleanup::Remove(ids.to_vec()))
         }
         _ => None,
     }
@@ -69,6 +142,24 @@ fn parse(args: &[String]) -> Option<(&str, bool, &String)> {
 /// `cache` 명령을 실행합니다.
 pub fn run(args: &[String]) -> Result<Success, CliError> {
     let usage = || CliError::usage(USAGE);
+    if let [operation, project, rest @ ..] = args {
+        if operation == "clean-journal" && !project.starts_with("--") {
+            let cleanup = parse_cleanup(rest).ok_or_else(usage)?;
+            let report = git_cache::clean_journal(std::path::Path::new(project), &cleanup)
+                .map_err(|error| {
+                    CliError::new(ExitStatus::Failure, "cache-error", error.to_string())
+                        .with_context(project.clone())
+                })?;
+            return Ok(Success {
+                result: JsonValue::object(vec![
+                    ("operation", JsonValue::string("clean-journal")),
+                    ("quarantined", strings(&report.quarantined)),
+                    ("removed", strings(&report.removed)),
+                ]),
+                diagnostics: Vec::new(),
+            });
+        }
+    }
     let (operation, convert, project) = parse(args).ok_or_else(usage)?;
     let root = std::path::Path::new(project);
     let fail = |error: CacheCommandError| {
@@ -77,6 +168,10 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
             CacheCommandError::Lock(e) => crate::project_cmds::lock_error(&e),
             CacheCommandError::Path(kind) => {
                 CliError::new(ExitStatus::from_io_kind(kind), "path", message)
+            }
+            // cache에만 있는 편집을 지키려고 쓰지 않음: 사용자가 `--discard-cache-edits`로 고를 데이터 상태입니다.
+            CacheCommandError::Cache(CacheError::CacheAhead(_)) => {
+                CliError::new(ExitStatus::DataErr, "cache-ahead", message)
             }
             CacheCommandError::Observe(_) | CacheCommandError::Cache(_) => {
                 CliError::new(ExitStatus::Failure, "cache-error", message)
@@ -104,10 +199,25 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                 ),
                 ("generations", count(status.generations)),
                 ("legacy_moved", count(status.migrated.moved.moved)),
+                (
+                    "cache_damage",
+                    JsonValue::opt_string(status.cache_damage.as_deref()),
+                ),
+                ("cache_quarantine", count(status.cache_quarantine)),
+                ("journal_quarantine", strings(&status.journal_quarantine)),
+                (
+                    "recovered",
+                    JsonValue::Array(status.recovered.iter().map(recovery_json).collect()),
+                ),
             ])
         }
         "rebuild" => {
-            let rebuilt = git_cache::rebuild(root, &lock()?).map_err(fail)?;
+            let edits = if convert {
+                CacheEdits::Discard
+            } else {
+                CacheEdits::Keep
+            };
+            let rebuilt = git_cache::rebuild_with(root, &lock()?, edits).map_err(fail)?;
             JsonValue::object(vec![
                 ("operation", JsonValue::string("rebuild")),
                 ("rebuild", rebuild_json(rebuilt)),

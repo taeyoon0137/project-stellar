@@ -8,6 +8,11 @@
 //! | 오류 | 문서 chunk를 읽거나 해석할 수 없음(`document-load`), validator 위반(`document-invalid`) |
 //! | 경고 | 미해결 참조(III.2.4, `unresolved-reference`): 문서는 유효하지만 대상이 없음 |
 //!
+//! 문서 하나가 아니라 프로젝트를 연 일의 진단([`ValidationReport::issues`], ADR-0152 결정 3)도 판정에 듭니다. 텍스트
+//! 원본을 읽거나 해석할 수 없으면(`source-unreadable`) 로컬 cache가 없어 문서 목록이 비어도 오류입니다. clone 직후·CI처럼
+//! cache가 없는 곳에서 깨진 원본을 "문서 0개, 검증 통과"로 보지 않기 위함입니다. cache 손상(`cache-damaged`)과 보존한
+//! 저장 거래(`save-quarantined`)는 경고입니다.
+//!
 //! 문서 하나의 판정은 [`validate_loaded_document`](읽기 결과·컴포넌트 정의 입력)와 그 안의 [`validate_records`]가
 //! 합니다. `stellar validate`와 Git commit 전 staged snapshot 재검증(`git::GitSession::validate_staged`)이 같은
 //! 함수를 쓰고, 두 경로는 문서를 어디서 읽는지만 다릅니다(ADR-0080 개정).
@@ -19,7 +24,7 @@ use crate::core_types::ids::StableId;
 use crate::error::OpenError;
 use crate::query::property_path_label;
 use crate::revision::ProjectRevision;
-use crate::snapshot::{open_snapshot, ProjectSnapshot};
+use crate::snapshot::{open_snapshot, IssueSeverity, ProjectSnapshot, SnapshotIssue};
 
 /// 검증 진단 심각도.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,17 +66,19 @@ pub struct ValidationReport {
     pub revision: ProjectRevision,
     /// 문서별 결과(snapshot 문서 순).
     pub documents: Vec<DocumentValidation>,
+    /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음·cache 손상·복구한 저장, [`ProjectSnapshot::issues`]).
+    pub issues: Vec<SnapshotIssue>,
 }
 
 impl ValidationReport {
-    /// 오류 수.
+    /// 오류 수(문서 진단과 프로젝트 진단).
     pub fn error_count(&self) -> usize {
-        self.count(FindingSeverity::Error)
+        self.count(FindingSeverity::Error) + self.issue_count(IssueSeverity::Error)
     }
 
-    /// 경고 수.
+    /// 경고 수(문서 진단과 프로젝트 진단).
     pub fn warning_count(&self) -> usize {
-        self.count(FindingSeverity::Warning)
+        self.count(FindingSeverity::Warning) + self.issue_count(IssueSeverity::Warning)
     }
 
     fn count(&self, severity: FindingSeverity) -> usize {
@@ -82,22 +89,32 @@ impl ValidationReport {
             .count()
     }
 
+    fn issue_count(&self, severity: IssueSeverity) -> usize {
+        self.issues
+            .iter()
+            .filter(|issue| issue.severity == severity)
+            .count()
+    }
+
     /// 오류가 없는지.
     pub fn is_valid(&self) -> bool {
         self.error_count() == 0
     }
 }
 
-/// 열린 snapshot을 검증합니다.
+/// 열린 snapshot을 검증합니다. 프로젝트 진단은 문서를 모두 읽은 뒤 모읍니다(문서 읽기가 cache 손상을 만나 원본으로
+/// 대신 읽었으면 그 경고도 담기 위해).
 pub fn validate_snapshot(snapshot: &ProjectSnapshot) -> ValidationReport {
     let definitions = std::sync::OnceLock::new();
+    let documents = snapshot
+        .documents()
+        .iter()
+        .map(|document| validate_with_definitions(snapshot, document.id, &definitions))
+        .collect();
     ValidationReport {
         revision: snapshot.revision(),
-        documents: snapshot
-            .documents()
-            .iter()
-            .map(|document| validate_with_definitions(snapshot, document.id, &definitions))
-            .collect(),
+        documents,
+        issues: snapshot.issues(),
     }
 }
 

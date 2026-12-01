@@ -49,7 +49,15 @@
 //!
 //! [`read_source`]는 `design/` 아래 `.stellar.yaml` 가운데 기본값 세트 파일(`design/style-defaults/`, ADR-0082
 //! 결정 4)을 뺀 나머지를 읽습니다. 기본값 세트는 `stellar.yaml`이 고르는 프로젝트 설정이고 텍스트 원본 codec이
-//! 아는 경로가 아니기 때문입니다.
+//! 아는 경로가 아니기 때문입니다. 문서 파일(`document.stellar.yaml`) 없이 다른 문서 원본 파일이 있으면 원본 없는
+//! 프로젝트로 보지 않고 오류입니다(ADR-0152 결정 4).
+//!
+//! # cache 손상과 중단된 저장
+//!
+//! cache는 원본에서 다시 만들 수 있는 사본이라, 원본이 있으면 읽을 수 없는 current pointer는 cache가 없는 것으로
+//! 봅니다([`DiskSource::cache_damage`], ADR-0152 결정 1). 원본이 stamp와 같은데 stamp보다 새 generation이 남았으면
+//! cache가 원본보다 앞선 것이라 원본에서 읽지 않습니다([`DiskSource::plan`]). [`observe`]는 원본을 읽기 전에 중단된 원본 저장 거래를
+//! 복구하고 그 결과를 돌려줍니다([`DiskSource::recovered`], ADR-0152 결정 5).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -65,7 +73,7 @@ use stellar_document::records::DocumentRecords;
 use stellar_storage::generation::current::{read_current_pointer, CurrentPointerError};
 use stellar_storage::generation::lazy::LazyGeneration;
 use stellar_storage::hash::ContentHash;
-use stellar_storage::journal::{self, JournalChange, JournalError};
+use stellar_storage::journal::{self, JournalChange, JournalError, RecoveredTransaction};
 
 use super::component_source::{read_project_library, ComponentSource};
 use super::source_v4::documents;
@@ -187,11 +195,23 @@ pub struct SourceFiles {
 
 /// 프로젝트 `root`의 텍스트 원본을 읽습니다. `design/document.stellar.yaml`이 없으면 텍스트 원본 프로젝트가 아니므로
 /// `Ok(None)`입니다(컴포넌트 원본만 있는 chunk 프로젝트 포함). 기본값 세트 파일은 뺍니다(모듈 문서).
+///
+/// 다만 문서 파일 없이 문서 원본 파일(`pages/`, `assets/catalog.stellar.yaml`, Context 파일, 추가 root 문서 등
+/// [`is_library_path`]와 기본값 세트가 아닌 `.stellar.yaml`)이 있으면 오류입니다(ADR-0152 결정 4). 병합 실수나
+/// 삭제로 문서 파일만 사라진 원본을 원본 없는 프로젝트로 보면, 남은 원본 편집을 조용히 무시하고 낡은 cache를
+/// 원본처럼 읽기 때문입니다.
 pub fn read_source(root: &Path) -> Result<Option<SourceFiles>, TextSourceError> {
     let design = root.join(DESIGN_DIR);
     match std::fs::symlink_metadata(design.join(DOCUMENT_PATH)) {
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(orphan) = document_source_without_document(&design)? {
+                return Err(TextSourceError::Invalid(format!(
+                    "{DOCUMENT_PATH} 없이 문서 원본 파일이 있습니다: {orphan}"
+                )));
+            }
+            return Ok(None);
+        }
         Err(error) => return Err(error.into()),
     }
     let files = read_source_dir(&design)?;
@@ -199,6 +219,52 @@ pub fn read_source(root: &Path) -> Result<Option<SourceFiles>, TextSourceError> 
         base: SourceBase::of(&files),
         files,
     }))
+}
+
+/// 문서 파일이 없는 `design` 폴더에서 문서 원본 파일 하나를 찾습니다(`design/` 기준 경로, 이름 순서로 첫 파일).
+/// 내용은 읽지 않고 이름만 봅니다. 컴포넌트·token 원본([`is_library_path`])과 기본값 세트 파일은 문서 없이 있을 수
+/// 있으므로 뺍니다. symlink는 따르지 않고 건너뜁니다. 옛 배치 폴더(`generations/`·`objects/`)에는 원본 파일이 없으므로
+/// 내려가지 않습니다. `design` 폴더가 없으면 `None`입니다.
+fn document_source_without_document(design: &Path) -> Result<Option<String>, TextSourceError> {
+    fn walk(dir: &Path, prefix: &str) -> io::Result<Option<String>> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let relative = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                let skipped = prefix.is_empty()
+                    && (name == "generations"
+                        || name == "objects"
+                        || format!("{name}/") == STYLE_DEFAULTS_PREFIX);
+                if skipped || is_library_path(&format!("{relative}/")) {
+                    continue;
+                }
+                if let Some(found) = walk(&entry.path(), &relative)? {
+                    return Ok(Some(found));
+                }
+            } else if kind.is_file()
+                && name.ends_with(".stellar.yaml")
+                && !is_library_path(&relative)
+            {
+                return Ok(Some(relative));
+            }
+        }
+        Ok(None)
+    }
+    match std::fs::symlink_metadata(design) {
+        Ok(metadata) if metadata.is_dir() => Ok(walk(design, "")?),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// `design` 폴더의 원본 파일 집합(기본값 세트 파일 제외). [`read_dir`]를 그대로 쓰고 결과만 거릅니다.
@@ -246,9 +312,17 @@ impl SourceLibrary {
 /// 원본 파일 집합을 해석합니다(검증 포함). 추가 root 문서(ADR-0131 결정 3)도 함께 검증하지만 돌려주는 의미는 첫
 /// 문서와 프로젝트 전체 의미입니다(추가 문서는 [`decode_extra_documents`]).
 pub fn decode_source(files: &SourceFiles) -> Result<TextProject, TextSourceError> {
+    decode_source_with_extras(files).map(|(project, _)| project)
+}
+
+/// [`decode_source`]와 같은 검증을 하고 추가 root 문서([`decode_extra_documents`])도 함께 돌려줍니다. 추가 문서를 두 번
+/// 해석하지 않습니다.
+pub fn decode_source_with_extras(
+    files: &SourceFiles,
+) -> Result<(TextProject, Vec<DocumentModel>), TextSourceError> {
     let project = decode(&files.files)?;
-    documents::decode(project.document.document_id(), &files.files)?;
-    Ok(project)
+    let extras = documents::decode(project.document.document_id(), &files.files)?;
+    Ok((project, extras))
 }
 
 /// 원본의 추가 root 문서(generation root 순서, 첫 문서 제외). 없으면 빈 목록입니다.
@@ -997,12 +1071,20 @@ pub fn active_style_defaults(root: &Path) -> Result<String, String> {
 pub struct DiskSource {
     /// 텍스트 원본(없으면 `None`).
     pub text: Option<SourceFiles>,
-    /// current manifest hash(cache가 없으면 `None`).
+    /// current manifest hash(cache가 없거나 current pointer를 읽을 수 없으면 `None`).
     pub current: Option<ContentHash>,
     /// 원본·cache 짝.
     pub stamp: Option<Stamp>,
-    /// 고른 계획.
+    /// 고른 계획. current pointer를 읽을 수 없는데 cache가 원본보다 앞섰으면(원본이 stamp와 같고 stamp보다 새
+    /// generation이 남음) `current`가 `None`인 [`OpenPlan::Forward`]입니다(ADR-0152 결정 1). 이때 읽는 쪽은 원본으로
+    /// 대신 읽지 않고, `stellar cache rebuild`가 pointer를 되돌립니다.
     pub plan: OpenPlan,
+    /// 원본이 있어 cache 없이 관찰한 cache 손상(읽을 수 없는 current pointer의 이유와, cache가 원본보다 앞섰는지의
+    /// 판단). 앞서지 않았으면 열기는 원본에서 하고 다음 맞춤 쓰기나 `stellar cache rebuild`가 cache를 새로 만듭니다
+    /// (ADR-0152 결정 1). 손상이 없으면 `None`입니다.
+    pub cache_damage: Option<String>,
+    /// 관찰 전에 복구한 중단된 원본 저장 거래(ADR-0152 결정 5). 없으면 빈 목록입니다.
+    pub recovered: Vec<RecoveredTransaction>,
 }
 
 impl DiskSource {
@@ -1019,8 +1101,12 @@ impl DiskSource {
 pub enum ObserveError {
     /// 원본을 읽을 수 없습니다.
     Source(TextSourceError),
-    /// current pointer가 손상됐거나 읽을 수 없습니다.
+    /// current pointer가 손상됐거나 읽을 수 없습니다(원본이 없는 프로젝트일 때만, 원본이 있으면
+    /// [`DiskSource::cache_damage`]).
     Pointer(CurrentPointerError),
+    /// 중단된 원본 저장 거래를 복구하지 못했습니다(다른 저장이 journal을 계속 잡고 있거나 복구 실패). 반쯤 쓴 원본을
+    /// 읽지 않도록 관찰하지 않습니다(ADR-0152 결정 5).
+    Journal(JournalError),
 }
 
 impl fmt::Display for ObserveError {
@@ -1028,16 +1114,78 @@ impl fmt::Display for ObserveError {
         match self {
             ObserveError::Source(error) => write!(f, "{error}"),
             ObserveError::Pointer(error) => write!(f, "{error}"),
+            ObserveError::Journal(JournalError::Busy) => f.write_str(
+                "다른 저장이 끝나지 않아 중단된 원본 저장을 확인하지 못했습니다. 잠시 뒤 다시 시도하세요",
+            ),
+            ObserveError::Journal(error) => {
+                write!(f, "중단된 원본 저장을 복구하지 못했습니다: {error}")
+            }
         }
     }
 }
 
 impl std::error::Error for ObserveError {}
 
-/// 프로젝트 `root`의 원본·cache·stamp를 읽고 계획을 정합니다. 원본·cache 의미는 쓰지 않습니다. 옛 배치가 있으면
-/// 먼저 cache 위치로 옮깁니다(모듈 문서). 옮기지 못하면 원본이 있을 때는 cache 없이 관찰하고(원본이 Git 원본),
-/// 원본이 없으면 cache를 읽을 수 없으므로 [`ObserveError::Pointer`]입니다.
+/// 다른 저장이 journal을 잡고 있을 때 관찰이 기다리는 최대 시간과 간격.
+const RECOVERY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const RECOVERY_STEP: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// 관찰 전에 중단된 원본 저장 거래를 앞 세대 또는 새 세대로 맞춥니다(ADR-0078 복구, ADR-0152 결정 5). 남은 거래가
+/// 없으면 잠금을 잡지 않습니다. 다른 저장이 journal을 잡고 있으면 그 저장이 끝날 때까지 [`RECOVERY_WAIT`]만큼
+/// 기다립니다(진행 중 거래의 반쯤 쓴 파일을 읽지 않음).
+pub fn recover_interrupted_saves(root: &Path) -> Result<Vec<RecoveredTransaction>, JournalError> {
+    let started = std::time::Instant::now();
+    loop {
+        if !journal::has_pending(root) {
+            return Ok(Vec::new());
+        }
+        match journal::recover(root) {
+            Ok(report) => return Ok(report.transactions),
+            Err(JournalError::Busy) if started.elapsed() < RECOVERY_WAIT => {
+                std::thread::sleep(RECOVERY_STEP);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// 프로젝트 `root`의 원본·cache·stamp를 읽고 계획을 정합니다. 원본·cache 의미는 쓰지 않습니다.
+///
+/// 1. 중단된 원본 저장 거래가 남아 있으면 먼저 복구합니다([`recover_interrupted_saves`]). 복구한 거래는
+///    [`DiskSource::recovered`]로 알립니다.
+/// 2. 옛 배치가 있으면 cache 위치로 옮깁니다(모듈 문서). 옮기지 못하면 원본이 있을 때는 cache 없이 관찰하고(원본이
+///    Git 원본), 원본이 없으면 cache를 읽을 수 없으므로 [`ObserveError::Pointer`]입니다.
+/// 3. current pointer를 읽을 수 없으면 원본이 있을 때는 cache가 없는 것으로 보고([`DiskSource::cache_damage`]에
+///    이유, 계획은 [`OpenPlan::FromText`]), 원본이 없으면 cache가 유일한 원본이므로 [`ObserveError::Pointer`]입니다
+///    (ADR-0152 결정 1). 다만 원본이 stamp와 같고 stamp가 가리키는 generation보다 번호가 큰 manifest가 남았으면
+///    ([`crate::cache::generations_after_stamp`]) cache에만 있는 편집이 있으므로 `current`가 `None`인
+///    [`OpenPlan::Forward`]입니다.
+///
+/// 관찰이 실패해도 1단계의 복구 결과가 필요하면(복구가 원본을 바꾼 바로 그 읽기를 알리려면) [`observe_reporting`]을
+/// 씁니다.
 pub fn observe(root: &Path) -> Result<DiskSource, ObserveError> {
+    observe_reporting(root).map_err(|(error, _)| error)
+}
+
+/// [`observe`]와 같되, 1단계 뒤에 실패하면 오류와 함께 그 전에 복구한 거래를 돌려줍니다(원본을 읽을 수 없어도 복구
+/// 결과를 알리기 위함, ADR-0152 결정 5).
+pub fn observe_reporting(
+    root: &Path,
+) -> Result<DiskSource, (ObserveError, Vec<RecoveredTransaction>)> {
+    let recovered = recover_interrupted_saves(root)
+        .map_err(|error| (ObserveError::Journal(error), Vec::new()))?;
+    match observe_recovered(root) {
+        Ok(observed) => Ok(DiskSource {
+            recovered,
+            ..observed
+        }),
+        Err(error) => Err((error, recovered)),
+    }
+}
+
+/// [`observe`]의 2·3단계(복구 결과는 빈 목록).
+fn observe_recovered(root: &Path) -> Result<DiskSource, ObserveError> {
+    let recovered = Vec::new();
     let migrated = crate::cache::migrate_working_tree(root);
     let text = read_source(root).map_err(ObserveError::Source)?;
     if let (Err(error), None) = (&migrated, &text) {
@@ -1046,19 +1194,53 @@ pub fn observe(root: &Path) -> Result<DiskSource, ObserveError> {
             source: io::Error::other(error.to_string()),
         }));
     }
-    let current = match read_current_pointer(root) {
-        Ok(current) => Some(current),
-        Err(CurrentPointerError::Missing { .. }) => None,
-        Err(error) => return Err(ObserveError::Pointer(error)),
-    };
+    let (current, cache_damage) = observe_pointer(root, text.is_some())?;
     let stamp = read_stamp(root);
-    let plan = OpenPlan::decide(text.as_ref().map(|text| text.base.digest()), current, stamp);
+    let source = text.as_ref().map(|text| text.base.digest());
+    let mut plan = OpenPlan::decide(source, current, stamp);
+    let cache_damage = match (cache_damage, stamp, source) {
+        // 읽을 수 없는 pointer라도 원본이 stamp와 같으면 stamp보다 새 generation이 남았는지로 cache가 앞섰는지 봅니다.
+        // 앞섰으면 원본은 최신이 아니므로 원본에서 읽지 않습니다(ADR-0152 결정 1).
+        (Some(reason), Some(stamp), Some(source)) if stamp.source == source => {
+            match crate::cache::generations_after_stamp(root, &stamp) {
+                Ok(newer) if !newer.is_empty() => {
+                    plan = OpenPlan::Forward;
+                    let (newest, _) = newer[newer.len() - 1];
+                    Some(format!(
+                        "{reason}. 원본이 stamp와 같은데 stamp의 generation보다 새 generation(가장 새 것 {newest})이 cache에 \
+                         남아 있어, 원본에 없는 편집이 cache에만 있는 것으로 봅니다"
+                    ))
+                }
+                Ok(_) => Some(reason),
+                Err(why) => Some(format!(
+                    "{reason}. cache가 원본보다 앞섰는지 판단할 수 없습니다: {why}"
+                )),
+            }
+        }
+        (damage, _, _) => damage,
+    };
     Ok(DiskSource {
         text,
         current,
         stamp,
         plan,
+        cache_damage,
+        recovered,
     })
+}
+
+/// current pointer를 읽습니다. 없으면 `(None, None)`입니다. 읽을 수 없으면 원본이 있을 때(`has_source`)는 cache가
+/// 없는 것으로 보고 이유를 돌려주고, 원본이 없으면 [`ObserveError::Pointer`]입니다(ADR-0152 결정 1).
+pub fn observe_pointer(
+    root: &Path,
+    has_source: bool,
+) -> Result<(Option<ContentHash>, Option<String>), ObserveError> {
+    match read_current_pointer(root) {
+        Ok(current) => Ok((Some(current), None)),
+        Err(CurrentPointerError::Missing { .. }) => Ok((None, None)),
+        Err(error) if has_source => Ok((None, Some(error.to_string()))),
+        Err(error) => Err(ObserveError::Pointer(error)),
+    }
 }
 
 /// 원본이 있는 프로젝트 상태의 revision hash(ADR-0113 결정 2): `stellar-text-source-revision/1`, current manifest

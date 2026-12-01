@@ -2,7 +2,7 @@
 //! 묶어 나눠 반환합니다(ADR-0095).
 use std::collections::BTreeSet;
 
-use super::{count, invalid, opt_id, revision, CachedRead};
+use super::{count, invalid, opt_id, revision, snapshot_issues, CachedRead};
 use crate::catalog::paging::{self, PageRequest, PageSource};
 use crate::json::JsonValue as J;
 use crate::jsonrpc::RpcError;
@@ -12,7 +12,7 @@ use stellar_ops::integrity::diagnostic::{Diagnostic, DiagnosticKind, Severity};
 use stellar_ops::integrity::index::{DiagnosticFilter, MAX_PAGE_LIMIT};
 use stellar_ops::query::property_path_label;
 use stellar_ops::revision::ProjectRevision;
-use stellar_ops::snapshot::ProjectSnapshot;
+use stellar_ops::snapshot::{ProjectSnapshot, SnapshotIssue};
 
 #[derive(Debug)]
 pub(super) struct DiagnosticsPage {
@@ -21,6 +21,8 @@ pub(super) struct DiagnosticsPage {
     documents_checked: usize,
     total: usize,
     items: Vec<Diagnostic>,
+    /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음 등, ADR-0152 결정 3).
+    issues: Vec<SnapshotIssue>,
 }
 
 fn cursor_key(filter: &DiagnosticFilter) -> String {
@@ -63,6 +65,7 @@ impl DiagnosticsPage {
             documents_checked: collected.documents_checked,
             total: index.len(),
             items,
+            issues: collected.issues,
         }
     }
 }
@@ -84,6 +87,7 @@ impl PageSource for DiagnosticsPage {
         vec![
             ("documents_checked", count(self.documents_checked)),
             ("diagnostics_total", count(self.total)),
+            ("issues", snapshot_issues(&self.issues)),
         ]
     }
     fn item(&self, index: usize) -> J {
