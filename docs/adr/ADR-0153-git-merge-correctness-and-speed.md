@@ -147,7 +147,8 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
 
 ### 5. 이번에 하지 않은 것
 
-- **새 프로젝트의 driver 기본 등록.** 새 프로젝트 `.gitattributes`(`crates/project/src/scaffold.rs`)는 small-fixes lane이
+- **새 프로젝트의 driver 기본 등록.** (개정 2026-12-01 통합 확인: 아래 계획과 달리 넣지 않았고, 넣지 않기로 정했습니다.
+  끝의 개정 절) 새 프로젝트 `.gitattributes`(`crates/project/src/scaffold.rs`)는 small-fixes lane이
   고칩니다. 위 Context의 확인대로 driver 설정이 없는 저장소에서도 `merge=stellar` 줄은 일반 텍스트 병합으로 동작하므로, 기본
   내용에 `merge-driver install`이 더하는 줄(`candidate::install::attributes_lines`)을 넣어도 driver 없는 사용자가 나빠지지
   않습니다. Git 설정(`merge.stellar.driver`)은 commit되지 않는 저장소 로컬 값이라 지금처럼 신뢰한 프로젝트의 명시적 `install`로만
@@ -289,3 +290,34 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
 - 시험: `a_staged_hand_edit_of_a_clean_source_survives_the_session`, `a_mainline_two_cherry_pick_does_not_use_the_first_parent_as_base`,
   `a_virtual_merge_base_falls_back_to_the_working_tree_context`, `hand_resolved_or_edited_sources_keep_the_working_tree_context`
   (stage한 편집과 `git rm` 추가). 네 시험 모두 처음 결정의 코드에서는 실패합니다.
+
+## 개정(2026-12-01, 통합 확인: 새 프로젝트 기본 `.gitattributes`)
+
+- **사실.** 결정 5는 새 프로젝트 기본 `.gitattributes`에 `merge=stellar` 줄을 small-fixes lane이 넣는다고 적었지만, 두 lane
+  어디에서도 넣지 않았습니다. small-fixes(ADR-0159)는 `assets/** -text` 줄만 더했고, 지금 기본 내용
+  (`scaffold::DEFAULT_GITATTRIBUTES`)에는 `merge=` 줄이 없습니다.
+- **결정.** 넣지 않습니다. driver 줄은 지금처럼 신뢰한 프로젝트에서 사용자가 부른 `stellar merge-driver install`만 더합니다
+  (ADR-0081 결정 9). 이유는 셋입니다.
+  - driver는 저장소 로컬 Git 설정(`merge.stellar.driver`)이 있어야 돌고, 이 설정은 commit되지 않습니다(`.git/config`). 기본
+    줄만으로는 clone한 누구에게도 driver가 돌지 않아 얻는 것이 없습니다.
+  - 설정이 반쯤 있는 저장소에서는 줄이 해가 됩니다. 아래 실험 3처럼 `merge.stellar.name`만 있고 driver 명령이 없으면 Git이 그
+    파일이 걸린 병합을 아예 멈춥니다. 기본 줄이 있으면 사용자가 driver를 등록하지 않았거나 지운 저장소도 이 상태에 걸릴 수
+    있습니다.
+  - driver를 쓸지 정하고 설치를 안내하고 설치 여부를 확인하는 일은 앱(셸)의 몫입니다. 지금 앱에는 그 화면이 없고 등록 경로는
+    `stellar merge-driver install` 하나입니다(`git grep install_driver` 결과 `crates/ops/src/candidate/install.rs`와
+    `tools/stellar-cli/src/merge_driver.rs`뿐).
+- **실험(Git 2.54.0, Apple Git-157, 전역·시스템 설정을 끈 새 저장소).** `.gitattributes`에 `*.txt merge=stellar`를 두고 한
+  파일의 줄을 두 branch에서 바꿔 `git merge`했습니다. `git check-attr merge f.txt`는 네 경우 모두 `stellar`입니다.
+
+| 저장소 로컬 설정 | 겹치지 않는 줄 변경 | 같은 줄 변경 |
+|---|---|---|
+| 1·2. `merge.stellar.*` 없음 | 내장 텍스트 병합, 깨끗이 합침(exit 0) | 내장 텍스트 병합, 충돌 표시와 unmerged stage 3개(exit 1) |
+| 3. `merge.stellar.name`만 있음 | `fatal: custom merge driver stellar lacks command line.`(exit 128), 병합 안 함 | 같음(exit 128), HEAD 그대로 |
+| 4·5. `merge.stellar.driver` 있음(호출을 기록하고 1로 끝나는 명령) | driver 호출, 충돌(exit 1) | driver 호출, 충돌(exit 1), 충돌 표시 없음(`%A` 그대로) |
+
+  - gitattributes 문서(`git help gitattributes`, merge 속성의 String 항목)는 "지정한 custom merge driver로 병합한다"고만 하고
+    driver가 정의되지 않았을 때를 적지 않습니다. 위 실험이 근거입니다.
+- **함께 고친 것.** `install_driver`는 `merge.stellar.name`을 쓰고 `merge.stellar.driver`를 썼습니다. 두 번째 쓰기가
+  실패하면 실험 3의 상태(이름만 있음)가 남아, 이미 `merge=stellar` 줄이 있는 저장소(다른 사람이 등록해 commit한 줄 포함)의
+  병합이 모두 멈췄습니다. 이제 driver 명령을 먼저 씁니다. driver만 남은 상태는 실험 4·5처럼 driver가 돕니다. 다시 실행하면
+  이름을 마저 씁니다(시험 `a_failed_install_never_leaves_a_name_without_the_driver`).
