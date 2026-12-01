@@ -7,7 +7,7 @@
 //!   document.stellar.yaml                                 문서·페이지·View 목록과 참조
 //!   pages/<page>/<view>.stellar.yaml                      View 하나와 node
 //!   pages/<page>/<view>/<frame>-<hash12>.stellar.yaml     큰 Frame 하위 파일($ref, ADR-0147)
-//!   pages/<page>/<view>/<부모>.part-<hash12>.stellar.yaml  형제 묶음 파일($ref, ADR-0147)
+//!   pages/<page>/<view>/<부모>.part-<hash12>[-<hash12>].stellar.yaml  형제 묶음 파일($ref, ADR-0147)
 //!   components/<이름>-<hash12>.stellar.yaml               컴포넌트 정의 하나
 //!   tokens/<set>.stellar.yaml                             token set 하나
 //!   assets/catalog.stellar.yaml                           이미지·글꼴·Text style 표
@@ -73,7 +73,8 @@ const FRAME_FORMAT: &str = "stellar-frame";
 const PART_FORMAT: &str = "stellar-part";
 /// 파일 머리(형식·버전·`frame`·`parent` 줄)와 크기 어림의 여유(bytes).
 const FILE_MARGIN: usize = 1024;
-/// `$ref` 항목 하나의 bytes 상한. 경로는 View slug(최대 77자)와 하위 파일 이름(최대 95자)이라 이 안에 듭니다.
+/// `$ref` 항목 하나의 bytes 상한. 경로는 View slug(최대 77자)와 하위 파일 이름(최대 108자: 둘째 이후 묶음 파일)이라
+/// 이 안에 듭니다.
 const REF_BYTES: usize = 256;
 
 /// 텍스트 원본이 담는 프로젝트 전체 의미.
@@ -348,26 +349,13 @@ impl ViewLayout<'_> {
         let head_bytes = write_canonical(&YamlValue::Mapping(head.clone())).len();
         let plan = self.plan(view_root, view_path, head_bytes)?;
         let path_of = |file: SubFile| -> String {
-            match file {
-                SubFile::Frame(id) => join(
-                    view_dir,
-                    &format!("{}{EXT}", frame_file_name(self.records[&id])),
-                ),
-                // 첫 묶음은 부모, 나머지는 시작 자식의 StableId 접미사입니다. 첫 자식을 지우거나 더 작은 StableId의
-                // 자식이 들어와도 첫 묶음 이름은 그대로입니다.
-                SubFile::Part(owner, index) => join(
-                    view_dir,
-                    &format!(
-                        "{}.part-{}{EXT}",
-                        slug(&self.records[&owner].display_name, "node"),
-                        id_suffix(if index == 0 {
-                            owner
-                        } else {
-                            plan.parts[&owner][index][0]
-                        })
-                    ),
-                ),
-            }
+            let name = match file {
+                SubFile::Frame(id) => frame_file_name(self.records[&id]),
+                SubFile::Part(owner, index) => {
+                    part_file_name(self.records[&owner], &plan.parts[&owner], index)
+                }
+            };
+            join(view_dir, &format!("{name}{EXT}"))
         };
         let mut pending = vec![(view_path.to_owned(), None)];
         while let Some((path, file)) = pending.pop() {
@@ -440,6 +428,23 @@ fn frame_file_name(record: &NodeRecord) -> String {
         slug(&record.display_name, "frame"),
         id_suffix(record.id)
     )
+}
+
+/// 묶음 파일 이름(확장자 제외, ADR-0147 결정 2). 첫 묶음은 `<부모 이름 slug>.part-<부모 접미사>`, 나머지는
+/// `<부모 이름 slug>.part-<부모 접미사>-<시작 자식 접미사>`입니다.
+///
+/// - 모든 묶음 이름에 부모 접미사가 있어, 부모와 그 자손이 둘 다 묶음을 가지고 이름 slug가 같아도(한국어 이름은 모두
+///   `node`) 경로가 겹치지 않습니다. 같은 부모의 묶음끼리는 시작 자식이 서로 달라 겹치지 않습니다.
+/// - 첫 묶음은 부모 접미사만이라 첫 자식을 지우거나 더 작은 StableId의 자식이 들어와도 이름이 그대로입니다.
+/// - slug에는 `.`이 없어 Frame 하위 파일 이름(`<slug>-<접미사>`)과 겹치지 않습니다.
+fn part_file_name(owner: &NodeRecord, groups: &[Vec<StableId>], index: usize) -> String {
+    let name = slug(&owner.display_name, "node");
+    let owner_suffix = id_suffix(owner.id);
+    if index == 0 {
+        format!("{name}.part-{owner_suffix}")
+    } else {
+        format!("{name}.part-{owner_suffix}-{}", id_suffix(groups[index][0]))
+    }
 }
 
 /// 묶음 경계 hash의 입력 접두(파일 이름 접미사 hash와 겹치지 않게 나눕니다).

@@ -203,13 +203,14 @@ nodes: [...]               # root 포함, StableId 오름차순, modifiers 없�
 
 ```text
 design/
-  document.stellar.yaml                                 문서·페이지·View 목록과 참조
-  pages/<page>/<view>.stellar.yaml                      View 하나와 node
-  pages/<page>/<view>/<frame>-<hash12>.stellar.yaml     큰 Frame 하위 파일($ref)
-  pages/<page>/<view>/<부모>.part-<hash12>.stellar.yaml  형제 묶음 파일($ref)
-  components/<이름>-<hash12>.stellar.yaml               컴포넌트 정의 하나
-  tokens/<set>.stellar.yaml                             token set 하나
-  assets/catalog.stellar.yaml                           이미지·글꼴·Text style 표
+  document.stellar.yaml                                          문서·페이지·View 목록과 참조
+  pages/<page>/<view>.stellar.yaml                               View 하나와 node
+  pages/<page>/<view>/<frame>-<hash12>.stellar.yaml              큰 Frame 하위 파일($ref)
+  pages/<page>/<view>/<부모>.part-<hash12>.stellar.yaml           형제 첫 묶음 파일($ref)
+  pages/<page>/<view>/<부모>.part-<hash12>-<hash12>.stellar.yaml  형제 둘째 이후 묶음 파일($ref)
+  components/<이름>-<hash12>.stellar.yaml                        컴포넌트 정의 하나
+  tokens/<set>.stellar.yaml                                      token set 하나
+  assets/catalog.stellar.yaml                                    이미지·글꼴·Text style 표
 ```
 
 ```yaml
@@ -263,7 +264,10 @@ nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오
 - slug가 이름을 다 담지 못하면(slug가 비었거나 이름에 ASCII가 아닌 문자·숫자가 있으면) 처음부터 `-<StableId SHA-256 앞 12자리>`를 붙입니다. 예: View "설정" → `view-<hash12>`, "설정 1" → `1-<hash12>`. 그래서 한국어 이름의 항목은 다른 항목이 생겨도 이름이 바뀌지 않고, 두 브랜치가 각각 더한 항목은 다른 파일입니다(ADR-0147 결정 4).
 - 그 밖의 항목은 같은 폴더에서 slug가 겹칠 때만 겹친 항목 모두에 접미사를 붙입니다. 처음부터 접미사가 붙는 항목은 겹침 수에 넣지 않습니다. 접미사 없는 이름이 다른 항목의 `<slug>-<hash12>`와 글자까지 같으면 그 항목에도 접미사를 붙입니다.
 - 분할 Frame 하위 파일은 항상 `<slug>-<StableId SHA-256 앞 12자리>`입니다(slug가 비면 `frame`).
-- 묶음 파일은 `<부모 이름 slug>.part-<hash12>`입니다(slug가 비면 `node`). 첫 묶음의 hash12는 부모 StableId, 나머지는 그 묶음을 시작한 자식 StableId의 SHA-256 앞 12자리입니다. 이름에 `.`이 있어 Frame 하위 파일과 겹치지 않습니다.
+- 묶음 파일의 첫 묶음은 `<부모 이름 slug>.part-<부모 hash12>`, 둘째 이후 묶음은 `<부모 이름 slug>.part-<부모 hash12>-<시작 자식 hash12>`입니다(slug가 비면 `node`, hash12는 StableId SHA-256 앞 12자리).
+  - 모든 묶음 이름에 부모 hash12가 있어, 부모와 그 자손이 둘 다 묶음을 가지고 이름 slug가 같아도(한국어 이름은 모두 `node`, 기본 이름 "Group"은 둘 다 `group`) 경로가 겹치지 않습니다. 같은 부모의 묶음끼리는 시작 자식이 달라 겹치지 않습니다.
+  - 첫 묶음 이름은 부모만으로 정해져, 첫 자식을 지우거나 더 작은 StableId의 자식이 들어와도 그대로입니다.
+  - slug에는 `.`이 없어 묶음 이름은 Frame 하위 파일 이름(`<slug>-<hash12>`)과 겹치지 않습니다.
 
 ### 분할
 

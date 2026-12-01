@@ -29,6 +29,7 @@ use stellar_project::document_io::source_v4::project::{
     MAX_PROJECT_FILES, SPLIT_FILE_BYTES,
 };
 use stellar_project::yaml::loader::MAX_INPUT_BYTES;
+use stellar_storage::hash::ContentHash;
 
 fn sid(n: u64) -> StableId {
     StableId::new_v7(7_000_000 + n, 0, n)
@@ -353,6 +354,87 @@ fn part_boundaries_stay_put_under_small_edits() {
     assert_eq!(paths.len(), 1, "{paths:?}");
     let (paths, _) = changes(&before, &build(4_001, None, None));
     bounded(&paths, "insert");
+}
+
+/// 묶음 경계 hash(ADR-0147 결정 2)의 `u / 2^64`. 시험에서 묶음을 시작할 자식을 고르는 데 씁니다.
+fn boundary_point(id: StableId) -> f64 {
+    let mut input = b"stellar/part-boundary/v1\0".to_vec();
+    input.extend_from_slice(&id.to_bytes());
+    let digest = ContentHash::compute(&input);
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest.digest()[..8]);
+    u64::from_be_bytes(head) as f64 / 2f64.powi(64)
+}
+
+/// 파일 이름의 StableId 접미사(SHA-256 앞 12자리).
+fn id_suffix(id: StableId) -> String {
+    ContentHash::compute(&id.to_bytes()).digest_hex()[..12].to_owned()
+}
+
+/// 부모 `outer`의 둘째 이후 묶음이 자식 `inner`로 시작하고 `inner`도 자기 묶음을 가지면, 두 부모의 이름 slug가 같아도
+/// (한국어 이름은 모두 `node`, 기본 이름 "Group"은 둘 다 `group`) 묶음 파일 경로가 겹치지 않습니다. 첫 묶음은
+/// `<slug>.part-<부모 접미사>`, 나머지는 `<slug>.part-<부모 접미사>-<시작 자식 접미사>`입니다(ADR-0147 결정 2).
+#[test]
+fn part_files_of_nested_owners_with_the_same_slug_get_distinct_paths() {
+    let outer = sid(50);
+    // 묶음 경계 hash가 아주 작은 StableId라 몫이 수백 bytes만 되어도 새 묶음을 시작합니다.
+    let inner = sid((900_000_u64..)
+        .find(|n| boundary_point(sid(*n)) < 0.0005)
+        .unwrap());
+    for (outer_name, inner_name, slug) in [("목록", "항목", "node"), ("Group", "Group", "group")]
+    {
+        let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11)).node(
+            outer,
+            sid(11),
+            outer_name,
+            NodePayload::Fragment(FragmentPayload),
+        );
+        for n in 0..3_500 {
+            doc = doc.node(sid(100_000 + n), outer, &format!("r{n}"), rectangle());
+        }
+        doc = doc.node(
+            inner,
+            outer,
+            inner_name,
+            NodePayload::Fragment(FragmentPayload),
+        );
+        for n in 0..3_500 {
+            doc = doc.node(sid(2_000_000 + n), inner, &format!("q{n}"), rectangle());
+        }
+        let files = round_trip(doc.model());
+        let parts: Vec<&str> = files
+            .keys()
+            .filter_map(|path| path.strip_prefix("pages/page/main/"))
+            .filter(|name| name.contains(".part-"))
+            .collect();
+        for expected in [
+            format!("{slug}.part-{}.stellar.yaml", id_suffix(outer)),
+            format!("{slug}.part-{}.stellar.yaml", id_suffix(inner)),
+            format!(
+                "{slug}.part-{}-{}.stellar.yaml",
+                id_suffix(outer),
+                id_suffix(inner)
+            ),
+        ] {
+            assert!(
+                parts.contains(&expected.as_str()),
+                "{outer_name}: {expected} 없음: {parts:?}"
+            );
+        }
+        // 묶음 파일마다 이름에 자기 부모의 접미사가 있습니다.
+        for name in &parts {
+            let text = &files[&format!("pages/page/main/{name}")];
+            let owner = if text.contains(&format!("parent: \"{outer}\"\n")) {
+                outer
+            } else {
+                inner
+            };
+            assert!(
+                name.starts_with(&format!("{slug}.part-{}", id_suffix(owner))),
+                "{name}"
+            );
+        }
+    }
 }
 
 /// reader는 묶음 파일의 참조 규칙을 지킵니다: `parent`가 참조한 파일에 없거나, 묶음에 `parent` 자신이 있거나, `parent`의
