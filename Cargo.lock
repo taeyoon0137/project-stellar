@@ -392,6 +392,7 @@ dependencies = [
  "stellar-export",
  "stellar-git-porcelain",
  "stellar-integrity",
+ "stellar-parser-worker",
  "stellar-project",
  "stellar-scene",
  "stellar-semantic-diff",

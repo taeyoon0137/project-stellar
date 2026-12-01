@@ -54,7 +54,7 @@
 | `stellar-terminal` | core-types |
 | `stellar-codegen` | core-types, target-profile, accessibility, layout |
 | `stellar-prototype` | core-types, expressions, document, bindings |
-| `stellar-ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, diagnostics, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene, assets, dependencies |
+| `stellar-ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, diagnostics, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene, assets, dependencies, parser-worker |
 | `stellar-integrity` | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile |
 | `stellar-cli` | ops, diagnostics |
 | `stellar-parser-worker` | assets, text, export |
@@ -148,6 +148,7 @@ graph TD
   ops --> export
   ops --> scene
   ops --> assets
+  ops --> parser_worker
   integrity --> core_types
   integrity --> document
   integrity --> commands
@@ -219,6 +220,9 @@ ADR-0005 §8 crate 배치 표의 "전이적으로도 도달 금지" 열입니다
 - `document`·`bindings`는 표현식 AST를 저장·평가 입력으로 쓰므로 `expressions`에 의존합니다. `project`는 Command 단위 자동 저장·복구를 위해 `commands`·`history`에 의존하고, 프로젝트·시스템 폰트 등록(XIII.6)을 위해 `text`에 의존합니다(2026-11-14, 순환 없음).
 - `project`는 `stellar.yaml`의 Target Profile 절을 `target-profile`의 절 모델 하나로 읽고 쓰려고 `target-profile`에 의존합니다(ADR-0159 결정 4). `target-profile`은 `core-types`에만 의존하므로 순환이 없습니다.
 - `ops`는 `stellar git` 명령(ADR-0080)의 Git 경로를 위해 `git-porcelain`에 직접 의존합니다(ADR-0005 §8 표 개정, 순환 없음).
+- `ops`는 신뢰하지 않는 이미지·글꼴 bytes를 정책에 따라 worker process에서 해석하는 job을 쓰려고 `parser-worker` library에
+  의존합니다(ADR-0160). `runtime`과 `stellar-cli`는 `ops`를 통해서만 씁니다. `parser-worker`는 `ops`·`project`에 닿지
+  않으므로 순환이 없습니다. `project`는 `parser-worker`에 의존하지 않고 글꼴 검사 interface(`fonts::check`)만 둡니다.
 - `codegen`(ADR-0049)은 문서·binding 계층에 의존하지 않고 target-profile·accessibility·layout의 지역 모델로 만든
   IR만 읽습니다. 생성 코드를 되읽는 crate는 없습니다(단방향, 2026-11-14).
 - 셸 경계(`ffi`)는 문서·프로젝트 작업에 `runtime`을 통해서만 도달합니다(ADR-0013, 2026-11-14).

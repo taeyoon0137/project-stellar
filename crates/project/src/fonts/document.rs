@@ -1,4 +1,5 @@
 //! 문서 style 표에 등록된 project 글꼴 record를 검증하고 같은 bytes만 다시 엽니다.
+use super::check::FontFaceCheck;
 use super::project_font::{ProjectFaceError, ProjectFontRecord};
 use std::{path::Path, sync::OnceLock};
 use stellar_assets::{
@@ -38,10 +39,13 @@ pub fn verify_document_font_assets(
 }
 
 /// project 글꼴의 저장된 기록을 사용합니다. 경로·family 이름으로 시스템 파일을 검색하지 않습니다.
+///
+/// 앱 process가 bytes를 열기 전에 `check`(프로젝트 격리 정책의 글꼴 검사, ADR-0160)를 거칩니다.
 pub fn load_document_face(
     root: &Path,
     styles: &DocumentTextStyles,
     face: &FontFaceRef,
+    check: &dyn FontFaceCheck,
 ) -> Result<stellar_text::shaping::FontFace, ProjectFaceError> {
     let entry = styles
         .fonts
@@ -55,5 +59,11 @@ pub fn load_document_face(
     catalog
         .insert(font.asset_id(), asset)
         .map_err(|_| ProjectFaceError::ReferenceMismatch)?;
-    font.load_face(face, &catalog, &AssetStore::new(root), import_policy())
+    font.load_face(
+        face,
+        &catalog,
+        &AssetStore::new(root),
+        import_policy(),
+        check,
+    )
 }

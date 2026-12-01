@@ -19,6 +19,7 @@ use stellar_export::text::NoText;
 use stellar_storage::atomic_file::write_file_atomic;
 
 use crate::export_view::{prepare_view, SkippedNode, ViewExportError, ViewExportRequest};
+use crate::parser_isolation::{snapshot_parser_isolation, ParserIsolation};
 use crate::snapshot::ProjectSnapshot;
 
 /// 저장 View SVG 내보내기 실패.
@@ -68,12 +69,22 @@ pub struct RenderedViewSvg {
     pub accepted: Vec<String>,
 }
 
-/// 저장 View를 SVG 문서로 씁니다. 출력 경로에는 쓰지 않습니다(경로는 확장자 검사에만 씁니다).
+/// 저장 View를 SVG 문서로 씁니다. 출력 경로에는 쓰지 않습니다(경로는 확장자 검사에만 씁니다). 이미지 asset 해석
+/// 위치는 사용자 설정과 프로젝트 신뢰로 정합니다(ADR-0160).
 pub fn render_view_svg(
     snapshot: &ProjectSnapshot,
     request: &ViewExportRequest,
 ) -> Result<RenderedViewSvg, ViewSvgError> {
-    let prepared = prepare_view(snapshot, request, ExportFormat::Svg)?;
+    render_view_svg_with(snapshot, request, &snapshot_parser_isolation(snapshot))
+}
+
+/// [`render_view_svg`]에 이미지 asset 해석 위치를 직접 넘긴 버전.
+pub fn render_view_svg_with(
+    snapshot: &ProjectSnapshot,
+    request: &ViewExportRequest,
+    parsers: &ParserIsolation,
+) -> Result<RenderedViewSvg, ViewSvgError> {
+    let prepared = prepare_view(snapshot, request, ExportFormat::Svg, parsers)?;
     let document = write_svg(
         &prepared.export,
         prepared.assets.as_ref(),
@@ -105,12 +116,22 @@ pub struct ViewSvgOutcome {
     pub accepted: Vec<String>,
 }
 
-/// 저장 View를 SVG로 써 요청 경로에 atomic 저장합니다.
+/// 저장 View를 SVG로 써 요청 경로에 atomic 저장합니다. 이미지 asset 해석 위치는 사용자 설정과 프로젝트 신뢰로
+/// 정합니다(ADR-0160).
 pub fn export_view_svg(
     snapshot: &ProjectSnapshot,
     request: &ViewExportRequest,
 ) -> Result<ViewSvgOutcome, ViewSvgError> {
-    let rendered = render_view_svg(snapshot, request)?;
+    export_view_svg_with(snapshot, request, &snapshot_parser_isolation(snapshot))
+}
+
+/// [`export_view_svg`]에 이미지 asset 해석 위치를 직접 넘긴 버전.
+pub fn export_view_svg_with(
+    snapshot: &ProjectSnapshot,
+    request: &ViewExportRequest,
+    parsers: &ParserIsolation,
+) -> Result<ViewSvgOutcome, ViewSvgError> {
+    let rendered = render_view_svg_with(snapshot, request, parsers)?;
     write_file_atomic(&request.output, rendered.document.as_bytes()).map_err(|error| {
         ViewSvgError::Save {
             path: request.output.clone(),

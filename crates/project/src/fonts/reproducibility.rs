@@ -242,6 +242,7 @@ mod tests {
         stellar_assets::origin::OriginKey::generate().expect("출처 key 생성")
     }
     use super::*;
+    use crate::fonts::check::InProcessFonts;
     use crate::fonts::license::FontLicenseInfo;
     use crate::fonts::project_font::import_project_font;
     use crate::fonts::system::{SystemFontDiscovery, SystemFontLimits};
@@ -283,6 +284,7 @@ mod tests {
             AssetId::from_bytes([1; 16]),
             &source,
             FontLicenseInfo::new(),
+            &InProcessFonts,
         )
         .unwrap()
         .font;

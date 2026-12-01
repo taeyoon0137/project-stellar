@@ -110,6 +110,12 @@ pub mod export_png;
 /// 저장 View 이미지 내보내기 공용 준비: scene 변환·입력 고정·사전 진단 (XXIV.1.4, ADR-0142).
 pub mod export_view;
 
+/// 신뢰하지 않는 이미지·글꼴 bytes의 해석 위치 정책: 사용자 설정 × 프로젝트 신뢰 (ADR-0143, ADR-0160).
+pub mod parser_isolation;
+
+/// parser worker job(PNG 검사·font 검사)과 worker 실행 파일 응답 처리 (ADR-0143, ADR-0160).
+pub use stellar_parser_worker as parser_worker;
+
 /// 저장 View → SVG 파일 (XXIV.1.4, ADR-0142).
 pub mod export_svg;
 

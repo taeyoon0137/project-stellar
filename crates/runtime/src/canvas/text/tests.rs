@@ -5,6 +5,7 @@ use stellar_assets::{
 use stellar_core_types::text::UserText;
 use stellar_document::text::{Paragraph, TextPayload};
 use stellar_project::fonts::{
+    check::InProcessFonts,
     license::FontLicenseInfo,
     project_font::{import_project_font, ProjectFaceError, ProjectFontRecord},
 };
@@ -51,6 +52,7 @@ fn project_font_content_to_positioned_outlines_and_line_hits() {
         AssetId::from_bytes([1; 16]),
         &file,
         FontLicenseInfo::default(),
+        &InProcessFonts,
     )
     .unwrap();
     let object = store.content_path(&imported.asset.object_path);
@@ -62,7 +64,7 @@ fn project_font_content_to_positioned_outlines_and_line_hits() {
         .insert(font.asset_id(), imported.asset.record.clone())
         .unwrap();
     let face = font
-        .load_face(&reference, &catalog, &store, &policy)
+        .load_face(&reference, &catalog, &store, &policy, &InProcessFonts)
         .unwrap();
     let mut registry = InMemoryFontRegistry::new();
     let handle = registry
@@ -203,7 +205,7 @@ fn project_font_content_to_positioned_outlines_and_line_hits() {
 
     let foreign = FontFaceRef::new(FontSource::System, reference.file_hash(), 0, vec![]);
     assert!(matches!(
-        font.load_face(&foreign, &catalog, &store, &policy),
+        font.load_face(&foreign, &catalog, &store, &policy, &InProcessFonts),
         Err(ProjectFaceError::ReferenceMismatch)
     ));
     let size = imported.asset.record.size;
@@ -212,7 +214,7 @@ fn project_font_content_to_positioned_outlines_and_line_hits() {
         .is_err());
     std::fs::write(object, vec![0u8; size as usize]).unwrap();
     assert!(matches!(
-        font.load_face(&reference, &catalog, &store, &policy),
+        font.load_face(&reference, &catalog, &store, &policy, &InProcessFonts),
         Err(ProjectFaceError::MissingAsset)
     ));
     std::fs::remove_dir_all(dir).unwrap();
@@ -244,6 +246,7 @@ pub(super) fn project_font_styles(
         AssetId::from_stable_id(asset),
         &file,
         FontLicenseInfo::default(),
+        &InProcessFonts,
     )
     .unwrap();
     std::fs::remove_file(file).unwrap();

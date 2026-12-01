@@ -31,17 +31,24 @@ pub enum ParserKind {
     PngDecode,
     /// font face 검사(`stellar-text` font probe).
     FontProbe,
+    /// PNG 검사: decode를 끝까지 실행하고 pixel 없이 크기·형식만 돌려줍니다(ADR-0160 결정 5).
+    PngCheck,
 }
 
 impl ParserKind {
     /// 모든 종류(code 순).
-    pub const ALL: [ParserKind; 2] = [ParserKind::PngDecode, ParserKind::FontProbe];
+    pub const ALL: [ParserKind; 3] = [
+        ParserKind::PngDecode,
+        ParserKind::FontProbe,
+        ParserKind::PngCheck,
+    ];
 
     /// frame code.
     pub const fn code(self) -> u16 {
         match self {
             ParserKind::PngDecode => 1,
             ParserKind::FontProbe => 2,
+            ParserKind::PngCheck => 3,
         }
     }
 
@@ -55,6 +62,7 @@ impl ParserKind {
         match self {
             ParserKind::PngDecode => "png-decode",
             ParserKind::FontProbe => "font-probe",
+            ParserKind::PngCheck => "png-check",
         }
     }
 }

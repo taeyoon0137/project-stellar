@@ -338,6 +338,14 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
 - headless 도구에는 래스터 경계 rasterizer가 없습니다. shadow·blur·Normal이 아닌 blend가 있는 View는 PNG가
   `png-unsupported`, SVG가 `svg-rejected`로 실패하고 파일을 쓰지 않습니다. 근사하거나 조용히 빼지 않습니다.
 - `--profile`은 PNG 색 profile(srgb·display-p3)입니다. SVG에 주면 사용법 오류입니다.
+- 이미지 asset의 PNG는 신뢰하지 않은 프로젝트에서 기본으로 별도 worker process(`stellar-parser-worker`)가 먼저
+  해석합니다(ADR-0160). worker는 `stellar`와 같은 폴더에서 찾고, 환경 변수 `STELLAR_PARSER_WORKER`(절대 경로)로 바꿀 수
+  있습니다. worker가 없거나 crash·시간 초과·메모리 상한으로 결과를 내지 못하면 `png-rejected`·`svg-rejected`(종료 1)로
+  실패하고 파일을 쓰지 않습니다. worker 없음·시간·메모리 상한이면 메시지가 지금 설정 값에 맞는 해결 방법을 알립니다.
+  `STELLAR_PARSER_ISOLATION`은 `auto`(기본: 신뢰한 프로젝트만 앱 안에서 해석), `worker`, `in-process`이고 그 밖의 값은
+  `worker`로 읽습니다.
+- 검사의 worker 메모리 상한은 PNG 해석 상한에서 계산합니다. 그래서 해석 상한 안의 이미지(최대 8192×8192 16-bit RGBA
+  등)는 worker 메모리 상한으로 거부되지 않습니다.
 - `web|styles|swiftui|appkit|compose`는 `--out-dir`이 없으면 지금처럼 JSON에 생성 결과를 담습니다. `--out-dir`이 있으면
   같은 생성 결과를 생성 파일(`index.html`, `styles.js`, `StellarView.swift`, `stellar/generated/StellarView.kt`)로 씁니다.
   `export styles --out-dir`는 `--target react-native`만 받습니다(Web CSS는 `export web`의 `index.html`에 있음).
