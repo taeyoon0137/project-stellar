@@ -13,6 +13,8 @@
 //! | missing library | `stellar_dependencies::library_load`(XV.5.5) | [`libraries`]·[`library_refs`] | 프로젝트·문서 |
 //! | target unsupported | `stellar_target_profile::validate::validate_profiles`(IX.10.8) | [`target_profiles`] | 문서 |
 //! | migration warning | project schema 판정(IX.11.21)의 메모리 migration | [`migration`] | 프로젝트 |
+//! | unreferenced asset | `stellar_ops::asset_cleanup`의 catalog·참조·`assets/` 대조(ADR-0159 결정 5) | [`unreferenced_assets`] | 프로젝트 |
+//! | asset line endings | `stellar_ops::asset_cleanup`의 `.gitattributes` 검사(ADR-0159 결정 1·5) | [`asset_line_endings`] | 프로젝트 |
 
 use std::collections::BTreeSet;
 
@@ -575,6 +577,78 @@ pub fn migration(from: u32, to: u32) -> Contribution {
                 "schema {from} generation을 {to}로 메모리에서 migration해 읽기 전용으로 열었습니다(`stellar migrate`로 기록해야 편집할 수 있음)"
             ),
         )],
+        footprint: Footprint::independent(),
+    }
+}
+
+/// 정리 명령 이름(진단 설명에 넣어 사용자가 다음 동작을 알게 함).
+const ASSETS_GC_COMMAND: &str = "stellar assets gc";
+/// `.gitattributes` 보호 명령 이름.
+const ASSETS_ATTRIBUTES_COMMAND: &str = "stellar assets attributes";
+
+/// 참조 없는 이미지 record(`records`, asset StableId)와 어떤 record도 가리키지 않는 에셋 파일(`files`, content hash
+/// 문자열)을 진단으로 바꿉니다(프로젝트 단위, 정보). 판정은 호출자(`stellar_ops::asset_cleanup`)가 합니다. 파일 경로는
+/// 넣지 않습니다. 자동으로 지우지 않으므로(undo가 되살릴 수 있음) 정보 수준이며 정리는 명시 명령입니다.
+pub fn unreferenced_assets(records: &[StableId], files: &[String]) -> Contribution {
+    let mut diagnostics: Vec<Diagnostic> = records
+        .iter()
+        .map(|id| {
+            make(
+                origins::UNREFERENCED_ASSETS,
+                None,
+                DiagnosticKind::UnreferencedAsset,
+                Severity::Info,
+                Some(*id),
+                None,
+                "unreferenced-image-record",
+                id.to_string(),
+                format!(
+                    "이미지 record {id}를 참조하는 node가 없습니다(`{ASSETS_GC_COMMAND}`로 정리)"
+                ),
+            )
+        })
+        .collect();
+    diagnostics.extend(files.iter().map(|hash| {
+        make(
+            origins::UNREFERENCED_ASSETS,
+            None,
+            DiagnosticKind::UnreferencedAsset,
+            Severity::Info,
+            None,
+            None,
+            "unreferenced-asset-file",
+            hash.clone(),
+            format!("에셋 파일 {hash}를 가리키는 record가 없습니다(`{ASSETS_GC_COMMAND}`로 정리)"),
+        )
+    }));
+    Contribution {
+        diagnostics,
+        footprint: Footprint::independent(),
+    }
+}
+
+/// `.gitattributes`가 `assets/` 아래 파일의 줄 끝 변환을 끄지 않으면 경고 하나를 냅니다(프로젝트 단위). 판정은 호출자가
+/// 합니다. 줄은 앞으로 할 commit만 막으므로 이미 commit된 에셋을 다시 commit해야 한다는 것도 설명에 넣습니다.
+pub fn asset_line_endings(protected: bool) -> Contribution {
+    let diagnostics = if protected {
+        Vec::new()
+    } else {
+        vec![make(
+            origins::ASSET_LINE_ENDINGS,
+            None,
+            DiagnosticKind::AssetLineEndings,
+            Severity::Warning,
+            None,
+            None,
+            "asset-text-conversion",
+            "assets",
+            format!(
+                "`.gitattributes`가 에셋 폴더의 줄 끝 변환을 끄지 않아 SVG 같은 텍스트형 에셋이 commit 뒤 원본 bytes와 달라질 수 있습니다(`{ASSETS_ATTRIBUTES_COMMAND}`로 `assets/** -text` 추가). 이미 commit된 텍스트형 에셋은 줄을 더한 뒤 원본 bytes를 가진 작업 트리에서 다시 commit해야 고쳐집니다"
+            ),
+        )]
+    };
+    Contribution {
+        diagnostics,
         footprint: Footprint::independent(),
     }
 }

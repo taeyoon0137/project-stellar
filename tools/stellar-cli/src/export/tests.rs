@@ -234,6 +234,7 @@ const COMMAND_INVENTORY: &[&str] = &[
     "library",
     "text-source",
     "cache",
+    "assets",
     "diagnostics",
     "merge-driver",
 ];

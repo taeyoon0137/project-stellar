@@ -34,7 +34,9 @@ use stellar_dependencies::declaration::{
 };
 use stellar_dependencies::graph::DependencyPath;
 use stellar_project::lock::{Lockfile, ResolvedDependency};
-use stellar_project::manifest::{Dependency, Manifest, ProjectMeta, TargetProfile};
+use stellar_project::manifest::{
+    Dependency, LegacyTargetProfile, Manifest, ProjectMeta, ProjectTargetProfiles,
+};
 use stellar_project::yaml::loader::{
     MAX_EVENT_LOOKAHEAD_CHARS, MAX_INPUT_BYTES, MAX_NESTING_DEPTH,
 };
@@ -484,12 +486,13 @@ fn model_seeds() -> Vec<Vec<u8>> {
             id: "0195c530-3acd-7bc1-8414-c213f61cb965".to_string(),
             name: "Fuzz Seed".to_string(),
         },
-        target_profiles: vec![TargetProfile {
+        target_profiles: ProjectTargetProfiles::from_legacy(vec![LegacyTargetProfile {
             id: "apple-desktop".to_string(),
             platform: "apple".to_string(),
             minimum_os: Some("26.0".to_string()),
             baseline: Some("modern".to_string()),
-        }],
+        }])
+        .expect("legacy profile"),
         dependencies: vec![Dependency {
             name: LogicalName::new("design-system").expect("name"),
             library_id: "0195c530-3acd-7bc1-8414-c213f61cb966"

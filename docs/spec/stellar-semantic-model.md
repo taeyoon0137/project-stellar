@@ -1031,8 +1031,9 @@ side가 실패해도 다른 side와 raw conflict 목록은 그대로 씁니다. 
 - current pointer `design/current`는 manifest hash 한 줄입니다(형식 명세 §11). 두 branch가 같은 문서를 서로
   다르게 저장한 뒤 병합하면 Stellar conflict 경로는 `design/current` 하나이고, 세 side는 각자 자기 generation을
   엽니다(통합 테스트 `crates/project/tests/conflict_project_open.rs`).
-- 새 프로젝트의 `.gitattributes`는 `* text=auto eol=lf`와 흔한 이미지 확장자 `binary` 표시만 담습니다
-  (`project::scaffold::DEFAULT_GITATTRIBUTES`). Stellar 전용 merge driver나 `.starchunk`·`.starmanifest`의
+- 새 프로젝트의 `.gitattributes`는 `* text=auto eol=lf`, 흔한 이미지 확장자 `binary` 표시, 마지막 줄
+  `assets/** -text`를 담습니다(`project::scaffold::DEFAULT_GITATTRIBUTES`). 마지막 줄은 에셋 파일(content hash
+  이름)의 줄 끝 변환을 끕니다(ADR-0159 결정 1). Stellar 전용 merge driver나 `.starchunk`·`.starmanifest`의
   binary 표시는 없습니다.
 
 ### 7.6 미구현 (현재 구현)

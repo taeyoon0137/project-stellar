@@ -30,13 +30,36 @@ pub(super) fn read_target_profiles(cached: &CachedRead) -> J {
         .snapshot
         .manifest()
         .target_profiles
-        .iter()
+        .summaries()
+        .into_iter()
         .map(|p| {
+            let number = |n: Option<i64>| n.map_or(J::Null, J::int);
+            // 앞 네 키는 ADR-0159 전 출력과 같습니다(CLI `inspect`와 같은 항목 모양).
             J::object(vec![
-                ("id", J::string(&p.id)),
-                ("platform", J::string(&p.platform)),
+                ("id", J::string(p.id)),
+                ("platform", J::string(p.platform)),
                 ("minimum_os", J::opt_string(p.minimum_os.as_deref())),
                 ("baseline", J::opt_string(p.baseline.as_deref())),
+                ("legacy", J::Bool(p.legacy)),
+                ("default", J::Bool(p.default)),
+                (
+                    "profile_schema_version",
+                    number(p.profile_schema_version.map(i64::from)),
+                ),
+                (
+                    "registry_version",
+                    number(p.registry_version.map(i64::from)),
+                ),
+                ("apple_platform", J::opt_string(p.apple_platform)),
+                ("api_level", number(p.api_level.map(i64::from))),
+                (
+                    "ui_system_version",
+                    J::opt_string(p.ui_system_version.as_deref()),
+                ),
+                (
+                    "capability_set_version",
+                    number(p.capability_set_version.map(i64::from)),
+                ),
             ])
         })
         .collect();

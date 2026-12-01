@@ -116,9 +116,9 @@ pub const DIAGNOSTICS: ToolDef = ToolDef {
     name: "document.diagnostics",
     title: "Integrity diagnostics",
     description:
-        "저장 프로젝트의 무결성 진단(미해결 참조·migration 등)을 종류·심각도·문서·source로 필터해 페이지로 읽습니다",
+        "저장 프로젝트의 무결성 진단(미해결 참조·migration·참조 없는 에셋 등)을 종류·심각도·문서·source로 필터해 페이지로 읽습니다",
     input_schema: concat!(
-        r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string"},"project_only":{"type":"boolean"},"kinds":{"type":"array","maxItems":16,"items":{"type":"string","enum":["orphaned-binding","missing-token","missing-font","missing-asset","missing-library","missing-node","missing-component","invalid-accessibility","target-unsupported","migration-warning"]}},"min_severity":{"type":"string","enum":["info","warning","error"]},"source":{"type":"string"},"#,
+        r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string"},"project_only":{"type":"boolean"},"kinds":{"type":"array","maxItems":16,"items":{"type":"string","enum":["orphaned-binding","missing-token","missing-font","missing-asset","missing-library","missing-node","missing-component","invalid-accessibility","target-unsupported","migration-warning","unreferenced-asset","asset-line-endings"]}},"min_severity":{"type":"string","enum":["info","warning","error"]},"source":{"type":"string"},"#,
         page_args!(),
         r#"}}"#
     ),

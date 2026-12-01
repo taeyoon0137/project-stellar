@@ -431,6 +431,7 @@ dependencies = [
  "stellar-git-porcelain",
  "stellar-history",
  "stellar-storage",
+ "stellar-target-profile",
  "stellar-text",
  "yaml-rust2",
 ]

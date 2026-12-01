@@ -5,13 +5,14 @@
 `stellar component-source`는 빈 공개 인터페이스와 자유 배치 Frame 트리로 이루어진 컴포넌트를 독립 YAML 파일에 저장합니다. 지정한 폴더가 원본이고 `check`는 여기서 실제 `ComponentLibrary`를 재조립합니다. 예를 들어 다음 명령은 이름이 같은 컴포넌트 두 개를 생성합니다.
 
 ```sh
-mkdir -p design/components
 stellar component-source create design/components 버튼 0195c530-3acd-7bc1-8414-c213f61cb965 0195c530-3acd-7bc1-8414-c213f61cb966
 stellar component-source create design/components 버튼 0195c530-3acd-7bc1-8414-c213f61cb967 0195c530-3acd-7bc1-8414-c213f61cb968
 stellar component-source check design/components
 ```
 
-위 명령이 만드는 파일은 `버튼-8c5619572809.stellar.yaml`과 `버튼-bc6dfb3d3aea.stellar.yaml`입니다.
+위 명령이 만드는 파일은 `버튼-8c5619572809.stellar.yaml`과 `버튼-bc6dfb3d3aea.stellar.yaml`입니다. 새 프로젝트에는
+`design/components/`가 없으므로 첫 `create`가 그 폴더 한 단계만 만들고 빈 라이브러리로 시작합니다. 부모 폴더가 없거나
+그 자리에 끊긴 symlink 같은 다른 항목이 있으면 만들지 않습니다(ADR-0159 결정 2).
 
 - 파일명은 `<컴포넌트 이름>-<접미사>.stellar.yaml`입니다. 접미사는 component StableId 16바이트의 SHA-256 digest 앞 12자리 소문자 hex입니다. 파일 내부의 `component.id`와 `component.root`는 전체 StableId입니다. 이름은 파일 이름으로 쓸 수 있어야 하고 전체 파일명은 UTF-8 255바이트 이하여야 합니다. 중복 ID와 대소문자 무시 파일명 충돌은 거부합니다.
 - 쓰기 버전은 `schema_version: "3"` 하나입니다([ADR-0061](../adr/ADR-0061-text-source-format-and-layout.md) 결정 4). 최상위 키는 `format: "stellar-component"`, `schema_version`, `component`, `root_node`와 자식이 있을 때의 `children`입니다. `component`는 `id`, `name`, `root`를 가집니다. `root_node`와 `children`의 각 항목은 공통 노드 필드(`id`, `parent`, `order_key`, `visible`, `locked`, `display_name`, `kind`, `payload`)를 가진 Frame 레코드입니다. 루트는 부모가 없는 Frame이어야 합니다.

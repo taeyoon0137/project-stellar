@@ -110,13 +110,36 @@ fn probe_fields(git_link: GitLink, manifest: &Manifest) -> Vec<(&'static str, Js
             JsonValue::Array(
                 manifest
                     .target_profiles
-                    .iter()
+                    .summaries()
+                    .into_iter()
                     .map(|p| {
+                        let number = |n: Option<i64>| n.map_or(JsonValue::Null, JsonValue::int);
+                        // 앞 네 키는 ADR-0159 전 출력과 같습니다. 나머지는 현재 형식 항목의 값입니다(없으면 null).
                         JsonValue::object(vec![
-                            ("id", JsonValue::string(p.id.clone())),
-                            ("platform", JsonValue::string(p.platform.clone())),
+                            ("id", JsonValue::string(p.id)),
+                            ("platform", JsonValue::string(p.platform)),
                             ("minimum_os", JsonValue::opt_string(p.minimum_os.as_deref())),
                             ("baseline", JsonValue::opt_string(p.baseline.as_deref())),
+                            ("legacy", JsonValue::Bool(p.legacy)),
+                            ("default", JsonValue::Bool(p.default)),
+                            (
+                                "profile_schema_version",
+                                number(p.profile_schema_version.map(i64::from)),
+                            ),
+                            (
+                                "registry_version",
+                                number(p.registry_version.map(i64::from)),
+                            ),
+                            ("apple_platform", JsonValue::opt_string(p.apple_platform)),
+                            ("api_level", number(p.api_level.map(i64::from))),
+                            (
+                                "ui_system_version",
+                                JsonValue::opt_string(p.ui_system_version.as_deref()),
+                            ),
+                            (
+                                "capability_set_version",
+                                number(p.capability_set_version.map(i64::from)),
+                            ),
                         ])
                     })
                     .collect(),

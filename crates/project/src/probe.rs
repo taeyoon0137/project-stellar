@@ -363,7 +363,7 @@ mod tests {
                 id: "0195c530-3acd-7bc1-8414-c213f61cb965".to_string(),
                 name: "My Project".to_string(),
             },
-            target_profiles: Vec::new(),
+            target_profiles: Default::default(),
             dependencies: Vec::new(),
             style_defaults: None,
         }

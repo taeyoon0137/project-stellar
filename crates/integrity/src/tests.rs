@@ -716,3 +716,57 @@ fn incremental_result_equals_full_recheck_on_random_command_sequences() {
         "일부 변경은 재검사 없이 지나감 {skipped}/{steps}"
     );
 }
+
+#[test]
+fn unreferenced_asset_and_line_ending_producers_are_project_scoped_and_round_trip() {
+    // ADR-0159 결정 5: 참조 없는 이미지 record·에셋 파일은 정보, 에셋 줄 끝 보호 누락은 경고(프로젝트 단위).
+    let files =
+        vec!["sha256:1c91254bdde801cc6cc75c90c017dbbfb14342cf51b3606c1a2d3a167b294c46".to_string()];
+    let unreferenced = sources::unreferenced_assets(&[sid(901)], &files);
+    let line_endings = sources::asset_line_endings(false);
+    assert!(sources::asset_line_endings(true).diagnostics.is_empty());
+
+    let mut engine = IntegrityEngine::new();
+    engine.submit(None, origins::UNREFERENCED_ASSETS, unreferenced);
+    engine.submit(None, origins::ASSET_LINE_ENDINGS, line_endings);
+    let filter = DiagnosticFilter {
+        document: Some(None),
+        ..DiagnosticFilter::default()
+    };
+    let page = engine.index().page(&filter, None, 100).unwrap();
+    let items: Vec<(DiagnosticKind, Severity, &str)> = page
+        .items
+        .iter()
+        .map(|d| (d.kind(), d.severity, d.code()))
+        .collect();
+    assert_eq!(
+        items,
+        vec![
+            (
+                DiagnosticKind::UnreferencedAsset,
+                Severity::Info,
+                "unreferenced-asset-file"
+            ),
+            (
+                DiagnosticKind::UnreferencedAsset,
+                Severity::Info,
+                "unreferenced-image-record"
+            ),
+            (
+                DiagnosticKind::AssetLineEndings,
+                Severity::Warning,
+                "asset-text-conversion"
+            ),
+        ]
+    );
+    // 진단에 에셋 파일 경로(`assets/<xx>/sha256-…`)를 넣지 않습니다. 파일은 content hash로만 가리킵니다.
+    assert!(page.items.iter().all(|d| !d.message.contains("/sha256-")));
+    // 저장 schema v1 round-trip(새 종류 숫자 값 11·12).
+    let all: Vec<Diagnostic> = page.items.to_vec();
+    assert_eq!(
+        crate::codec::decode(&crate::codec::encode(&all)).unwrap(),
+        all
+    );
+    assert_eq!(DiagnosticKind::UnreferencedAsset.code(), 11);
+    assert_eq!(DiagnosticKind::AssetLineEndings.code(), 12);
+}

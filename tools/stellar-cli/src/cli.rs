@@ -120,6 +120,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "status|rebuild|gc|migrate [--convert] <프로젝트>: Git 밖 로컬 chunk cache(.stellar/cache/chunks)의 상태를 보고, 텍스트 원본에서 다시 만들고(clone 직후·pull 뒤), 보존 정책 밖 파일을 지우고, 옛 배치(design/current 등)를 cache로 옮겨 Git index에서 뺍니다. --convert는 원본 없는 옛 chunk 프로젝트를 텍스트 원본으로 바꿔 Git index에 넣습니다(그 밖에는 원본을 쓰지 않음)",
     ),
     (
+        "assets",
+        "gc <프로젝트> [--dry-run] | attributes <프로젝트>: gc는 어떤 문서·컴포넌트 node도 참조하지 않는 이미지 record를 catalog 원본에서 빼고, 어떤 record도 가리키지 않는 assets/ 파일을 유예 시간(config/storage-gc.yaml) 뒤 지웁니다(--dry-run: 판정만, 자동 정리는 없음). attributes는 .gitattributes 끝에 assets/** -text를 더해 에셋 파일의 Git 줄 끝 변환을 끕니다(이미 보호되면 그대로)",
+    ),
+    (
         "diagnostics",
         "preview | export --output <파일> | scan <파일> | consent [show|grant|decline|revoke] | enqueue | schema [--data-dir <디렉터리>] [--project <경로>]...: 로컬 진단 store의 전송 예정 bytes를 보여 주고, 같은 bytes를 진단 번들로 내보내고, 파일의 수집 금지 정보를 검사합니다(탐지가 있으면 종료 코드 1). consent는 텔레메트리 동의를 보고 바꾸며 철회하면 전송 대기열을 버리고, enqueue는 동의했을 때만 preview를 대기열에 넣습니다. schema는 진단 schema와 꺼진 기능(터미널·MCP·에이전트) field 부재 검사 결과를 냅니다(네트워크 전송 없음)",
     ),
@@ -261,6 +265,8 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         ("text-source", crate::text_source::run(rest))
     } else if command == "cache" {
         ("cache", crate::cache::run(rest))
+    } else if command == "assets" {
+        ("assets", crate::assets::run(rest))
     } else if command == "diagnostics" {
         ("diagnostics", crate::diagnostics::run(rest))
     } else if command == "merge-driver" {

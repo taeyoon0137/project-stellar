@@ -41,11 +41,15 @@ pub enum DiagnosticKind {
     TargetUnsupported = 9,
     /// 낮은 schema generation을 메모리에서 migration해 읽기 전용으로 연 상태(IX.11.21).
     MigrationWarning = 10,
+    /// 어떤 node도 참조하지 않는 이미지 record, 어떤 record도 가리키지 않는 에셋 파일(ADR-0159 결정 5).
+    UnreferencedAsset = 11,
+    /// `.gitattributes`가 `assets/` 아래 파일의 Git 줄 끝 변환을 끄지 않음(ADR-0159 결정 1·5).
+    AssetLineEndings = 12,
 }
 
 impl DiagnosticKind {
     /// 모든 종류(숫자 순).
-    pub const ALL: [DiagnosticKind; 10] = [
+    pub const ALL: [DiagnosticKind; 12] = [
         DiagnosticKind::OrphanedBinding,
         DiagnosticKind::MissingToken,
         DiagnosticKind::MissingFont,
@@ -56,6 +60,8 @@ impl DiagnosticKind {
         DiagnosticKind::InvalidAccessibility,
         DiagnosticKind::TargetUnsupported,
         DiagnosticKind::MigrationWarning,
+        DiagnosticKind::UnreferencedAsset,
+        DiagnosticKind::AssetLineEndings,
     ];
 
     /// 안정 이름(CLI·MCP 필터와 출력).
@@ -71,6 +77,8 @@ impl DiagnosticKind {
             DiagnosticKind::InvalidAccessibility => "invalid-accessibility",
             DiagnosticKind::TargetUnsupported => "target-unsupported",
             DiagnosticKind::MigrationWarning => "migration-warning",
+            DiagnosticKind::UnreferencedAsset => "unreferenced-asset",
+            DiagnosticKind::AssetLineEndings => "asset-line-endings",
         }
     }
 
