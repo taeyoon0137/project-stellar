@@ -369,6 +369,8 @@ pub struct DocumentLayout {
     fragment_hidden: HashSet<StableId>,
     /// 입력에 쓴 View Variant 표시 patch.
     visibility: HashMap<StableId, bool>,
+    /// 입력에 쓴 Boolean operand(상자가 없음).
+    operands: HashSet<StableId>,
     last: UpdateStats,
     /// 마지막 갱신에서 위치·크기가 바뀐 상자(scene layout rect 무효화의 원천).
     last_rects: Vec<LayoutRectChange>,
@@ -438,6 +440,7 @@ impl Default for DocumentLayout {
             parent: HashMap::new(),
             fragment_hidden: HashSet::new(),
             visibility: HashMap::new(),
+            operands: HashSet::new(),
             last: UpdateStats::default(),
             last_rects: Vec::new(),
             rebuilds: 0,
@@ -515,6 +518,7 @@ impl DocumentLayout {
             root,
             measured_text: inputs.text_measure.is_some(),
             visibility: inputs.visibility.clone(),
+            operands: inputs.operands.clone(),
             ..DocumentLayout::default()
         };
         match model.style_defaults_state().shared() {
@@ -782,6 +786,14 @@ impl DocumentLayout {
                 dirty.insert(*id);
             }
         }
+        // Boolean operand가 되거나 operand에서 벗어난 node(operand는 결과에 흡수되어 상자가 없음). 바뀐 node가 host뿐이어도
+        // operand 자신과 그 흐름 형제를 다시 배치합니다.
+        dirty.extend(
+            inputs
+                .operands
+                .symmetric_difference(&self.operands)
+                .copied(),
+        );
         let paths = changes.changed_properties();
         let mut keys_of: HashMap<StableId, Vec<u32>> = HashMap::new();
         for path in &paths {
@@ -796,6 +808,9 @@ impl DocumentLayout {
         // 자식 목록을 다시 펼칠 box, 다시 만들 box.
         let mut hosts: BTreeSet<StableId> = BTreeSet::new();
         let mut build: BTreeSet<StableId> = BTreeSet::new();
+        // layout 부모가 바뀐 box. 숨긴 subtree로 옮기면 node 입력은 그대로라 다시 만든 box에 없지만 그 subtree 상자는
+        // 사라집니다(반대로 옮겨 나오면 생김).
+        let mut reparented: Vec<StableId> = Vec::new();
         for id in &dirty {
             let id = *id;
             if removed.contains(&id) || !in_layout_tree(model, root, id) {
@@ -825,6 +840,9 @@ impl DocumentLayout {
                     .contains(k)
                 })
             }) || self.parent.get(&id).copied() != host;
+            if self.parent.contains_key(&id) && self.parent.get(&id).copied() != host {
+                reparented.push(id);
+            }
             if structural {
                 hosts.extend(host);
                 if let Some(old) = self.parent.get(&id) {
@@ -1016,6 +1034,7 @@ impl DocumentLayout {
         }
         if edits.is_empty() {
             self.visibility = inputs.visibility.clone();
+            self.operands = inputs.operands.clone();
             self.last_rects.clear();
             return Ok(BTreeSet::new());
         }
@@ -1050,6 +1069,7 @@ impl DocumentLayout {
             }
         }
         self.visibility = inputs.visibility.clone();
+        self.operands = inputs.operands.clone();
         // 상자가 바뀌었을 수 있는 node: 다시 배치한 node와 그 자식, 다시 만든 node, 지운 node.
         let mut check: BTreeSet<StableId> = BTreeSet::new();
         for id in session.last_arranged() {
@@ -1061,6 +1081,7 @@ impl DocumentLayout {
         check.extend(built_nodes.keys().copied());
         check.extend(removed_layout.iter().copied());
         let mut stack = display_changed;
+        stack.extend(reparented);
         while let Some(id) = stack.pop() {
             check.insert(id);
             if let Some(node) = session.node(id) {

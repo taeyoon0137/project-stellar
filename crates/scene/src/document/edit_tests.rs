@@ -210,6 +210,32 @@ fn world(component: ComponentRef) -> DocumentModel {
     model
 }
 
+/// position 기본이 `absolute`인 사용자 세트 이름(react-native를 잇고 공통 `position: absolute`).
+const ABSOLUTE_SET: &str = "abs";
+
+/// 무작위 시험이 고르는 기본값 세트(내장 두 개와 [`ABSOLUTE_SET`]).
+const SETS: [&str; 3] = ["css", "react-native", ABSOLUTE_SET];
+
+/// [`world`]의 활성 기본값 세트를 `set`으로 바꿉니다. 모델은 [`ABSOLUTE_SET`] 사용자 세트를 함께 들어, 세트 전환
+/// command와 그 undo가 같은 사용자 세트로 다시 평탄화됩니다(ADR-0154 결정 2).
+fn world_with(component: ComponentRef, set: &str) -> DocumentModel {
+    use stellar_document::css::style_defaults::{
+        ActiveStyleDefaults, UserSetSource, UserSets, REACT_NATIVE,
+    };
+    let position = LayoutLonghand::from_name("position").unwrap();
+    let absolute = UserSetSource {
+        name: ABSOLUTE_SET.into(),
+        extends: REACT_NATIVE.into(),
+        common: vec![(position, position.parse("absolute").unwrap())],
+        sections: Vec::new(),
+    };
+    let sets: UserSets = [(absolute.name.clone(), absolute)].into_iter().collect();
+    let mut model = world(component);
+    model.replace_style_defaults(ActiveStyleDefaults::new(set, std::sync::Arc::new(sets)));
+    assert!(model.style_set().is_ok(), "{set}");
+    model
+}
+
 fn options<'a>(
     library: &'a ComponentLibrary,
     variant: &'a VariantOverrideSet,
@@ -410,6 +436,73 @@ fn random_command(
     })
 }
 
+/// 배치 판정(ADR-0154 결정 1)의 입력을 바꾸는 무작위 command 하나: 기본값 세트 전환, `position` 명시
+/// (relative·static·absolute), inset 명시(top·right·bottom·left), Fragment를 자식으로 둔 컨테이너의 `display`.
+fn random_placement_command(rng: &mut Rng, model: &DocumentModel) -> Command {
+    let nodes: Vec<StableId> = model
+        .columns()
+        .iter_live()
+        .filter_map(|h| model.stable_id(h))
+        .filter(|id| *id != sid(10) && *id != sid(20))
+        .collect();
+    let frames: Vec<StableId> = model
+        .columns()
+        .iter_live()
+        .filter_map(|h| model.stable_id(h))
+        .filter(|id| matches!(model.payload(*id), Some(NodePayload::Frame(_))))
+        .collect();
+    let with_fragment: Vec<StableId> = frames
+        .iter()
+        .copied()
+        .filter(|id| {
+            model
+                .children_in_order(*id)
+                .into_iter()
+                .any(|child| matches!(model.payload(child), Some(NodePayload::Fragment(_))))
+        })
+        .collect();
+    let layout = |name: &str, value: &str, node: StableId| {
+        let longhand = LayoutLonghand::from_name(name).unwrap();
+        Command::SetLayoutProperty(SetLayoutProperty {
+            node,
+            longhand,
+            value: longhand.parse(value).unwrap(),
+        })
+    };
+    let node = if nodes.is_empty() {
+        sid(10)
+    } else {
+        rng.pick(&nodes)
+    };
+    match rng.below(4) {
+        0 => Command::SetStyleDefaults(stellar_commands::style_defaults::SetStyleDefaults {
+            name: rng.pick(&SETS).to_string(),
+        }),
+        1 => layout(
+            "position",
+            ["relative", "static", "absolute"][rng.below(3)],
+            node,
+        ),
+        2 => layout(
+            ["top", "right", "bottom", "left"][rng.below(4)],
+            &format!("{}px", rng.below(40)),
+            node,
+        ),
+        _ => {
+            let container = if with_fragment.is_empty() {
+                rng.pick(&frames)
+            } else {
+                rng.pick(&with_fragment)
+            };
+            layout(
+                "display",
+                ["flex", "block", "grid"][rng.below(3)],
+                container,
+            )
+        }
+    }
+}
+
 /// node StableId에 쓴 시험 번호(`sid(n)`의 n).
 fn target_number(id: StableId) -> u64 {
     let bytes = id.to_bytes();
@@ -497,8 +590,13 @@ struct Session {
 }
 
 impl Session {
-    fn new(component: ComponentRef, library: &ComponentLibrary) -> Session {
-        let state = DocumentState::new(world(component));
+    /// 활성 기본값 세트가 `set`인 [`world_with`] 문서.
+    fn with_set(component: ComponentRef, library: &ComponentLibrary, set: &str) -> Session {
+        Session::from_model(world_with(component, set), library)
+    }
+
+    fn from_model(model: DocumentModel, library: &ComponentLibrary) -> Session {
+        let state = DocumentState::new(model);
         let variant = VariantOverrideSet::new();
         let built =
             document_scene_source(state.model(), sid(10), options(library, &variant)).unwrap();
@@ -546,66 +644,129 @@ impl Session {
     }
 }
 
-#[test]
-fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
-    let (library, component) = library();
-    // 증분 layout(문서 → layout 갱신)이 전체 계산과 달라진 첫 지점. scene 변환 시험은 같은 layout 결과로 비교하므로
-    // 실패로 보지 않고 알립니다.
-    let mut layout_divergence: Option<(u64, u64, Vec<StableId>)> = None;
-    for seed in 0..48u64 {
-        let mut rng = Rng(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x1234);
-        let mut session = Session::new(component, &library);
-        let mut next_id = 1_000u64;
-        let mut applied = 0;
-        for step in 0..160u64 {
-            let command = random_command(
+/// 증분 layout 상자가 전체 계산과 달라진 첫 단계를 seed마다 범주(그 단계의 command 종류)별로 모읍니다. scene 변환
+/// 시험은 같은 layout 결과로 비교하므로 실패로 보지 않고 알립니다(문서 → layout 갱신의 몫, ADR-0155).
+#[derive(Default)]
+struct LayoutDivergences(BTreeMap<String, Vec<(String, Vec<StableId>)>>);
+
+impl LayoutDivergences {
+    fn note(&mut self, category: String, context: String, nodes: Vec<StableId>) {
+        self.0.entry(category).or_default().push((context, nodes));
+    }
+
+    fn report(&self, test: &str) {
+        for (category, seen) in &self.0 {
+            eprintln!(
+                "{test}: 증분 layout 상자가 전체 계산과 다름 — {category} {}건",
+                seen.len()
+            );
+            for (context, nodes) in seen {
+                eprintln!("  {context}: node {nodes:?}");
+            }
+        }
+    }
+}
+
+/// command 하나의 범주 이름(`None`은 Variant 전환).
+fn category(command: Option<&Command>) -> String {
+    command.map_or_else(|| "VariantSwitch".into(), |c| format!("{:?}", c.kind()))
+}
+
+/// 무작위 편집 시험 seed 하나: 활성 세트 `set`의 문서에 command 하나씩 160단계를 적용하고 매번 증분 결과를 같은
+/// layout 결과로 처음부터 변환한 결과와 비교합니다. `placement`이면 배치 판정 입력([`random_placement_command`])도
+/// 섞고, 세트를 바꾼 단계가 전체 다시 변환을 탔는지 확인합니다. `placement`가 아니면 난수 순서가 예전 시험과 같습니다.
+fn run_random_edits(
+    library: &ComponentLibrary,
+    component: ComponentRef,
+    set: &str,
+    seed: u64,
+    placement: bool,
+    divergences: &mut LayoutDivergences,
+) {
+    let mut rng = Rng(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x1234);
+    let mut session = Session::with_set(component, library, set);
+    let mut next_id = 1_000u64;
+    let mut applied = 0;
+    let mut diverged = false;
+    for step in 0..160u64 {
+        let command = if placement && rng.below(3) == 0 {
+            Some(random_placement_command(&mut rng, session.state.model()))
+        } else {
+            random_command(
                 &mut rng,
                 session.state.model(),
                 &mut next_id,
                 &mut session.variant,
-            );
-            if std::env::var("SCENE_EDIT_TRACE").is_ok() {
-                eprintln!("seed {seed} step {step}: {command:?}");
-            }
-            let (changes, extra) = match command {
-                Some(command) => match run(&mut session.state, command.clone(), step) {
-                    Some(changes) => (changes, Vec::new()),
-                    None => continue,
-                },
-                None => {
-                    // Variant 전환(replay runner와 같은 기록): 표시 patch가 바뀐 node의 subtree 무효화.
-                    let mut recorder = ChangeRecorder::new();
-                    let mut extra = Vec::new();
-                    for (path, _) in session.variant.property_patches() {
-                        recorder.node_property(
-                            path.root(),
-                            node_keys::VISIBLE,
-                            InvalidationSet::GEOMETRY_AND_PAINT,
-                        );
-                        extra.push(SceneInvalidation::Subtree { node: path.root() });
-                    }
-                    (recorder.finish(session.state.revision()), extra)
-                }
-            };
-            let stale = session.edit(
-                &changes,
-                extra,
-                &library,
-                &format!("seed {seed} step {step}"),
-            );
-            if !stale.is_empty() && layout_divergence.is_none() {
-                layout_divergence = Some((seed, step, stale));
-            }
-            applied += 1;
+            )
+        };
+        let context = format!("{set} seed {seed} step {step}");
+        if std::env::var("SCENE_EDIT_TRACE").is_ok() {
+            eprintln!("{context}: {command:?}");
         }
-        assert!(
-            applied > 60,
-            "seed {seed}: 적용한 편집이 너무 적습니다({applied})"
-        );
+        let set_before = session.state.model().style_defaults().to_owned();
+        let (changes, extra) = match &command {
+            Some(command) => match run(&mut session.state, command.clone(), step) {
+                Some(changes) => (changes, Vec::new()),
+                None => continue,
+            },
+            None => {
+                // Variant 전환(replay runner와 같은 기록): 표시 patch가 바뀐 node의 subtree 무효화.
+                let mut recorder = ChangeRecorder::new();
+                let mut extra = Vec::new();
+                for (path, _) in session.variant.property_patches() {
+                    recorder.node_property(
+                        path.root(),
+                        node_keys::VISIBLE,
+                        InvalidationSet::GEOMETRY_AND_PAINT,
+                    );
+                    extra.push(SceneInvalidation::Subtree { node: path.root() });
+                }
+                (recorder.finish(session.state.revision()), extra)
+            }
+        };
+        let stale = session.edit(&changes, extra, library, &context);
+        if session.state.model().style_defaults() != set_before {
+            // 세트를 바꾸면 명시하지 않은 모든 node의 배치 입력이 바뀝니다(layout 전체 재계산 뒤 전체 다시 변환).
+            assert!(
+                session.built.last_edit_stats().full,
+                "{context}: 세트 전환이 전체 다시 변환을 타지 않음"
+            );
+        }
+        if !stale.is_empty() && !diverged {
+            diverged = true;
+            divergences.note(category(command.as_ref()), context, stale);
+        }
+        applied += 1;
     }
-    if let Some((seed, step, nodes)) = layout_divergence {
-        eprintln!("증분 layout 상자가 전체 계산과 다름: seed {seed} step {step} node {nodes:?}");
+    assert!(
+        applied > 60,
+        "{set} seed {seed}: 적용한 편집이 너무 적습니다({applied})"
+    );
+}
+
+#[test]
+fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
+    let (library, component) = library();
+    let mut divergences = LayoutDivergences::default();
+    for seed in 0..48u64 {
+        run_random_edits(&library, component, "css", seed, false, &mut divergences);
     }
+    divergences.report("random_edits");
+}
+
+#[test]
+fn random_placement_edits_keep_incremental_scene_equal_to_a_full_conversion() {
+    // 배치 판정(ADR-0154 결정 1)의 입력을 섞습니다: 기본값 세트 전환(사용자 세트 포함), position relative·static·
+    // absolute 명시, inset 명시, Fragment를 둔 컨테이너의 display. 시작 세트마다(css·react-native·position 기본이
+    // absolute인 사용자 세트) 돌립니다.
+    let (library, component) = library();
+    let mut divergences = LayoutDivergences::default();
+    for set in SETS {
+        for seed in 0..16u64 {
+            run_random_edits(&library, component, set, seed, true, &mut divergences);
+        }
+    }
+    divergences.report("random_placement_edits");
 }
 
 /// 흐름 컨테이너 longhand(`name`) 하나를 무작위 Frame에 `values` 중 하나로 바꾸는 command.
@@ -631,6 +792,127 @@ fn random_flow_layout(
     })
 }
 
+/// `SCENE_EDIT_SEEDS=lo..hi`가 있으면 그 범위, 없으면 `default`.
+fn seeds_or(default: Vec<u64>) -> Vec<u64> {
+    match std::env::var("SCENE_EDIT_SEEDS") {
+        Ok(range) => {
+            let (lo, hi) = range.split_once("..").expect("SCENE_EDIT_SEEDS=lo..hi");
+            (lo.parse().unwrap()..hi.parse().unwrap()).collect()
+        }
+        Err(_) => default,
+    }
+}
+
+/// 여러 command transaction과 되돌리기 시험 seed 하나(활성 세트 `set`). `placement`이면 배치 판정 입력
+/// ([`random_placement_command`])도 섞습니다. `placement`가 아니면 난수 순서가 예전 시험과 같습니다.
+fn run_random_transactions(
+    library: &ComponentLibrary,
+    component: ComponentRef,
+    set: &str,
+    seed: u64,
+    placement: bool,
+    divergences: &mut LayoutDivergences,
+) {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x7777);
+    let mut session = Session::with_set(component, library, set);
+    let mut next_id = 1_000u64;
+    let mut last_inverse: Option<CommandTransaction> = None;
+    let mut applied = 0;
+    let mut diverged = false;
+    for step in 0..160u64 {
+        let undo = last_inverse.is_some() && rng.below(4) == 0;
+        let mut tx = if undo {
+            last_inverse.take().unwrap()
+        } else {
+            let mut tx = CommandTransaction::new(
+                CommandId::from_stable_id(sid(700_000 + seed * 1000 + step)),
+                CommandOrigin::User,
+            );
+            for _ in 0..1 + rng.below(3) {
+                let model = session.state.model();
+                let command = match rng.below(if placement { 13 } else { 10 }) {
+                    0 => Some(random_flow_layout(
+                        &mut rng,
+                        model,
+                        "flex-wrap",
+                        &["wrap", "wrap-reverse", "nowrap"],
+                    )),
+                    1 => Some(random_flow_layout(
+                        &mut rng,
+                        model,
+                        "flex-direction",
+                        &["row-reverse", "column-reverse"],
+                    )),
+                    10.. => Some(random_placement_command(&mut rng, model)),
+                    // `None`은 Variant 전환입니다(change set에 넣지 않아도 scene_edits가 찾음).
+                    _ => random_command(&mut rng, model, &mut next_id, &mut session.variant),
+                };
+                if let Some(command) = command {
+                    tx = tx.with_command(session.state.revision(), command);
+                }
+            }
+            tx
+        };
+        let context = format!("{set} seed {seed} step {step}");
+        if std::env::var("SCENE_EDIT_TRACE").is_ok() {
+            eprintln!("{context}: {:?}", tx.requests);
+        }
+        for request in &mut tx.requests {
+            *request = CommandRequest::new(session.state.revision(), request.command.clone());
+        }
+        let label = if undo {
+            "Undo".to_string()
+        } else if tx.requests.is_empty() {
+            category(None)
+        } else {
+            tx.requests
+                .iter()
+                .map(|request| category(Some(&request.command)))
+                .collect::<Vec<_>>()
+                .join("+")
+        };
+        let set_before = session.state.model().style_defaults().to_owned();
+        let changes = if tx.requests.is_empty() {
+            ChangeRecorder::new().finish(session.state.revision())
+        } else {
+            match session.state.execute_transaction(&tx) {
+                Ok(outcome) => {
+                    last_inverse = Some(outcome.inverse);
+                    outcome.changes
+                }
+                Err(_) => {
+                    last_inverse = None;
+                    continue;
+                }
+            }
+        };
+        // Variant 표시 patch가 생기거나 빠진 node의 subtree도 다시 그립니다.
+        let extra = session
+            .variant
+            .property_patches()
+            .map(|(path, _)| path.root())
+            .chain(session.built.variant_visible.keys().copied())
+            .map(|node| SceneInvalidation::Subtree { node })
+            .collect();
+        let stale = session.edit(&changes, extra, library, &context);
+        if session.state.model().style_defaults() != set_before {
+            assert!(
+                session.built.last_edit_stats().full,
+                "{context}: 세트 전환이 전체 다시 변환을 타지 않음"
+            );
+        }
+        if !stale.is_empty() && !diverged {
+            diverged = true;
+            divergences.note(label, context, stale);
+        }
+        applied += 1;
+    }
+    assert!(
+        applied > 60,
+        "{set} seed {seed}: 적용한 편집이 너무 적습니다({applied})"
+    );
+}
+
 #[test]
 fn random_transactions_and_undo_keep_incremental_scene_equal_to_a_full_conversion() {
     // 실제 change set은 여러 변경을 함께 담습니다(여러 요청 transaction, transaction 되돌리기, 외부 변경 반영). 한
@@ -638,92 +920,25 @@ fn random_transactions_and_undo_keep_incremental_scene_equal_to_a_full_conversio
     // 기본 seed에는 고치기 전 코드가 seed 1,500개 중 실패한 5개(481·780·1367·1396·1467)를 넣었습니다. 옮김과 부모
     // 이탈이 한 change set에 있는 드문 경우입니다. `SCENE_EDIT_SEEDS=0..1500`으로 범위를 바꿔 넓게 돌릴 수 있습니다.
     let (library, component) = library();
-    let seeds: Vec<u64> = match std::env::var("SCENE_EDIT_SEEDS") {
-        Ok(range) => {
-            let (lo, hi) = range.split_once("..").expect("SCENE_EDIT_SEEDS=lo..hi");
-            (lo.parse().unwrap()..hi.parse().unwrap()).collect()
-        }
-        Err(_) => (0..24).chain([481, 780, 1367, 1396, 1467]).collect(),
-    };
-    for seed in seeds {
-        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x7777);
-        let mut session = Session::new(component, &library);
-        let mut next_id = 1_000u64;
-        let mut last_inverse: Option<CommandTransaction> = None;
-        let mut applied = 0;
-        for step in 0..160u64 {
-            let mut tx = if last_inverse.is_some() && rng.below(4) == 0 {
-                last_inverse.take().unwrap()
-            } else {
-                let mut tx = CommandTransaction::new(
-                    CommandId::from_stable_id(sid(700_000 + seed * 1000 + step)),
-                    CommandOrigin::User,
-                );
-                for _ in 0..1 + rng.below(3) {
-                    let model = session.state.model();
-                    let command = match rng.below(10) {
-                        0 => Some(random_flow_layout(
-                            &mut rng,
-                            model,
-                            "flex-wrap",
-                            &["wrap", "wrap-reverse", "nowrap"],
-                        )),
-                        1 => Some(random_flow_layout(
-                            &mut rng,
-                            model,
-                            "flex-direction",
-                            &["row-reverse", "column-reverse"],
-                        )),
-                        // `None`은 Variant 전환입니다(change set에 넣지 않아도 scene_edits가 찾음).
-                        _ => random_command(&mut rng, model, &mut next_id, &mut session.variant),
-                    };
-                    if let Some(command) = command {
-                        tx = tx.with_command(session.state.revision(), command);
-                    }
-                }
-                tx
-            };
-            if std::env::var("SCENE_EDIT_TRACE").is_ok() {
-                eprintln!("seed {seed} step {step}: {:?}", tx.requests);
-            }
-            for request in &mut tx.requests {
-                *request = CommandRequest::new(session.state.revision(), request.command.clone());
-            }
-            let changes = if tx.requests.is_empty() {
-                ChangeRecorder::new().finish(session.state.revision())
-            } else {
-                match session.state.execute_transaction(&tx) {
-                    Ok(outcome) => {
-                        last_inverse = Some(outcome.inverse);
-                        outcome.changes
-                    }
-                    Err(_) => {
-                        last_inverse = None;
-                        continue;
-                    }
-                }
-            };
-            // Variant 표시 patch가 생기거나 빠진 node의 subtree도 다시 그립니다.
-            let extra = session
-                .variant
-                .property_patches()
-                .map(|(path, _)| path.root())
-                .chain(session.built.variant_visible.keys().copied())
-                .map(|node| SceneInvalidation::Subtree { node })
-                .collect();
-            session.edit(
-                &changes,
-                extra,
-                &library,
-                &format!("seed {seed} step {step}"),
-            );
-            applied += 1;
-        }
-        assert!(
-            applied > 60,
-            "seed {seed}: 적용한 편집이 너무 적습니다({applied})"
-        );
+    let mut divergences = LayoutDivergences::default();
+    for seed in seeds_or((0..24).chain([481, 780, 1367, 1396, 1467]).collect()) {
+        run_random_transactions(&library, component, "css", seed, false, &mut divergences);
     }
+    divergences.report("random_transactions");
+}
+
+#[test]
+fn random_placement_transactions_and_undo_keep_incremental_scene_equal_to_a_full_conversion() {
+    // 여러 command transaction과 되돌리기에 배치 판정 입력(세트 전환과 그 undo, position·inset, Fragment를 둔
+    // 컨테이너의 display)을 섞어 시작 세트마다 돌립니다. `SCENE_EDIT_SEEDS`로 범위를 바꿀 수 있습니다.
+    let (library, component) = library();
+    let mut divergences = LayoutDivergences::default();
+    for set in SETS {
+        for seed in seeds_or((0..16).collect()) {
+            run_random_transactions(&library, component, set, seed, true, &mut divergences);
+        }
+    }
+    divergences.report("random_placement_transactions");
 }
 
 /// 자식 `children`개를 가진 자유 배치 Frame 11과 flex Frame 12(자식 `children`개).
@@ -1102,6 +1317,125 @@ fn a_shared_operand_keeps_the_record_written_by_the_remaining_host() {
         );
     }
     assert!(!built.skipped.contains_key(&SceneKey::node(sid(32))));
+}
+
+#[test]
+fn a_flow_child_that_becomes_a_boolean_operand_leaves_the_flow_layout() {
+    // 겹침 검증 재현: 흐름 컨테이너(flex Frame 12)의 자식 34가 다른 host(Rectangle 30)의 Boolean operand가 되면 결과에
+    // 흡수되어 상자가 없어야 하고, 뒤 형제(Fragment 13의 35·36, 인스턴스 16)는 앞으로 당겨져야 합니다. 바뀐 node가
+    // host뿐이라 증분 layout이 operand 변화를 dirty로 보지 않아 34의 옛 상자와 형제 위치가 남았습니다. operand에서
+    // 되돌릴 때도 같습니다.
+    let (library, component) = library();
+    let variant = VariantOverrideSet::new();
+    let mut state = DocumentState::new(world(component));
+    let mut built =
+        document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+    let flow = [33u64, 34, 35, 36, 16];
+    let commands = [
+        Command::InsertModifier(InsertModifier {
+            node: sid(30),
+            entry: boolean_modifier(sid(30), &[34]),
+        }),
+        Command::RemoveModifier(RemoveModifier {
+            node: sid(30),
+            modifier: boolean_modifier(sid(30), &[]).id,
+        }),
+    ];
+    for (step, command) in commands.into_iter().enumerate() {
+        apply_and_compare(
+            &mut state,
+            &mut built,
+            &library,
+            &variant,
+            command,
+            step as u64,
+        );
+        let fresh =
+            document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
+        for n in flow {
+            assert_eq!(
+                built.layout().layout_box(sid(n)),
+                fresh.layout().layout_box(sid(n)),
+                "step {step}: node {n} 상자"
+            );
+        }
+    }
+}
+
+#[test]
+fn nodes_moved_out_of_a_hidden_frame_are_laid_out_incrementally() {
+    // 겹침 검증 재현: position 기본이 absolute인 사용자 세트에서 숨긴 Frame 14 아래 Fragment를 Frame으로 바꾼 뒤(한 번도
+    // 배치되지 않음) 흐름 Frame 12로 옮기며 `flex-wrap`을 바꾸면, 증분 layout이 relayout root를 찾지 못해 전체 layout으로
+    // 대신했습니다(X.7.6, debug는 panic). css 세트에서는 숨긴 subtree를 거쳐 옛 배치가 남은 인스턴스를 다른 absolute
+    // Frame으로 옮길 때 같은 panic이 났습니다(ADR-0155에 적힌 seed 2683 등). 증분 layout 상자가 전체 계산과 같아야 합니다.
+    let (library, component) = library();
+    let wrap = LayoutLonghand::from_name("flex-wrap").unwrap();
+    let cases: [(&str, Vec<Vec<Command>>); 2] = [
+        (
+            ABSOLUTE_SET,
+            vec![
+                vec![Command::InsertNode(InsertNode::single(record(
+                    1001,
+                    14,
+                    0xc2,
+                    NodePayload::Fragment(FragmentPayload),
+                )))],
+                vec![Command::ConvertFragmentToFrame(
+                    stellar_commands::convert::ConvertFragmentToFrame { node: sid(1001) },
+                )],
+                vec![
+                    move_to(1001, 12),
+                    Command::SetLayoutProperty(SetLayoutProperty {
+                        node: sid(1001),
+                        longhand: wrap,
+                        value: wrap.parse("wrap").unwrap(),
+                    }),
+                ],
+            ],
+        ),
+        (
+            "css",
+            vec![
+                vec![Command::InsertNode(InsertNode::single(record(
+                    1006,
+                    14,
+                    0xfa,
+                    frame(48., 20., 28., 28.),
+                )))],
+                vec![Command::InsertNode(InsertNode::single(record(
+                    1008,
+                    10,
+                    0x45,
+                    frame(33., 20., 13., 13.),
+                )))],
+                vec![move_to(15, 1006)],
+                vec![
+                    move_to(15, 1008),
+                    Command::SetLayoutProperty(SetLayoutProperty {
+                        node: sid(15),
+                        longhand: LayoutLonghand::from_name("width").unwrap(),
+                        value: LayoutLonghand::from_name("width")
+                            .unwrap()
+                            .parse("52px")
+                            .unwrap(),
+                    }),
+                ],
+            ],
+        ),
+    ];
+    for (set, steps) in cases {
+        let mut session = Session::with_set(component, &library, set);
+        for (step, commands) in steps.into_iter().enumerate() {
+            let context = format!("{set} step {step}");
+            let changes = run_all(&mut session.state, commands, step as u64)
+                .unwrap_or_else(|| panic!("{context}"));
+            let stale = session.edit(&changes, Vec::new(), &library, &context);
+            assert!(
+                stale.is_empty(),
+                "{context}: 증분 layout 상자가 다름 {stale:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -314,3 +314,50 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
 ## Migration
 
 없음. 저장 데이터와 ABI에 영향이 없습니다.
+
+## 개정(2026-12-01, 겹침 검증 반영)
+
+함께 적용한 배치 규칙(ADR-0154)·저장 작업과 겹쳐 검증하면서 찾은 문서 → layout 갱신과 layout 증분의 결함을 고쳤습니다.
+Consequences의 "무작위 시험에서 증분 layout이 전체 계산과 다른 경우" 목록 가운데 아래 셋을 고쳤습니다.
+
+- Boolean operand가 되거나 operand에서 벗어난 흐름 자식: 바뀐 node가 host뿐이라 `DocumentLayout`이 operand 변화를 dirty로
+  보지 않아, operand의 옛 상자와 뒤 형제의 옛 위치가 남았습니다(`world` fixture에서 Rectangle 30에 흐름 Frame 12의 자식
+  34를 operand로 넣으면 형제 35·36과 인스턴스 16의 상자가 전체 계산과 다름). `DocumentLayout`이 직전 operand 집합을 보관하고
+  그 대칭차를 dirty로 더합니다.
+- 숨긴 부모 아래로 옮긴 node의 이전 상자: node 입력은 그대로라 다시 만든 box에 없어 상자를 확인하지 않았습니다. layout 부모가
+  바뀐 box는 그 subtree 상자를 다시 확인합니다(옮김 비용은 이미 subtree에 비례).
+- relayout root를 찾지 못해 전체 layout으로 대신하던 경우(X.7.6, debug는 panic). 원인은 layout crate 증분의 두 불변식
+  위반이었습니다.
+  - 숨긴 subtree로 옮긴 node는 배치하지 않으므로 옛 최종 배치가 남습니다. 그 node가 inset이 정해진 absolute이고 다른
+    부모로 옮겨지면, 빠른 경로(부모 안 자리만 다시 구함)가 새 부모의 이전 배치에서 자리를 찾지 못했습니다. 이제 표시되는
+    node가 부모의 이전 배치에 자리가 없으면(새로 넣거나 옮겨 옴) 빠른 경로를 쓰지 않고 부모부터 다시 배치합니다.
+  - 한 번도 배치되지 않은 node(숨긴 subtree 안에서 만들거나 Fragment에서 바꾼 Frame)를 옮기면서 자식 제약만 바꾸면 그
+    node에서 시작해 이전 배치가 없었습니다. 이전 배치가 있는 가장 가까운 조상부터 시작합니다.
+  - 함께 찾은 결함: inset이 정해진 absolute node의 inset과 그 흐름 자식 크기를 한 batch에서 바꾸면, 자식 변경이 그 node를
+    relayout root로 이전 자리에 다시 배치하고 빠른 경로는 "이미 씀"으로 건너뛰어 새 inset이 빠졌습니다(전체 계산과 다름,
+    panic 없음). relayout root였던 node는 자리를 다시 구합니다.
+  - 위 Consequences에 적은 여러 command 시험 seed 2683·3692·3793·3805·4301·5074·5314가 모두 통과합니다. 고치기 전 layout
+    crate로는 2683·4301·5074·5314에서 panic을 다시 확인했습니다. 겹침 검증이 position 기본이 `absolute`인 사용자 세트에서
+    본 panic(검토용 임시 생성기의 seed 91·175)은 그 생성기가 남아 있지 않아 같은 seed로는 다시 돌리지 못했습니다. 같은
+    종류의 입력을 섞는 임시 생성기로 같은 panic을 다시 만들고(seed 1056) 줄여 고정 시험으로 남겼습니다.
+- 시험
+  - layout crate: 숨긴 subtree를 거쳐 다른 absolute 부모로 옮긴 absolute leaf(edit 순서 두 가지), 한 번도 배치되지 않은
+    node를 숨긴 subtree 밖으로 옮김, absolute node inset과 자식 크기를 한 batch에서 바꿈. 셋 다 고치기 전 코드에서 실패합니다.
+  - scene: 흐름 자식을 operand로 만들고 되돌림(source·상자 비교, 고치기 전 source가 다름). 숨긴 Frame 밖으로 옮긴 node 두
+    경우(사용자 세트의 바꾼 Fragment, css의 인스턴스): layout crate를 고치기 전에는 panic하고, 상자 확인을 고치기 전에는
+    숨긴 Frame으로 옮긴 인스턴스의 옛 상자가 남아 실패합니다.
+  - 무작위 시험은 증분 layout 상자가 전체 계산과 다른 첫 단계를 seed마다 command 범주별로 모아 알립니다(실패로 보지 않음).
+    전에는 전체 seed에서 첫 차이 하나만 알려 범주가 가려졌습니다.
+  - 배치 판정 입력을 섞는 무작위 시험 두 개를 더했습니다(command 하나·여러 command와 되돌리기). 시작 세트는 css,
+    react-native, position 기본이 `absolute`인 사용자 세트(react-native를 이음) 셋이고, 세트마다 seed 16개입니다. 기본값 세트
+    전환과 그 되돌리기, `position` relative·static·absolute 명시, inset 명시, Fragment를 자식으로 둔 컨테이너의 `display`를
+    섞습니다. 세트가 바뀐 단계는 전체 다시 변환(`SceneEditStats::full`)을 탔는지 확인합니다. 기존 두 무작위 시험은 난수
+    순서가 그대로입니다.
+  - 고친 코드로 여러 command 시험(css)을 seed 0\~5999로, 여러 command 배치 입력 시험을 세 세트에서 seed 0\~999로
+    돌렸습니다. scene 결과가 다르거나 panic한 경우는 없었습니다.
+- 남은 차이(실패로 보지 않음, 문서 → layout 갱신과 layout crate 증분의 몫)
+  - Fragment를 Frame으로 바꾸는 경로 없는 구조 기록(위 Consequences 그대로).
+  - 상자 위치·크기·content는 같고 overflow만 다른 경우: 무작위 시험에서 root 10 등의 overflow가 전체 계산과 다릅니다(예:
+    배치 입력 시험 css seed 1 step 86, root overflow y 0 대 -1,408). scene은 overflow를 읽지 않아 결과는 같습니다. 증분
+    갱신이 조상 overflow를 전체 계산처럼 다시 합치는지는 따로 봐야 합니다. baseline만 다른 경우는 이번 실행에서 따로 보지
+    않았습니다.
