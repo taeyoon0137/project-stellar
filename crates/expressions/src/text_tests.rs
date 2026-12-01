@@ -642,8 +642,9 @@ fn parse_on_stack(stack: usize, text: String) -> bool {
 
 /// 검증 기준(ADR-0161 Security): 깊은 문장은 stack이 넘치기 전에 오류입니다. 왼쪽 결합 연산 10만 항 줄은 반복으로 읽고
 /// 항마다 깊이를 확인하므로 512 KiB·2 MiB stack에서 오류로 끝납니다. 괄호·단항 중첩은 `MAX_NESTING`에서 멈추고, 상한 안의
-/// 가장 깊은 문장들도 작은 stack에서 읽고 씁니다(측정한 최대 필요량: release 192 KiB, debug 768 KiB. 아래 크기는 그보다
-/// 한 단계 큼).
+/// 가장 깊은 문장들도 작은 stack에서 읽고 씁니다. 잰 문장 가운데 가장 많은 stack을 쓴 것은 두 상한을 함께 채운 문장입니다:
+/// `match`·`if`·호출·연산 자리 63겹(AST 깊이 64) 안에 괄호 64겹(문법 중첩 128). 괄호를 한 겹 더 두면 거부되지만 거부되기
+/// 전까지 거의 같은 stack을 씁니다. 측정한 최대 필요량은 release 224 KiB, debug 1,056 KiB이고 아래 크기는 그 약 1.3배입니다.
 #[test]
 fn deep_formulas_are_bounded_on_small_stacks() {
     const KIB: usize = 1024;
@@ -653,20 +654,47 @@ fn deep_formulas_are_bounded_on_small_stacks() {
         }
     }
     let nesting_stack = if cfg!(debug_assertions) {
-        1024 * KIB
+        1344 * KIB
     } else {
-        256 * KIB
+        288 * KIB
     };
-    let wrap =
-        |n: usize, open: &str, close: &str| format!("{}1{}", open.repeat(n), close.repeat(n));
+    let around = |n: usize, open: &str, close: &str, inner: &str| {
+        format!("{}{inner}{}", open.repeat(n), close.repeat(n))
+    };
+    let wrap = |n: usize, open: &str, close: &str| around(n, open, close, "1");
+    // AST 깊이 63단계를 만드는 머리(바깥 `(` 하나에 문법 중첩 한 단계)와 그 안에 둘 괄호 수.
+    let heads = [
+        ("match(1, 1 => ", ", else => 1)"),
+        ("match(", ", 1 => 1, else => 1)"),
+        ("match(1, 1 => 1, else => ", ")"),
+        ("if(", ", 1, 1)"),
+        ("if(true, ", ", 1)"),
+        ("abs(", ")"),
+        ("clamp(1, 1, ", ")"),
+        ("1 + (", ")"),
+        ("not ", ""),
+    ];
+    let both_limits = |extra: usize| {
+        heads.map(|(open, close)| {
+            let parens = wrap(MAX_NESTING - MAX_DEPTH + extra, "(", ")");
+            around(MAX_DEPTH - 1, open, close, &parens)
+        })
+    };
     for rejected in [
         wrap(100_000, "(", ")"),
         wrap(100_000, "-(", ")"),
         wrap(100_000, "abs(", ")"),
         format!("{}true", "not ".repeat(100_000)),
         format!("{}true", "- ".repeat(100_000)),
-    ] {
-        assert!(!parse_on_stack(nesting_stack, rejected));
+    ]
+    .into_iter()
+    .chain(both_limits(1))
+    {
+        assert!(
+            !parse_on_stack(nesting_stack, rejected.clone()),
+            "{}",
+            &rejected[..rejected.len().min(40)]
+        );
     }
     let fresh = format(&negate_chain(MAX_DEPTH, true), &TestSyntax).unwrap();
     for accepted in [
@@ -676,8 +704,15 @@ fn deep_formulas_are_bounded_on_small_stacks() {
         wrap(MAX_DEPTH - 1, "1 + (", ")"),
         wrap(MAX_DEPTH / 2, "(-(", "))"),
         fresh,
-    ] {
-        assert!(parse_on_stack(nesting_stack, accepted));
+    ]
+    .into_iter()
+    .chain(both_limits(0))
+    {
+        assert!(
+            parse_on_stack(nesting_stack, accepted.clone()),
+            "{}",
+            &accepted[..accepted.len().min(40)]
+        );
     }
 }
 
