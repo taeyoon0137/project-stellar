@@ -14,7 +14,8 @@
 //! 세 쪽 중 두 쪽이 같으면(한쪽만 바뀜) 해석하지 않고 바뀐 쪽을 받습니다. 목록·interface 병합이 병합하지 못하면(같은
 //! member의 서로 다른 줄을 두 쪽이 바꿈, 작업 트리 문맥과 맞지 않음 등) 줄 단위 3-way 병합이 충돌 없고 두 쪽 변경을
 //! 각자 제자리에 담을 때(구조 확인, [`checked_line_merge`]) 그 결과를 받습니다(driver가 없을 때 Git이 쓰는 bytes,
-//! ADR-0153 결정 1·개정 1). 아니면 오류이고 Git이 conflict로 남깁니다. 이 모듈은 파일을 쓰지 않습니다.
+//! ADR-0153 결정 1·개정 1). interface는 그 결과가 작업 트리 문맥과 함께 원본 reader도 통과해야 합니다(세 쪽이 모두
+//! 문맥과 함께 읽힐 때, ADR-0161 개정). 아니면 오류이고 Git이 conflict로 남깁니다. 이 모듈은 파일을 쓰지 않습니다.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -26,7 +27,7 @@ use crate::candidate::file_merge::FileMergeOutcome;
 use crate::core_types::ids::StableId;
 use crate::core_types::reference::ComponentRef;
 use crate::merge_text::{
-    checked_line_merge, design_relative, merge_text_file, Files, TextMergeError,
+    checked_line_merge, design_relative, merge_text_file, reads_with, Files, TextMergeError,
 };
 
 /// merge driver 등록이 `.gitattributes`에 더하는 경로 pattern([`is_unit_source_path`]와 같은 집합).
@@ -72,7 +73,13 @@ pub fn merge_source_file(
         return Ok(outcome(taken.to_vec()));
     }
     if relative == documents::DOCUMENTS_PATH {
-        return or_clean_lines(merge_documents_list(base, ours, theirs), base, ours, theirs);
+        return or_clean_lines(
+            merge_documents_list(base, ours, theirs),
+            base,
+            ours,
+            theirs,
+            |_| true,
+        );
     }
     if let Some(rest) = relative.strip_prefix(documents::DOCUMENTS_DIR) {
         let (slug, inner) = rest
@@ -88,24 +95,34 @@ pub fn merge_source_file(
             .collect();
         return merge_text_file(&sub, inner, base, ours, theirs);
     }
+    // interface 줄 병합 결과는 작업 트리 문맥과 함께 원본 reader를 통과해야 받습니다. 줄 병합은 표기를 모르므로 옛 hex
+    // 표기(schema 4)와 식 문장(schema 5)이 섞인 결과(머리 "5"에 hex 항목)를 깨끗이 낼 수 있기 때문입니다(ADR-0161). 다만
+    // 세 쪽 중 하나라도 문맥과 함께 읽히지 않으면(작업 트리에 없는 다른 쪽 정의를 참조하는 등) driver가 판정할 수 없으므로
+    // 일반 Git과 같은 bytes를 받습니다([`merge_text_file`]과 같은 규칙).
+    let readable = |bytes: &[u8]| reads_with(context, relative, bytes);
     or_clean_lines(
         merge_interface(context, relative, base, ours, theirs),
         base,
         ours,
         theirs,
+        |merged| {
+            merged.is_empty() || readable(merged) || ![base, ours, theirs].into_iter().all(readable)
+        },
     )
 }
 
-/// 목록·interface 병합이 실패하면 구조 확인을 통과한 줄 병합 결과로 물러섭니다(모듈 문서). 아니면 원래 오류입니다.
+/// 목록·interface 병합이 실패하면 구조 확인을 통과하고 `accepts`가 받는 줄 병합 결과로 물러섭니다(모듈 문서). 아니면
+/// 원래 오류입니다.
 fn or_clean_lines(
     merged: Result<FileMergeOutcome, TextMergeError>,
     base: &[u8],
     ours: &[u8],
     theirs: &[u8],
+    accepts: impl Fn(&[u8]) -> bool,
 ) -> Result<FileMergeOutcome, TextMergeError> {
     merged.or_else(|error| match checked_line_merge(base, ours, theirs) {
-        Some(bytes) => Ok(outcome(bytes)),
-        None => Err(error),
+        Some(bytes) if accepts(&bytes) => Ok(outcome(bytes)),
+        _ => Err(error),
     })
 }
 

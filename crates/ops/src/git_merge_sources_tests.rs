@@ -322,3 +322,140 @@ fn interfaces_merge_member_by_member() {
         FileMergeOutcome::Deleted
     );
 }
+
+/// Property 목록(id 번호, 이름, 기본값 식)을 선언 순서대로 가진 컴포넌트 `Toggle`([`toggle`]의 식 버전).
+fn toggle_with(properties: &[(u64, &str, ExpressionAst)]) -> ComponentLibrary {
+    let component = ComponentRef::new(sid(500));
+    let mut declared = ComponentLibrary::new();
+    ComponentBuilder::new(sid(500), "Toggle", sid(501))
+        .frame(sid(502), sid(501))
+        .register(&mut declared);
+    let entry = declared.get(component).unwrap();
+    let mut definition = entry.definition().clone();
+    for (id, _, _) in properties {
+        definition
+            .add_property(ComponentPropertyId::new(sid(*id)))
+            .unwrap();
+    }
+    let mut library = ComponentLibrary::new();
+    library.insert(definition, entry.tree().clone()).unwrap();
+    for (id, name, ast) in properties {
+        library
+            .add_property(
+                component,
+                ComponentProperty::new(
+                    ComponentPropertyId::new(sid(*id)),
+                    (*name).into(),
+                    TypeSpec::required(ExpressionType::Boolean),
+                    ast.clone(),
+                    PropertyVisibility::Public,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    library
+}
+
+/// `not <value>` 식(리터럴 하나가 아니라 식 문장으로 쓰는 식).
+fn negated(seed: u64, value: bool) -> ExpressionAst {
+    use stellar_document::expressions::ops::UnaryOp;
+    let root = ExprNodeId::new(sid(seed));
+    let leaf = ExprNodeId::new(sid(seed + 1));
+    ExpressionAst::new(
+        root,
+        vec![
+            ExprNode::unary(root, UnaryOp::Not, leaf),
+            ExprNode::literal(leaf, TypedValue::Boolean(value)),
+        ],
+    )
+    .unwrap()
+}
+
+/// 리터럴 Boolean 식.
+fn literal_bool(seed: u64, on: bool) -> ExpressionAst {
+    let root = ExprNodeId::new(sid(seed));
+    ExpressionAst::new(root, vec![ExprNode::literal(root, TypedValue::Boolean(on))]).unwrap()
+}
+
+/// schema 5 원본의 식 문장 두 줄(`default_expression`·`default_formula`)을 나온 순서대로 `asts`의 옛 표기
+/// `default_ast`(canonical AST bytes hex) 한 줄로 바꾼 schema 4 원본(ADR-0161 이전 writer가 쓴 꼴).
+fn as_hex_v4(v5: &str, asts: &[ExpressionAst]) -> String {
+    let mut asts = asts.iter();
+    let mut out = Vec::new();
+    let mut lines = v5.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line == "schema_version: \"5\"" {
+            out.push("schema_version: \"4\"".to_owned());
+        } else if line.trim_start().starts_with("default_expression: ")
+            && lines
+                .peek()
+                .is_some_and(|next| next.trim_start().starts_with("default_formula: "))
+        {
+            lines.next();
+            let hex: String = asts
+                .next()
+                .expect("식 문장마다 AST")
+                .to_canonical_bytes()
+                .unwrap()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            out.push(format!("    default_ast: \"{hex}\""));
+        } else {
+            out.push(line.to_owned());
+        }
+    }
+    assert!(asts.next().is_none(), "남은 AST 없음");
+    out.join("\n") + "\n"
+}
+
+/// ADR-0161: 한쪽은 옛 hex 표기(schema 4), 다른 쪽은 식 문장(schema 5)인 interface를 합칠 때 driver는 두 표기가 섞인
+/// 결과(머리는 "5"인데 hex 항목이 있음)를 받지 않습니다. 줄 병합은 충돌이 없지만 결과를 원본 reader가 거부하므로, 세
+/// 쪽이 모두 문맥과 함께 읽히는 이 경우 driver는 병합하지 않고 Git 충돌로 남깁니다.
+#[test]
+fn mixed_v4_and_v5_interfaces_do_not_merge_into_an_unreadable_file() {
+    let off = || (520, "off", negated(2520, true));
+    let on = || (510, "on", literal_bool(2510, true));
+    let loud = || (530, "loud", negated(2530, false));
+    // theirs(새 writer): "off"의 기본값이 식 문장이라 schema 5.
+    let theirs = files(&toggle_with(&[off(), on()]), &[]);
+    let relative = interface_path(&theirs);
+    // base(옛 writer): 같은 의미를 hex로 쓴 schema 4.
+    let base_text = as_hex_v4(&theirs[&relative], &[off().2]);
+    // ours(옛 writer): base 끝에 hex 기본값을 가진 Property "loud"를 더함.
+    let ours_text = as_hex_v4(
+        &files(&toggle_with(&[off(), on(), loud()]), &[])[&relative],
+        &[off().2, loud().2],
+    );
+    let mut ours = theirs.clone();
+    ours.insert(relative.clone(), ours_text.clone());
+    // 세 쪽 모두 작업 트리(ours) 문맥과 함께 읽힙니다.
+    for text in [&base_text, &ours_text, &theirs[&relative]] {
+        let mut side = ours.clone();
+        side.insert(relative.clone(), text.clone());
+        project::decode(&side).unwrap();
+    }
+    // 줄 병합은 충돌이 없지만 결과는 머리 "5"와 hex 항목이 섞여 읽히지 않습니다.
+    let lines = checked_line_merge(
+        base_text.as_bytes(),
+        ours_text.as_bytes(),
+        theirs[&relative].as_bytes(),
+    )
+    .expect("줄 병합은 충돌이 없어야 이 시험의 경우입니다");
+    let mut merged = ours.clone();
+    merged.insert(relative.clone(), String::from_utf8(lines).unwrap());
+    assert!(project::decode(&merged).is_err());
+    // driver는 그 결과를 받지 않고 member 병합의 오류(머리 "4"에 식 문장이 섞인 결과를 reader가 거부)를 돌려줍니다.
+    let outcome = merge_source_file(
+        &ours,
+        &relative,
+        base_text.as_bytes(),
+        ours_text.as_bytes(),
+        theirs[&relative].as_bytes(),
+    );
+    assert!(
+        matches!(outcome, Err(TextMergeError::Encode(_))),
+        "{outcome:?}"
+    );
+}

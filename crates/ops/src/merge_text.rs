@@ -488,7 +488,7 @@ fn file_outcome(bytes: &[u8]) -> FileMergeOutcome {
 }
 
 /// 줄 병합 결과를 넣은 원본 집합을 읽을 수 있는지(driver 빠른 길의 검증, 모듈 문서).
-fn reads_with(context: &Files, relative: &str, bytes: &[u8]) -> bool {
+pub(crate) fn reads_with(context: &Files, relative: &str, bytes: &[u8]) -> bool {
     with_side(context, relative, bytes).is_ok_and(|files| decode(&files).is_ok())
 }
 

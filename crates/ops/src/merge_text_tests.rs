@@ -449,3 +449,94 @@ fn token_level_conflicts_are_still_refused() {
         )]
     );
 }
+
+use stellar_document::binding_record::{BindingOwner, BindingRecord};
+use stellar_document::expressions::ast::{ExprNode, ExprNodeId, ExpressionAst};
+
+/// root Frame `sid(10)`의 속성 `key`에 리터럴 Boolean을 둔 Binding `sid(id)`.
+fn root_binding(id: u64, key: u32, value: bool) -> BindingRecord {
+    let root = ExprNodeId::new(sid(id + 100));
+    BindingRecord {
+        id: sid(id),
+        target: crate::core_types::property::PropertyPath::with_keys(
+            sid(10),
+            vec![crate::core_types::property::PropertyKey(key)],
+        ),
+        value_type: TypeSpec::required(ExpressionType::Boolean),
+        owner: BindingOwner::Node(sid(10)),
+        source: ExpressionAst::new(
+            root,
+            vec![ExprNode::literal(root, TypedValue::Boolean(value))],
+        )
+        .unwrap(),
+    }
+}
+
+/// root Frame에 `bindings`를 둔 View 하나짜리 문서 원본.
+fn binding_files(bindings: Vec<BindingRecord>) -> Files {
+    let document = SceneBuilder::new(sid(1), sid(2), sid(3), sid(10))
+        .frame(sid(11), sid(10))
+        .build();
+    let mut records = document.to_records().unwrap();
+    records.bindings = bindings;
+    let document = stellar_document::model::DocumentModel::from_records(records)
+        .unwrap()
+        .0;
+    encode(&TextProject {
+        document,
+        components: ComponentLibrary::new(),
+        token_sets: Vec::new(),
+        images: Default::default(),
+    })
+    .unwrap()
+    .files
+}
+
+/// 두 쪽이 같은 속성에 서로 다른 Binding을 더하되 하나는 기존 목록 앞(작은 id), 하나는 뒤(큰 id)에 들어가면 줄 병합은
+/// 충돌이 없지만 결과가 "속성 하나에 Binding 하나"(ADR-0162 결정 5)를 어깁니다. driver는 그 줄 병합 결과를 받지 않고
+/// 병합하지 않습니다.
+#[test]
+fn bindings_added_to_one_property_before_and_after_the_list_are_not_merged() {
+    let base = binding_files(vec![root_binding(500, 0x0105, true)]);
+    let ours = binding_files(vec![
+        root_binding(400, 0x0104, true),
+        root_binding(500, 0x0105, true),
+    ]);
+    let theirs = binding_files(vec![
+        root_binding(500, 0x0105, true),
+        root_binding(600, 0x0104, false),
+    ]);
+    let view = base
+        .iter()
+        .find(|(_, text)| text.contains("bindings:"))
+        .map(|(path, _)| path.clone())
+        .expect("binding을 담은 View 파일");
+    let LineMerge::Clean(lines) = merge_lines(
+        base[&view].as_bytes(),
+        ours[&view].as_bytes(),
+        theirs[&view].as_bytes(),
+    ) else {
+        panic!("줄 병합은 충돌이 없어야 이 시험의 경우입니다");
+    };
+    // 줄 병합 결과는 원본 reader가 거부합니다(같은 속성에 binding 둘).
+    let mut merged = ours.clone();
+    merged.insert(view.clone(), String::from_utf8(lines).unwrap());
+    let error = decode(&merged).unwrap_err().to_string();
+    assert!(error.contains("이미 있습니다"), "{error}");
+    // driver는 줄 병합을 받지 않고, 의미 병합이 결과 검증(DuplicateBindingTarget)의 conflict를 냅니다.
+    let outcome = merge_text_file(
+        &ours,
+        &view,
+        base[&view].as_bytes(),
+        ours[&view].as_bytes(),
+        theirs[&view].as_bytes(),
+    )
+    .unwrap();
+    let FileMergeOutcome::Conflicts(conflicts) = outcome else {
+        panic!("병합하면 안 됨: {outcome:?}");
+    };
+    assert!(
+        conflicts.iter().all(|c| c.kind == "invalid-result") && !conflicts.is_empty(),
+        "{conflicts:?}"
+    );
+}
