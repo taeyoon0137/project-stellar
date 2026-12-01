@@ -219,3 +219,22 @@ Release, Apple M3 Max, macOS 27.2, 로컬 SSD 임시 폴더(REF-MAC 판정 아�
   `WindowEntry` 필드와 초기화는 구조체 끝, `crates/ffi/src/lib.rs`의 `mod autosave;`는 모듈 목록 뒤 별도 묶음에 둡니다.
 - 남은 일: XIII.1.6(앱 비활성화 flush 제한 시간과 셸 결정 상태, 셸 watchdog과 값 합치기), XIII.1.7(autosave trace),
   캡처 공유(Performance), 복구 프롬프트 문구 확인, 구현 계획 XIII.1.x 상태 갱신(D lane).
+
+## 개정(2026-12-01, 점유 측정을 텍스트 원본 저장으로)
+
+- Performance 절의 표는 View root 아래 평평한 Frame 2,000·20,000개 문서로 잰 값입니다. 이 모양은 텍스트 원본으로 옮길 수
+  없어(64 KiB 이상 하위 Frame이 없어 파일 하나가 1 MiB 상한을 넘음) 열린 session이 chunk 전용이었습니다. 그래서 표의 쓰기
+  값은 기본 저장 경로(텍스트 원본, ADR-0088)의 값이 아닙니다. 같은 모양(평평한 Frame 2,000개, 옛 chunk 프로젝트)을 열면
+  `chunk_only_reason`이 "64 KiB 이상인 하위 Frame이 없어 파일 하나가 1 MiB 상한을 넘습니다"입니다(2026-12-01 재현).
+- 측정 시험 `measure_document_thread_occupancy`는 이제 View 하나에 Frame 500개씩 둔 여러 View 문서(2,000개는 View 4개,
+  20,000개는 View 40개)를 쓰고, 열린 session이 chunk 전용이 아닌지 확인합니다(ADR-0158 결정 7).
+- 같은 명령으로 다시 잰 값입니다. Release, Apple M3 Max, macOS 27.2, 다른 작업이 함께 돌아 load average 19\~29(REF-MAC
+  판정 아님).
+
+| Frame 수 | 캡처(document thread) | 쓰기(writer, 텍스트 원본) | 반영(document thread) |
+|---|---|---|---|
+| 2,000 | 0.40–0.71 ms | 770–1,046 ms | 0.003 ms 이하 |
+| 20,000 | 4.9–6.1 ms | 2,256–3,790 ms | 0.035 ms 이하 |
+
+- document thread가 하는 일(캡처와 반영)은 위 표와 같은 크기이고 결론(쓰기는 writer에서, document thread 점유는 캡처
+  한 번)이 그대로입니다. 쓰기는 chunk 전용 값보다 크게 늘었습니다. 텍스트 원본 열기·저장 예산과 bench는 ADR-0158입니다.

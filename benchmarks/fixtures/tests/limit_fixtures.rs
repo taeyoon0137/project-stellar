@@ -3,12 +3,13 @@
 
 use stellar_bench_fixtures::error::FixtureError;
 use stellar_bench_fixtures::limits::{
-    component_instances, count_visible_in_viewport, deep_document, nesting_chain,
-    validate_component_fixture, visible_nodes, COMPONENT_INSTANCES_TARGET, NESTING_TARGET,
-    VISIBLE_NODES_TARGET,
+    component_instances, count_visible_in_viewport, deep_document, deep_document_fixture,
+    large_document, nesting_chain, validate_component_fixture, visible_nodes,
+    COMPONENT_INSTANCES_TARGET, NESTING_TARGET, VISIBLE_NODES_TARGET,
 };
 use stellar_document::component::expansion::{ExpansionError, MAX_INSTANCE_NESTING};
 use stellar_document::model::LoadModelError;
+use stellar_document::records::NodePayload;
 use stellar_document::validate::{validate_document, DocumentViolation, MAX_NODE_DEPTH};
 
 #[test]
@@ -35,6 +36,19 @@ fn visible_20k_fixture_has_exactly_20k_visible_nodes() {
     assert_eq!(
         visible_nodes(1, VISIBLE_NODES_TARGET).unwrap().content_hash,
         fixture.content_hash
+    );
+    // 이미 기록한 재생 파일(fixture-hash)이 그대로 읽히도록 seed 1 내용은 바뀌지 않습니다(ADR-0158 fixture 정리 전과 같은 값).
+    assert_eq!(
+        fixture.content_hash.digest_hex(),
+        "90aba7c9bc1032226bd7f65df27a8c44a7cbcb379fc2cbfa8f3a81a2f49a987c"
+    );
+    // card 목록은 View root 직계 card(card당 5 node)만 담고 숨김·viewport 밖 section은 뺍니다.
+    assert_eq!(fixture.cards.len(), (VISIBLE_NODES_TARGET - 1).div_ceil(5));
+    let root_children = model.children_in_order(fixture.root);
+    assert_eq!(root_children.len(), fixture.cards.len() + 2);
+    assert_eq!(
+        &root_children[..fixture.cards.len()],
+        fixture.cards.as_slice()
     );
     let other = visible_nodes(2, VISIBLE_NODES_TARGET).unwrap();
     assert_ne!(other.content_hash, fixture.content_hash);
@@ -145,4 +159,68 @@ fn nesting_64_fixtures_sit_exactly_at_the_limit() {
         }
         other => panic!("depth 65가 거부되지 않았습니다: {other:?}"),
     }
+}
+
+#[test]
+fn large_document_has_exact_active_and_visible_counts() {
+    // §5.3 활성 문서 node(ADR-0158): 가시 node는 목표의 10분의 1(최대 20,000)이고 나머지는 숨김·viewport 밖 subtree입니다.
+    let fixture = large_document(4, 30_000).expect("fixture 생성");
+    let model = &fixture.built.model;
+    let diagnostics = validate_document(&model.to_records().unwrap()).expect("validator 통과");
+    assert!(diagnostics.unresolved.is_empty());
+    assert_eq!(model.node_count(), 30_000);
+    assert_eq!(fixture.visible_nodes, 3_000);
+    assert_eq!(
+        count_visible_in_viewport(model, fixture.root, &fixture.viewport).unwrap(),
+        3_000
+    );
+    assert_eq!(
+        model.node_count(),
+        fixture.visible_nodes + fixture.hidden_nodes + fixture.offscreen_nodes
+    );
+    assert_eq!(fixture.cards.len(), (3_000 - 1usize).div_ceil(5));
+    // 재현과 이름 구분: 같은 seed는 같은 hash이고, 같은 seed의 visible-nodes와는 다른 fixture입니다.
+    assert_eq!(
+        large_document(4, 30_000).unwrap().content_hash,
+        fixture.content_hash
+    );
+    assert_ne!(
+        visible_nodes(4, 3_000).unwrap().content_hash,
+        fixture.content_hash
+    );
+    // 기본 목표 이상(가시 상한 20,000에서 멈춤)과 너무 작은 목표.
+    let capped = large_document(4, 250_000).expect("fixture 생성");
+    assert_eq!(capped.visible_nodes, VISIBLE_NODES_TARGET);
+    assert_eq!(capped.built.model.node_count(), 250_000);
+    assert!(matches!(
+        large_document(4, 1_000),
+        Err(FixtureError::InvalidSpec { .. })
+    ));
+    assert!(matches!(
+        large_document(4, 2_000_000),
+        Err(FixtureError::InvalidSpec { .. })
+    ));
+}
+
+#[test]
+fn deep_document_fixture_wraps_the_depth_chain_for_replay() {
+    // 깊이 64 재생 fixture(ADR-0158): 문서와 hash는 deep_document 그대로이고, card는 View root 직계 Frame 하나입니다.
+    let fixture = deep_document_fixture(1, MAX_NODE_DEPTH).expect("fixture 생성");
+    let deep = deep_document(1, MAX_NODE_DEPTH).unwrap();
+    assert_eq!(fixture.content_hash, deep.content_hash);
+    let model = &fixture.built.model;
+    assert_eq!(fixture.cards.len(), 1);
+    assert!(matches!(
+        model.payload(fixture.cards[0]),
+        Some(NodePayload::Frame(_))
+    ));
+    assert_eq!(
+        model.record(fixture.cards[0]).and_then(|r| r.parent),
+        Some(fixture.root)
+    );
+    assert_eq!(
+        fixture.visible_nodes,
+        count_visible_in_viewport(model, fixture.root, &fixture.viewport).unwrap()
+    );
+    assert!(fixture.visible_nodes > MAX_NODE_DEPTH as usize);
 }

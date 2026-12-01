@@ -9,10 +9,14 @@
 //!   ms를 지켜야 통과입니다. 경계값(같음)은 통과입니다. sample이 하나도 없는 required scenario는 실패입니다.
 //!   판정 sample이 `scenario_min_samples`(1,000)보다 적거나, 선언한 cache setup이 실제 hit·miss와 맞지 않는 required
 //!   scenario도 실패입니다(ADR-0096 결정 5·6). 통계가 그 scenario를 대표하지 못하기 때문입니다.
+//! - **단계 예산 경고**(§6.2, ADR-0158): scenario마다 T 구간 p99를 그 구간의 단계 목표 합·상한 합과 비교해 넘은 구간을
+//!   [`SpanBudgetWarning`]으로 냅니다. 판정 밖 경고라 release gate 결과를 바꾸지 않습니다(gate 기준은 위 4개 그대로,
+//!   ADR-0084 결정 11). 전체 지연이 통과해도 한 단계가 예산을 넘은 사실이 묻히지 않게 합니다.
 
 use std::fmt;
 
 use crate::budget::InteractionBudget;
+use crate::interaction::StageSpan;
 
 /// 통제할 수 없는 지연의 사전 정의 코드. 이 코드가 있는 sample만 판정에서 뺍니다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -264,6 +268,89 @@ pub fn release_gate(scenarios: &[GateScenario], budget: &InteractionBudget) -> V
     violations
 }
 
+/// 단계 예산 경고가 넘은 기준.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SpanBudgetLevel {
+    /// 구간 단계 목표 합을 넘었지만 상한 합 안입니다.
+    Target,
+    /// 구간 단계 상한 합을 넘었습니다.
+    Limit,
+}
+
+impl SpanBudgetLevel {
+    /// 고정 이름.
+    pub const fn name(self) -> &'static str {
+        match self {
+            SpanBudgetLevel::Target => "target",
+            SpanBudgetLevel::Limit => "limit",
+        }
+    }
+}
+
+/// 단계 예산 경고 하나(판정 밖).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpanBudgetWarning {
+    /// scenario index.
+    pub scenario: usize,
+    /// T 구간.
+    pub span: StageSpan,
+    /// 넘은 기준.
+    pub level: SpanBudgetLevel,
+    /// 구간 p99(ns).
+    pub value_nanos: u64,
+    /// 넘은 기준 값(ns): `Target`이면 단계 목표 합, `Limit`이면 단계 상한 합.
+    pub budget_nanos: u64,
+}
+
+impl fmt::Display for SpanBudgetWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "scenario {} {} p99 {}ns > {} {}ns",
+            self.scenario,
+            self.span.name(),
+            self.value_nanos,
+            self.level.name(),
+            self.budget_nanos
+        )
+    }
+}
+
+/// scenario마다 T 구간 p99(`spans[i]`, [`StageSpan::ALL`] 순서)를 §6.2 단계 예산과 비교합니다(ADR-0158).
+///
+/// 상한 합을 넘으면 `Limit`, 상한 합 안이지만 목표 합을 넘으면 `Target` 경고 하나를 냅니다. 경계값(같음)은 넘지 않은
+/// 것입니다. 단계 행이 없는 구간(예산 합 0)은 비교하지 않습니다. 순서는 (scenario, 구간)입니다.
+pub fn span_budget_warnings(
+    spans: &[[u64; 5]],
+    budget: &InteractionBudget,
+) -> Vec<SpanBudgetWarning> {
+    let mut out = Vec::new();
+    for (scenario, values) in spans.iter().enumerate() {
+        for (span, &value_nanos) in StageSpan::ALL.iter().zip(values) {
+            let target = budget.span_target_us(*span).saturating_mul(1_000);
+            let limit = budget.span_limit_us(*span).saturating_mul(1_000);
+            if limit == 0 {
+                continue;
+            }
+            let (level, budget_nanos) = if value_nanos > limit {
+                (SpanBudgetLevel::Limit, limit)
+            } else if value_nanos > target {
+                (SpanBudgetLevel::Target, target)
+            } else {
+                continue;
+            };
+            out.push(SpanBudgetWarning {
+                scenario,
+                span: *span,
+                level,
+                value_nanos,
+                budget_nanos,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,6 +541,60 @@ mod tests {
         // 입력 순서와 무관합니다.
         samples.reverse();
         assert_eq!(analyze(&samples, &budget()), stats);
+    }
+
+    #[test]
+    fn span_budget_warnings_compare_span_p99_with_stage_rows() {
+        // §6.2 단계 예산(ADR-0158): T 구간 p99를 그 구간 단계 목표 합·상한 합과 비교합니다. 경계값은 넘지 않은 것입니다.
+        let budget = budget();
+        let us = |v: u64| v * 1_000;
+        // 구간 목표·상한(µs): input 500·1,050, command 500·1,000, layout 1,600·2,750, scene 1,750·3,000,
+        // present 200·500.
+        let at_targets = [us(500), us(500), us(1_600), us(1_750), us(200)];
+        let at_limits = [us(1_050), us(1_000), us(2_750), us(3_000), us(500)];
+        assert!(span_budget_warnings(&[at_targets, at_limits], &budget)
+            .iter()
+            .all(|w| w.scenario == 1 && w.level == SpanBudgetLevel::Target));
+        assert_eq!(span_budget_warnings(&[at_targets], &budget), Vec::new());
+        // pan render 1.93ms(T3→T4 목표 1.75 초과, 상한 3.0 안)와 variant layout 20.7ms(T2→T3 상한 2.75 초과).
+        let measured = [[0, 0, 0, 1_930_000, 0], [0, 0, 20_700_000, 0, 0]];
+        let warnings = span_budget_warnings(&measured, &budget);
+        assert_eq!(
+            warnings,
+            vec![
+                SpanBudgetWarning {
+                    scenario: 0,
+                    span: StageSpan::Scene,
+                    level: SpanBudgetLevel::Target,
+                    value_nanos: 1_930_000,
+                    budget_nanos: 1_750_000,
+                },
+                SpanBudgetWarning {
+                    scenario: 1,
+                    span: StageSpan::Layout,
+                    level: SpanBudgetLevel::Limit,
+                    value_nanos: 20_700_000,
+                    budget_nanos: 2_750_000,
+                },
+            ]
+        );
+        assert_eq!(
+            warnings[1].to_string(),
+            "scenario 1 layout p99 20700000ns > limit 2750000ns"
+        );
+        // 1ns 넘으면 경고입니다.
+        let over = [[us(1_050) + 1, us(500) + 1, 0, 0, 0]];
+        let levels: Vec<(StageSpan, SpanBudgetLevel)> = span_budget_warnings(&over, &budget)
+            .iter()
+            .map(|w| (w.span, w.level))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                (StageSpan::Input, SpanBudgetLevel::Limit),
+                (StageSpan::Command, SpanBudgetLevel::Target)
+            ]
+        );
     }
 
     #[test]

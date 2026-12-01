@@ -108,13 +108,21 @@ pub fn run(args: &[String], repo_root: &Path) -> i32 {
         },
         "validate-crate-graph" => cmd_validate_crate_graph(repo_root),
         "validate-storage-fixtures" => cmd_validate_storage_fixtures(repo_root),
-        "bench-chunk-size" => match crate::chunk_bench::run_bench(repo_root) {
-            Ok(path) => {
-                println!("chunk 크기 벤치마크 기록 완료: {}", path.display());
-                Ok(())
+        "bench-chunk-size" => {
+            // 보고서 위치: `--output <path>`, 없으면 Git 추적 밖 target/(ADR-0158).
+            let output = match rest {
+                [] => None,
+                [flag, path] if flag == "--output" => Some(Path::new(path)),
+                _ => return usage_err("사용법: cargo xtask bench-chunk-size [--output <path>]"),
+            };
+            match crate::chunk_bench::run_bench(repo_root, output) {
+                Ok(path) => {
+                    println!("chunk 크기 벤치마크 기록 완료: {}", path.display());
+                    Ok(())
+                }
+                Err(e) => Err(internal(&e)),
             }
-            Err(e) => Err(internal(&e)),
-        },
+        }
         "test-migrations" => match crate::migration_fixtures::run_test_migrations() {
             Ok(count) => {
                 println!("migration golden fixture 통과: {count} fixtures");

@@ -21,6 +21,13 @@
 //! | T4 → T5 | GPU 제출 및 Present 예약 |
 //!
 //! 스케줄링·메모리 여유 행은 구간에 넣지 않고 합계에만 들어갑니다.
+//!
+//! # 텍스트 원본 열기·저장 예산
+//!
+//! `text_source_io:` 절([`TextSourceIoBudget`], ADR-0158)은 합성 텍스트 원본 프로젝트 10,000·50,000 node의 차가운 열기,
+//! 따뜻한 열기, 편집 하나 저장 회귀 상한(ms)입니다. 아키텍처 문서에 수치가 없어 측정으로 정한 잠정 값이며, 판정은
+//! `stellar-bench-fixtures`의 `text_source_benchmark`가 합니다. 같은 줄 규칙으로 엄격하게 읽고, 0인 값과 따뜻한 열기가
+//! 차가운 열기보다 큰 값을 거부합니다.
 
 use std::fmt;
 
@@ -253,13 +260,121 @@ impl InteractionBudget {
     }
 }
 
+/// 예산 파일에서 텍스트 원본 열기·저장 항목을 담는 최상위 절 이름(ADR-0158).
+pub const TEXT_SOURCE_IO_SECTION: &str = "text_source_io";
+
+/// 텍스트 원본 열기·저장 예산 항목(ADR-0158). 문서 규모(합성 node 수)와 단계의 쌍입니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TextSourceIoItem {
+    /// 10,000 node 차가운 열기(cache 없음, 원본 해석 뒤 cache 다시 만들기).
+    ColdOpen10k,
+    /// 10,000 node 따뜻한 열기(cache 사용).
+    WarmOpen10k,
+    /// 10,000 node 편집 하나 저장.
+    SaveEdit10k,
+    /// 50,000 node 차가운 열기.
+    ColdOpen50k,
+    /// 50,000 node 따뜻한 열기.
+    WarmOpen50k,
+    /// 50,000 node 편집 하나 저장.
+    SaveEdit50k,
+}
+
+impl TextSourceIoItem {
+    /// 모든 항목(yaml 순서).
+    pub const ALL: [TextSourceIoItem; 6] = [
+        TextSourceIoItem::ColdOpen10k,
+        TextSourceIoItem::WarmOpen10k,
+        TextSourceIoItem::SaveEdit10k,
+        TextSourceIoItem::ColdOpen50k,
+        TextSourceIoItem::WarmOpen50k,
+        TextSourceIoItem::SaveEdit50k,
+    ];
+
+    /// yaml key.
+    pub const fn key(self) -> &'static str {
+        match self {
+            TextSourceIoItem::ColdOpen10k => "cold_open_10k_ms",
+            TextSourceIoItem::WarmOpen10k => "warm_open_10k_ms",
+            TextSourceIoItem::SaveEdit10k => "save_edit_10k_ms",
+            TextSourceIoItem::ColdOpen50k => "cold_open_50k_ms",
+            TextSourceIoItem::WarmOpen50k => "warm_open_50k_ms",
+            TextSourceIoItem::SaveEdit50k => "save_edit_50k_ms",
+        }
+    }
+
+    /// 문서 규모(node 수).
+    pub const fn nodes(self) -> usize {
+        match self {
+            TextSourceIoItem::ColdOpen10k
+            | TextSourceIoItem::WarmOpen10k
+            | TextSourceIoItem::SaveEdit10k => 10_000,
+            _ => 50_000,
+        }
+    }
+
+    /// 단계 이름(`cold_open`·`warm_open`·`save_edit`).
+    pub const fn phase(self) -> &'static str {
+        match self {
+            TextSourceIoItem::ColdOpen10k | TextSourceIoItem::ColdOpen50k => "cold_open",
+            TextSourceIoItem::WarmOpen10k | TextSourceIoItem::WarmOpen50k => "warm_open",
+            TextSourceIoItem::SaveEdit10k | TextSourceIoItem::SaveEdit50k => "save_edit",
+        }
+    }
+}
+
+/// 텍스트 원본 열기·저장 예산(ms, ADR-0158).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextSourceIoBudget {
+    values: [u64; 6],
+}
+
+impl TextSourceIoBudget {
+    /// 항목 값(ms).
+    pub const fn get(&self, item: TextSourceIoItem) -> u64 {
+        self.values[item as usize]
+    }
+
+    /// 파일 텍스트에서 `text_source_io:` 절을 읽습니다.
+    pub fn parse(text: &str) -> Result<TextSourceIoBudget, BudgetError> {
+        let keys: Vec<String> = TextSourceIoItem::ALL
+            .iter()
+            .map(|item| item.key().to_owned())
+            .collect();
+        let values = parse_section(text, TEXT_SOURCE_IO_SECTION, &keys)?;
+        let mut out = TextSourceIoBudget { values: [0; 6] };
+        out.values.copy_from_slice(&values);
+        if out.values.contains(&0) {
+            return Err(BudgetError::Inconsistent {
+                reason: "text_source_io 값은 1 이상입니다",
+            });
+        }
+        for (warm, cold) in [
+            (TextSourceIoItem::WarmOpen10k, TextSourceIoItem::ColdOpen10k),
+            (TextSourceIoItem::WarmOpen50k, TextSourceIoItem::ColdOpen50k),
+        ] {
+            if out.get(warm) > out.get(cold) {
+                return Err(BudgetError::Inconsistent {
+                    reason: "따뜻한 열기 예산이 차가운 열기 예산보다 큽니다",
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// 예산 파싱 오류.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BudgetError {
     /// 절이 없습니다.
-    MissingSection,
+    MissingSection {
+        /// 절 이름.
+        section: &'static str,
+    },
     /// 절이 두 번 이상 나타납니다.
     DuplicateSection {
+        /// 절 이름.
+        section: &'static str,
         /// 줄 번호(1부터).
         line: usize,
     },
@@ -304,13 +419,12 @@ pub enum BudgetError {
 impl fmt::Display for BudgetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BudgetError::MissingSection => write!(
+            BudgetError::MissingSection { section } => {
+                write!(f, "performance-budgets에 {section}: 절이 없습니다")
+            }
+            BudgetError::DuplicateSection { section, line } => write!(
                 f,
-                "performance-budgets에 {INTERACTION_BUDGET_SECTION}: 절이 없습니다"
-            ),
-            BudgetError::DuplicateSection { line } => write!(
-                f,
-                "performance-budgets {line}행: {INTERACTION_BUDGET_SECTION}: 절이 중복됩니다"
+                "performance-budgets {line}행: {section}: 절이 중복됩니다"
             ),
             BudgetError::MissingKey { key } => write!(f, "{key} 값이 없습니다"),
             BudgetError::DuplicateKey { key, line } => write!(f, "{line}행: {key}가 중복됩니다"),
@@ -349,7 +463,11 @@ fn parse_value(key: &str, value: &str) -> Result<u64, BudgetError> {
 }
 
 /// `section:` 절에서 `keys` 순서의 값을 읽습니다.
-fn parse_section(text: &str, section: &str, keys: &[String]) -> Result<Vec<u64>, BudgetError> {
+fn parse_section(
+    text: &str,
+    section: &'static str,
+    keys: &[String],
+) -> Result<Vec<u64>, BudgetError> {
     let header = format!("{section}:");
     let mut values: Vec<Option<u64>> = vec![None; keys.len()];
     let mut inside = false;
@@ -365,7 +483,7 @@ fn parse_section(text: &str, section: &str, keys: &[String]) -> Result<Vec<u64>,
             inside = content == header;
             if inside {
                 if found {
-                    return Err(BudgetError::DuplicateSection { line });
+                    return Err(BudgetError::DuplicateSection { section, line });
                 }
                 found = true;
             } else if content.starts_with(&header) {
@@ -400,7 +518,7 @@ fn parse_section(text: &str, section: &str, keys: &[String]) -> Result<Vec<u64>,
         values[slot] = Some(parse_value(key, value.trim())?);
     }
     if !found {
-        return Err(BudgetError::MissingSection);
+        return Err(BudgetError::MissingSection { section });
     }
     values
         .into_iter()
@@ -504,7 +622,9 @@ mod tests {
         let good = BUDGETS;
         assert_eq!(
             InteractionBudget::parse("storage:\n  a: 1\n"),
-            Err(BudgetError::MissingSection)
+            Err(BudgetError::MissingSection {
+                section: INTERACTION_BUDGET_SECTION
+            })
         );
         let dup = format!("{good}\ninteraction:\n  p50_us: 1\n");
         assert!(matches!(
@@ -541,6 +661,56 @@ mod tests {
         assert!(matches!(
             InteractionBudget::parse(&sum),
             Err(BudgetError::Inconsistent { .. })
+        ));
+    }
+
+    #[test]
+    fn text_source_io_section_is_read_strictly() {
+        // ADR-0158: 열기·저장 예산 절. 값은 저장소 config에서 읽고, 형식·관계 위반을 거부합니다.
+        let budget = TextSourceIoBudget::parse(BUDGETS).unwrap();
+        for item in TextSourceIoItem::ALL {
+            assert!(budget.get(item) > 0, "{}", item.key());
+        }
+        assert!(
+            budget.get(TextSourceIoItem::WarmOpen10k) <= budget.get(TextSourceIoItem::ColdOpen10k)
+        );
+        assert_eq!(TextSourceIoItem::SaveEdit50k.nodes(), 50_000);
+        assert_eq!(TextSourceIoItem::WarmOpen10k.phase(), "warm_open");
+        // 다른 절의 reader는 이 절을 건너뜁니다(상호작용 예산은 그대로 읽힘).
+        assert!(InteractionBudget::parse(BUDGETS).is_ok());
+        assert_eq!(
+            TextSourceIoBudget::parse("interaction:\n  p50_us: 1\n"),
+            Err(BudgetError::MissingSection {
+                section: TEXT_SOURCE_IO_SECTION
+            })
+        );
+        let key = TextSourceIoItem::WarmOpen50k.key();
+        let line = BUDGETS
+            .lines()
+            .find(|l| l.trim_start().starts_with(key))
+            .unwrap();
+        let missing = BUDGETS.replace(&format!("{line}\n"), "");
+        assert_eq!(
+            TextSourceIoBudget::parse(&missing),
+            Err(BudgetError::MissingKey {
+                key: key.to_owned()
+            })
+        );
+        let zero = BUDGETS.replace(line, &format!("  {key}: 0"));
+        assert!(matches!(
+            TextSourceIoBudget::parse(&zero),
+            Err(BudgetError::Inconsistent { .. })
+        ));
+        let cold = budget.get(TextSourceIoItem::ColdOpen50k);
+        let warm_over_cold = BUDGETS.replace(line, &format!("  {key}: {}", cold + 1));
+        assert!(matches!(
+            TextSourceIoBudget::parse(&warm_over_cold),
+            Err(BudgetError::Inconsistent { .. })
+        ));
+        let unit = BUDGETS.replace(line, &format!("  {key}: 300ms"));
+        assert!(matches!(
+            TextSourceIoBudget::parse(&unit),
+            Err(BudgetError::InvalidValue { .. })
         ));
     }
 }

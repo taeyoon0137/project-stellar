@@ -26,6 +26,9 @@ stellar-local-ipc = { path = "../../crates/local-ipc" }
 xtask = { path = "../../tools/xtask" }
 stellar-ops = { path = "../../crates/ops", features = ["test-support"] }
 stellar-diagnostics = { path = "../../crates/diagnostics" }
+# 텍스트 원본 열기·저장 benchmark(ADR-0158): 앱 창 session으로 열고 저장하고, 편집은 command transaction으로 만듭니다.
+stellar-runtime = { path = "../../crates/runtime" }
+stellar-commands = { path = "../../crates/commands" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 stellar-renderer-metal = { path = "../../crates/renderer-metal" }

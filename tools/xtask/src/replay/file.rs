@@ -19,7 +19,9 @@
 //! ```
 //!
 //! - `fixture <이름> <seed> <규모>`: `stellar_bench_fixtures` 생성기 입력입니다. 재생할 때 다시 만든 fixture의
-//!   content hash가 `fixture-hash`와 다르면 거부합니다.
+//!   content hash가 `fixture-hash`와 다르면 거부합니다. 이름은 `visible-nodes`(규모 = 가시 node 목표),
+//!   `large-document`(규모 = 활성 문서 node 목표), `deep-document`(규모 = 깊이)입니다(ADR-0158). 이름 목록은 늘었지만
+//!   줄 형식은 같아 파일 version은 그대로 v2입니다.
 //! - `viewport <너비> <높이>`: 창 logical px.
 //! - `scenario <이름>`: §38.1 성능 게이트 시나리오([`ReplayScenario`]) 이름입니다.
 //! - `cache warm|cold`(v2): 측정 시작 cache 상태입니다(XVI.2.6). `cold`면 runner가 측정 첫 event 직전에 cache를
@@ -34,7 +36,8 @@
 //!     이은 값입니다.
 //!   - `text <hex>`(v2): 확정 text 입력 Unicode scalar 하나(소문자 hex, 선행 0 없음).
 //!   - `commit <n>`(v2): 패널·View 조작의 확정 단계 `n`. 단계 값의 뜻은 시나리오가 정합니다(예: Variant Change는
-//!     `n`번째 Variant). UI 재설계 전이라 패널 입력을 확정 단계로만 적습니다.
+//!     `n`번째 Variant, Property Edit는 `n % 4`번째 종류의 속성 편집). UI 재설계 전이라 패널 입력을 확정 단계로만
+//!     적습니다.
 //! - v1 파일(`stellar-replay v1`)도 읽습니다. v1에는 `cache`·`measure-from`·v2 event가 없고 각각 warm·0입니다.
 //!   쓰기는 항상 v2입니다.
 //! - 빈 줄과 `#` 주석 줄은 무시합니다. 같은 값은 같은 텍스트로 씁니다(결정적 직렬화).
@@ -539,6 +542,18 @@ mod tests {
         assert!(text.contains("event 16666667 key z cmd+shift\n"));
         assert!(text.contains("event 16666668 text d55c\n"));
         assert!(text.contains("event 16666669 commit 3\n"));
+    }
+
+    #[test]
+    fn fixture_line_accepts_every_fixture_name() {
+        // ADR-0158: fixture 이름 목록만 늘었고 줄 형식은 같습니다.
+        for name in FixtureName::ALL {
+            let mut file = sample();
+            file.fixture.name = name;
+            let text = file.to_text();
+            assert!(text.contains(&format!("\nfixture {} 7 20000\n", name.name())));
+            assert_eq!(ReplayFile::parse(&text).unwrap(), file);
+        }
     }
 
     #[test]

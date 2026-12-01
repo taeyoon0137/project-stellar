@@ -1,8 +1,10 @@
 //! 성능 게이트 시나리오 목록과 cache setup 판정 (XVI.2.5, XVI.2.6, ADR-0096 결정 3·4·5).
 //!
-//! - **시나리오**(XVI.2.5): 아키텍처 §38.1의 결정적 성능 게이트 시나리오 13개입니다. 시나리오 하나가
-//!   [`InteractionKind`] 하나입니다. 모두 required이고 시나리오마다 판정에 쓰는 sample이
+//! - **시나리오**(XVI.2.5): 아키텍처 §38.1의 결정적 성능 게이트 시나리오 13개([`LatencyScenario::ALL`])입니다.
+//!   시나리오 하나가 [`InteractionKind`] 하나입니다. 모두 required이고 시나리오마다 판정에 쓰는 sample이
 //!   `scenario_min_samples`(performance-budgets, 1,000) 이상이어야 합니다.
+//! - **판정 밖 측정**(ADR-0158): §6.4 단일 속성 변경([`LatencyScenario::PropertyEdit`])은 §38.1 목록에 없어 required가
+//!   아닙니다([`LatencyScenario::MEASURE_ONLY`]). 재생하고 결과에 남기지만 release gate는 판정하지 않습니다.
 //! - **core 경로**: core replay(UI 없이 command → layout → scene → render graph)가 실행할 수 있는 시나리오와 아직
 //!   엔진 경로가 문서 → scene에 이어지지 않은 시나리오를 [`CoreReplay`]로 구분합니다. 이어지지 않은 시나리오는
 //!   재생 파일을 만들지 않고, release gate에서는 sample 0개라 실패합니다(빼지 않음).
@@ -43,6 +45,8 @@ pub enum LatencyScenario {
     Undo,
     /// Redo.
     Redo,
+    /// 단일 속성 변경(§6.4, 판정 밖 측정): layout 속성·큰 컨테이너 변환·paint·변환 확정 편집을 번갈아 합니다.
+    PropertyEdit,
 }
 
 /// core replay가 시나리오를 실행할 수 있는지.
@@ -58,7 +62,7 @@ pub enum CoreReplay {
 }
 
 impl LatencyScenario {
-    /// 모든 시나리오(§38.1 순서).
+    /// §38.1 성능 게이트 시나리오 전체(§38.1 순서). 모두 required입니다.
     pub const ALL: [LatencyScenario; 13] = [
         LatencyScenario::Pan,
         LatencyScenario::Zoom,
@@ -74,6 +78,16 @@ impl LatencyScenario {
         LatencyScenario::Undo,
         LatencyScenario::Redo,
     ];
+
+    /// §38.1 밖의 판정 밖 측정 시나리오(required 아님, ADR-0158).
+    pub const MEASURE_ONLY: [LatencyScenario; 1] = [LatencyScenario::PropertyEdit];
+
+    /// 재생할 수 있는 모든 시나리오: [`LatencyScenario::ALL`] 다음 [`LatencyScenario::MEASURE_ONLY`].
+    pub fn every() -> impl Iterator<Item = LatencyScenario> {
+        LatencyScenario::ALL
+            .into_iter()
+            .chain(LatencyScenario::MEASURE_ONLY)
+    }
 
     /// trace dimension의 상호작용 종류(1:1).
     pub const fn kind(self) -> InteractionKind {
@@ -91,6 +105,7 @@ impl LatencyScenario {
             LatencyScenario::VariantChange => InteractionKind::VariantChange,
             LatencyScenario::Undo => InteractionKind::Undo,
             LatencyScenario::Redo => InteractionKind::Redo,
+            LatencyScenario::PropertyEdit => InteractionKind::PropertyEdit,
         }
     }
 
@@ -110,17 +125,18 @@ impl LatencyScenario {
             LatencyScenario::VariantChange => "variant-change",
             LatencyScenario::Undo => "undo",
             LatencyScenario::Redo => "redo",
+            LatencyScenario::PropertyEdit => "property-edit",
         }
     }
 
-    /// 이름에서 찾습니다.
+    /// 이름에서 찾습니다([`LatencyScenario::every`]).
     pub fn parse(text: &str) -> Option<LatencyScenario> {
-        LatencyScenario::ALL.into_iter().find(|s| s.name() == text)
+        LatencyScenario::every().find(|s| s.name() == text)
     }
 
-    /// release gate required 여부. §38.1의 시나리오는 모두 required입니다.
+    /// release gate required 여부. §38.1의 시나리오는 모두 required이고, 판정 밖 측정은 아닙니다.
     pub const fn required(self) -> bool {
-        true
+        !matches!(self, LatencyScenario::PropertyEdit)
     }
 
     /// core replay 실행 가능 여부.
@@ -290,6 +306,26 @@ mod tests {
             assert_eq!(LatencyScenario::parse(scenario.name()), Some(scenario));
         }
         assert_eq!(LatencyScenario::parse("spin"), None);
+        // §6.4 단일 속성 변경은 §38.1 목록 밖 판정 밖 측정입니다(ADR-0158).
+        assert_eq!(
+            LatencyScenario::MEASURE_ONLY,
+            [LatencyScenario::PropertyEdit]
+        );
+        assert!(!LatencyScenario::ALL.contains(&LatencyScenario::PropertyEdit));
+        assert!(!LatencyScenario::PropertyEdit.required());
+        assert_eq!(
+            LatencyScenario::PropertyEdit.kind(),
+            InteractionKind::PropertyEdit
+        );
+        assert_eq!(
+            LatencyScenario::parse("property-edit"),
+            Some(LatencyScenario::PropertyEdit)
+        );
+        assert_eq!(LatencyScenario::every().count(), 14);
+        assert_eq!(
+            LatencyScenario::PropertyEdit.core_replay(),
+            CoreReplay::Supported
+        );
         let not_connected: Vec<&str> = LatencyScenario::ALL
             .iter()
             .filter(|s| s.core_replay() != CoreReplay::Supported)

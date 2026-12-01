@@ -11,16 +11,18 @@
 //! - JSON key는 [`RESULT_KEYS`]로 고정합니다.
 //! - v2(ADR-0096 결정 5): scenario마다 cache setup(`warm`·`cold`), 측정 구간의 실제 cache hit·miss, setup 일치 여부,
 //!   측정 전 setup event 수를 남깁니다.
+//! - v3(ADR-0158): 판정 밖 단계 예산 경고 `span_warnings`(scenario마다 T 구간 p99가 §6.2 단계 목표 합·상한 합을 넘은
+//!   구간)를 `gate` 다음에 남깁니다. fixture 이름에 `large-document`·`deep-document`가 더해졌습니다.
 
 use std::fmt;
 use std::fmt::Write as _;
 
-use crate::analyzer::{ExclusionCode, GateViolation, LatencyStats};
+use crate::analyzer::{ExclusionCode, GateViolation, LatencyStats, SpanBudgetWarning};
 use crate::interaction::{CacheState, InteractionKind, StageSpan};
 use crate::latency_scenario::CacheObservation;
 
 /// 결과 schema 이름과 version.
-pub const RESULT_SCHEMA: &str = "stellar.performance-result.v2";
+pub const RESULT_SCHEMA: &str = "stellar.performance-result.v3";
 
 /// 결과 문자열 오류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,21 +122,37 @@ impl ResultEnvironment {
 /// synthetic fixture 이름(닫힌 목록).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FixtureName {
-    /// 가시 node 목표 fixture(XVI.3.2).
+    /// 가시 node 목표 fixture(XVI.3.2). 규모는 가시 node 목표입니다.
     VisibleNodes,
+    /// 활성 문서 node 목표 fixture(§5.3 활성 문서 200,000, 가시는 그 10분의 1·최대 20,000, ADR-0158). 규모는 활성
+    /// 문서 node 목표입니다.
+    LargeDocument,
+    /// 문서 node 깊이 chain fixture(§5.3 중첩 64, ADR-0158). 규모는 깊이입니다.
+    DeepDocument,
 }
 
 impl FixtureName {
+    /// 모든 이름.
+    pub const ALL: [FixtureName; 3] = [
+        FixtureName::VisibleNodes,
+        FixtureName::LargeDocument,
+        FixtureName::DeepDocument,
+    ];
+
     /// 고정 이름.
     pub const fn name(self) -> &'static str {
         match self {
             FixtureName::VisibleNodes => "visible-nodes",
+            FixtureName::LargeDocument => "large-document",
+            FixtureName::DeepDocument => "deep-document",
         }
     }
 
     /// 이름에서 찾습니다.
     pub fn parse(text: &str) -> Option<FixtureName> {
-        (text == "visible-nodes").then_some(FixtureName::VisibleNodes)
+        FixtureName::ALL
+            .into_iter()
+            .find(|name| name.name() == text)
     }
 }
 
@@ -145,7 +163,7 @@ pub struct FixtureIdentity {
     pub name: FixtureName,
     /// seed.
     pub seed: u64,
-    /// 규모(가시 node 목표).
+    /// 규모. 뜻은 fixture마다 다릅니다([`FixtureName`]).
     pub size: u64,
     /// content hash(32 bytes).
     pub content_hash: [u8; 32],
@@ -189,6 +207,8 @@ pub struct PerformanceResult {
     pub scenarios: Vec<ScenarioResult>,
     /// release gate 위반.
     pub violations: Vec<GateViolation>,
+    /// 판정 밖 단계 예산 경고([`crate::analyzer::span_budget_warnings`]). scenario index는 `scenarios` 순서입니다.
+    pub span_warnings: Vec<SpanBudgetWarning>,
 }
 
 /// build profile.
@@ -220,7 +240,7 @@ impl BuildProfile {
 }
 
 /// JSON에 쓸 수 있는 key 전체(privacy schema).
-pub const RESULT_KEYS: [&str; 50] = [
+pub const RESULT_KEYS: [&str; 54] = [
     "schema",
     "environment",
     "commit",
@@ -271,6 +291,10 @@ pub const RESULT_KEYS: [&str; 50] = [
     "first_full",
     "consistent",
     "setup_events",
+    "span_warnings",
+    "span",
+    "level",
+    "budget_ns",
 ];
 
 fn first<T: fmt::Display>(value: Option<T>) -> String {
@@ -375,10 +399,25 @@ impl PerformanceResult {
             .collect();
         let _ = writeln!(
             out,
-            "  \"gate\": {{\"pass\": {}, \"violations\": [{}]}}",
+            "  \"gate\": {{\"pass\": {}, \"violations\": [{}]}},",
             self.passed(),
             violations.join(", ")
         );
+        let warnings: Vec<String> = self
+            .span_warnings
+            .iter()
+            .map(|w| {
+                format!(
+                    "{{\"scenario\": {}, \"span\": \"{}\", \"level\": \"{}\", \"value_ns\": {}, \"budget_ns\": {}}}",
+                    w.scenario,
+                    w.span.name(),
+                    w.level.name(),
+                    w.value_nanos,
+                    w.budget_nanos
+                )
+            })
+            .collect();
+        let _ = writeln!(out, "  \"span_warnings\": [{}]", warnings.join(", "));
         let _ = writeln!(out, "}}");
         out
     }
@@ -440,6 +479,13 @@ mod tests {
                 value_nanos: 10,
                 limit_nanos: 9,
             }],
+            span_warnings: vec![SpanBudgetWarning {
+                scenario: 0,
+                span: StageSpan::Layout,
+                level: crate::analyzer::SpanBudgetLevel::Limit,
+                value_nanos: 3_000_000,
+                budget_nanos: 2_750_000,
+            }],
         }
     }
 
@@ -473,7 +519,13 @@ mod tests {
         }
         assert!(json.contains("\"commit\": \"0123456789abcdef0123456789abcdef01234567\""));
         assert!(json.contains("\"gate\": {\"pass\": false"));
-        assert!(json.contains("\"schema\": \"stellar.performance-result.v2\""));
+        assert!(json.contains("\"schema\": \"stellar.performance-result.v3\""));
+        // 단계 예산 경고는 gate 다음 판정 밖 목록입니다(ADR-0158).
+        assert!(json.contains(
+            "\"span_warnings\": [{\"scenario\": 0, \"span\": \"layout\", \"level\": \"limit\", \"value_ns\": 3000000, \
+             \"budget_ns\": 2750000}]\n}"
+        ));
+        assert!(json.find("\"gate\"") < json.find("\"span_warnings\""));
         assert!(json.contains(
             "\"setup_events\": 2, \"cache\": {\"state\": \"cold\", \"hits\": 0, \"misses\": 20, \"full_builds\": 1, \
              \"first_hits\": 0, \"first_misses\": 20, \"first_full\": true, \"consistent\": true}"
@@ -509,5 +561,21 @@ mod tests {
         }
         assert!(HardwareProfile::new("~/Projects/My App", "M1", 8).is_err());
         assert!(HardwareProfile::new("Mac", "https:x", 8).is_err());
+    }
+
+    #[test]
+    fn fixture_names_round_trip() {
+        for name in FixtureName::ALL {
+            assert_eq!(FixtureName::parse(name.name()), Some(name));
+        }
+        assert_eq!(
+            FixtureName::parse("large-document"),
+            Some(FixtureName::LargeDocument)
+        );
+        assert_eq!(
+            FixtureName::parse("deep-document"),
+            Some(FixtureName::DeepDocument)
+        );
+        assert_eq!(FixtureName::parse("my-project"), None);
     }
 }

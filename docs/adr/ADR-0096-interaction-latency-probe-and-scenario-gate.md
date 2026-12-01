@@ -136,3 +136,17 @@ runner, 예산 config, analyzer와 release gate를 정했습니다. 다음 일�
 ## Migration
 
 - 기존 v1 재생 파일은 그대로 읽힙니다. 새로 기록하려면 `cargo xtask replay record`·`record-suite`를 다시 실행합니다.
+
+## 개정(2026-12-01, 판정 밖 측정과 단계 예산 경고)
+
+- 결정 3의 시나리오 목록에 판정 밖 측정 `property-edit`(§6.4 단일 속성 변경)를 더합니다. §38.1 목록이 아니라
+  required가 아니고(`LatencyScenario::MEASURE_ONLY`), `LatencyScenario::ALL`은 §38.1 시나리오 13개 그대로입니다. release
+  gate가 판정하는 시나리오와 기준은 바뀌지 않습니다.
+- Variant Change의 대상은 card로 한정합니다. 예전 구현은 View root 직계를 10개 간격으로 골라 숨김 section(1,001 node)을
+  card로 넣었습니다.
+- core replay render는 공간 인덱스로 고른 viewport 가시 후보만 그리고, 결과 JSON은 v3(판정 밖 단계 예산 경고
+  `span_warnings`)입니다. 재생 fixture에 `large-document`·`deep-document`를 더합니다.
+- 판정할 시나리오 목록과 기준 값은 그대로지만, culling 비용이 T4에 더해져 `visible-nodes` 20,000의 hover·select·drag는
+  기준 build에서 없던 gate 위반이 생기고 pan은 p50 위반이 새로 생깁니다. 지금 앱의 그리기 경로는 culling을 하지 않으므로 이 차이는 앱이 지금 내는
+  비용이 아닙니다. culling 전후 결과를 섞어 비교하지 않습니다(ADR-0158 Consequences).
+- 근거와 측정: ADR-0158.
