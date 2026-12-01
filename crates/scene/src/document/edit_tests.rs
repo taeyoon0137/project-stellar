@@ -488,6 +488,64 @@ fn assert_same(
         .collect()
 }
 
+/// 무작위 시험 seed 하나의 문서와 증분 scene.
+struct Session {
+    state: DocumentState,
+    variant: VariantOverrideSet,
+    built: DocumentSceneSource,
+    scene: IncrementalScene,
+}
+
+impl Session {
+    fn new(component: ComponentRef, library: &ComponentLibrary) -> Session {
+        let state = DocumentState::new(world(component));
+        let variant = VariantOverrideSet::new();
+        let built =
+            document_scene_source(state.model(), sid(10), options(library, &variant)).unwrap();
+        let (scene, _) =
+            IncrementalScene::build(built.source.clone(), state.revision(), &clock()).unwrap();
+        Session {
+            state,
+            variant,
+            built,
+            scene,
+        }
+    }
+
+    /// change set 하나로 증분 갱신하고(`extra`는 호출자가 더하는 무효화) 같은 layout 결과로 처음부터 변환한 결과와
+    /// 비교합니다. 증분 layout 상자가 전체 계산과 다른 node를 돌려줍니다([`assert_same`]).
+    fn edit(
+        &mut self,
+        changes: &ChangeSet,
+        extra: Vec<SceneInvalidation>,
+        library: &ComponentLibrary,
+        context: &str,
+    ) -> Vec<StableId> {
+        let mut invalidations = scene_invalidations(self.state.model(), changes);
+        invalidations.extend(extra);
+        let edits = scene_edits(
+            self.state.model(),
+            &mut self.built,
+            changes,
+            options(library, &self.variant),
+        )
+        .unwrap_or_else(|e| panic!("{context}: {e}"));
+        invalidations.extend(self.built.layout().rect_invalidations());
+        let dirty = SceneDirtySet::from_invalidations(&invalidations, &self.built);
+        self.scene
+            .update(self.state.revision(), &edits, &dirty, &clock())
+            .unwrap_or_else(|e| panic!("{context}: {e}"));
+        assert_same(
+            &self.state,
+            &self.built,
+            &self.scene,
+            library,
+            &self.variant,
+            context,
+        )
+    }
+}
+
 #[test]
 fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
     let (library, component) = library();
@@ -496,21 +554,21 @@ fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
     let mut layout_divergence: Option<(u64, u64, Vec<StableId>)> = None;
     for seed in 0..48u64 {
         let mut rng = Rng(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x1234);
-        let mut state = DocumentState::new(world(component));
-        let mut variant = VariantOverrideSet::new();
-        let mut built =
-            document_scene_source(state.model(), sid(10), options(&library, &variant)).unwrap();
-        let (mut scene, _) =
-            IncrementalScene::build(built.source.clone(), state.revision(), &clock()).unwrap();
+        let mut session = Session::new(component, &library);
         let mut next_id = 1_000u64;
         let mut applied = 0;
         for step in 0..160u64 {
-            let command = random_command(&mut rng, state.model(), &mut next_id, &mut variant);
+            let command = random_command(
+                &mut rng,
+                session.state.model(),
+                &mut next_id,
+                &mut session.variant,
+            );
             if std::env::var("SCENE_EDIT_TRACE").is_ok() {
                 eprintln!("seed {seed} step {step}: {command:?}");
             }
             let (changes, extra) = match command {
-                Some(command) => match run(&mut state, command.clone(), step) {
+                Some(command) => match run(&mut session.state, command.clone(), step) {
                     Some(changes) => (changes, Vec::new()),
                     None => continue,
                 },
@@ -518,7 +576,7 @@ fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
                     // Variant 전환(replay runner와 같은 기록): 표시 patch가 바뀐 node의 subtree 무효화.
                     let mut recorder = ChangeRecorder::new();
                     let mut extra = Vec::new();
-                    for (path, _) in variant.property_patches() {
+                    for (path, _) in session.variant.property_patches() {
                         recorder.node_property(
                             path.root(),
                             node_keys::VISIBLE,
@@ -526,29 +584,13 @@ fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
                         );
                         extra.push(SceneInvalidation::Subtree { node: path.root() });
                     }
-                    (recorder.finish(state.revision()), extra)
+                    (recorder.finish(session.state.revision()), extra)
                 }
             };
-            let mut invalidations = scene_invalidations(state.model(), &changes);
-            invalidations.extend(extra);
-            let edits = scene_edits(
-                state.model(),
-                &mut built,
+            let stale = session.edit(
                 &changes,
-                options(&library, &variant),
-            )
-            .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
-            invalidations.extend(built.layout().rect_invalidations());
-            let dirty = SceneDirtySet::from_invalidations(&invalidations, &built);
-            scene
-                .update(state.revision(), &edits, &dirty, &clock())
-                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
-            let stale = assert_same(
-                &state,
-                &built,
-                &scene,
+                extra,
                 &library,
-                &variant,
                 &format!("seed {seed} step {step}"),
             );
             if !stale.is_empty() && layout_divergence.is_none() {
@@ -563,6 +605,124 @@ fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
     }
     if let Some((seed, step, nodes)) = layout_divergence {
         eprintln!("증분 layout 상자가 전체 계산과 다름: seed {seed} step {step} node {nodes:?}");
+    }
+}
+
+/// 흐름 컨테이너 longhand(`name`) 하나를 무작위 Frame에 `values` 중 하나로 바꾸는 command.
+fn random_flow_layout(
+    rng: &mut Rng,
+    model: &DocumentModel,
+    name: &str,
+    values: &[&str],
+) -> Command {
+    let frames: Vec<StableId> = model
+        .columns()
+        .iter_live()
+        .filter_map(|h| model.stable_id(h))
+        .filter(|id| matches!(model.payload(*id), Some(NodePayload::Frame(_))))
+        .collect();
+    let longhand = LayoutLonghand::from_name(name).unwrap();
+    let node = rng.pick(&frames);
+    let value = longhand.parse(values[rng.below(values.len())]).unwrap();
+    Command::SetLayoutProperty(SetLayoutProperty {
+        node,
+        longhand,
+        value,
+    })
+}
+
+#[test]
+fn random_transactions_and_undo_keep_incremental_scene_equal_to_a_full_conversion() {
+    // 실제 change set은 여러 변경을 함께 담습니다(여러 요청 transaction, transaction 되돌리기, 외부 변경 반영). 한
+    // transaction에 command 1~3개를 넣고, 가끔 직전 transaction을 되돌립니다. 흐름 줄바꿈·역방향 배치도 넣습니다.
+    // 기본 seed에는 고치기 전 코드가 seed 1,500개 중 실패한 5개(481·780·1367·1396·1467)를 넣었습니다. 옮김과 부모
+    // 이탈이 한 change set에 있는 드문 경우입니다. `SCENE_EDIT_SEEDS=0..1500`으로 범위를 바꿔 넓게 돌릴 수 있습니다.
+    let (library, component) = library();
+    let seeds: Vec<u64> = match std::env::var("SCENE_EDIT_SEEDS") {
+        Ok(range) => {
+            let (lo, hi) = range.split_once("..").expect("SCENE_EDIT_SEEDS=lo..hi");
+            (lo.parse().unwrap()..hi.parse().unwrap()).collect()
+        }
+        Err(_) => (0..24).chain([481, 780, 1367, 1396, 1467]).collect(),
+    };
+    for seed in seeds {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x7777);
+        let mut session = Session::new(component, &library);
+        let mut next_id = 1_000u64;
+        let mut last_inverse: Option<CommandTransaction> = None;
+        let mut applied = 0;
+        for step in 0..160u64 {
+            let mut tx = if last_inverse.is_some() && rng.below(4) == 0 {
+                last_inverse.take().unwrap()
+            } else {
+                let mut tx = CommandTransaction::new(
+                    CommandId::from_stable_id(sid(700_000 + seed * 1000 + step)),
+                    CommandOrigin::User,
+                );
+                for _ in 0..1 + rng.below(3) {
+                    let model = session.state.model();
+                    let command = match rng.below(10) {
+                        0 => Some(random_flow_layout(
+                            &mut rng,
+                            model,
+                            "flex-wrap",
+                            &["wrap", "wrap-reverse", "nowrap"],
+                        )),
+                        1 => Some(random_flow_layout(
+                            &mut rng,
+                            model,
+                            "flex-direction",
+                            &["row-reverse", "column-reverse"],
+                        )),
+                        // `None`은 Variant 전환입니다(change set에 넣지 않아도 scene_edits가 찾음).
+                        _ => random_command(&mut rng, model, &mut next_id, &mut session.variant),
+                    };
+                    if let Some(command) = command {
+                        tx = tx.with_command(session.state.revision(), command);
+                    }
+                }
+                tx
+            };
+            if std::env::var("SCENE_EDIT_TRACE").is_ok() {
+                eprintln!("seed {seed} step {step}: {:?}", tx.requests);
+            }
+            for request in &mut tx.requests {
+                *request = CommandRequest::new(session.state.revision(), request.command.clone());
+            }
+            let changes = if tx.requests.is_empty() {
+                ChangeRecorder::new().finish(session.state.revision())
+            } else {
+                match session.state.execute_transaction(&tx) {
+                    Ok(outcome) => {
+                        last_inverse = Some(outcome.inverse);
+                        outcome.changes
+                    }
+                    Err(_) => {
+                        last_inverse = None;
+                        continue;
+                    }
+                }
+            };
+            // Variant 표시 patch가 생기거나 빠진 node의 subtree도 다시 그립니다.
+            let extra = session
+                .variant
+                .property_patches()
+                .map(|(path, _)| path.root())
+                .chain(session.built.variant_visible.keys().copied())
+                .map(|node| SceneInvalidation::Subtree { node })
+                .collect();
+            session.edit(
+                &changes,
+                extra,
+                &library,
+                &format!("seed {seed} step {step}"),
+            );
+            applied += 1;
+        }
+        assert!(
+            applied > 60,
+            "seed {seed}: 적용한 편집이 너무 적습니다({applied})"
+        );
     }
 }
 
