@@ -602,9 +602,13 @@ pub fn read_side_files(
         .map(|(_, oid)| oid.clone())
         .chain(merged.iter().map(|entry| entry.index.clone()))
         .collect();
+    // 한 쪽 상한은 작업 트리 원본 읽기와 같은 MAX_PROJECT_BYTES라(열 수 있는 원본은 병합도 할 수 있음) 전체는 세 쪽과
+    // 줄 병합을 확인할 index blob까지 그 4배입니다. 한 번의 `cat-file --batch` 출력 buffer는 전체 상한과 따로 64 MiB로
+    // 둡니다(BlobLimits::IN_MEMORY와 같음). MAX_PROJECT_BYTES를 그대로 쓰면 한도가 512 MiB로 오르며 batch 하나가 512 MiB
+    // buffer와 그 복사본을 함께 잡았습니다(ADR-0148 개정).
     let limits = BlobLimits {
         max_blob_bytes: stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
-        max_batch_bytes: MAX_PROJECT_BYTES,
+        max_batch_bytes: BlobLimits::IN_MEMORY.max_batch_bytes,
         max_total_bytes: 4 * MAX_PROJECT_BYTES,
     };
     let blobs = read_blobs_with_limits(git, worktree, &oids, &limits)
