@@ -49,17 +49,32 @@ use super::context::{self, CONTEXT_PATH};
 use super::css::{self, invalid, unsupported};
 use super::project::{
     decode_library, get, header, join, line, parent_dir, parse_document_head, parse_frame_head,
-    parse_view_head, resolve_ref, sequence, ViewLayout, DOCUMENT_PATH, EXT, REF,
+    parse_view_head, resolve_ref, sequence, ViewLayout, DOCUMENT_PATH, EXT,
+    MIN_SPLIT_SUBTREE_BYTES, REF, SPLIT_CHILD_THRESHOLD, SPLIT_FILE_BYTES,
 };
 use super::slug::unique_slugs;
 use super::token::{self, TokenSetSource};
-use super::{interface, node};
+use super::{interface, node, VERSION};
 use crate::yaml::loader::MAX_INPUT_BYTES;
 use crate::yaml::writer::{write_canonical_item, write_canonical_pairs};
 use crate::yaml::{load_restricted, write_canonical, WriteError, YamlValue};
 
 /// 다시 읽은 의미가 입력과 다를 때의 이유(옛 전체 확인과 같은 문장).
 const LOSSY: &str = "다중 파일 원본으로 정확히 복원할 수 없는 의미가 있습니다";
+
+/// 인코더 판. 같은 입력의 인코딩 결과(파일 배치·이름·bytes)나 [`LayoutRecord`]의 뜻(분할 집합, node 크기 추정)이
+/// 바뀌는 변경은 이 값을 올립니다: 분할 규칙, node·파일 writer 출력, 파일 이름 규칙, 크기 추정 방식. 저장 기록은
+/// [`encoder_fingerprint`]가 같을 때만 증분 인코딩의 기준이 됩니다(ADR-0150 Compatibility). 출력이 바뀌면
+/// `incremental_tests::the_encoder_revision_names_its_output`이 실패해 올릴 때를 알려 줍니다.
+pub const ENCODER_REVISION: u32 = 1;
+
+/// 저장 기록을 만든 인코더의 지문: 원본 쓰기 버전, [`ENCODER_REVISION`], 분할 상수. 저장 기록 파일이 이 값을 담고,
+/// 읽을 때 지금 값과 다르면 기록 없음으로 봅니다([`crate::document_io::session::SourceLayout`]).
+pub fn encoder_fingerprint() -> String {
+    format!(
+        "v{VERSION} r{ENCODER_REVISION} split-children {SPLIT_CHILD_THRESHOLD} split-file {SPLIT_FILE_BYTES} split-subtree {MIN_SPLIT_SUBTREE_BYTES}"
+    )
+}
 
 /// 컴포넌트 정의와 token set.
 #[derive(Debug, Clone, Copy)]

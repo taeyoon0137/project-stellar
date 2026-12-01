@@ -36,8 +36,9 @@
 //! 앱 창·CLI·MCP 저장은 [`plan_source_save`] 하나로 무엇을 쓸지 정합니다(ADR-0150).
 //!
 //! - 인코딩은 증분입니다([`super::source_v4::incremental`]). 직전 인코딩의 기록([`SourceLayout`],
-//!   `.stellar/cache/text-source.layout`)이 지금 디스크 원본을 설명하고 직전 의미(레코드)를 알면, 의미가 그대로인 View·
-//!   하위 파일은 렌더링하지 않습니다.
+//!   `.stellar/cache/text-source.layout`)이 지금 디스크 원본을 설명하고 지금 인코더가 만든 것이며 직전 의미(레코드)를
+//!   알면, 의미가 그대로인 View·하위 파일은 렌더링하지 않습니다. 기준이 있는 인코딩이 거부하면 한 번 기준 없이 다시
+//!   인코딩합니다. 어느 쪽이든 reader가 다시 읽을 수 없는 배치는 쓰지 않습니다.
 //! - 파일 단위로 의미가 바뀐 파일만 씁니다. 렌더링한 텍스트가 디스크 bytes와 달라도, 디스크 파일을 제한 loader로 읽은
 //!   값이 새 텍스트의 값과 같으면(주석·따옴표·들여쓰기만 다름) 그 파일은 쓰지 않고 디스크 bytes를 둡니다. 그 판정은
 //!   기록에 남겨 다음 저장이 다시 읽지 않습니다. 의미가 바뀐 파일은 정규 텍스트로 쓰므로 그 파일의 주석은 사라집니다.
@@ -69,8 +70,8 @@ use stellar_storage::journal::{self, JournalChange, JournalError};
 use super::component_source::{read_project_library, ComponentSource};
 use super::source_v4::documents;
 use super::source_v4::incremental::{
-    encode_files, EncodeBase, EncodedFiles, FileOutput, LayoutRecord, LibraryInput, ProjectInput,
-    ViewSplits,
+    encode_files, encoder_fingerprint, EncodeBase, EncodedFiles, FileOutput, LayoutRecord,
+    LibraryInput, ProjectInput, ViewSplits,
 };
 use super::source_v4::project::{
     decode, encode, from_saved_documents, read_dir, TextProject, DOCUMENT_PATH,
@@ -519,8 +520,8 @@ pub fn commit_files(
 /// 원본 저장 기록 파일(프로젝트 root 기준, ADR-0150 결정 3). Git 밖 로컬 cache입니다.
 pub const LAYOUT_PATH: [&str; 3] = [".stellar", "cache", "text-source.layout"];
 
-/// 기록 파일 첫 줄.
-const LAYOUT_MAGIC: &[u8] = b"stellar-text-source-layout 1\n";
+/// 기록 파일 첫 줄. 버전 2부터 다음 항목이 기록을 만든 인코더 지문([`encoder_fingerprint`])입니다.
+const LAYOUT_MAGIC: &[u8] = b"stellar-text-source-layout 2\n";
 
 /// 기록 파일 읽기 상한(bytes).
 const LAYOUT_LIMIT: u64 = 64 * 1024 * 1024;
@@ -580,9 +581,15 @@ impl SourceLayout {
         self.digest == base.digest()
     }
 
-    /// 기록 파일 bytes: 첫 줄, digest, 손 편집 파일, View 분할, node 크기, 끝에 앞 bytes 전체의 SHA-256.
+    /// 기록 파일 bytes: 첫 줄, 인코더 지문, digest, 손 편집 파일, View 분할, node 크기, 끝에 앞 bytes 전체의 SHA-256.
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_by(&encoder_fingerprint())
+    }
+
+    /// [`SourceLayout::encode`]와 같고 인코더 지문이 `encoder`입니다.
+    fn encode_by(&self, encoder: &str) -> Vec<u8> {
         let mut out = LAYOUT_MAGIC.to_vec();
+        put_bytes(&mut out, encoder.as_bytes());
         put_bytes(&mut out, self.digest.to_string().as_bytes());
         out.extend_from_slice(&(self.equivalent.len() as u32).to_le_bytes());
         for (path, hash) in &self.equivalent {
@@ -608,7 +615,8 @@ impl SourceLayout {
         out
     }
 
-    /// [`SourceLayout::encode`] bytes를 읽습니다. 형식이 다르거나 끝 hash가 맞지 않으면 `None`(기록 없음으로 봄)입니다.
+    /// [`SourceLayout::encode`] bytes를 읽습니다. 형식이 다르거나 끝 hash가 맞지 않거나 다른 인코더(분할 규칙·writer
+    /// 판)가 만든 기록이면 `None`(기록 없음으로 봄)입니다.
     pub fn decode(bytes: &[u8]) -> Option<SourceLayout> {
         let body = bytes.strip_prefix(LAYOUT_MAGIC)?;
         let (body, check) = body.split_at(body.len().checked_sub(32)?);
@@ -617,6 +625,9 @@ impl SourceLayout {
             return None;
         }
         let mut reader = LayoutReader { bytes: body };
+        if reader.text()? != encoder_fingerprint() {
+            return None;
+        }
         let digest = reader.hash()?;
         let mut equivalent = BTreeMap::new();
         for _ in 0..reader.u32()? {
@@ -790,6 +801,7 @@ pub fn plan_source_save(
     texts: SourceTexts<'_>,
 ) -> Result<SourcePlan, SourceCommitError> {
     let layout = layout.filter(|layout| layout.describes(base));
+    let has_base = layout.is_some() && document.is_some_and(|document| document.before.is_some());
     let encode_document = |incremental: bool| -> Result<Option<EncodedFiles>, SourceCommitError> {
         let Some(document) = document else {
             return Ok(None);
@@ -811,7 +823,12 @@ pub fn plan_source_save(
             .map(Some)
             .map_err(SourceCommitError::Encode)
     };
-    let mut encoded = encode_document(true)?;
+    // 기준이 있는 인코딩이 거부하면(기록이 문서와 맞지 않는 경우 포함) 한 번 기준 없이 다시 인코딩합니다. 그래도
+    // 거부하면 원본이 담을 수 없는 결과입니다.
+    let mut encoded = match encode_document(has_base) {
+        Err(_) if has_base => encode_document(false)?,
+        result => result?,
+    };
     // 그대로 둔 파일은 디스크에 있어야 합니다. 기록이 디스크와 맞지 않으면 모든 파일을 렌더링합니다.
     if encoded.as_ref().is_some_and(|encoded| {
         encoded.files.iter().any(|(path, output)| {
@@ -1257,6 +1274,13 @@ mod tests {
         assert_eq!(SourceLayout::decode(&damaged), None, "끝 hash가 맞지 않음");
         assert_eq!(SourceLayout::decode(&bytes[..bytes.len() - 1]), None);
         assert_eq!(SourceLayout::decode(b"other"), None);
+        // 다른 인코더(분할 규칙·writer 판)가 만든 기록과 옛 버전 1 기록은 기록 없음입니다(ADR-0150 Compatibility).
+        assert_eq!(SourceLayout::decode(&layout.encode_by("v4 r0")), None);
+        let mut version_one = b"stellar-text-source-layout 1\n".to_vec();
+        version_one.extend_from_slice(&bytes[LAYOUT_MAGIC.len()..bytes.len() - 32]);
+        let check = ContentHash::compute(&version_one);
+        version_one.extend_from_slice(check.digest());
+        assert_eq!(SourceLayout::decode(&version_one), None);
     }
 
     #[test]
@@ -1325,6 +1349,119 @@ mod tests {
                 .unwrap()
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// View 둘: 첫 View는 root 10 아래 Frame 11·12, 둘째 View는 root 20 아래 Frame 21.
+    fn two_view_document() -> DocumentModel {
+        use stellar_core_types::order_key::OrderKey;
+        use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
+        use stellar_document::frame::FramePayload;
+        use stellar_document::records::{NodePayload, NodeRecord};
+        let id = |n: u64| StableId::new_v7(4_300_000_000 + n, 0x0123, n);
+        let frame = |n: u64, parent: Option<u64>, index: usize| NodeRecord {
+            id: id(n),
+            parent: parent.map(id),
+            order_key: OrderKey::evenly_spaced(2)[index].clone(),
+            visible: true,
+            locked: false,
+            display_name: format!("node {n}"),
+            payload: NodePayload::Frame(FramePayload::default()),
+        };
+        let mut definition = DocumentDefinition::new(id(1), "문서".into());
+        let mut page = PageDefinition::new(id(2), "페이지".into());
+        page.add_view(ViewDefinition::new(id(3), "첫 화면".into(), id(10)))
+            .unwrap();
+        page.add_view(ViewDefinition::new(id(4), "둘째 화면".into(), id(20)))
+            .unwrap();
+        definition.add_page(page).unwrap();
+        let mut records = DocumentRecords::new(definition);
+        records.nodes.extend([
+            frame(10, None, 0),
+            frame(20, None, 1),
+            frame(11, Some(10), 0),
+            frame(12, Some(10), 1),
+            frame(21, Some(20), 0),
+        ]);
+        DocumentModel::from_records(records).unwrap().0
+    }
+
+    #[test]
+    fn a_record_the_incremental_encoding_rejects_falls_back_to_full_encoding() {
+        // 옛 판의 크기 추정처럼 기록이 지금 인코더와 맞지 않아 기준이 있는 인코딩이 거부하면, 기준 없이 다시
+        // 인코딩합니다(ADR-0150 결정 3).
+        let model = two_view_document();
+        let records = model.to_records().unwrap();
+        let context = model.context().live(&model);
+        let images = BTreeMap::new();
+        let full = encode_files(
+            &ProjectInput {
+                records: &records,
+                context: &context,
+                library: None,
+                images: &images,
+            },
+            None,
+        )
+        .unwrap();
+        let disk = full.clone().into_rendered().unwrap();
+        let base = SourceBase::of(&disk);
+        let node = *records
+            .nodes
+            .iter()
+            .find(|node| node.display_name == "node 11")
+            .map(|node| &node.id)
+            .unwrap();
+        let mut record = full.layout.clone();
+        record.sizes.insert(node, 2_000_000);
+        let layout = SourceLayout {
+            digest: base.digest(),
+            equivalent: BTreeMap::new(),
+            record,
+        };
+        let mut next = DocumentModel::from_records(records.clone()).unwrap().0;
+        let renamed = records
+            .nodes
+            .iter()
+            .find(|node| node.display_name == "node 12")
+            .unwrap()
+            .id;
+        next.set_display_name(renamed, "바뀐 이름".into()).unwrap();
+        let next_records = next.to_records().unwrap();
+        let save = DocumentSave {
+            records: &next_records,
+            context: &context,
+            library: None,
+            images: &images,
+            before: Some(&records),
+        };
+        let input = ProjectInput {
+            records: &next_records,
+            context: &context,
+            library: None,
+            images: &images,
+        };
+        assert!(
+            encode_files(
+                &input,
+                Some(&EncodeBase {
+                    records: &records,
+                    layout: &layout.record,
+                }),
+            )
+            .is_err(),
+            "기록의 크기 추정으로는 파일 상한을 지킬 수 없음"
+        );
+        let plan = plan_source_save(
+            &base,
+            Some(&layout),
+            Some(&save),
+            None,
+            SourceTexts::Memory(&disk),
+        )
+        .expect("기준 없이 다시 인코딩");
+        assert_eq!(plan.writes, 1, "바뀐 View 파일 하나만 씀");
+        let expected = encode_files(&input, None).unwrap();
+        assert_eq!(plan.layout.record, expected.layout);
     }
 
     #[test]

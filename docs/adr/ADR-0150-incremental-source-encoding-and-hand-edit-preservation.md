@@ -66,9 +66,13 @@ stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형�
 
 - 원본을 쓴 writer는 저장 뒤 원본을 설명하는 기록(`session::SourceLayout`)을 `.stellar/cache/text-source.layout`에 남깁니다.
   내용은 설명하는 원본 파일 집합 digest, 디스크 bytes가 정규 텍스트와 다르지만 의미가 같은 파일의 정규 hash(결정 4),
-  `LayoutRecord`입니다. 첫 줄 `stellar-text-source-layout 1`, 끝에 앞 bytes 전체의 SHA-256을 둡니다.
-- 기록은 digest가 지금 원본과 같을 때만 씁니다. 없거나 깨졌거나 다른 원본의 기록이면 기준 없이(전체) 인코딩하고 새 기록을
-  남깁니다. 기록은 지워져도 되는 cache라 fsync하지 않습니다(잘린 파일은 끝 hash로 걸러짐). temp 파일은 `create_new`로
+  `LayoutRecord`입니다. 첫 줄 `stellar-text-source-layout 2`, 다음에 기록을 만든 인코더 지문, 끝에 앞 bytes 전체의
+  SHA-256을 둡니다.
+- 기록은 digest가 지금 원본과 같고 기록을 만든 인코더 지문(Compatibility)이 지금 인코더와 같을 때만 씁니다. 없거나
+  깨졌거나 다른 원본·다른 인코더의 기록이면 기준 없이(전체) 인코딩하고 새 기록을 남깁니다. 기록이 어느 View의 분할로 그
+  View tree 밖의 Frame을 적고 있으면 그 View는 기록을 쓰지 않고 분할 계획을 새로 세웁니다. 기준이 있는 인코딩이
+  거부하면(옛 크기 추정 때문에 파일 상한을 넘는 경우 등) 한 번 기준 없이 다시 인코딩하고, 그것도 거부하면 저장이
+  실패합니다. 기록은 지워져도 되는 cache라 fsync하지 않습니다(잘린 파일은 끝 hash로 걸러짐). temp 파일은 `create_new`로
   만들어 이미 있는 이름·symlink를 열지 않습니다.
 - 기준 레코드는 그 원본과 같은 의미로 읽은 문서여야 합니다. 앱 창은 원본·cache가 짝인 열기(Cache)나 원본에서 읽은 열기
   (FromText), 저장, 외부 변경 반영 때의 문서 레코드를 기준으로 쥡니다(`ProjectWindowSession::saved_source`). 문서 밖 의미
@@ -128,9 +132,18 @@ stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형�
 
 - Git이 담는 원본 형식과 인코딩 bytes는 그대로입니다(golden·freeze 시험과 무작위 비교 시험 통과). 원본 형식 버전은 바꾸지
   않습니다.
-- 새 로컬 cache 파일 `.stellar/cache/text-source.layout`(버전 1). 없거나 깨졌으면 기록 없음으로 봅니다(오류 아님).
+- 새 로컬 cache 파일 `.stellar/cache/text-source.layout`(버전 2). 첫 줄 다음에 기록을 만든 인코더 지문
+  (`incremental::encoder_fingerprint`: 원본 쓰기 버전, `incremental::ENCODER_REVISION`, 분할 상수
+  `SPLIT_CHILD_THRESHOLD`·`SPLIT_FILE_BYTES`·`MIN_SPLIT_SUBTREE_BYTES`)을 둡니다. 없거나 깨졌거나 버전·지문이 다르면
+  기록 없음으로 봅니다(오류 아님). 이 묶음의 첫 빌드가 남긴 버전 1 기록도 기록 없음입니다.
+- 기록의 분할 집합과 node 크기 추정은 인코더 판의 함수입니다. 그래서 같은 입력의 인코딩 결과(파일 배치·이름·bytes)나
+  크기 추정 방식을 바꾸는 변경(분할 규칙, node·파일 writer 출력, 파일 이름 규칙)은 `ENCODER_REVISION`을 하나 올립니다.
+  분할 상수는 지문에 직접 들어가므로 따로 올리지 않아도 됩니다. 출력이 바뀌면
+  `incremental_tests::the_encoder_revision_names_its_output`(고정 문서 묶음의 전체 인코딩 digest와 판을 짝으로 고정)이
+  실패해 올릴 때를 알려 줍니다. 판이 다른 기록은 버리므로 옛 기록 때문에 증분 결과가 전체 인코딩과 달라지지 않습니다.
 - 공개 Rust API 추가: `document_io::source_v4::incremental`(`encode_files`·`ProjectInput`·`LibraryInput`·`EncodeBase`·
-  `LayoutRecord`·`ViewSplits`·`EncodedFiles`·`FileOutput`·`is_library_file`), `document_io::session`(`SourceLayout`·
+  `LayoutRecord`·`ViewSplits`·`EncodedFiles`·`FileOutput`·`is_library_file`·`ENCODER_REVISION`·`encoder_fingerprint`),
+  `document_io::session`(`SourceLayout`·
   `read_layout`·`write_layout`·`LAYOUT_PATH`·`DocumentSave`·`SourceTexts`·`SourcePlan`·`plan_source_save`·
   `commit_source_plan`·`source_primary`·`source_images`·`SourceBase::applied`), `yaml::writer::{write_canonical_pairs,
   write_canonical_item}`, `ops::snapshot::save::save_edited_document`.

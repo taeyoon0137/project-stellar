@@ -13,7 +13,9 @@ use stellar_document::model::DocumentModel;
 use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
 use stellar_document::test_support::random_document::random_valid_document;
 
-use super::incremental::{encode_files, EncodeBase, FileOutput, LayoutRecord, ProjectInput};
+use super::incremental::{
+    encode_files, EncodeBase, FileOutput, LayoutRecord, ProjectInput, ENCODER_REVISION,
+};
 
 /// 결정론적 난수(SplitMix64).
 struct Rng(u64);
@@ -417,6 +419,34 @@ fn a_record_that_splits_a_frame_of_another_view_never_leaves_an_unreferenced_fil
         assert_eq!(paths, expected, "증분 결과의 파일 집합");
         assert_eq!(resolve(&incremental, &previous), full);
     }
+}
+
+/// 인코더 출력이 바뀌면 저장 기록의 인코더 판([`ENCODER_REVISION`])도 올립니다(ADR-0150 Compatibility). 옛 판의
+/// 기록(분할 집합, node 크기 추정)을 새 인코더가 믿으면 증분 결과가 전체 인코딩과 달라지기 때문입니다. 이 시험이
+/// 실패하면 출력 변경이 의도한 것인지 확인하고, `ENCODER_REVISION`을 하나 올린 뒤 아래 판·digest를 새 값으로 바꿉니다.
+#[test]
+fn the_encoder_revision_names_its_output() {
+    use stellar_storage::hash::ContentHash;
+    let mut models = vec![split_document(24, 120), two_views_with_wide_frame(3)];
+    models.extend((0..4).map(random_valid_document));
+    let mut bytes = Vec::new();
+    for model in &models {
+        for (path, text) in rendered(&encode(model, None).0) {
+            bytes.extend_from_slice(path.as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(text.as_bytes());
+            bytes.push(0);
+        }
+    }
+    let digest = ContentHash::compute(&bytes).to_string();
+    assert_eq!(
+        (ENCODER_REVISION, digest.as_str()),
+        (
+            1,
+            "sha256:0fe59b63eaae33e0da68da203341aceb365e588e4d176fcf61e3e2606929b1ea"
+        ),
+        "인코더 출력이 바뀌었습니다. ENCODER_REVISION을 올리고 이 시험의 판·digest를 바꿉니다"
+    );
 }
 
 #[test]
