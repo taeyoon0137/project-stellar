@@ -218,11 +218,14 @@ text:
   - 문법 오류, `var()`, 계산식, 전역 keyword(`inherit` 등). 기본값은 값 자체여야 합니다.
 - 파일 크기와 깊이 제한은 다른 텍스트 원본과 같습니다(제한 YAML loader).
 - 세트 파일 하나라도 읽지 못하면(ADR-0154 결정 2):
-  - 앱 캔버스와 `render`(PNG·SVG)는 내장 세트를 고른 프로젝트를 그대로 그립니다.
-  - 사용자 세트를 고른 프로젝트는 세트를 풀지 못합니다(`style-defaults-user-sets-unreadable`). 오류 문장에 깨진 파일과
-    그 code가 들어갑니다. 캔버스는 배치를 정할 수 없어 root 밖 node를 빼고 배치 편집을 거부하며, `render`도 거부합니다.
-  - 내보내기와 조회는 고른 세트와 관계없이 파일 오류를 알립니다. 내보내기는 `invalid-style-defaults` 진단이고, 조회는
-    `layout` 대신 그 파일 오류 code를 담은 `error`입니다.
+  - 내장 세트를 고른 프로젝트는 그대로 풀립니다. 캔버스 엔진, `render`(PNG·SVG), 내보내기, 조회가 모두 같은 결과를
+    냅니다. 깨진 파일은 `stellar style-defaults list`·`show`가 파일 오류로 알립니다.
+  - 사용자 세트를 고른 프로젝트는 세트를 풀지 못합니다(`style-defaults-user-sets-unreadable`). 모든 경로가 같은 판정입니다.
+    - 캔버스 엔진은 배치를 정할 수 없어 root 밖 node를 빼고 배치 편집을 거부합니다. layout 오류와 편집 거부 오류에 깨진
+      파일과 그 code가 들어갑니다. macOS 앱 화면은 아직 이 문장을 보여 주지 않습니다.
+    - `render`는 거부하고, 거부 문장에 깨진 파일과 그 code가 들어갑니다.
+    - 내보내기는 `invalid-style-defaults` 진단을 내고, 진단 문장에 깨진 파일과 그 code가 들어갑니다.
+    - 조회는 `layout` 대신 code `style-defaults-user-sets-unreadable`의 `error`입니다.
 
 ## 5. 출처 표시
 

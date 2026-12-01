@@ -77,7 +77,8 @@ Accepted (2026-12-01).
    - 사용자 세트 파일을 읽지 못하면(파일 하나라도 형식 오류 …) 거울은 그 읽기 오류(`UserSetsReadError`: 진단 code와
      파일 경로를 담은 문장)를 함께 듭니다(`ActiveStyleDefaults::with_unreadable_user_sets`, `from_read`).
      - 내장 세트(`css`·`react-native`)를 고른 프로젝트는 그대로 풀립니다. 관계없는 세트 파일 하나 때문에 그리지 못하는
-       일은 없습니다. 앱 캔버스와 `render`가 같은 결과입니다.
+       일은 없습니다. 캔버스 엔진, `render`, 내보내기, 조회가 같은 결과입니다. 깨진 파일은 `stellar style-defaults
+       list`·`show`가 파일 오류로 알립니다.
      - 사용자 세트를 고른 프로젝트는 `StyleDefaultsError::UnreadableUserSets`(code
        `style-defaults-user-sets-unreadable`)로 풀리지 않고, 문장에 진짜 원인(깨진 파일과 그 code)이 남습니다. 이전처럼
        빈 표로 풀어 "세트가 없습니다"만 남기지 않습니다. 이름만 바꾸는 `SetStyleDefaults`·undo도 같은 규칙입니다.
@@ -85,18 +86,25 @@ Accepted (2026-12-01).
        MCP 스냅샷과 같은 함수 하나이고, 사용자 세트 프로젝트에서 깨진 파일을 고칠 때까지 진단으로 보이는 편이 낫습니다.
    - 모델을 복제하거나 다시 만드는 경로는 이름만이 아니라 거울 전체를 옮깁니다(`replace_style_defaults`): 앱 crash
      복구(복구 payload에는 세트가 없으므로 창이 디스크에서 연 거울을 그대로 씁니다. 그래서 복구 뒤 저장이
-     `stellar.yaml`을 되쓰지 않습니다), command lease 미리보기, 병합 결과 저장.
+     `stellar.yaml`을 되쓰지 않습니다), command lease 미리보기, 병합 결과 저장(스냅샷의 거울
+     `ProjectSnapshot::model_style_defaults`를 모든 문서에 넣습니다).
+     - 예외가 하나 남았습니다. 원본 저장의 인코딩용 사본(`ops::snapshot::save`)은 아직 이름만 옮깁니다. 인코딩은 세트를
+       읽지 않으므로(`project::document_io`는 세트 이름을 `stellar.yaml`에서 따로 읽을 뿐) 결과 차이는 없습니다. 원본
+       저장 경로를 고치는 후속 작업에서 같은 방식(`replace_style_defaults(model.style_defaults_state().clone())`)으로
+       맞춥니다.
    - `model_style_set(model)`은 `Result<&FlatSet, &StyleDefaultsError>`입니다. 풀지 못하면 `css`로 바꾸지 않습니다.
-     - scene `DocumentLayout::build`는 이유를 `error`에 남기고, 배치를 정할 수 없어 root 밖 node를
-       `layout-not-evaluated`로 뺍니다.
-     - 캔버스 편집(이동·크기·정렬·분배·순서·흐름 drag·키보드)은 `style-defaults` 코드로 거부합니다.
-     - `render`(PNG·SVG)는 scene이 쓰는 모델 거울(`DocumentModel::style_set`)이 풀리지 않을 때만 거부합니다. 스냅샷
-       전체의 세트 파일 상태로 판정하지 않습니다.
-     - 내보내기·조회는 지금처럼 스냅샷의 세트 상태(`ProjectSnapshot::style_defaults`)를 씁니다. 사용자 세트 파일이
-       하나라도 깨졌으면 내장 세트를 골랐어도 파일 오류로 알립니다(내보내기는 `invalid-style-defaults` 진단, 조회는
-       `layout` 대신 그 code의 `error`). 조용히 다른 배치를 내지는 않으므로 이번에 바꾸지 않습니다.
-   - 내보내기는 파일을 다시 읽어 평탄화하지 않고 스냅샷이 열 때 평탄화한 세트를 씁니다(ADR-0089 결정 9 개정). scene·
-     조회·내보내기가 같은 스냅샷에서 같은 세트를 씁니다.
+     경로마다 그 오류를 다음처럼 다루고, 원인(오류 code와 문장)을 버리지 않습니다.
+     - scene `DocumentLayout::build`는 code와 문장을 `error`에 남기고, 배치를 정할 수 없어 root 밖 node를
+       `layout-not-evaluated`로 뺍니다. runtime 캔버스 엔진(`CanvasLayout`)은 이 scene 결과를 그대로 씁니다.
+     - 캔버스 편집(이동·크기·정렬·분배·순서·흐름 drag·inset 이동·키보드)은 그 오류를 담은
+       `TransformError::StyleDefaults`로 거부합니다. drag 중 놓을 자리 미리보기(`DropTarget::Rejected`)만 고정 code
+       `style-defaults`입니다. 그 drag는 시작할 때 이미 같은 오류로 거부되므로 원인은 시작 거부에 있습니다.
+     - `render`(PNG·SVG), 내보내기(Web·React Native·native), 조회·MCP(`node_layout`)도 스냅샷 전체의 세트 파일 상태
+       (`ProjectSnapshot::style_defaults`)가 아니라 그 문서 모델의 거울(`DocumentModel::style_set`)로 판정합니다.
+       `render`는 거부 문장에, 내보내기는 `invalid-style-defaults` 진단 문장에 code와 문장을 담습니다. 조회는 `layout`
+       대신 그 code의 `error`를 냅니다(조회 결과에는 지금처럼 프로젝트 문자열을 넣지 않습니다).
+   - 내보내기는 파일을 다시 읽어 평탄화하지 않고 문서 모델 거울을 씁니다(ADR-0089 결정 9 개정). 거울은 스냅샷이 열 때
+     읽은 사용자 세트로 만들므로 scene·`render`·조회·내보내기가 같은 세트를 씁니다.
    - `DocumentLayout::update`는 세트 이름이 아니라 평탄화한 내용으로 전체 다시 계산 여부를 정합니다(ADR-0125 결정 6
      개정). 이름이 같아도 사용자 세트 내용이 바뀌면 다시 계산합니다.
    - migration step `split_frame_position`은 `split_frame_border`처럼 활성 세트(`&FlatSet`)를 인자로 받습니다.
@@ -136,21 +144,30 @@ Accepted (2026-12-01).
 | 모델은 이름만 두고 `SceneSourceOptions`·`LayoutInputs`에 세트를 넘김 | 채택하지 않음. 캔버스 편집 판정·migration·commands 등 모델만 받는 호출자가 많아 세트를 넘기는 자리가 경로마다 생기고, undo가 세트를 함께 되돌리지 못합니다 |
 | 모델이 평탄화 결과만 듦(사용자 세트 원본 없이) | 채택하지 않음. 이름만 바꾸는 `SetStyleDefaults`와 undo가 다시 평탄화할 수 없습니다 |
 | 세트를 풀지 못하면 `css`로 그리고 경고 | 채택하지 않음. 사용자 세트 프로젝트의 배치가 조용히 달라지고 그 상태로 편집 command를 만듭니다(I14) |
-| `render`가 스냅샷의 세트 파일 상태 전체로 거부 판정 | 채택하지 않음. 내장 세트를 고른 프로젝트도 관계없는 파일 하나 때문에 거부되어, 같은 상태에서 그리는 앱 캔버스와 달라집니다 |
+| `render`·내보내기·조회가 스냅샷의 세트 파일 상태 전체로 거부 판정 | 채택하지 않음. 내장 세트를 고른 프로젝트도 관계없는 파일 하나 때문에 거부되어, 같은 상태에서 그리는 캔버스 엔진과 경로마다 결과가 달라집니다 |
+| 캔버스 편집 거부는 고정 code(`style-defaults`)만 냄 | 채택하지 않음. 사용자 세트 프로젝트에서 어느 파일이 깨졌는지 알 수 없습니다. 거부 오류가 세트 오류를 그대로 담습니다 |
 | 사용자 세트 파일을 읽지 못하면 빈 표로 평탄화 | 채택하지 않음. 사용자 세트 프로젝트의 오류가 "세트가 없습니다"가 되어 깨진 파일을 알 수 없습니다 |
 | 고른 세트의 `extends` 사슬이 참조하는 파일만 읽기 실패로 봄 | 이번에는 채택하지 않음. 사용자 세트 파일 읽기(`load_user_sets`)를 CLI·MCP 스냅샷과 나눠야 하고, 사용자 세트 프로젝트에서는 깨진 파일을 바로 알리는 편이 낫습니다 |
 | 판정 결과를 변환마다 node별 표로 미리 계산 | 이번에는 채택하지 않음. 한 longhand 해석으로 판정 비용이 충분히 줄었고(Performance), 표는 증분 갱신마다 무효화 규칙이 하나 더 생깁니다 |
 
 ## Consequences
 
-- 같은 문서가 앱 캔버스, `render`(PNG·SVG), `export-web`·`export-styles`·native 내보내기, 조회·MCP에서 같은 배치와 크기를
-  냅니다. 재현 문서(`css`·`react-native`·사용자 세트 `mine`, `display: block` 컨테이너, flex 컨테이너 안 인스턴스)에서
+- 같은 문서가 캔버스 엔진(runtime `CanvasLayout`·캔버스 편집), `render`(PNG·SVG), `export-web`·`export-styles`·native
+  내보내기, 조회·MCP에서 같은 배치와 크기를 냅니다. 재현 문서(`css`·`react-native`·사용자 세트 `mine`, `display: block` 컨테이너, flex 컨테이너 안 인스턴스)에서
   `mine.svg`가 `react-native` 결과와 byte까지 같고, `display: block` 컨테이너 자식은 SVG와 HTML 모두 저장 위치
   (`left: 100px`), 인스턴스는 SVG·HTML·조회 모두 60×30입니다. `react-native` 세트에서 정의 root의 손자도 SVG와 HTML이
   같은 저장 위치입니다(CLI 시험 `instance_grandchildren_keep_stored_positions_in_render_and_export_with_flex_defaults`).
-- 관계없는 사용자 세트 파일 하나가 깨진 프로젝트: 내장 세트를 골랐으면 앱 캔버스와 `render`가 그대로 그립니다(기준
-  `f678705f` 바이너리의 `render`와 byte까지 같은 SVG). 사용자 세트를 골랐으면 캔버스 layout 오류·편집 거부·`render` 거부 문장에 깨진
-  파일과 그 code가 남습니다. 앱 crash 복구 뒤에도 세트 거울이 열 때와 같습니다.
+- 관계없는 사용자 세트 파일 하나가 깨진 프로젝트:
+  - 내장 세트를 골랐으면 캔버스 엔진, `render`, 내보내기, 조회가 모두 그대로 풉니다. `render` SVG는 기준 `f678705f`
+    바이너리의 `render`와 byte까지 같습니다. 기준에서 실패하던 내보내기·조회(`style-defaults resolve` 포함)는 이제
+    결과를 냅니다. 깨진 파일은 `stellar style-defaults list`·`show`가 알립니다.
+  - 사용자 세트를 골랐으면 모든 경로가 `style-defaults-user-sets-unreadable`로 거부합니다. 깨진 파일과 그 code는 모델
+    오류 값, 캔버스 엔진의 layout 오류(`DocumentLayout::error`)와 편집 거부(`TransformError::StyleDefaults`),
+    `render`(PNG·SVG) 거부 문장, 내보내기 `invalid-style-defaults` 진단 문장에 남습니다. 조회·MCP는 code만 냅니다.
+  - macOS 앱 화면에는 아직 이 문장이 나오지 않습니다. FFI가 캔버스 편집 오류와 layout 오류를 셸에 넘기지 않고, 셸
+    캔버스는 아직 저장 transform으로 그리는 이전 행 목록(`CanvasScene`)을 씁니다. 셸에 보이는 일은 UI를 다시 설계할 때
+    캔버스 엔진과 함께 연결합니다.
+  - 앱 crash 복구 뒤에도 세트 거울이 열 때와 같습니다.
 - 내보내기 결과가 바뀌는 경우가 있습니다(결정 1). 기존 golden 중 바뀐 것은 `display: block` 명시 부모의 자식 하나
   (`export_css` fixture node 16)이고, CLI export golden 네 개(`css`·`react-native` × Web·RN)에서 그 요소가
   `position: absolute` + `left`·`top`이 됐습니다. 조회 golden(`query-node.json`, `layout-provenance.json`)에는
@@ -174,9 +191,18 @@ Accepted (2026-12-01).
     `container_context`, `container_flow`, `instance_layout_record`가 생겼습니다.
   - project: `split_frame_position`이 `&FlatSet`을 받습니다(제품 step 목록에는 아직 없음).
   - ops: `export_css::Placement`는 `commands`의 같은 타입입니다. `ParentLayout::flow`가 `context: FlowParent`로
-    바뀌었습니다. `StyleContext::load`의 오류는 스냅샷 오류의 참조입니다. `NodeLayout::placement`가 생겼습니다.
+    바뀌었습니다. `StyleContext::load`는 문서 모델을 받고 그 거울의 오류(`&StyleDefaultsError`)를 돌려줍니다.
+    `LayoutUnavailable::StyleDefaults`의 code는 `StyleDefaultsError::code`입니다. `NodeLayout::placement`가 생겼습니다.
+  - runtime: `TransformError::StyleDefaults(StyleDefaultsError)`가 생겼습니다. 이전 `TransformError::Disabled("style-defaults")`
+    거부는 이 값입니다.
 - CLI·MCP 출력: `layout` 객체에 `placement` 문자열이 더해집니다. 내보내기 진단 code `layout-not-on-canvas`가
   `layout-browser-measurement`로 바뀌고 `ignored-free-inset`이 생겼습니다.
+- 사용자 세트 파일 하나가 깨진 프로젝트의 CLI·MCP 출력:
+  - 내장 세트 프로젝트: `export-web`·`export-styles`·native 내보내기와 `query … node`·`style-defaults resolve`·MCP
+    `document.copy_css`가 오류 대신 결과를 냅니다.
+  - 사용자 세트 프로젝트: 조회·`style-defaults resolve`의 오류 code가 파일 오류 code(`style-defaults-unknown-longhand`
+    등)에서 `style-defaults-user-sets-unreadable`로 바뀝니다. 내보내기 `invalid-style-defaults` 진단 문장은 같은 파일
+    오류를 "사용자 세트 파일을 읽지 못해 세트 …을 풀 수 없습니다" 문장 안에 담습니다.
 
 ## Performance
 

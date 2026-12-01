@@ -171,7 +171,9 @@ Accepted (2026-11-23).
   - 풀린 `position`이 `absolute`가 아닌데 inset만 명시한 node는 `free`이고, 그 inset은 내지 않고 `ignored-free-inset`
     정보 진단을 냅니다.
   - `layout-not-on-canvas` 진단은 `layout-browser-measurement`로 바꿨습니다. 캔버스가 같은 규칙으로 그리기 때문입니다.
-- 결정 9의 활성 세트 원본은 스냅샷이 열 때 평탄화한 세트(`ProjectSnapshot::style_defaults`)입니다. 문서 모델 거울도 같은
-  스냅샷에서 이름과 사용자 세트를 받으므로, 내보내기가 파일을 다시 읽지 않습니다(ADR-0154 결정 2).
+- 결정 9의 활성 세트 원본은 내보내는 문서 모델의 활성 세트 거울(`DocumentModel::style_set`)입니다. 거울은 스냅샷이 열 때
+  읽은 이름과 사용자 세트로 만들므로 내보내기가 파일을 다시 읽지 않고, scene·`render`·조회와 같은 세트를 씁니다.
+  내장 세트를 고른 프로젝트는 관계없는 사용자 세트 파일이 깨져도 내보냅니다. 사용자 세트를 고른 프로젝트는
+  `invalid-style-defaults` 진단 문장에 깨진 파일과 그 code가 들어갑니다(ADR-0154 결정 2).
 - 컴포넌트 인스턴스 안쪽 자식(정의 subtree의 모든 단계, 손자 이하 포함)은 부모 문맥을 흐름 밖으로 두어 저장
   배치(`free`)로 냅니다. scene이 인스턴스 안쪽에 흐름 배치를 열지 않기 때문입니다(ADR-0154 결정 3).
