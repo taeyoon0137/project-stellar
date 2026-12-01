@@ -5,8 +5,8 @@ use std::process::{Command, Output, Stdio};
 
 use stellar_cli::json::{self, JsonValue};
 use stellar_ops::test_support::{
-    large_document, project_id, save_text_document, scaffold_project, web_frame, FileTrustStore,
-    FixtureDocument, ProjectIdentity, TempDir,
+    large_document, leave_journal_transaction, project_id, save_text_document, scaffold_project,
+    web_frame, FileTrustStore, FixtureDocument, ProjectIdentity, TempDir,
 };
 
 struct Repo {
@@ -187,6 +187,58 @@ fn status_stage_commit_then_git_log_shows_commit() {
     let last = envelope(&repo.stellar(&["status", repo.path()]), 0);
     assert!(changes(&last, "staged").is_empty());
     assert_eq!(changes(&last, "unstaged").len(), 1);
+}
+
+/// 작업 트리에 중단된 원본 저장 거래가 남아 있으면 `stellar git status`는 먼저 복구하고 읽습니다(ADR-0152 결정 5). 결과는
+/// 복구한 뒤(거래 전) 상태의 결과와 같습니다. 앞 status가 그 원본의 semantic 결과를 보관해 두므로, 복구하지 않으면 섞인
+/// 원본의 digest로 다시 해석해 다른 결과가 납니다.
+#[test]
+fn status_recovers_an_interrupted_save_before_reading_the_working_tree() {
+    let model = large_document(4);
+    let repo = Repo::new("cli-git-recover", &model, true);
+    save_text_document(&repo.work, &edited(&model));
+    let clean = envelope(&repo.stellar(&["status", repo.path()]), 0);
+    let expected = changes(&clean, "unstaged");
+    assert_eq!(expected.len(), 2);
+
+    let design = repo.work.join("design");
+    let view = std::fs::read_dir(design.join("pages"))
+        .unwrap()
+        .flat_map(|page| std::fs::read_dir(page.unwrap().path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension().is_some_and(|ext| ext == "yaml")
+                && !path.ends_with("page.stellar.yaml")
+        })
+        .unwrap();
+    let view_rel = view
+        .strip_prefix(&repo.work)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let view_old = std::fs::read(&view).unwrap();
+    let view_new = String::from_utf8(view_old.clone())
+        .unwrap()
+        .replacen("display_name: ", "display_name: 반쯤-", 1)
+        .into_bytes();
+    assert_ne!(view_new, view_old);
+    let doc_rel = "design/document.stellar.yaml";
+    let doc_old = std::fs::read(repo.work.join(doc_rel)).unwrap();
+    let doc_new = [doc_old.clone(), b"# new\n".to_vec()].concat();
+    leave_journal_transaction(
+        &repo.work,
+        "0abc",
+        &[
+            (&view_rel, view_old.clone(), view_new.clone(), view_new),
+            (doc_rel, doc_old.clone(), doc_new, doc_old),
+        ],
+    );
+
+    let recovered = envelope(&repo.stellar(&["status", repo.path()]), 0);
+    assert_eq!(changes(&recovered, "unstaged"), expected);
+    assert_eq!(std::fs::read(&view).unwrap(), view_old, "앞 내용으로 복구");
+    assert!(!repo.work.join(".stellar/journal/tx-0abc").exists());
 }
 
 #[test]

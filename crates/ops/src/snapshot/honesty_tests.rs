@@ -18,7 +18,7 @@ use super::text_tests::text_project;
 use super::*;
 use crate::git_cache::{clean_journal, rebuild, JournalCleanup, Rebuild};
 use crate::lock::LockPolicy;
-use crate::test_support::TempDir;
+use crate::test_support::{leave_journal_transaction as leave_transaction, TempDir};
 use crate::validate::validate_snapshot;
 
 fn cache_files(root: &Path, dir: &str, extension: &str) -> Vec<PathBuf> {
@@ -995,31 +995,6 @@ fn source_files_without_the_document_file_are_an_error() {
         std::fs::write(path, "x: 1\n").unwrap();
     }
     assert!(read_source(&tmp.path).unwrap().is_none());
-}
-
-/// 거래 항목 하나: (상대 경로, 앞 내용, 새 내용, 지금 디스크 내용).
-type LeftEntry<'a> = (&'a str, Vec<u8>, Vec<u8>, Vec<u8>);
-
-/// 저장 journal 거래(`tx-<id>`)를 손으로 남깁니다. `entries`는 (상대 경로, 앞 내용, 새 내용)이고 대상 파일은 `on_disk`
-/// 내용으로 둡니다. marker는 쓰지 않습니다(앞 세대로 되돌릴 거래).
-fn leave_transaction(root: &Path, id: &str, entries: &[LeftEntry<'_>]) {
-    let tx = root.join(format!(".stellar/journal/tx-{id}"));
-    std::fs::create_dir_all(tx.join("orig")).unwrap();
-    std::fs::create_dir_all(tx.join("new")).unwrap();
-    let mut manifest = format!("stellar-journal 1\ntx {id}\n");
-    for (index, (path, old, new, on_disk)) in entries.iter().enumerate() {
-        std::fs::write(tx.join(format!("orig/{index}")), old).unwrap();
-        std::fs::write(tx.join(format!("new/{index}")), new).unwrap();
-        manifest.push_str(&format!(
-            "write {} {} {} {} {path}\n",
-            ContentHash::compute(old),
-            old.len(),
-            ContentHash::compute(new),
-            new.len()
-        ));
-        std::fs::write(root.join(path), on_disk).unwrap();
-    }
-    std::fs::write(tx.join("manifest"), manifest).unwrap();
 }
 
 #[test]

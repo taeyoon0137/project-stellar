@@ -1722,7 +1722,8 @@ fn semantic_of(root: &Path, loader: &SavedProjectLoader) -> Result<SemanticSnaps
 
 /// [`semantic_of`]와 같은 값을 원본 digest로 보관된 결과에서 꺼냅니다(ADR-0153 결정 4). 텍스트 원본이 있으면 한 번
 /// 읽은 bytes로 digest를 내고, 같은 key의 보관 결과가 있으면 해석하지 않습니다. 없으면 그 bytes를 해석해 보관합니다.
-/// 텍스트 원본이 없거나 store를 쓸 수 없으면 [`semantic_of`]입니다.
+/// 텍스트 원본이 없거나 store를 쓸 수 없으면 [`semantic_of`]입니다. 원본을 읽기 전에 [`semantic_of`]처럼 중단된 원본 저장을
+/// 복구합니다(ADR-0152 결정 5). 그러지 않으면 섞인 원본을 해석하고 그 digest로 보관합니다.
 fn cached_semantic_of(
     root: &Path,
     loader: &SavedProjectLoader,
@@ -1731,6 +1732,9 @@ fn cached_semantic_of(
     let Some(store) = store else {
         return semantic_of(root, loader);
     };
+    // materialize한 Git tree에는 journal이 없어 아무것도 하지 않습니다.
+    stellar_project::document_io::session::recover_interrupted_saves(root)
+        .map_err(|e| stellar_project::document_io::session::ObserveError::Journal(e).to_string())?;
     let Some(files) =
         stellar_project::document_io::session::read_source(root).map_err(|e| e.to_string())?
     else {
@@ -2430,6 +2434,79 @@ mod tests {
             cached_semantic_of(&root, &loader, Some(&store)).unwrap(),
             changed
         );
+    }
+
+    /// 작업 트리에 중단된 원본 저장 거래가 남아 있으면, 원본 digest로 보관 결과를 찾는 길도 먼저 복구한 뒤 읽습니다
+    /// (ADR-0152 결정 5). 섞인 원본(새 View 파일과 앞 문서 파일)을 해석하거나 그 digest로 보관하지 않고, 결과는 복구한 뒤
+    /// 다시 해석한 값과 같습니다.
+    #[test]
+    fn cached_semantic_recovers_an_interrupted_save_before_reading() {
+        use crate::snapshot_store::SemanticStore;
+        use crate::test_support::{
+            large_document, leave_journal_transaction, save_text_document, scaffold_project,
+            TempDir,
+        };
+        let dir = TempDir::new("git-semantic-recover");
+        let root = dir.path.join("project");
+        scaffold_project(&root);
+        save_text_document(&root, &large_document(6));
+        let parent = dir.path.join("store");
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&parent).unwrap();
+        let store = SemanticStore::at(&parent.join("semantic")).unwrap();
+        let loader = SavedProjectLoader::new();
+        let before = semantic_of(&root, &loader).unwrap();
+
+        // View 파일은 새 내용(이름 바꾸기)을 이미 썼고 문서 파일은 아직 앞 내용인, 앞 세대로 되돌릴 거래를 남깁니다.
+        let view = stellar_project::document_io::session::read_source_dir(&root.join("design"))
+            .unwrap()
+            .into_keys()
+            .find(|path| path.starts_with("pages/"))
+            .unwrap();
+        let view_path = root.join("design").join(&view);
+        let view_old = std::fs::read(&view_path).unwrap();
+        let view_new = String::from_utf8(view_old.clone())
+            .unwrap()
+            .replacen("display_name: ", "display_name: 반쯤-", 1)
+            .into_bytes();
+        assert_ne!(view_new, view_old);
+        let doc_old = std::fs::read(root.join("design/document.stellar.yaml")).unwrap();
+        let doc_new = [doc_old.clone(), b"# new\n".to_vec()].concat();
+        leave_journal_transaction(
+            &root,
+            "0abc",
+            &[
+                (
+                    &format!("design/{view}"),
+                    view_old.clone(),
+                    view_new.clone(),
+                    view_new,
+                ),
+                (
+                    "design/document.stellar.yaml",
+                    doc_old.clone(),
+                    doc_new,
+                    doc_old,
+                ),
+            ],
+        );
+        let tx = root.join(".stellar/journal/tx-0abc");
+
+        assert!(
+            cached_semantic_of(&root, &loader, Some(&store)).unwrap() == before,
+            "섞인 원본이 아니라 복구한 원본을 해석해야 함"
+        );
+        assert_eq!(
+            std::fs::read(&view_path).unwrap(),
+            view_old,
+            "앞 세대로 복구"
+        );
+        assert!(!tx.exists());
     }
 
     /// index 항목이 HEAD tree와 같은지는 경로·mode·object 집합으로 봅니다.

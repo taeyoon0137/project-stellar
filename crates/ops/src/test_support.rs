@@ -86,6 +86,31 @@ pub fn save_documents(root: &Path, documents: &[&DocumentModel]) {
     save_documents_with_schema(root, documents, 1);
 }
 
+/// 남겨 둔 저장 journal 거래의 항목 하나: (프로젝트 상대 경로, 앞 내용, 새 내용, 지금 디스크 내용).
+pub type LeftJournalEntry<'a> = (&'a str, Vec<u8>, Vec<u8>, Vec<u8>);
+
+/// 저장 journal 거래(`.stellar/journal/tx-<id>`)를 손으로 남깁니다(여러 파일 저장이 중간에 멈춘 상태). 대상 파일은 항목의
+/// 디스크 내용으로 둡니다. marker는 쓰지 않으므로 다음 읽기의 복구가 앞 내용으로 되돌립니다(ADR-0152 결정 5).
+pub fn leave_journal_transaction(root: &Path, id: &str, entries: &[LeftJournalEntry<'_>]) {
+    let tx = root.join(format!(".stellar/journal/tx-{id}"));
+    std::fs::create_dir_all(tx.join("orig")).expect("거래 orig 폴더");
+    std::fs::create_dir_all(tx.join("new")).expect("거래 new 폴더");
+    let mut manifest = format!("stellar-journal 1\ntx {id}\n");
+    for (index, (path, old, new, on_disk)) in entries.iter().enumerate() {
+        std::fs::write(tx.join(format!("orig/{index}")), old).expect("앞 내용");
+        std::fs::write(tx.join(format!("new/{index}")), new).expect("새 내용");
+        manifest.push_str(&format!(
+            "write {} {} {} {} {path}\n",
+            ContentHash::compute(old),
+            old.len(),
+            ContentHash::compute(new),
+            new.len()
+        ));
+        std::fs::write(root.join(path), on_disk).expect("디스크 내용");
+    }
+    std::fs::write(tx.join("manifest"), manifest).expect("거래 manifest");
+}
+
 /// 문서 하나를 제품 저장 순서(텍스트 원본 → chunk cache → stamp, ADR-0088·ADR-0113·ADR-0122)로 저장합니다.
 ///
 /// chunk cache는 Git 밖(`.stellar/cache/chunks/`)이라 Git이 담는 것은 텍스트 원본뿐입니다. 저장한 프로젝트를 Git에
