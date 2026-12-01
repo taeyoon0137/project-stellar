@@ -756,7 +756,10 @@ impl SaveCapture {
             // 쓸 원본이 없어도 기록이 새로 생겼으면 남깁니다(다음 저장과 CLI가 증분 인코딩).
             if let Some(source) = &source {
                 if source.plan.layout_changed {
-                    let _ = commit_source_plan(root, &source.plan);
+                    match commit_source_plan(root, &source.plan) {
+                        Ok(commit) => log_layout_error(commit.layout_error.as_deref()),
+                        Err(error) => eprintln!("Stellar text source layout: {error}"),
+                    }
                 }
             }
             // 원본과 cache가 이미 짝인데 stamp가 다르면(옛 stamp) 맞춥니다. 실패해도 다음 열기가 다시 맞춥니다.
@@ -805,6 +808,7 @@ impl SaveCapture {
                 Err(error) => return fail(source_error(error)),
             };
             files = commit.written + commit.deleted;
+            log_layout_error(commit.layout_error.as_deref());
         }
         let saved = if generation_unchanged {
             Ok(None)
@@ -873,6 +877,13 @@ impl SaveCapture {
         // 미리 기록한 hash와 같아야 합니다. manifest encode가 실패했던 경우를 위해 실제 hash도 기록합니다(중복은 무시).
         record_app_window_save(root, loaded.manifest_hash);
         Ok(Some((loaded, new_chunks)))
+    }
+}
+
+/// 원본 저장 기록을 쓰지 못한 이유를 남깁니다. 기록은 cache라 저장은 성공이고 다음 저장이 기록을 다시 씁니다.
+fn log_layout_error(error: Option<&str>) {
+    if let Some(error) = error {
+        eprintln!("Stellar text source layout: {error}");
     }
 }
 

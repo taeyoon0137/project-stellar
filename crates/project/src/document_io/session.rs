@@ -412,6 +412,9 @@ pub struct SourceCommit {
     pub written: usize,
     /// 지운 파일 수.
     pub deleted: usize,
+    /// 원본은 썼지만 저장 기록(`.stellar/cache/text-source.layout`)을 쓰지 못한 이유. 기록은 지워져도 되는 cache라
+    /// 저장은 성공이고 다음 저장이 모든 파일을 렌더링해 기록을 다시 남깁니다. 호출자가 표시합니다.
+    pub layout_error: Option<String>,
 }
 
 /// 인코딩한 파일 집합을 base 위에 쓸 journal 변경 목록. base와 같은 파일은 빼고, base에만 있는 파일은 지웁니다.
@@ -492,6 +495,7 @@ pub fn commit_files(
             base: next,
             written: 0,
             deleted: 0,
+            layout_error: None,
         });
     }
     let report = match journal::commit(root, &changes, MAX_INPUT_BYTES as u64) {
@@ -514,6 +518,7 @@ pub fn commit_files(
         base: next,
         written: report.written,
         deleted: report.deleted,
+        layout_error: None,
     })
 }
 
@@ -938,7 +943,7 @@ pub fn plan_source_save(
 }
 
 /// [`plan_source_save`] 계획을 저장 journal 한 거래로 쓰고(바뀐 것이 없으면 쓰지 않음) 저장 기록을 남깁니다. 기록을
-/// 쓰지 못해도 저장은 성공입니다(다음 저장이 모든 파일을 렌더링함).
+/// 쓰지 못해도 저장은 성공입니다(다음 저장이 모든 파일을 렌더링함). 그 이유는 [`SourceCommit::layout_error`]입니다.
 pub fn commit_source_plan(
     root: &Path,
     plan: &SourcePlan,
@@ -963,15 +968,16 @@ pub fn commit_source_plan(
             Err(error) => return Err(SourceCommitError::Journal(error)),
         }
     };
-    if plan.layout_changed {
-        if let Err(error) = write_layout(root, &plan.layout) {
-            eprintln!("Stellar text source layout: {error}");
-        }
-    }
+    let layout_error = plan
+        .layout_changed
+        .then(|| write_layout(root, &plan.layout).err())
+        .flatten()
+        .map(|error| error.to_string());
     Ok(SourceCommit {
         base: plan.next.clone(),
         written,
         deleted,
+        layout_error,
     })
 }
 

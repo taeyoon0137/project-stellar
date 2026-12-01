@@ -127,6 +127,8 @@ stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형�
 - 관계없는 저장과 원본에서 연 창의 맞춤 쓰기가 손 편집 파일(주석·표기)을 다시 쓰지 않습니다. 컴포넌트·token 파일은 앱
   창·CLI·MCP 저장이 쓰지 않습니다.
 - `.stellar/cache/`에 로컬 파일 하나가 더 생깁니다(5만 node 약 1 MiB).
+- 기록을 쓰지 못해도 저장은 성공입니다. 그 이유는 `SourceCommit::layout_error`로 돌려줍니다. 앱 창은 로그로 남기고,
+  CLI·MCP 쓰기는 `cache_stale`(로컬 cache를 맞추지 못함, 다음 쓰기가 맞춤)로 알립니다. 엔진 session 저장은 무시합니다.
 
 ## Compatibility
 
@@ -143,7 +145,7 @@ stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형�
   실패해 올릴 때를 알려 줍니다. 판이 다른 기록은 버리므로 옛 기록 때문에 증분 결과가 전체 인코딩과 달라지지 않습니다.
 - 공개 Rust API 추가: `document_io::source_v4::incremental`(`encode_files`·`ProjectInput`·`LibraryInput`·`EncodeBase`·
   `LayoutRecord`·`ViewSplits`·`EncodedFiles`·`FileOutput`·`is_library_file`·`ENCODER_REVISION`·`encoder_fingerprint`),
-  `document_io::session`(`SourceLayout`·
+  `document_io::session::SourceCommit::layout_error`, `document_io::session`(`SourceLayout`·
   `read_layout`·`write_layout`·`LAYOUT_PATH`·`DocumentSave`·`SourceTexts`·`SourcePlan`·`plan_source_save`·
   `commit_source_plan`·`source_primary`·`source_images`·`SourceBase::applied`), `yaml::writer::{write_canonical_pairs,
   write_canonical_item}`, `ops::snapshot::save::save_edited_document`.

@@ -84,7 +84,7 @@ pub struct SaveOutcome {
     pub written_chunks: usize,
     /// 원본 쓰기 결과.
     pub source: SourceWrite,
-    /// 원본은 썼지만 cache나 stamp를 쓰지 못했습니다(다음 쓰기가 맞춤).
+    /// 원본은 썼지만 cache·stamp·저장 기록(`.stellar/cache/text-source.layout`)을 쓰지 못했습니다(다음 쓰기가 맞춤).
     pub cache_stale: bool,
 }
 
@@ -406,8 +406,9 @@ fn write_documents(
         return Err(SaveError::ConcurrentWrite);
     }
 
-    // 4. 원본.
-    let (source, new_base) = match text {
+    // 4. 원본. 저장 기록(로컬 cache)을 쓰지 못했으면 저장은 성공이고 `cache_stale`로 알립니다(다음 쓰기가 기록을 다시
+    // 남김).
+    let (source, new_base, layout_stale) = match text {
         Some(plan) => {
             let commit = commit_source_plan(root, &plan).map_err(commit_error)?;
             (
@@ -416,6 +417,7 @@ fn write_documents(
                     deleted: commit.deleted,
                 },
                 Some(commit.base),
+                commit.layout_error.is_some(),
             )
         }
         None => (
@@ -423,6 +425,7 @@ fn write_documents(
                 reason: "텍스트 원본이 없는 chunk 프로젝트입니다".into(),
             },
             None,
+            false,
         ),
     };
 
@@ -453,7 +456,7 @@ fn write_documents(
     };
 
     // 6. stamp.
-    let mut cache_stale = false;
+    let mut cache_stale = layout_stale;
     let mut revision = ProjectRevision::Saved {
         generation,
         hash: manifest_hash,
