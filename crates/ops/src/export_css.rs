@@ -11,7 +11,7 @@
 //! - 배치: IX.11.9(위치·transform 분리) 전이므로 저장 transform 이동을 위치로 쓰는 Free 배치와 CSS 흐름 배치를
 //!   [`Placement`]로 가릅니다. 판정은 scene·조회와 같은 `commands::arrange::align::classify` 하나입니다(ADR-0154
 //!   결정 1). 흐름 컨테이너는 풀린 `display`가 `flex`·`grid`인 부모이고, `display`를 명시했는지는 보지 않습니다.
-//! - 활성 세트: 스냅샷이 열 때 평탄화한 세트([`ProjectSnapshot::style_defaults`])입니다. 조회·scene 모델 거울과 같은
+//! - 활성 세트: 내보내는 문서 모델의 활성 세트 거울(`DocumentModel::style_set`)입니다. scene·`render`·조회와 같은
 //!   값입니다(ADR-0154 결정 2).
 
 use std::collections::BTreeMap;
@@ -24,14 +24,15 @@ use stellar_codegen::web::layout::{self as web_layout, BaseRules, ClassDefaults,
 pub use stellar_commands::arrange::align::Placement;
 use stellar_commands::arrange::align::{classify, container_context, FlowParent, PlacementInput};
 use stellar_document::css::style_defaults::{
-    self as sd, differences, resolve_kind, FlatSet, NodeClass, ResolvedLayout, ValueSource,
+    self as sd, differences, resolve_kind, FlatSet, NodeClass, ResolvedLayout, StyleDefaultsError,
+    ValueSource,
 };
 use stellar_document::css::value::{format_length, format_percentage};
 use stellar_document::layout_record::{
     format_value, payload_size, LayoutLonghand as L, LayoutRecord, LayoutRole, LayoutValue,
 };
+use stellar_document::model::DocumentModel;
 use stellar_document::records::NodePayload;
-use stellar_project::manifest_style_defaults::StyleDefaultsFileError;
 use stellar_target_profile::capability::CapabilityStatus;
 
 use crate::core_types::ids::StableId;
@@ -55,10 +56,12 @@ pub struct StyleContext {
 }
 
 impl StyleContext {
-    /// 스냅샷이 열 때 평탄화한 활성 세트(scene·조회와 같은 값)와 대상 세트들입니다. 파일을 다시 읽지 않습니다.
-    pub fn load(snapshot: &ProjectSnapshot) -> Result<StyleContext, &StyleDefaultsFileError> {
+    /// 내보내는 문서 모델의 활성 세트 거울(scene·`render`·조회와 같은 값, ADR-0154 결정 2)과 대상 세트들입니다. 파일을
+    /// 다시 읽지 않습니다. 거울을 풀지 못하면 그 오류이고, 사용자 세트 파일을 읽지 못했으면 문장에 깨진 파일과 그
+    /// code가 있습니다.
+    pub fn load(model: &DocumentModel) -> Result<StyleContext, &StyleDefaultsError> {
         Ok(StyleContext {
-            active: snapshot.style_defaults()?.clone(),
+            active: model.style_set()?.clone(),
             web: sd::builtin(sd::CSS).expect("내장 css 세트"),
             react_native: sd::builtin(sd::REACT_NATIVE).expect("내장 react-native 세트"),
         })

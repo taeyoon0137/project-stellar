@@ -218,7 +218,7 @@ pub fn export_web_frame_node(
         styles: Vec::new(),
         base_rules: String::new(),
     };
-    let defaults = match crate::export_css::StyleContext::load(snapshot) {
+    let defaults = match crate::export_css::StyleContext::load(&model) {
         Ok(defaults) => defaults,
         Err(error) => {
             result.note(true, "invalid-style-defaults", root, error);

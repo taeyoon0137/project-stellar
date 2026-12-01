@@ -541,10 +541,11 @@ impl NodeLayout {
 pub enum LayoutUnavailable {
     /// 상자가 없는 node(Fragment)라 layout longhand가 없습니다.
     NoBox,
-    /// 활성 기본값 세트를 평탄화하지 못했습니다(사용자 세트 파일 오류, 없는 세트, 순환). 자세한 진단은
-    /// `stellar style-defaults show`가 냅니다. 결과에는 프로젝트 문자열 없이 안정 code만 둡니다.
+    /// 문서 모델의 활성 기본값 세트 거울을 풀지 못했습니다(고른 사용자 세트의 파일을 읽지 못함, 없는 세트, 순환).
+    /// 자세한 진단은 `stellar style-defaults show`가 냅니다. 결과에는 프로젝트 문자열 없이 안정 code만 둡니다.
     StyleDefaults {
-        /// 안정 진단 code(`StyleDefaultsFileError::code`).
+        /// 안정 진단 code(`StyleDefaultsError::code`). 고른 사용자 세트의 파일을 읽지 못했으면
+        /// `style-defaults-user-sets-unreadable`입니다.
         code: &'static str,
     },
 }
@@ -573,14 +574,15 @@ fn definition_size(
         .map(|frame| (frame.size.width(), frame.size.height()))
 }
 
-/// 이미 읽은 문서 모델에서 node의 layout longhand를 snapshot의 활성 세트로 풉니다. node가 없으면 `None`입니다.
+/// 이미 읽은 문서 모델에서 node의 layout longhand를 그 모델의 활성 세트 거울로 풉니다(scene·`render`·내보내기와 같은
+/// 값, ADR-0154 결정 2). node가 없으면 `None`입니다.
 fn resolve_layout(
     snapshot: &ProjectSnapshot,
     model: &DocumentModel,
     node: StableId,
 ) -> Option<Result<NodeLayout, LayoutUnavailable>> {
     let payload = model.payload(node)?;
-    let set = match snapshot.style_defaults() {
+    let set = match model.style_set() {
         Ok(set) => set,
         Err(e) => return Some(Err(LayoutUnavailable::StyleDefaults { code: e.code() })),
     };

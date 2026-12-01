@@ -26,8 +26,10 @@
 //!    사용자 세트를 고르면 그 세트를 평탄화한 값도 더합니다([`StyleDefaultsKey`], ADR-0135 결정 2). 세트만 바꾸는
 //!    쓰기와 세트 파일 편집은 generation을 쓰지 않으므로, 다른 writer의 세트 변경도 base revision 비교가 잡습니다.
 //! 6. 활성 기본값 세트(ADR-0082 결정 4)를 `stellar.yaml` `style_defaults`와 `design/style-defaults/` 사용자 세트로
-//!    한 번 평탄화해 둡니다([`ProjectSnapshot::style_defaults`]). 세트 파일 오류는 열기를 막지 않고 세트를 쓰는
-//!    조회에서만 오류입니다. [`ProjectSnapshot::document_model`]은 연 세트 이름을 모델 거울에 넣습니다(ADR-0087).
+//!    한 번 평탄화해 둡니다([`ProjectSnapshot::style_defaults`]). 세트 파일 오류는 열기를 막지 않습니다.
+//!    [`ProjectSnapshot::document_model`]은 연 세트 이름과 읽은 사용자 세트를 모델 거울에 넣고(ADR-0087, ADR-0154
+//!    결정 2), scene·`render`·내보내기·조회는 그 거울로 풉니다. 내장 세트를 고르면 관계없는 세트 파일 오류와 상관없이
+//!    풀리고, 사용자 세트를 고르면 그 읽기 오류를 원인으로 풀리지 않습니다.
 //!
 //! 이 경로는 파일을 만들거나 바꾸지 않습니다. cache가 원본보다 뒤처져도 읽기는 cache를 다시 만들지 않습니다(쓰기
 //! 경로 [`save`]가 원본과 cache를 함께 맞춥니다). 문서 내용(node 레코드)은 요청할 때
@@ -270,8 +272,9 @@ impl ProjectSnapshot {
         active_name(&self.manifest)
     }
 
-    /// 열 때 `extends` 사슬을 풀어 평탄화한 활성 기본값 세트(ADR-0082 결정 1·4). 사용자 세트 파일이 잘못됐거나
-    /// 없는 세트를 고르면 그 오류입니다.
+    /// 열 때 `extends` 사슬을 풀어 평탄화한 활성 기본값 세트(ADR-0082 결정 1·4). 사용자 세트 파일이 하나라도
+    /// 잘못됐거나 없는 세트를 고르면 그 오류입니다. 값·배치 해석은 이 값이 아니라 문서 모델 거울
+    /// ([`Self::model_style_defaults`])을 씁니다(ADR-0154 결정 2).
     pub fn style_defaults(&self) -> Result<&FlatSet, &StyleDefaultsFileError> {
         self.style_defaults.as_ref()
     }
