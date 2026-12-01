@@ -13,11 +13,20 @@
 //!   그대로입니다. 분할 계획도 다시 계산하지 않습니다.
 //! - 바뀐 View는 분할 계획을 새로 세운 뒤 파일마다 기준과 비교합니다. 경로·담은 node 집합·`$ref` 목록·머리가 같고 담은
 //!   node가 모두 그대로이면 그 파일은 그대로입니다.
+//! - 위 두 비교는 View의 분할 계획이 그 View tree만으로 정해질 때만 맞습니다. 그런데 분할 계획 함수
+//!   ([`ViewLayout::splits`])는 직계 자식이 [`SPLIT_CHILD_THRESHOLD`]를 넘는 Frame을 문서 전체에서 골라 출발합니다.
+//!   그래서 그런 Frame이 View tree 밖에 하나라도 있으면 그 View의 계획은 다른 View의 편집에 따라 달라집니다. 그 View는
+//!   기록과 비교하지 않고 전체 인코딩과 같이 계획을 새로 세워 모든 파일을 렌더링합니다. 지금의 분할 계획 함수에서는 그
+//!   계획이 tree 밖 Frame의 파일을 담으므로 끝의 파일 사이 확인이 거부합니다(전체 인코딩과 같은 판정).
 //!
 //! 렌더링한 파일의 bytes는 기준 없이 전체를 인코딩한 결과와 같고, 그대로 둔 파일은 기준 인코딩의 bytes와 같습니다(같은
-//! 입력의 같은 함수). 그래서 증분 결과는 언제나 전체 인코딩과 byte 단위로 같습니다. 기준 레코드와 기록은 같은 인코딩에서
-//! 나온 짝이어야 합니다(호출자 책임, [`crate::document_io::session`]). 기록이 그 View tree 밖의 Frame을 나눈다고 적고
-//! 있으면 그 View의 기록은 쓰지 않고 분할 계획을 새로 세웁니다.
+//! 입력의 같은 함수). 그대로 둔 View·파일의 구성도 전체 인코딩의 구성과 같으므로 끝의 확인도 같은 판정을 냅니다. 그래서
+//! 같은 입력이면 증분 결과는 전체 인코딩과 판정(성공·거부와 그 이유)이 같고, 성공하면 byte 단위로 같습니다. 조건은
+//! 둘입니다. 기준 레코드와 기록이 같은 인코더 판의 같은 인코딩에서 나온 짝이어야 하고(호출자 책임,
+//! [`crate::document_io::session`]), View의 분할 계획이 그 View tree와 위 출발 집합만으로 정해져야 합니다. 분할 계획
+//! 함수가 다른 입력을 보게 바뀌면 위 비교 조건도 함께 고칩니다. 지금 규칙은
+//! `incremental_tests::the_split_plan_seeds_from_the_whole_document`가 고정합니다. 기록이 그 View tree 밖의 Frame을
+//! 나눈다고 적고 있으면 그 View의 기록도 쓰지 않고 분할 계획을 새로 세웁니다.
 //!
 //! 끝에서 파일 사이 규칙을 확인합니다([`verify_file_graph`], ADR-0150 결정 2). View마다 View 파일에서 `$ref`로 닿는
 //! 파일 집합이 그 View의 결과 파일 집합(렌더링한 파일과 그대로 둔 파일)과 같아야 하고, 모든 node가 정확히 한 파일에
@@ -37,7 +46,7 @@ use stellar_document::definitions::ViewDefinition;
 use stellar_document::guides::NodeGuides;
 use stellar_document::layout_record::LayoutRecord as NodeLayout;
 use stellar_document::modifier::ModifierStack;
-use stellar_document::records::{DocumentRecords, NodeRecord};
+use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
 use stellar_document::validate::validate_document;
 use stellar_document::view_variant::commands::ViewVariantModel;
 
@@ -492,6 +501,19 @@ pub fn encode_files(
     let mut index = Index::of(records);
     let children = std::mem::take(&mut index.children);
     let index = index;
+    // 분할 계획의 출발 집합은 문서 전체에서 고릅니다: 직계 자식이 한도를 넘는 Frame(그 View root만 뺌,
+    // [`ViewLayout::splits`]). (Frame, 그 Frame이 속한 tree root) 목록입니다. O(node)입니다.
+    let wide: Vec<(StableId, StableId)> = children
+        .iter()
+        .filter(|(id, list)| {
+            list.len() > SPLIT_CHILD_THRESHOLD
+                && index
+                    .by_id
+                    .get(*id)
+                    .is_some_and(|record| matches!(record.payload, NodePayload::Frame(_)))
+        })
+        .map(|(id, _)| (*id, index.root_of(*id)))
+        .collect();
     // stack·layout·가이드는 있는 node의 것이어야 하고 View 변수 model은 있는 View의 것이어야 합니다. 아니면 파일에 쓰지
     // 못하는 의미입니다.
     let views: BTreeSet<StableId> = records.views().map(|v| v.id).collect();
@@ -595,8 +617,16 @@ pub fn encode_files(
     for view in records.views() {
         let (view_path, view_dir) = &new_paths[&view.id];
         let variants = variants_of(records, view.id);
+        // 이 View의 분할 계획이 View tree 밖의 넓은 Frame을 고르면 계획이 다른 View의 편집에 따라 달라지므로, 기록과
+        // 비교하지 않고 전체 인코딩과 같이 계획을 새로 세웁니다(모듈 문서).
+        let foreign_split = wide
+            .iter()
+            .any(|(id, root)| *id != view.root_frame && *root != view.root_frame);
         // 기준에 같은 머리·경로·root의 View가 있고 그 분할 기록이 있으면 비교할 수 있습니다.
         let previous = old.as_ref().and_then(|(base, _)| {
+            if foreign_split {
+                return None;
+            }
             let old_view = old_views.get(&view.id)?;
             let splits = base.layout.views.get(&view.id)?;
             let paths = old_paths.as_ref()?.get(&view.id)?;

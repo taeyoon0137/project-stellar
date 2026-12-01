@@ -341,17 +341,49 @@ fn assert_reads_back(model: &DocumentModel, files: &BTreeMap<String, String>) {
     assert_eq!(actual, expected);
 }
 
+/// 같은 문서를 기준(직전 레코드와 기록) 있이 인코딩하든 없이 인코딩하든 판정과 결과가 같은지 확인합니다. 둘 다
+/// 성공이면 증분 결과의 그대로인 파일을 `previous`(기준 인코딩의 파일)로 채운 것이 전체 결과와 같고 reader가 다시
+/// 읽습니다. 둘 다 거부면 이유 문장도 같습니다.
+fn assert_same_verdict(
+    next: &DocumentModel,
+    records: &DocumentRecords,
+    layout: &LayoutRecord,
+    previous: &BTreeMap<String, String>,
+) {
+    let full = try_encode(next, None);
+    let incremental = try_encode(next, Some((records, layout)));
+    match (full, incremental) {
+        (Ok(full), Ok(incremental)) => {
+            let full = rendered(&full);
+            assert_reads_back(next, &full);
+            assert_eq!(resolve(&incremental, previous), full);
+        }
+        (Err(full), Err(incremental)) => assert_eq!(incremental.to_string(), full.to_string()),
+        (full, incremental) => panic!(
+            "증분과 전체의 판정이 다릅니다: 전체 {:?}, 증분 {:?}",
+            full.err(),
+            incremental.err()
+        ),
+    }
+}
+
 /// 다른 View에 직계 자식이 한도를 넘는 Frame이 있어도 원본은 다시 읽을 수 있는 파일 집합이거나 거부입니다. 증분
 /// 인코딩도 전체 인코딩과 같은 판정·bytes입니다(분할 계획 함수가 그 Frame을 다른 View의 하위 파일로 고르던 회귀).
+/// 넓은 Frame이 없는 첫 View를 고치든 그 Frame이 든 둘째 View를 고치든 같습니다.
 #[test]
 fn a_wide_frame_in_another_view_is_rejected_or_written_so_that_it_reads_back() {
     let wide = super::project::SPLIT_CHILD_THRESHOLD as u64 + 1;
     let model = two_views_with_wide_frame(wide);
-    let base_full = try_encode(&model, None);
-    if let Ok(files) = &base_full {
-        assert_reads_back(&model, &rendered(files));
-    }
-    // 기준 기록: 첫 View는 나누지 않고 둘째 View는 Frame 30을 나눔(크기 추정 없음 = 모두 다시 셈).
+    let previous = match try_encode(&model, None) {
+        Ok(files) => {
+            let files = rendered(&files);
+            assert_reads_back(&model, &files);
+            files
+        }
+        Err(_) => BTreeMap::new(),
+    };
+    // 기준 기록: 첫 View는 나누지 않고 둘째 View는 Frame 30을 나눔(크기 추정 없음 = 모두 다시 셈). 고치기 전 증분
+    // 인코딩이 둘째 View 편집만으로 Frame 30을 넓힌 저장을 받아들였을 때 남긴 기록과 같은 모양입니다.
     let mut layout = LayoutRecord::default();
     layout.views.insert(
         sid(3),
@@ -368,23 +400,65 @@ fn a_wide_frame_in_another_view_is_rejected_or_written_so_that_it_reads_back() {
         },
     );
     let records = model.to_records().unwrap();
-    let mut next = DocumentModel::from_records(records.clone()).unwrap().0;
-    next.set_display_name(sid(11), "바뀐 이름".into()).unwrap();
-    let full = try_encode(&next, None);
-    let incremental = try_encode(&next, Some((&records, &layout)));
-    assert_eq!(
-        full.is_ok(),
-        incremental.is_ok(),
-        "증분과 전체의 판정이 다릅니다: 전체 {:?}, 증분 {:?}",
-        full.as_ref().err(),
-        incremental.as_ref().err()
-    );
-    if let (Ok(full), Ok(incremental)) = (full, incremental) {
-        let full = rendered(&full);
-        assert_reads_back(&next, &full);
-        let previous = rendered(&base_full.expect("증분이 성공했으면 기준도 인코딩됨"));
-        assert_eq!(resolve(&incremental, &previous), full);
+    // 첫 View의 잎(11)과 둘째 View의 넓은 Frame 아래 잎(31).
+    for node in [sid(11), sid(31)] {
+        let mut next = DocumentModel::from_records(records.clone()).unwrap().0;
+        next.set_display_name(node, "바뀐 이름".into()).unwrap();
+        assert_same_verdict(&next, &records, &layout, &previous);
     }
+}
+
+/// 좁은 문서를 전체 인코딩한 기록을 기준으로, 둘째 View의 편집만으로 Frame 하나가 직계 자식 한도를 넘게 넓어져도
+/// 증분 인코딩의 판정은 전체 인코딩과 같습니다. 고치기 전에는 첫 View를 "그대로"로 두어 분할 계획을 다시 세우지 않았으므로,
+/// 전체 인코딩이 거부하는 원본을 받아들였습니다.
+#[test]
+fn widening_a_frame_by_an_edit_in_another_view_is_judged_like_the_full_encoding() {
+    let threshold = super::project::SPLIT_CHILD_THRESHOLD as u64;
+    // 둘째 View: Frame 30은 자식이 딱 한도만큼이고, root 20 바로 아래에 잎 하나(90,001)가 더 있습니다.
+    let mut narrow = two_views_with_wide_frame(threshold).to_records().unwrap();
+    let leaf = |id: u64, parent: u64, order_key: OrderKey| NodeRecord {
+        id: sid(id),
+        parent: Some(sid(parent)),
+        order_key,
+        visible: true,
+        locked: false,
+        display_name: format!("잎 {id}"),
+        payload: NodePayload::Fragment(FragmentPayload),
+    };
+    let after = |records: &DocumentRecords, parent: u64| {
+        let last = records
+            .nodes
+            .iter()
+            .filter(|n| n.parent == Some(sid(parent)))
+            .map(|n| n.order_key.clone())
+            .max();
+        OrderKey::between(last.as_ref(), None)
+    };
+    let key = after(&narrow, 20);
+    narrow.nodes.push(leaf(90_001, 20, key));
+    let narrow = DocumentModel::from_records(narrow).unwrap().0;
+    let (files, layout) = encode(&narrow, None);
+    let previous = rendered(&files);
+    assert_reads_back(&narrow, &previous);
+    let records = narrow.to_records().unwrap();
+    // Frame 30 아래에 잎 하나를 더합니다(둘째 View만 바뀜).
+    let mut widened = records.clone();
+    let key = after(&widened, 30);
+    widened.nodes.push(leaf(90_000, 30, key));
+    let widened = DocumentModel::from_records(widened).unwrap().0;
+    assert_same_verdict(&widened, &records, &layout, &previous);
+    // 둘째 View 안에서 root 아래 잎을 Frame 30으로 옮겨 넓혀도 같습니다(검토 재현의 move-node).
+    let mut moved = records.clone();
+    let key = after(&moved, 30);
+    let node = moved
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == sid(90_001))
+        .expect("둘째 View root 아래 잎");
+    node.parent = Some(sid(30));
+    node.order_key = key;
+    let moved = DocumentModel::from_records(moved).unwrap().0;
+    assert_same_verdict(&moved, &records, &layout, &previous);
 }
 
 /// 기록이 다른 View의 Frame을 이 View의 하위 파일로 적고 있으면(옛 판·잘못된 기록) 그 기록을 따라 참조 없는 파일을
@@ -419,6 +493,38 @@ fn a_record_that_splits_a_frame_of_another_view_never_leaves_an_unreferenced_fil
         assert_eq!(paths, expected, "증분 결과의 파일 집합");
         assert_eq!(resolve(&incremental, &previous), full);
     }
+}
+
+/// 증분 인코딩의 "View tree 밖 넓은 Frame" 조건(모듈 문서)은 지금 분할 계획 함수가 출발 집합을 문서 전체에서 고르는
+/// 규칙을 따릅니다. 분할 계획 함수가 View마다 자기 tree만 보게 바뀌면 이 시험이 실패합니다. 그때 증분 인코딩의 그
+/// 조건(`encode_files`의 `foreign_split`)을 새 규칙에 맞추고(필요 없으면 지우고) 이 시험을 새 규칙으로 고칩니다.
+#[test]
+fn the_split_plan_seeds_from_the_whole_document() {
+    use super::project::{ViewLayout, SPLIT_CHILD_THRESHOLD};
+    let model = two_views_with_wide_frame(SPLIT_CHILD_THRESHOLD as u64 + 1);
+    let records = model.to_records().unwrap();
+    let by_id: BTreeMap<StableId, &NodeRecord> = records.nodes.iter().map(|r| (r.id, r)).collect();
+    let mut children: BTreeMap<StableId, Vec<StableId>> = BTreeMap::new();
+    for record in &records.nodes {
+        if let Some(parent) = record.parent {
+            children.entry(parent).or_default().push(record.id);
+        }
+    }
+    let (stacks, layouts, guides) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let layout = ViewLayout {
+        records: &by_id,
+        children,
+        stacks: &stacks,
+        layouts: &layouts,
+        guides: &guides,
+        sizes: by_id.keys().map(|id| (*id, 1)).collect(),
+    };
+    assert_eq!(
+        layout.splits(sid(10)).unwrap(),
+        [sid(30)].into(),
+        "첫 View의 계획이 둘째 View의 넓은 Frame을 고릅니다"
+    );
+    assert_eq!(layout.splits(sid(20)).unwrap(), [sid(30)].into());
 }
 
 /// 인코더 출력이 바뀌면 저장 기록의 인코더 판([`ENCODER_REVISION`])도 올립니다(ADR-0150 Compatibility). 옛 판의
