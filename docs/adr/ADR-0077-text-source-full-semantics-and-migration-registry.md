@@ -193,3 +193,10 @@ Accepted (2026-11-23). 엔진 lane `text-source-codec`(V.10.3·V.10.4·IX.11.21�
    알아서 reader가 받아들이는 손 편집(따옴표 없는 id, `- id:` 압축 표기, 항목 안 빈 줄 등)에서 node를 놓치거나 범위를
    잘랐습니다. 디스크 원본은 제한 loader의 위치 tree로 최상위 `nodes` 항목의 `-` 줄부터 마지막 내용 줄까지를 찾습니다.
    writer가 방금 쓴 텍스트(`encode`의 표)는 같은 결과를 내는 빠른 줄 스캔을 그대로 씁니다.
+
+## 개정(2026-12-01, 식 문장 schema 5)
+
+1. 결정 2의 쓰기 버전(모두 `schema_version: "4"`)은
+   [ADR-0161](ADR-0161-expression-formula-text-and-readable-semantics.md) 결정 4가 바꿉니다. 식 문장이 있는 token set·
+   Context·컴포넌트 interface 파일과 Variant 목록·새 값 리터럴이 있는 View 파일(다중 파일·단일 View)은 `"5"`이고, 새 표기가
+   없는 파일은 그대로 `"4"`입니다. `"4"` 파일의 옛 hex 표기도 계속 읽습니다.

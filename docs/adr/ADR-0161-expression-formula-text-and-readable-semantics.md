@@ -3,8 +3,8 @@
 ## Status
 
 Accepted (2026-12-01). ADR-0131 결정 1의 "새 표현식 텍스트 문법을 따로 만들지 않습니다(그때 schema를 올림)"와 결정 2의
-계산 token `ast` 표기, ADR-0099(Context 원본)의 `ast` 표기, ADR-0126 결정 4.2의 Variant `overrides`·`bytes` hex 표기를
-바꿉니다. 옛 표기는 계속 읽습니다.
+계산 token `ast` 표기, ADR-0099(Context 원본)의 `ast` 표기, ADR-0126 결정 4.2의 Variant `overrides`·`bytes` hex 표기,
+ADR-0077 결정 2의 쓰기 버전(모두 `"4"`)을 바꿉니다. 옛 표기는 계속 읽습니다. ADR-0077은 개정 절에서 이 ADR을 가리킵니다.
 
 ## Context
 

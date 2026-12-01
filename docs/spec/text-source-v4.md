@@ -1,6 +1,6 @@
 # 텍스트 원본 쓰기 v4
 
-[ADR-0077](../adr/ADR-0077-text-source-full-semantics-and-migration-registry.md)의 형식입니다. 단일 View 원본(`stellar text-source export|check`), 컴포넌트 원본(`stellar component-source`)이 이 버전만 씁니다. View v1·v2와 컴포넌트 v1~v3은 읽기 전용입니다([단일 View v1·v2](text-view-source-v1.md), [컴포넌트 v1~v3](component-source-v1.md)).
+[ADR-0077](../adr/ADR-0077-text-source-full-semantics-and-migration-registry.md)의 형식입니다. 단일 View 원본(`stellar text-source export|check`), 컴포넌트 원본(`stellar component-source`)이 이 형식을 씁니다. 파일 머리는 `schema_version: "4"`이고, 식 문장이 있는 token set·Context·컴포넌트 interface 파일과 Variant 목록·새 값 리터럴이 있는 View 파일만 `"5"`입니다([ADR-0161](../adr/ADR-0161-expression-formula-text-and-readable-semantics.md), 아래 식 문장 절). View v1·v2와 컴포넌트 v1~v3은 읽기 전용입니다([단일 View v1·v2](text-view-source-v1.md), [컴포넌트 v1~v3](component-source-v1.md)).
 
 구현 원본은 [`source_v4/`](../../crates/project/src/document_io/source_v4/)입니다.
 
