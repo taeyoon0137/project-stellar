@@ -454,3 +454,55 @@ fn a_failed_open_fit_write_over_a_damaged_paired_cache_does_not_block_saves() {
         "저장됨"
     );
 }
+
+#[test]
+fn a_save_on_a_paired_base_after_removing_a_view_leaves_no_chunk_of_that_view() {
+    // 반박 검토 재현: 열기 맞춤 쓰기가 실패해 짝인 current manifest를 base로 둘 때 작업 문서가 차지한 chunk를 비워 두면,
+    // View를 지운 저장이 그 View의 chunk를 다른 문서 것으로 보고 이어 써서 새 generation에 남겼습니다. 그 generation은
+    // 원본 전환(convert_saved)이 "원본이 소비하지 않는 chunk"로 거부했습니다.
+    let locks = TempDir::new("open-paired-remove-locks");
+    let (project, _) = text_project("open-paired-remove", &locks);
+    let root = project.path();
+    flip(&largest_chunk(root), None);
+    let held = SaveLock::for_identity(locks.path(), &identity(root)).unwrap();
+    let mut a = open(&project, &locks, 2);
+    assert!(a.reconcile_pending(), "열기 맞춤 쓰기 실패");
+    assert!(
+        a.loaded_generation().is_some(),
+        "짝인 current manifest가 base"
+    );
+    drop(held);
+    a.apply(&rename(a.document().unwrap(), 5, 11, "저장됨"), 0)
+        .unwrap();
+    let remove = CommandTransaction::new(
+        stellar_commands::id::CommandId::from_stable_id(StableId::new_v7(6, 0x0c0c, 6)),
+        stellar_commands::id::CommandOrigin::User,
+    )
+    .with_command(
+        a.document().unwrap().revision(),
+        stellar_commands::command::Command::RemoveView(stellar_commands::page_view::RemoveView {
+            view: sid(4),
+        }),
+    );
+    a.apply(&remove, 0).unwrap();
+    assert!(a.save_now().unwrap().written);
+    drop(a);
+
+    let removed = stellar_project::document_io::serialize::view_tree_chunk_id(sid(1), sid(4));
+    let current = read_current_pointer(root).unwrap();
+    let manifest = stellar_storage::generation::loader::read_manifest_file(root, &current).unwrap();
+    assert!(
+        manifest
+            .chunk_pointers
+            .iter()
+            .all(|pointer| pointer.chunk_id != removed),
+        "지운 View의 chunk가 남지 않음"
+    );
+    let lazy = LazyGeneration::open(root, project_id(), &mut NoopRecorder).unwrap();
+    let model = load_document_from_generation(&lazy, sid(1), &mut NoopRecorder)
+        .unwrap()
+        .model;
+    let text = read_source(root).unwrap().unwrap();
+    stellar_project::document_io::session::convert_saved(root, &lazy, &model, Some(&text))
+        .expect("새 generation을 원본으로 옮길 수 있음");
+}

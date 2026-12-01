@@ -1407,8 +1407,9 @@ impl ProjectWindowSession {
     ///
     /// 저장 잠금 안에서 current pointer가 읽을 때와 같을 때만 씁니다. 실패하면 다음 저장(자동 저장 writer)이 저장 경로로
     /// 맞추도록, 읽을 수 있으면 옛 cache를 base로 읽어 둡니다. 옛 cache의 이 문서도 읽을 수 없지만(손상) cache가 원본과
-    /// 짝이면(stamp가 이 원본과 current를 가리킴) current manifest만 base로 둡니다. base가 없으면 다음 저장이 current와
-    /// 달라 거부되기 때문입니다(ADR-0152 결정 6).
+    /// 짝이면(stamp가 이 원본과 current를 가리킴) current manifest를 base로, 작업 문서를 직렬화한 chunk를 이 문서가 차지한
+    /// chunk로 둡니다. base가 없으면 다음 저장이 current와 달라 거부되기 때문입니다(ADR-0152 결정 6). 다음 저장은 편집한
+    /// chunk만 새로 쓰므로, 편집하지 않은 손상 chunk는 그 저장 뒤에도 같은 hash로 가리켜지고 다음 열기가 고칩니다.
     fn rebuild_cache(&mut self) -> Result<SaveOutcome, WindowSessionSaveError> {
         let result = self.write_rebuilt_cache();
         if result.is_err() && self.loaded.is_none() {
@@ -1424,11 +1425,11 @@ impl ProjectWindowSession {
                         document.owned_chunks = owned;
                     }
                     self.pending_rebuild = None;
-                } else if let Some(loaded) = self.paired_manifest() {
+                } else if let Some((loaded, owned)) = self.paired_manifest() {
                     self.asset_chunks = std::sync::Arc::new(asset_chunks_of(&loaded));
                     self.loaded = Some(loaded);
                     if let Some(document) = self.document.as_mut() {
-                        document.owned_chunks = BTreeSet::new();
+                        document.owned_chunks = owned;
                     }
                     self.pending_rebuild = None;
                 }
@@ -1438,8 +1439,13 @@ impl ProjectWindowSession {
     }
 
     /// cache가 이 창의 원본 base와 짝이면(stamp = 원본 digest·current pointer) current generation의 manifest(chunk는 읽지
-    /// 않음). 짝이 아니거나 읽을 수 없으면 `None`입니다.
-    fn paired_manifest(&self) -> Option<LoadedGeneration> {
+    /// 않음)와 작업 문서가 그 generation에서 차지한 chunk. 짝이 아니거나 읽을 수 없으면 `None`입니다.
+    ///
+    /// 차지한 chunk는 작업 문서(아직 편집 전, 원본에서 읽은 그대로)를 cache와 같은 방법으로 직렬화한 chunk id입니다.
+    /// cache가 이 원본과 짝이라 그 generation의 이 문서 chunk와 같습니다(손상 chunk가 있어 문서를 읽을 수 없어도 구할 수
+    /// 있음). 비워 두면 다음 저장이 이 문서의 chunk를 다른 문서 것으로 보고 이어 써서, 지운 View·subtree의 chunk가 새
+    /// generation에 남습니다.
+    fn paired_manifest(&self) -> Option<(LoadedGeneration, BTreeSet<ChunkId>)> {
         let root = self.identity.canonical_target();
         let base = self.source.base()?;
         let current = read_current_pointer(root).ok()?;
@@ -1449,10 +1455,24 @@ impl ProjectWindowSession {
         }
         let manifest =
             stellar_storage::generation::loader::read_manifest_file(root, &current).ok()?;
-        (manifest.project_id == self.identity.project_id()).then_some(LoadedGeneration {
-            manifest_hash: current,
-            manifest,
-        })
+        if manifest.project_id != self.identity.project_id() {
+            return None;
+        }
+        let owned = stellar_project::document_io::serialize::serialize_document(
+            self.document.as_ref()?.state.model(),
+        )
+        .ok()?
+        .chunks()
+        .iter()
+        .map(|chunk| chunk.chunk_id)
+        .collect();
+        Some((
+            LoadedGeneration {
+                manifest_hash: current,
+                manifest,
+            },
+            owned,
+        ))
     }
 
     fn write_rebuilt_cache(&mut self) -> Result<SaveOutcome, WindowSessionSaveError> {

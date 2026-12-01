@@ -138,8 +138,14 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
 - 공용 저장 잠금 안에서 current pointer가 읽을 때와 같을 때만 씁니다(그 사이 다른 writer가 쓴 cache를 덮지 않음). 앱 창
   writer 기록(ADR-0083 결정 2)은 pointer를 바꾸기 전에 남깁니다. 실패하면 읽을 수 있는 옛 cache를 base로 읽어 두고 다음
   저장이 저장 경로로 맞춥니다. 옛 cache의 이 문서도 손상으로 읽을 수 없지만 cache가 원본과 짝이면(stamp가 이 원본 digest와
-  current를 가리킴) current manifest만 base로 둡니다. base가 없으면 다음 저장이 디스크의 current와 달라 거부되어, 편집은
+  current를 가리킴) current manifest를 base로 둡니다. base가 없으면 다음 저장이 디스크의 current와 달라 거부되어, 편집은
   되는데 저장이 안 되는 상태가 되기 때문입니다.
+  - 이때 작업 문서가 그 generation에서 차지한 chunk는 작업 문서(원본에서 읽은 그대로)를 cache와 같은 방법으로 직렬화한
+    chunk id로 둡니다. cache가 이 원본과 짝이라 그 generation의 이 문서 chunk와 같습니다. 비워 두면 다음 저장이 이 문서의
+    chunk를 다른 문서 것으로 보고 이어 써서, 지운 View·subtree의 chunk가 새 generation에 남고 그 generation은 원본으로 옮길
+    수 없습니다(반박 검토가 재현).
+  - 다음 저장은 편집한 chunk만 새로 쓰고 같은 hash의 chunk는 이어 가리킵니다(저장 경로는 이 결정 밖). 그래서 편집하지 않은
+    손상 chunk는 그 저장 뒤에도 같은 hash로 남고, 다음 열기가 원본에서 읽은 뒤 결정 2대로 고칩니다.
 - 추가 root 문서도 원본에서 cache에 담으므로, 원본이 앞선 열기 뒤 cache의 추가 문서가 낡은 채 stamp만 맞춰지는 일이
   없습니다.
 
