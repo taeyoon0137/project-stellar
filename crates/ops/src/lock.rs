@@ -19,6 +19,12 @@
 //!   않습니다. 잠금 파일 내용은 쓰지 않습니다.
 //! - **기다리지 않음**: 이미 잡혀 있으면 즉시 [`LockError::Busy`]입니다. 호출자는 일시적 실패
 //!   (sysexits `EX_TEMPFAIL` 75)로 끝내고, 재시도는 호출자 몫입니다.
+//! - **풀림이 잠깐 늦을 수 있음**: 같은 프로세스의 다른 thread가 자식 프로세스를 만드는 중이면, 자식은 exec가
+//!   close-on-exec fd를 닫기 전까지 잠금 파일의 open file description을 함께 가집니다. 그 사이에 [`SaveLock`]을
+//!   drop해도 잠금은 자식의 사본이 닫힐 때까지 남아, 바로 다시 잡으면 `Busy`일 수 있습니다. 2026-12-01 실험으로
+//!   확인했습니다: `/usr/bin/true`를 계속 띄우는 thread 하나 옆에서 drop 직후 다시 잡기가 [`SaveLock`]으로 36,803번 중
+//!   36번 `Busy`였습니다(std `File::try_lock`만 쓴 별도 프로그램은 3,000번 중 3번, 띄우는 thread 4개면 15번). 배타성은
+//!   그대로이고 늦음은 자식 생성 시간만큼이며, `Busy`는 이미 일시적 실패이므로 동작을 바꾸지 않습니다.
 //! - **merge driver 모드**: Git이 넘긴 임시 경로만 쓰므로 잠금 대상이 아닙니다([`LockPolicy::None`]).
 
 use std::fmt;
@@ -273,7 +279,19 @@ mod tests {
             Err(LockError::Busy { .. })
         ));
         drop(first);
-        let again = SaveLock::try_acquire(&locks, project_id(), &root).unwrap();
+        // 같은 시험 프로세스의 다른 시험이 그 순간 자식 프로세스(git, parser worker)를 만들고 있으면, 그 자식은 exec로
+        // 닫기 전까지 잠금 fd 사본을 가지므로 잠금이 잠깐 더 잡혀 있습니다(모듈 문서). 그래서 바로 한 번만 잡아 보지 않고,
+        // 사본이 닫혀 잡힐 때까지 기다립니다. drop이 잠금을 풀지 않으면 끝내 Busy라 상한에서 실패합니다.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let again = loop {
+            match SaveLock::try_acquire(&locks, project_id(), &root) {
+                Ok(again) => break again,
+                Err(LockError::Busy { .. }) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
+                Err(error) => panic!("drop 뒤에도 잠금을 잡지 못함: {error}"),
+            }
+        };
         drop(again);
         #[cfg(unix)]
         {
