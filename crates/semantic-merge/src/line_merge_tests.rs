@@ -276,3 +276,34 @@ fn the_same_deletion_inside_repeated_lines_is_applied_once() {
         text(&["e", "n", "a", "c", "e", "c", "a", "a", "z"])
     );
 }
+
+/// Myers 탐색 반경 상한에 닿는 영역(큰 View 파일의 node 줄 수만 줄이 묶음 파일로 옮겨 가고 몇 줄만 남는 편집, ADR-0147)은
+/// 충돌로 답하지 않고 영역 전체를 바뀐 줄로 봅니다. 다른 쪽이 그 영역 밖만 바꿨으면 Git과 같이 두 변경을 모두 받습니다
+/// (ADR-0153 개정 2). 그 영역 안을 다른 쪽도 바꿨으면 충돌입니다.
+#[test]
+fn a_region_beyond_the_myers_radius_is_one_changed_block() {
+    let repeated = 2 * MAX_EDIT_DISTANCE + 5_000;
+    let mut base = String::from("head\nsep\n");
+    base.push_str(&"x\n".repeat(repeated));
+    base.push_str("tail\n");
+    // 반복 줄(64번 넘게 나옴)만 공통이라 histogram이 Myers로 넘기는 영역입니다.
+    let ours = "head\nsep\ny\nx\ny\ntail\n";
+    let theirs = base.replacen("head\n", "HEAD\n", 1);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        merge_lines(base.as_bytes(), ours.as_bytes(), theirs.as_bytes()),
+        LineMerge::Clean(b"HEAD\nsep\ny\nx\ny\ntail\n".to_vec())
+    );
+    assert_eq!(
+        merge_lines(base.as_bytes(), theirs.as_bytes(), ours.as_bytes()),
+        LineMerge::Clean(b"HEAD\nsep\ny\nx\ny\ntail\n".to_vec())
+    );
+    // 줄 수 차이로 반경을 넘는 것이 분명하면 탐색하지 않습니다(debug에서도 짧음).
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    // 그 영역 안을 다른 쪽도 바꾸면 충돌입니다.
+    let inside = base.replacen("x\n", "z\n", 1);
+    assert_eq!(
+        merge_lines(base.as_bytes(), ours.as_bytes(), inside.as_bytes()),
+        LineMerge::Conflict
+    );
+}

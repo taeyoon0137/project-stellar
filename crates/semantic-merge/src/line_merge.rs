@@ -20,8 +20,13 @@
 //! 같았습니다(ADR-0153 개정 1). 다만 Myers 부분(2·3번)은 Git의 근사 탐색 규칙(비용 상한, 짝 없는 줄 미리 버리기)을
 //! 옮기지 않았으므로, 공통 줄이 아주 많이 반복되는 큰 입력에서는 결과가 다를 수 있습니다.
 //!
-//! 차이 계산은 작업량 상한([`WORK_BUDGET`])과 Myers 탐색 반경 상한([`MAX_EDIT_DISTANCE`])을 넘으면 멈추고 충돌로
-//! 답합니다. 상한은 아주 다른 두 큰 파일에서 시간이 커지지 않게 하고, 멈추면 결과를 내지 않습니다.
+//! 차이 계산은 작업량 상한([`WORK_BUDGET`])을 넘으면 멈추고 충돌로 답합니다. 상한은 아주 다른 두 큰 파일에서 시간이
+//! 커지지 않게 하고, 멈추면 결과를 내지 않습니다. Myers 탐색 반경 상한([`MAX_EDIT_DISTANCE`])에 닿은 영역(또는 두 쪽 줄
+//! 수 차이만으로 닿을 것이 분명한 영역)은 충돌로 답하지 않고 영역 전체를 바뀐 줄로 봅니다(같은 줄을 하나도 맞추지 않음).
+//! Git은 같은 경우 비용 상한 heuristic으로 근사 snake를 고르는데, 여기서는 더 거친 차이를 씁니다. 거친 차이는 불안정
+//! 영역을 넓히기만 하므로 충돌이 늘 수는 있어도, 충돌 없이 끝난 결과의 bytes는 더 고운 차이의 결과와 같습니다(한 영역을
+//! 한쪽만 바꿨으면 그쪽 줄을 그대로 받음). 묶음 경계를 넘는 편집(ADR-0147, 큰 View 파일의 node 약 4만 줄이 묶음 파일로
+//! 옮겨 가고 몇 줄만 남음)이 이 경우입니다(ADR-0153 개정 2).
 //!
 //! 이 모듈은 의미를 모릅니다. 충돌 없는 결과도 한쪽 변경이 다른 항목으로 옮겨 붙었을 수 있으므로(일반 Git도 같음),
 //! 결과를 받을지는 호출자가 확인합니다.
@@ -29,7 +34,7 @@
 use std::collections::HashMap;
 
 /// Myers 탐색 반경 상한. 앞쪽·뒤쪽 탐색이 각각 이 반경까지 가므로 찾을 수 있는 편집 거리는 이 값의 두 배 가까이입니다.
-/// 넘으면 계산을 멈추고 충돌로 답합니다.
+/// 넘는 영역은 전체를 바뀐 줄로 봅니다(모듈 문서).
 pub const MAX_EDIT_DISTANCE: usize = 20_000;
 
 /// 한 병합에서 허용하는 차이 계산 작업량(비교한 줄 수와 탐색 단계 수의 합) 상한.
@@ -44,7 +49,7 @@ const MAX_OCCURRENCES: u32 = 64;
 pub enum LineMerge {
     /// 충돌 없이 합친 bytes(빈 bytes는 파일 없음).
     Clean(Vec<u8>),
-    /// 두 쪽이 같은 영역을 다르게 바꿨거나, 차이 계산이 상한을 넘었습니다.
+    /// 두 쪽이 같은 영역을 다르게 바꿨거나, 차이 계산이 작업량 상한을 넘었습니다.
     Conflict,
 }
 
@@ -559,13 +564,17 @@ impl Diff<'_, '_> {
             suffix += 1;
         }
         self.spend((a_hi - a_lo + b_hi - b_lo) as u64 + 1)?;
-        if a_lo < a_hi && b_lo < b_hi {
-            let snake = self.middle_snake(a_lo, a_hi, b_lo, b_hi)?;
-            self.conquer(a_lo, snake.x, b_lo, snake.y, pairs)?;
-            for step in 0..snake.u - snake.x {
-                pairs.push((snake.x + step, snake.y + step));
+        // 편집 거리는 두 쪽 줄 수 차이 이상이고, 두 방향 탐색이 찾을 수 있는 거리는 반경 상한의 두 배까지입니다.
+        let reachable = (a_hi - a_lo).abs_diff(b_hi - b_lo) <= 2 * MAX_EDIT_DISTANCE;
+        if a_lo < a_hi && b_lo < b_hi && reachable {
+            // 반경 상한에 닿으면(`None`) 이 영역은 같은 줄을 맞추지 않습니다(모듈 문서).
+            if let Some(snake) = self.middle_snake(a_lo, a_hi, b_lo, b_hi)? {
+                self.conquer(a_lo, snake.x, b_lo, snake.y, pairs)?;
+                for step in 0..snake.u - snake.x {
+                    pairs.push((snake.x + step, snake.y + step));
+                }
+                self.conquer(snake.u, a_hi, snake.v, b_hi, pairs)?;
             }
-            self.conquer(snake.u, a_hi, snake.v, b_hi, pairs)?;
         }
         for step in 0..suffix {
             pairs.push((a_hi + step, b_hi + step));
@@ -575,14 +584,14 @@ impl Diff<'_, '_> {
 
     /// 가운데 snake를 찾습니다. 앞쪽 대각선 `k = x - y`, 뒤쪽은 뒤집은 좌표(`x' = n - x`)의 대각선
     /// `k' = x' - y'`이며 앞쪽 `k`는 뒤쪽 `delta - k`와 같은 대각선입니다(`delta = n - m`). 두 탐색이 각각 반경
-    /// [`MAX_EDIT_DISTANCE`]까지 갑니다.
+    /// [`MAX_EDIT_DISTANCE`]까지 갑니다. 작업량 상한을 넘으면 `None`, 반경 안에서 찾지 못하면 `Some(None)`입니다.
     fn middle_snake(
         &mut self,
         a_lo: usize,
         a_hi: usize,
         b_lo: usize,
         b_hi: usize,
-    ) -> Option<Snake> {
+    ) -> Option<Option<Snake>> {
         let n = (a_hi - a_lo) as isize;
         let m = (b_hi - b_lo) as isize;
         let delta = n - m;
@@ -616,12 +625,12 @@ impl Diff<'_, '_> {
                 self.forward[at(k)] = x as usize;
                 let back = delta - k;
                 if odd && back.abs() < d && x + self.backward[at(back)] as isize >= n {
-                    return Some(Snake {
+                    return Some(Some(Snake {
                         x: a_lo + x0 as usize,
                         y: b_lo + y0 as usize,
                         u: a_lo + x as usize,
                         v: b_lo + y as usize,
-                    });
+                    }));
                 }
                 k += 2;
             }
@@ -647,17 +656,17 @@ impl Diff<'_, '_> {
                 let ahead = delta - k;
                 if !odd && ahead.abs() <= d && x + self.forward[at(ahead)] as isize >= n {
                     // 뒤집은 좌표의 snake (x0, y0)→(x, y)는 전체 좌표의 (n - x, m - y)→(n - x0, m - y0)입니다.
-                    return Some(Snake {
+                    return Some(Some(Snake {
                         x: a_lo + (n - x) as usize,
                         y: b_lo + (m - y) as usize,
                         u: a_lo + (n - x0) as usize,
                         v: b_lo + (m - y0) as usize,
-                    });
+                    }));
                 }
                 k += 2;
             }
         }
-        None
+        Some(None)
     }
 }
 
