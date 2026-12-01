@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
 use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
+use stellar_document::fragment::FragmentPayload;
 use stellar_document::frame::FramePayload;
 use stellar_document::model::DocumentModel;
 use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
@@ -271,6 +272,151 @@ fn incremental_encoding_of_split_views_equals_full_and_skips_untouched_files() {
     );
     let skipped = assert_incremental_matches_full(model, 7, 10);
     assert!(skipped > 0, "그대로인 파일은 렌더링하지 않아야 합니다");
+}
+
+/// View 둘: 첫 View는 root 10 아래 잎 11·12, 둘째 View는 root 20 아래 Frame 30과 그 자식 Fragment `children`개
+/// (31부터).
+fn two_views_with_wide_frame(children: u64) -> DocumentModel {
+    let frame = |id: u64, parent: Option<u64>, index: usize, count: usize| NodeRecord {
+        id: sid(id),
+        parent: parent.map(sid),
+        order_key: OrderKey::evenly_spaced(count)[index].clone(),
+        visible: true,
+        locked: false,
+        display_name: format!("node {id}"),
+        payload: NodePayload::Frame(FramePayload::default()),
+    };
+    let mut definition = DocumentDefinition::new(sid(1), "두 화면".into());
+    let mut page = PageDefinition::new(sid(2), "페이지".into());
+    page.add_view(ViewDefinition::new(sid(3), "첫 화면".into(), sid(10)))
+        .unwrap();
+    page.add_view(ViewDefinition::new(sid(4), "둘째 화면".into(), sid(20)))
+        .unwrap();
+    definition.add_page(page).unwrap();
+    let mut records = DocumentRecords::new(definition);
+    records.nodes.push(frame(10, None, 0, 2));
+    records.nodes.push(frame(20, None, 1, 2));
+    records.nodes.push(frame(11, Some(10), 0, 2));
+    records.nodes.push(frame(12, Some(10), 1, 2));
+    records.nodes.push(frame(30, Some(20), 0, 1));
+    let keys = OrderKey::evenly_spaced(children as usize);
+    for c in 0..children {
+        let mut node = frame(31 + c, Some(30), 0, 1);
+        node.order_key = keys[c as usize].clone();
+        node.payload = NodePayload::Fragment(FragmentPayload);
+        records.nodes.push(node);
+    }
+    DocumentModel::from_records(records).unwrap().0
+}
+
+fn try_encode(
+    model: &DocumentModel,
+    base: Option<(&DocumentRecords, &LayoutRecord)>,
+) -> Result<BTreeMap<String, FileOutput>, super::super::text_source::TextSourceError> {
+    let records = model.to_records().unwrap();
+    let context = model.context().live(model);
+    let images = BTreeMap::new();
+    encode_files(
+        &ProjectInput {
+            records: &records,
+            context: &context,
+            library: None,
+            images: &images,
+        },
+        base.map(|(records, layout)| EncodeBase { records, layout })
+            .as_ref(),
+    )
+    .map(|encoded| encoded.files)
+}
+
+/// 전체 인코딩이 성공했으면 그 파일 집합을 reader가 다시 읽어 같은 문서가 됩니다.
+fn assert_reads_back(model: &DocumentModel, files: &BTreeMap<String, String>) {
+    let decoded = super::project::decode(files).expect("쓴 원본은 다시 읽혀야 합니다");
+    let mut expected = model.to_records().unwrap();
+    expected.sort_canonical();
+    let mut actual = decoded.document.to_records().unwrap();
+    actual.sort_canonical();
+    assert_eq!(actual, expected);
+}
+
+/// 다른 View에 직계 자식이 한도를 넘는 Frame이 있어도 원본은 다시 읽을 수 있는 파일 집합이거나 거부입니다. 증분
+/// 인코딩도 전체 인코딩과 같은 판정·bytes입니다(분할 계획 함수가 그 Frame을 다른 View의 하위 파일로 고르던 회귀).
+#[test]
+fn a_wide_frame_in_another_view_is_rejected_or_written_so_that_it_reads_back() {
+    let wide = super::project::SPLIT_CHILD_THRESHOLD as u64 + 1;
+    let model = two_views_with_wide_frame(wide);
+    let base_full = try_encode(&model, None);
+    if let Ok(files) = &base_full {
+        assert_reads_back(&model, &rendered(files));
+    }
+    // 기준 기록: 첫 View는 나누지 않고 둘째 View는 Frame 30을 나눔(크기 추정 없음 = 모두 다시 셈).
+    let mut layout = LayoutRecord::default();
+    layout.views.insert(
+        sid(3),
+        super::incremental::ViewSplits {
+            root: sid(10),
+            splits: Default::default(),
+        },
+    );
+    layout.views.insert(
+        sid(4),
+        super::incremental::ViewSplits {
+            root: sid(20),
+            splits: [sid(30)].into(),
+        },
+    );
+    let records = model.to_records().unwrap();
+    let mut next = DocumentModel::from_records(records.clone()).unwrap().0;
+    next.set_display_name(sid(11), "바뀐 이름".into()).unwrap();
+    let full = try_encode(&next, None);
+    let incremental = try_encode(&next, Some((&records, &layout)));
+    assert_eq!(
+        full.is_ok(),
+        incremental.is_ok(),
+        "증분과 전체의 판정이 다릅니다: 전체 {:?}, 증분 {:?}",
+        full.as_ref().err(),
+        incremental.as_ref().err()
+    );
+    if let (Ok(full), Ok(incremental)) = (full, incremental) {
+        let full = rendered(&full);
+        assert_reads_back(&next, &full);
+        let previous = rendered(&base_full.expect("증분이 성공했으면 기준도 인코딩됨"));
+        assert_eq!(resolve(&incremental, &previous), full);
+    }
+}
+
+/// 기록이 다른 View의 Frame을 이 View의 하위 파일로 적고 있으면(옛 판·잘못된 기록) 그 기록을 따라 참조 없는 파일을
+/// 남기지 않습니다. 결과는 거부이거나 전체 인코딩과 같습니다.
+#[test]
+fn a_record_that_splits_a_frame_of_another_view_never_leaves_an_unreferenced_file() {
+    let model = two_views_with_wide_frame(3);
+    let previous = rendered(&try_encode(&model, None).unwrap());
+    let mut layout = LayoutRecord::default();
+    layout.views.insert(
+        sid(3),
+        super::incremental::ViewSplits {
+            root: sid(10),
+            splits: [sid(30)].into(),
+        },
+    );
+    layout.views.insert(
+        sid(4),
+        super::incremental::ViewSplits {
+            root: sid(20),
+            splits: Default::default(),
+        },
+    );
+    let records = model.to_records().unwrap();
+    let mut next = DocumentModel::from_records(records.clone()).unwrap().0;
+    next.set_display_name(sid(31), "바뀐 이름".into()).unwrap();
+    let full = rendered(&try_encode(&next, None).unwrap());
+    assert_reads_back(&next, &full);
+    if let Ok(incremental) = try_encode(&next, Some((&records, &layout))) {
+        let paths: Vec<&String> = incremental.keys().collect();
+        let expected: Vec<&String> = full.keys().collect();
+        assert_eq!(paths, expected, "증분 결과의 파일 집합");
+        assert_eq!(resolve(&incremental, &previous), full);
+    }
 }
 
 #[test]

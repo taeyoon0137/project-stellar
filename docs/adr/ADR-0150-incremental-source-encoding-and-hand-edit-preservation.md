@@ -50,8 +50,17 @@ stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형�
   컴포넌트·token 파일도 decode와 같은 함수로 읽어 비교합니다. 다르면 지금과 같이 "다중 파일 원본으로 정확히 복원할 수 없는
   의미"로 거부합니다. 해석 오류는 그대로 돌려줍니다(checked writer의 `NotReloadable`·`RoundTripMismatch` 대신 loader 오류나
   위 문장).
-- 같은 파일 안 부모 규칙과 모든 node가 어느 파일엔가 들어가는 것은 분할 계획의 구성(`members`)과 `validate_document`가
-  보장합니다(부모 없는 node는 View root뿐).
+- 파일 하나씩의 비교로는 파일 사이 규칙을 볼 수 없으므로, 인코딩 끝에서 따로 확인합니다(`verify_file_graph`, node 수에
+  비례). View마다 View 파일에서 `$ref`로 닿는 파일 집합이 그 View의 결과 파일 집합(렌더링한 파일과 그대로 둔 파일)과
+  같고 파일마다 한 번씩만 닿아야 합니다. 모든 node는 정확히 한 파일에 있어야 합니다. 파일 root가 아닌 node의 부모는 같은
+  파일에, 하위 파일 root의 부모는 그 파일을 참조한 파일에, View root의 부모는 없어야 합니다. 두 파일이 한 경로를 다투면
+  안 됩니다. 그대로 둔 파일의 구성은 기준 레코드와 기준 기록으로 셉니다(디스크에 남는 것이 기준 인코딩의 파일이므로).
+  어기면 reader가 거부할 배치이므로 "정확히 복원할 수 없는 의미"(`Unsupported`)로 거부하고 아무것도 쓰지 않습니다.
+- 처음에는 이 규칙을 분할 계획의 구성(`members`)과 `validate_document`가 보장한다고 보고 확인을 두지 않았습니다. 그런데
+  분할 계획 함수(`ViewLayout::splits`)는 직계 자식이 한도를 넘는 Frame을 문서 전체에서 고르므로, View가 둘 이상이고 그런
+  Frame이 하나라도 있으면 다른 View 폴더에 참조 없는 파일을 만들고 같은 node를 두 파일에 넣었습니다. 옛 끝 decode는 이를
+  거부했는데, 확인이 없으면 다시 읽을 수 없는 원본을 쓰고 성공을 보고합니다. 그래서 위 확인을 둡니다. 분할 계획 함수
+  자체의 수정은 분할 규칙 묶음 몫이고, 그 수정 전에는 그런 문서의 저장이 고치기 전과 같이 거부됩니다.
 
 ### 3. 인코딩 기록을 원본 상태 하나에 묶어 로컬에 남긴다
 
@@ -126,7 +135,9 @@ stamp 순서(ADR-0088 결정 3, ADR-0113 결정 3)와 Git이 담는 원본 형�
   `commit_source_plan`·`source_primary`·`source_images`·`SourceBase::applied`), `yaml::writer::{write_canonical_pairs,
   write_canonical_item}`, `ops::snapshot::save::save_edited_document`.
 - 인코딩 거부 문장: 파일별 checked writer 오류 대신 loader 오류 또는 "정확히 복원할 수 없는 의미" 문장입니다. 오류 종류
-  (`Invalid`·`Unsupported`)는 같습니다.
+  (`Invalid`·`Unsupported`)는 같습니다. 다만 파일 사이 규칙을 어긴 배치(참조 없는 파일 등)는 옛 끝 decode의 `Invalid`
+  대신 `Unsupported`이고, "정확히 복원할 수 없는 의미" 문장 뒤에 같은 이유(예: "어디서도 참조하지 않은 파일: 경로")를
+  붙입니다.
 
 ## Performance
 

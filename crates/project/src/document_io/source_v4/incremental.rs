@@ -16,12 +16,18 @@
 //!
 //! 렌더링한 파일의 bytes는 기준 없이 전체를 인코딩한 결과와 같고, 그대로 둔 파일은 기준 인코딩의 bytes와 같습니다(같은
 //! 입력의 같은 함수). 그래서 증분 결과는 언제나 전체 인코딩과 byte 단위로 같습니다. 기준 레코드와 기록은 같은 인코딩에서
-//! 나온 짝이어야 합니다(호출자 책임, [`crate::document_io::session`]).
+//! 나온 짝이어야 합니다(호출자 책임, [`crate::document_io::session`]). 기록이 그 View tree 밖의 Frame을 나눈다고 적고
+//! 있으면 그 View의 기록은 쓰지 않고 분할 계획을 새로 세웁니다.
+//!
+//! 끝에서 파일 사이 규칙을 확인합니다([`verify_file_graph`], ADR-0150 결정 2). View마다 View 파일에서 `$ref`로 닿는
+//! 파일 집합이 그 View의 결과 파일 집합(렌더링한 파일과 그대로 둔 파일)과 같아야 하고, 모든 node가 정확히 한 파일에
+//! 있어야 하며, 파일 root가 아닌 node의 부모는 같은 파일에, 하위 파일 root의 부모는 참조한 파일에 있어야 합니다. 그대로
+//! 둔 파일의 구성은 기준 기록과 기준 레코드로 셉니다. 어기면 reader가 거부할 배치이므로 아무것도 쓰지 않고 거부합니다.
 //!
 //! 컴포넌트·token set([`ProjectInput::library`])을 주지 않으면 그 파일(`components/`·`interfaces/`·`tokens/`)은 이
 //! 인코딩이 다루지 않습니다([`EncodedFiles::owns`]). 저장은 그 파일을 디스크 그대로 둡니다.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use stellar_assets::record::AssetRecord;
 use stellar_core_types::ids::StableId;
@@ -327,6 +333,139 @@ fn check_size(text: &str) -> Result<(), TextSourceError> {
     Ok(())
 }
 
+/// 파일 사이 규칙 확인에 쓰는 파일 하나의 구성.
+struct FileShape {
+    /// 파일 root node.
+    root: StableId,
+    /// 담은 node(순서 무관).
+    members: Vec<StableId>,
+    /// `$ref`로 가리키는 파일(`design/` 기준 경로).
+    refs: Vec<String>,
+}
+
+/// View 하나의 결과 파일: View 파일 경로와 경로마다 구성.
+struct ViewShapes {
+    view_path: String,
+    files: BTreeMap<String, FileShape>,
+}
+
+/// `root` 파일이 담는 node와 바로 나뉜 하위 Frame(정렬하지 않음). `children`은 그 파일을 만든 레코드의 자식 표입니다.
+fn file_shape(
+    children: &BTreeMap<StableId, Vec<StableId>>,
+    root: StableId,
+    splits: &BTreeSet<StableId>,
+) -> (Vec<StableId>, Vec<StableId>) {
+    let mut members = Vec::new();
+    let mut nested = Vec::new();
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        members.push(id);
+        for child in children.get(&id).into_iter().flatten() {
+            if splits.contains(child) {
+                nested.push(*child);
+            } else {
+                pending.push(*child);
+            }
+        }
+    }
+    (members, nested)
+}
+
+/// 결과에 파일 하나를 넣습니다. 같은 경로가 이미 있으면 두 파일이 한 경로를 다투므로 거부합니다.
+fn put_file(
+    files: &mut BTreeMap<String, FileOutput>,
+    path: String,
+    output: FileOutput,
+) -> Result<(), TextSourceError> {
+    if files.contains_key(&path) {
+        return Err(unsupported(format!(
+            "{LOSSY}: 같은 경로에 파일이 둘입니다: {path}"
+        )));
+    }
+    files.insert(path, output);
+    Ok(())
+}
+
+/// 파일 사이 규칙(모듈 문서, reader [`super::project::decode`]가 거부하는 배치): View마다 View 파일에서 `$ref`로 닿는
+/// 파일이 그 View의 결과 파일과 정확히 같고 한 번씩만 닿으며, 모든 node가 정확히 한 파일에 있고, 파일 root가 아닌 node의
+/// 부모는 같은 파일에, 하위 파일 root의 부모는 참조한 파일에, View root의 부모는 없어야 합니다. O(node)입니다.
+fn verify_file_graph(
+    views: &[ViewShapes],
+    by_id: &BTreeMap<StableId, &NodeRecord>,
+) -> Result<(), TextSourceError> {
+    let fail = |what: String| Err(unsupported(format!("{LOSSY}: {what}")));
+    let mut owner: HashMap<StableId, &str> = HashMap::with_capacity(by_id.len());
+    // 파일 → 그 파일을 참조한 파일(View 파일은 `None`).
+    let mut referrer: HashMap<&str, Option<&str>> = HashMap::new();
+    for view in views {
+        let mut reached = 0_usize;
+        let mut pending: Vec<(&str, Option<&str>)> = vec![(view.view_path.as_str(), None)];
+        while let Some((path, from)) = pending.pop() {
+            let Some(shape) = view.files.get(path) else {
+                return fail(format!("참조한 파일을 쓰지 않습니다: {path}"));
+            };
+            if referrer.insert(path, from).is_some() {
+                return fail(format!("같은 파일을 두 번 참조합니다: {path}"));
+            }
+            reached += 1;
+            for id in &shape.members {
+                if !by_id.contains_key(id) {
+                    return fail(format!("{path}: 문서에 없는 node {id}"));
+                }
+                if let Some(other) = owner.insert(*id, path) {
+                    return fail(format!("node {id}가 두 파일에 있습니다: {other}, {path}"));
+                }
+            }
+            pending.extend(
+                shape
+                    .refs
+                    .iter()
+                    .map(|target| (target.as_str(), Some(path))),
+            );
+        }
+        if reached != view.files.len() {
+            if let Some(unused) = view
+                .files
+                .keys()
+                .find(|path| !referrer.contains_key(path.as_str()))
+            {
+                return fail(format!("어디서도 참조하지 않은 파일: {unused}"));
+            }
+        }
+    }
+    if owner.len() != by_id.len() {
+        if let Some(id) = by_id.keys().find(|id| !owner.contains_key(id)) {
+            return fail(format!("어느 파일에도 들어가지 않은 node: {id}"));
+        }
+    }
+    for view in views {
+        for (path, shape) in &view.files {
+            let mut has_root = false;
+            for id in &shape.members {
+                let parent_file = by_id[id].parent.map(|parent| owner.get(&parent).copied());
+                let ok = if *id == shape.root {
+                    has_root = true;
+                    match referrer.get(path.as_str()).copied().flatten() {
+                        None => parent_file.is_none(),
+                        Some(from) => parent_file == Some(Some(from)),
+                    }
+                } else {
+                    parent_file == Some(Some(path.as_str()))
+                };
+                if !ok {
+                    return fail(format!(
+                        "{path}: node {id}의 부모가 이 파일(하위 파일 root는 참조한 파일)에 없습니다"
+                    ));
+                }
+            }
+            if !has_root {
+                return fail(format!("{path}: 파일 root node가 없습니다"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 프로젝트 의미를 다중 파일 v4 파일로 인코딩합니다(모듈 문서). `base`가 없으면 모든 파일을 렌더링합니다.
 pub fn encode_files(
     input: &ProjectInput<'_>,
@@ -437,6 +576,7 @@ pub fn encode_files(
 
     let mut files: BTreeMap<String, FileOutput> = BTreeMap::new();
     let mut record = LayoutRecord::default();
+    let mut shapes: Vec<ViewShapes> = Vec::new();
     for view in records.views() {
         let (view_path, view_dir) = &new_paths[&view.id];
         let variants = variants_of(records, view.id);
@@ -446,11 +586,13 @@ pub fn encode_files(
             let splits = base.layout.views.get(&view.id)?;
             let paths = old_paths.as_ref()?.get(&view.id)?;
             let (_, old_index) = old.as_ref()?;
-            // 기록이 기준 레코드와 맞지 않으면(없는 node를 가리킴) 비교하지 않고 새로 씁니다.
-            let consistent = splits
-                .splits
-                .iter()
-                .all(|id| old_index.by_id.contains_key(id) && index.by_id.contains_key(id));
+            // 기록이 기준 레코드와 맞지 않으면(없는 node나 이 View tree 밖의 Frame을 가리킴) 비교하지 않고 새로 씁니다.
+            let consistent = splits.splits.iter().all(|id| {
+                old_index.by_id.contains_key(id)
+                    && index.by_id.contains_key(id)
+                    && *id != old_view.root_frame
+                    && old_index.root_of(*id) == old_view.root_frame
+            });
             (consistent
                 && splits.root == view.root_frame
                 && old_view.root_frame == view.root_frame
@@ -480,11 +622,34 @@ pub fn encode_files(
         if let Some((_, _, splits)) =
             previous.filter(|_| head_same && !touched.contains(&view.root_frame))
         {
-            // View 전체가 그대로: 분할 계획을 다시 세우지 않고 기준 파일을 그대로 둡니다.
+            // View 전체가 그대로: 분할 계획을 다시 세우지 않고 기준 파일을 그대로 둡니다. 파일 사이 규칙 확인에 쓸
+            // 구성은 기준 레코드와 기록으로 셉니다(디스크에 남는 것은 기준 인코딩의 파일입니다).
+            let Some(old_layout) = old_layout.as_ref() else {
+                return Err(invalid("기준 레코드 없이 그대로인 View가 있습니다"));
+            };
             let slugs = frame_slugs(&splits.splits, &index.by_id);
+            let mut view_files = BTreeMap::new();
             for root in std::iter::once(view.root_frame).chain(splits.splits.iter().copied()) {
-                files.insert(path_of(root, &slugs), FileOutput::Unchanged);
+                let path = path_of(root, &slugs);
+                let (members, nested) = file_shape(&old_layout.children, root, &splits.splits);
+                let refs = nested
+                    .into_iter()
+                    .map(|child| path_of(child, &slugs))
+                    .collect();
+                put_file(&mut files, path.clone(), FileOutput::Unchanged)?;
+                view_files.insert(
+                    path,
+                    FileShape {
+                        root,
+                        members,
+                        refs,
+                    },
+                );
             }
+            shapes.push(ViewShapes {
+                view_path: view_path.clone(),
+                files: view_files,
+            });
             record.views.insert(view.id, splits.clone());
             continue;
         }
@@ -498,20 +663,23 @@ pub fn encode_files(
             let old_slugs = frame_slugs(&old_splits.splits, &old_index.by_id);
             Some((old_layout, old_splits, old_slugs))
         });
+        let mut view_files = BTreeMap::new();
         for root in std::iter::once(view.root_frame).chain(splits.iter().copied()) {
             let path = path_of(root, &slugs);
             let members = layout.members(root, &splits);
-            let mut refs: Vec<String> = layout
-                .nested_splits(root, &splits)
-                .into_iter()
-                .map(|child| {
-                    path_of(child, &slugs)
+            let nested = layout.nested_splits(root, &splits);
+            let mut targets: Vec<String> =
+                nested.iter().map(|child| path_of(*child, &slugs)).collect();
+            targets.sort();
+            let refs: Vec<String> = targets
+                .iter()
+                .map(|target| {
+                    target
                         .strip_prefix(&format!("{}/", parent_dir(&path)))
                         .expect("하위 파일은 참조 파일 아래에 있습니다")
                         .to_owned()
                 })
                 .collect();
-            refs.sort();
             let unchanged = old_plan
                 .as_ref()
                 .is_some_and(|(old_layout, old_splits, old_slugs)| {
@@ -527,17 +695,20 @@ pub fn encode_files(
                                 .map(|child| path_of(child, old_slugs))
                                 .collect();
                             old_refs.sort();
-                            let mut new_refs: Vec<String> = layout
-                                .nested_splits(root, &splits)
-                                .into_iter()
-                                .map(|child| path_of(child, &slugs))
-                                .collect();
-                            new_refs.sort();
-                            old_refs == new_refs
+                            old_refs == targets
                         }
                 });
             if unchanged {
-                files.insert(path, FileOutput::Unchanged);
+                // 경로·담은 node·참조가 기준과 같으므로 기준 파일의 구성도 이것과 같습니다.
+                put_file(&mut files, path.clone(), FileOutput::Unchanged)?;
+                view_files.insert(
+                    path,
+                    FileShape {
+                        root,
+                        members,
+                        refs: targets,
+                    },
+                );
                 continue;
             }
             let head = if root == view.root_frame {
@@ -578,8 +749,20 @@ pub fn encode_files(
                 },
                 &index,
             )?;
-            files.insert(path, FileOutput::Rendered(text));
+            put_file(&mut files, path.clone(), FileOutput::Rendered(text))?;
+            view_files.insert(
+                path,
+                FileShape {
+                    root,
+                    members,
+                    refs: targets,
+                },
+            );
         }
+        shapes.push(ViewShapes {
+            view_path: view_path.clone(),
+            files: view_files,
+        });
         record.views.insert(
             view.id,
             ViewSplits {
@@ -588,6 +771,8 @@ pub fn encode_files(
             },
         );
     }
+    verify_file_graph(&shapes, &index.by_id)?;
+    drop(shapes);
 
     // 문서 파일: 페이지·View 목록과 참조.
     let mut pages = Vec::new();

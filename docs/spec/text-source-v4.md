@@ -263,6 +263,7 @@ nodes: [...]
 - 의미가 바뀐 파일은 이 절의 정규 텍스트로 씁니다. 그 파일의 주석은 남지 않습니다. 키 순서를 바꾼 파일은 값이 달라 다시 씁니다. 손으로 바꾼 파일 이름은 그 경로를 참조하는 파일을 다시 쓸 때 정규 이름으로 돌아갑니다.
 - 원본이 이미 있으면 앱 창·CLI·MCP 저장은 `components/`·`interfaces/`·`tokens/` 파일을 쓰지 않습니다.
 - 첫 문서만 바꾼 저장은 추가 root 문서 파일(`documents.stellar.yaml`·`documents/`)을 쓰지 않습니다. CLI·MCP가 추가 root 문서를 바꾸면 `documents/`의 바뀐 파일을 씁니다([ADR-0151](../adr/ADR-0151-multi-root-source-writes-and-own-save-sync.md)).
+- 쓰기 전에 다시 만든 파일마다 다시 읽어 의미가 같은지 보고, 파일 사이 규칙(View 파일에서 `$ref`로 닿는 파일이 그 View의 파일과 정확히 같음, 모든 node가 정확히 한 파일에 있음, 부모 규칙)을 확인합니다. reader가 다시 읽을 수 없는 배치면 아무것도 쓰지 않고 거부합니다.
 - 저장 속도를 위한 기록(`.stellar/cache/text-source.layout`)은 Git 밖 로컬 cache이고 원본 형식이 아닙니다. 없거나 깨졌으면 저장이 모든 파일을 다시 만들어 판정합니다.
 
 ### token set
