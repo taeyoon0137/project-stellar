@@ -135,3 +135,29 @@ render graph compile·batching CPU 시간(처음 2 frame 제외, frame당):
 
 - 없음. 저장 데이터와 ABI에 영향이 없습니다. frame마다 compile하는 호출자는 `compile_frame` 대신 `FrameCompiler`를
   들고 `compile`을 부르면 됩니다.
+
+## 개정(2026-12-01, ADR-0156: viewport 독립 재사용과 plan 재사용)
+
+점검에서 세 문제를 확인했습니다. Pan·Zoom이 §6.2 Render Graph 상한(1.25ms)을 넘었고(점검 재현: pan warm render p99
+1.69\~1.93ms), 기록 frame이 subtree마다 draw를 복사했고, scene과 문맥이 같은 frame도 다시 compile했습니다. ADR-0156은 뒤의
+두 문제를 고쳤고, Pan·Zoom은 node를 다시 걷지 않게 했습니다. 다만 viewport가 바뀐 frame은 여전히 draw 수와 mask pass 수에
+비례하는 일을 하므로, Pan·Zoom이 단계 상한을 넘는 문제는 다 풀리지 않았습니다. 재생 고정 입력에서는 p50만 목표 안이고 p99는
+판정하지 못했으며, 복합 clip이 많은 scene은 p50도 상한을 넘는 경우가 있습니다(ADR-0156 Performance). 이 ADR에서 바뀐
+부분은 다음과 같습니다. 자세한 결정과 측정은 ADR-0156입니다.
+
+- **결정 2(재사용 단위):** 구간은 draw를 복사해 담지 않습니다. subtree가 끝나면 그 항목을 구간으로 옮기고, 바깥 구간은
+  안쪽 구간을 index로 가리킵니다. 구간은 viewport와 무관한 draw 후보와 마지막으로 정한 device 값(clip 계획, opaque 분류)을
+  함께 담습니다. 상태는 draw 수 × subtree 깊이가 아니라 draw 후보 수에 비례합니다.
+- **결정 4(clip 분석 memo):** `(stack 저장소 주소, 시작 depth)` 표 대신 가장 최근 stack의 prefix 분석 경로를 남깁니다. 결과는
+  같고 표 조회·삽입이 없습니다. 복합 clip 목록은 넷까지 할당 없이 담습니다.
+- **결정 5(무효화):** viewport(크기·world → device 변환)나 가시 후보가 바뀌어도 재사용합니다. 재사용한 구간 안 draw 후보의
+  device 값만 처음 compile과 같은 함수로 다시 정합니다. 가시 후보 목록이 구간 subtree의 z 범위 안 node를 하나도 담지 않으면
+  그 구간은 하나씩 보지 않고 건너뜁니다. 전체 compile은 효과 경계 방식·clip capability가 바뀔 때뿐입니다.
+  모든 frame에서 다음 frame용 구간을 남기므로 문맥이 바뀐 뒤 두 번째 frame부터 재사용합니다. 효과 경계 결정 재사용은
+  viewport·가시 후보가 바뀌면 버립니다.
+- **새 결정(plan 재사용):** scene 최상위 node(같은 `Arc`)와 모든 입력이 직전 compile과 같으면 직전 plan을 그대로 돌려줍니다.
+  `FrameCompiler::compile`은 `Arc<FramePlan>`을 돌려줍니다.
+- **Consequences(Pan·Zoom):** viewport에 독립인 표현을 backend 계약(대안 1)이 아니라 compiler 안에 두어, Metal 경로를 바꾸지
+  않고 Pan·Zoom도 node를 다시 걷지 않습니다. 결과 plan은 한 번짜리 compile과 같습니다. 대안 1은 backend 계약과 golden·적합성
+  fixture 재판정 비용 때문에 계속 미룹니다. compiler 안 재사용으로 단계 상한을 맞춘 것은 아니므로, Pan·Zoom 상한을 맞추려면
+  대안 1을 다시 판단해야 합니다.

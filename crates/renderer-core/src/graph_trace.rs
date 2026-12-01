@@ -12,6 +12,7 @@
 //! 시각은 [`TraceClock`]으로 주입합니다. 제품은 [`MonotonicClock`]을, 테스트는 고정 시계를 씁니다.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::batching::{batch_count, batch_frame, PassBatches, TargetInfo};
@@ -117,12 +118,15 @@ impl TraceSink for Vec<RenderGraphCompileTrace> {
 }
 
 /// trace와 함께 compile된 frame.
+///
+/// plan과 batch는 `Arc`입니다. scene과 입력이 직전 frame과 같으면 [`FrameCompiler`]가 직전 결과를 복제 없이 다시
+/// 돌려줍니다(ADR-0156).
 #[derive(Debug, Clone)]
 pub struct CompiledFrame {
     /// frame plan.
-    pub plan: FramePlan,
+    pub plan: Arc<FramePlan>,
     /// pass별 batch(graph 실행 순서).
-    pub batches: Vec<PassBatches>,
+    pub batches: Arc<[PassBatches]>,
     /// 기록한 trace.
     pub trace: RenderGraphCompileTrace,
 }
@@ -140,7 +144,8 @@ pub fn compile_frame_traced(
 }
 
 /// [`FrameCompiler`]로 바뀐 scene 부분만 다시 compile하고 batch·trace합니다(ADR-0090). plan과 trace 값은
-/// [`compile_frame_traced`]와 같고 CPU 시간만 다릅니다.
+/// [`compile_frame_traced`]와 같고 CPU 시간만 다릅니다. compiler가 직전 plan을 그대로 돌려주면 batch도 같은
+/// surface에서 남긴 것을 다시 씁니다(ADR-0156).
 pub fn compile_frame_traced_with(
     compiler: &mut FrameCompiler,
     input: &CompileInput<'_>,
@@ -150,7 +155,14 @@ pub fn compile_frame_traced_with(
 ) -> Result<CompiledFrame, FrameCompileError> {
     let start_nanos = clock.now_nanos();
     let plan = compiler.compile(input)?;
-    let batches = batch_frame(&plan, surface);
+    let batches = match compiler.cached_batches(&plan, surface) {
+        Some(batches) => batches,
+        None => {
+            let batches: Arc<[PassBatches]> = batch_frame(&plan, surface).into();
+            compiler.store_batches(&plan, surface, &batches);
+            batches
+        }
+    };
     let end_nanos = clock.now_nanos();
     let trace = RenderGraphCompileTrace {
         scene_revision: input.snapshot.scene_revision().0,
@@ -317,6 +329,53 @@ mod tests {
             ),
             (1, 0, 0)
         );
+    }
+
+    #[test]
+    fn unchanged_frames_reuse_plan_and_batches() {
+        // scene과 입력이 같은 frame은 plan과 batch를 다시 만들지 않고, trace 개수 값은 그대로입니다(ADR-0156).
+        let scene = snapshot_with(
+            3,
+            9,
+            &[
+                rect(1, [0.0, 0.0, 8.0, 8.0], opaque(1.0, 0.0, 0.0)),
+                rect(2, [8.0, 0.0, 8.0, 8.0], [0.0, 1.0, 0.0, 0.5]),
+            ],
+        );
+        let viewport = viewport_with(16.0, 16.0, IDENTITY);
+        let input = input(&scene, &viewport, EffectBoundaries::Minimal);
+        let clock = MonotonicClock::new();
+        let mut sink: Vec<RenderGraphCompileTrace> = Vec::new();
+        let mut compiler = FrameCompiler::new();
+        let first =
+            compile_frame_traced_with(&mut compiler, &input, SURFACE, &clock, &mut sink).unwrap();
+        let second =
+            compile_frame_traced_with(&mut compiler, &input, SURFACE, &clock, &mut sink).unwrap();
+        assert!(compiler.last_reuse().reused_plan);
+        assert!(Arc::ptr_eq(&first.plan, &second.plan));
+        assert!(Arc::ptr_eq(&first.batches, &second.batches));
+        let counts = |trace: &RenderGraphCompileTrace| {
+            (
+                trace.scene_revision,
+                trace.pass_count,
+                trace.draw_count,
+                trace.batch_count,
+                trace.layer_count,
+            )
+        };
+        assert_eq!(counts(&first.trace), counts(&second.trace));
+        assert_eq!(sink.len(), 2);
+
+        // surface가 다르면 같은 plan이라도 batch를 다시 나눕니다.
+        let single = TargetInfo {
+            format: TextureFormat::Bgra8Unorm,
+            samples: SampleCount::X1,
+        };
+        let third =
+            compile_frame_traced_with(&mut compiler, &input, single, &clock, &mut sink).unwrap();
+        assert!(Arc::ptr_eq(&first.plan, &third.plan));
+        assert_eq!(&third.batches[..], &batch_frame(&third.plan, single)[..]);
+        assert_ne!(&third.batches[..], &first.batches[..]);
     }
 
     #[test]
