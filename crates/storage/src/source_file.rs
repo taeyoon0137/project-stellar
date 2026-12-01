@@ -24,6 +24,14 @@ pub fn read_resolved(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 /// AppleDouble 파일 머리(magic number `00 05 16 07`).
 const APPLE_DOUBLE_MAGIC: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
 
+/// 이름 `name`(경로 마지막 요소 또는 `/` 구분 경로)과 내용 `bytes`가 AppleDouble 파일인지([`is_apple_double`]와 같은
+/// 판정). Git blob처럼 파일 없이 bytes만 있는 원본 목록(conflict 세션의 세 쪽 commit, HEAD 컴포넌트 라이브러리)이
+/// 작업 트리 읽기와 같은 집합을 보게 합니다(ADR-0149 결정 7 개정).
+pub fn is_apple_double_bytes(name: &[u8], bytes: &[u8]) -> bool {
+    let last = name.rsplit(|byte| *byte == b'/').next().unwrap_or(name);
+    last.starts_with(b"._") && bytes.starts_with(&APPLE_DOUBLE_MAGIC)
+}
+
 /// `path`가 macOS AppleDouble 파일인지: 이름이 `._`로 시작하고 내용이 AppleDouble 머리로 시작합니다.
 ///
 /// macOS는 exFAT처럼 확장 속성을 담지 못하는 볼륨에 파일마다 `._<이름>`을 만들어 속성을 담습니다(exFAT에서 확인).
@@ -229,6 +237,26 @@ pub fn refresh_cache_chunk(
 mod tests {
     use super::*;
     use crate::fs_guard::test_support::TempDir;
+
+    #[test]
+    fn apple_double_bytes_need_the_name_and_the_header() {
+        let header = [0x00, 0x05, 0x16, 0x07, 0x00, 0x02];
+        assert!(is_apple_double_bytes(
+            b"design/pages/._a.stellar.yaml",
+            &header
+        ));
+        assert!(is_apple_double_bytes(b"._a.stellar.yaml", &header));
+        assert!(!is_apple_double_bytes(
+            b"design/pages/a.stellar.yaml",
+            &header
+        ));
+        assert!(!is_apple_double_bytes(
+            b"design/._x/a.stellar.yaml",
+            &header
+        ));
+        assert!(!is_apple_double_bytes(b"._a.stellar.yaml", b"format: x\n"));
+        assert!(!is_apple_double_bytes(b"._a.stellar.yaml", &header[..3]));
+    }
 
     #[test]
     fn cache_creates_its_ignore_rule_and_preserves_different_rules() {

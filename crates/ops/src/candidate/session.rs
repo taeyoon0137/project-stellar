@@ -654,6 +654,10 @@ fn tree_sides(sides: SideFiles) -> Result<TextSides, String> {
     let convert = |files: BTreeMap<String, Vec<u8>>| -> Result<BTreeMap<String, String>, String> {
         let mut out = BTreeMap::new();
         for (path, bytes) in files {
+            // 커밋에 들어간 AppleDouble 파일(`._` 이름과 그 머리)은 작업 트리 읽기처럼 원본이 아닙니다(ADR-0149 결정 7 개정).
+            if stellar_storage::source_file::is_apple_double_bytes(path.as_bytes(), &bytes) {
+                continue;
+            }
             let Some(relative) = design_relative(Path::new(&path)) else {
                 continue;
             };

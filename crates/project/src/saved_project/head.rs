@@ -128,6 +128,13 @@ impl ProjectHead {
         .map_err(|_| HeadUnavailable)?;
         let mut files = Vec::with_capacity(sources.len());
         for entry in sources {
+            // 커밋에 들어간 AppleDouble 파일은 작업 트리 읽기처럼 원본이 아닙니다(ADR-0149 결정 7 개정). 같은 속성의
+            // AppleDouble 파일은 bytes가 같을 수 있어 blob을 꺼내기 전에 봅니다.
+            if blobs.get(&entry.oid).is_some_and(|bytes| {
+                stellar_storage::source_file::is_apple_double_bytes(entry.path.as_bytes(), bytes)
+            }) {
+                continue;
+            }
             // 두 경로가 같은 bytes면 파일명·StableId 계약상 적어도 하나는 잘못되었습니다.
             let bytes = blobs.remove(&entry.oid).ok_or(HeadUnavailable)?;
             files.push((entry.path.to_path_buf().ok_or(HeadUnavailable)?, bytes));

@@ -518,3 +518,31 @@ mod tree_sides {
         assert_eq!(views(&fx), 3);
     }
 }
+
+/// 세 쪽 commit에서 읽은 파일에 AppleDouble 파일(`._` 이름과 그 머리)이 있으면 작업 트리 읽기처럼 원본에서 뺍니다(ADR-0149
+/// 결정 7 개정). 이름만 `._`이고 머리가 다른 파일은 그대로 원본 집합에 남아 reader가 판정합니다.
+#[test]
+fn apple_double_blobs_from_the_three_commits_are_not_sources() {
+    let side = || {
+        BTreeMap::from([
+            (
+                "design/document.stellar.yaml".to_owned(),
+                b"format: stellar-document\n".to_vec(),
+            ),
+            (
+                "design/pages/p/._v.stellar.yaml".to_owned(),
+                vec![0x00, 0x05, 0x16, 0x07, 0, 2],
+            ),
+            (
+                "design/pages/p/._w.stellar.yaml".to_owned(),
+                b"format: stellar-view\n".to_vec(),
+            ),
+        ])
+    };
+    let sides = tree_sides([side(), side(), side()]).unwrap();
+    for files in [&sides.base, &sides.ours, &sides.theirs] {
+        assert!(!files.contains_key("pages/p/._v.stellar.yaml"), "{files:?}");
+        assert!(files.contains_key("pages/p/._w.stellar.yaml"));
+        assert!(files.contains_key("document.stellar.yaml"));
+    }
+}

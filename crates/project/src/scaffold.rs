@@ -16,9 +16,11 @@ use crate::manifest::{Manifest, ProjectMeta, ProjectTargetProfiles, CURRENT_SCHE
 #[cfg(test)]
 use crate::yaml::write_canonical;
 
-/// 기본 `.gitignore` 내용(고정).
+/// 기본 `.gitignore` 내용(고정). `._*`는 exFAT 같은 볼륨에서 macOS가 만드는 AppleDouble 파일입니다(원본이 아님, ADR-0149
+/// 결정 7 개정).
 pub const DEFAULT_GITIGNORE: &str = "\
 .DS_Store
+._*
 Thumbs.db
 ";
 
