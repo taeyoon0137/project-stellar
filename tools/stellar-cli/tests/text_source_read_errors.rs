@@ -213,7 +213,8 @@ fn check_project_names_the_file_line_and_column_of_semantic_errors() {
         .to_owned();
     // 문장은 크기 한도 결정(ADR-0148)의 것입니다: 경로, 파일 크기, 파일 하나의 상한.
     assert!(
-        message.contains(&format!("{relative}: 파일 크기 ")) && message.contains("파일 하나의 상한"),
+        message.contains(&format!("{relative}: 파일 크기 "))
+            && message.contains("파일 하나의 상한"),
         "{message}"
     );
 }

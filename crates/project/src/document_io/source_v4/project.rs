@@ -1553,7 +1553,9 @@ pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceErr
     }
     if let Err(error) = size.check() {
         // 넘은 한도를 경로 순서로 처음 넘긴 파일에 붙입니다.
-        let limit = size.exceeded().expect("검사가 실패하면 넘은 한도가 있습니다");
+        let limit = size
+            .exceeded()
+            .expect("검사가 실패하면 넘은 한도가 있습니다");
         let mut partial = SourceSize::default();
         let at = entries
             .iter()
