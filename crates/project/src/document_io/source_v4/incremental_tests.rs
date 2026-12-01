@@ -1123,3 +1123,68 @@ fn a_rename_inside_one_split_file_renders_only_that_file() {
         "같은 View의 다른 하위 파일과 다른 View는 렌더링하지 않습니다"
     );
 }
+
+/// 컴포넌트·token 파일만 바뀐 원본(CLI 컴포넌트 쓰기 뒤, 디스크 기록은 옮기지 않음)에서도 다음 저장은 디스크 기록을
+/// 써서 바뀐 파일 수 수준만 렌더링합니다(ADR-0150 개정 2). 고치기 전에는 기록이 원본 전체 digest로 묶여 모든 문서
+/// 파일을 렌더링했습니다.
+#[test]
+fn a_save_after_a_library_only_change_still_uses_the_disk_record() {
+    use crate::document_io::session::{
+        commit_source_plan, plan_source_save, read_layout, DocumentSave, SourceBase, SourceTexts,
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "stellar-library-only-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = two_views_with_wide_frame(3);
+    let context = model.context().live(&model);
+    let images = BTreeMap::new();
+    let save = |records: &DocumentRecords,
+                before: Option<&DocumentRecords>,
+                base: &SourceBase|
+     -> crate::document_io::session::SourcePlan {
+        plan_source_save(
+            base,
+            read_layout(&dir).as_ref(),
+            Some(&DocumentSave {
+                records,
+                context: &context,
+                library: None,
+                images: &images,
+                before,
+            }),
+            None,
+            SourceTexts::Disk(&dir),
+        )
+        .unwrap()
+    };
+    let records = model.to_records().unwrap();
+    let first = save(&records, None, &SourceBase::default());
+    let base = commit_source_plan(&dir, &first).unwrap().base;
+    let mut renamed = DocumentModel::from_records(records.clone()).unwrap().0;
+    renamed
+        .set_display_name(sid(31), "바뀐 이름".into())
+        .unwrap();
+    let renamed = renamed.to_records().unwrap();
+    let with_record = save(&renamed, Some(&records), &base);
+    // 컴포넌트 원본 하나가 디스크에서 바뀌었습니다(기록은 그대로).
+    let component = "components/Card-000000000000.stellar.yaml".to_owned();
+    let changed = base.applied(
+        [(&component, stellar_storage::hash::ContentHash::compute(b"card"))],
+        std::iter::empty::<&String>(),
+    );
+    assert!(read_layout(&dir).is_some_and(|layout| !layout.describes(&changed)));
+    let after_library = save(&renamed, Some(&records), &changed);
+    assert_eq!(after_library.rendered, with_record.rendered);
+    assert!(
+        after_library.rendered < first.rendered,
+        "{} < {}",
+        after_library.rendered,
+        first.rendered
+    );
+    assert!(after_library.layout.describes(&after_library.next));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -136,8 +136,17 @@ impl SourceBase {
     /// 파일 집합의 digest: 경로와 파일 hash를 길이와 함께 차례로 이은 bytes의 hash. 같은 파일 집합·bytes는 같은
     /// 값입니다. stamp와 writer 출처 기록의 key입니다.
     pub fn digest(&self) -> ContentHash {
+        Self::digest_of(self.files.iter())
+    }
+
+    /// 문서 밖 의미 파일([`is_library_path`])을 뺀 문서 파일만의 digest([`SourceLayout::documents`]).
+    pub fn document_digest(&self) -> ContentHash {
+        Self::digest_of(self.files.iter().filter(|(path, _)| !is_library_path(path)))
+    }
+
+    fn digest_of<'a>(files: impl Iterator<Item = (&'a String, &'a ContentHash)>) -> ContentHash {
         let mut input = Vec::new();
-        for (path, hash) in &self.files {
+        for (path, hash) in files {
             input.extend_from_slice(&(path.len() as u64).to_le_bytes());
             input.extend_from_slice(path.as_bytes());
             input.extend_from_slice(hash.digest());
@@ -691,8 +700,9 @@ fn write_limit(root: &Path, changes: &[JournalChange]) -> Result<(), SourceCommi
 pub const LAYOUT_PATH: [&str; 3] = [".stellar", "cache", "text-source.layout"];
 
 /// 기록 파일 첫 줄. 버전 2부터 다음 항목이 기록을 만든 인코더 지문([`encoder_fingerprint`])입니다. 버전 3은 View마다
-/// 나뉜 Frame과 묶음 경계를 담습니다(ADR-0147 배치, ADR-0150 개정).
-const LAYOUT_MAGIC: &[u8] = b"stellar-text-source-layout 3\n";
+/// 나뉜 Frame과 묶음 경계를 담습니다(ADR-0147 배치, ADR-0150 개정). 버전 4는 원본 전체 digest 뒤에 문서 파일만의
+/// digest를 담습니다(문서 밖 의미 파일만 바뀐 원본에도 기록을 쓰기 위함, ADR-0150 개정 2).
+const LAYOUT_MAGIC: &[u8] = b"stellar-text-source-layout 4\n";
 
 /// 기록 파일 읽기 상한(bytes).
 const LAYOUT_LIMIT: u64 = 64 * 1024 * 1024;
@@ -703,6 +713,9 @@ const LAYOUT_LIMIT: u64 = 64 * 1024 * 1024;
 pub struct SourceLayout {
     /// 설명하는 원본 파일 집합 digest([`SourceBase::digest`]).
     pub digest: ContentHash,
+    /// 그 원본의 문서 파일(문서 밖 의미 파일([`is_library_path`]) 제외)만의 digest([`SourceBase::document_digest`]).
+    /// 컴포넌트·token 파일만 바뀐 원본에도 인코딩 기록은 맞으므로 [`SourceLayout::usable_for`]가 이 값으로 봅니다.
+    pub documents: ContentHash,
     /// 디스크 bytes와 다르지만 의미가 같은 정규 텍스트의 hash(`design/` 기준 경로).
     pub equivalent: BTreeMap<String, ContentHash>,
     /// 인코딩 기록(View 분할·node 크기 추정).
@@ -763,6 +776,7 @@ impl SourceLayout {
         let mut out = LAYOUT_MAGIC.to_vec();
         put_bytes(&mut out, encoder.as_bytes());
         put_bytes(&mut out, self.digest.to_string().as_bytes());
+        put_bytes(&mut out, self.documents.to_string().as_bytes());
         out.extend_from_slice(&(self.equivalent.len() as u32).to_le_bytes());
         for (path, hash) in &self.equivalent {
             put_bytes(&mut out, path.as_bytes());
@@ -809,6 +823,7 @@ impl SourceLayout {
             return None;
         }
         let digest = reader.hash()?;
+        let documents = reader.hash()?;
         let mut equivalent = BTreeMap::new();
         for _ in 0..reader.u32()? {
             let path = reader.text()?;
@@ -846,9 +861,28 @@ impl SourceLayout {
         }
         reader.bytes.is_empty().then_some(SourceLayout {
             digest,
+            documents,
             equivalent,
             record,
         })
+    }
+
+    /// 이 기록을 `base` 원본의 저장에 쓸 수 있으면 그 원본을 설명하는 기록입니다. `base`를 설명하면 그대로이고, 문서
+    /// 파일은 같고 문서 밖 의미 파일(컴포넌트·token)만 다르면 `base`로 옮긴 기록입니다. 이때 문서 밖 의미 파일의 손 편집
+    /// 판정은 버립니다(어느 파일이 바뀌었는지 모르므로 다음 저장이 그 파일만 다시 읽어 판정함). 컴포넌트 원본을 직접
+    /// 쓴 뒤(CLI·MCP)나 앱이 문서 밖 의미 변경만 받은 뒤에도 다음 저장이 바뀐 파일 수만큼만 렌더링하게 합니다(ADR-0150
+    /// 개정 2). 문서 파일까지 다르면 `None`입니다.
+    pub fn usable_for(&self, base: &SourceBase) -> Option<SourceLayout> {
+        if self.describes(base) {
+            return Some(self.clone());
+        }
+        if self.documents != base.document_digest() {
+            return None;
+        }
+        let mut layout = self.clone();
+        layout.digest = base.digest();
+        layout.equivalent.retain(|path, _| !is_library_path(path));
+        Some(layout)
     }
 
     /// `old`를 설명하는 기록을, 문서 밖 의미 파일(컴포넌트·token)에서만 다른 `new`를 설명하도록 고칩니다. 문서
@@ -863,6 +897,7 @@ impl SourceLayout {
         }
         let mut layout = self.clone();
         layout.digest = new.digest();
+        layout.documents = new.document_digest();
         layout.equivalent.retain(|path, _| !changed.contains(path));
         Some(layout)
     }
@@ -996,7 +1031,8 @@ pub fn plan_source_save(
     extras: Option<(StableId, &[&DocumentModel])>,
     texts: SourceTexts<'_>,
 ) -> Result<SourcePlan, SourceCommitError> {
-    let layout = layout.filter(|layout| layout.describes(base));
+    let usable = layout.and_then(|layout| layout.usable_for(base));
+    let layout = usable.as_ref();
     let has_base = layout.is_some() && document.is_some_and(|document| document.before.is_some());
     let encode_document = |incremental: bool| -> Result<Option<EncodedFiles>, SourceCommitError> {
         let Some(document) = document else {
@@ -1117,6 +1153,7 @@ pub fn plan_source_save(
     let next = base.applied(written.iter().map(|(p, h)| (p, *h)), deleted.iter());
     let next_layout = SourceLayout {
         digest: next.digest(),
+        documents: next.document_digest(),
         equivalent,
         record,
     };
@@ -1621,7 +1658,12 @@ mod tests {
         record.sizes.insert(id(3), 70_000);
         SourceLayout {
             digest: base.digest(),
-            equivalent: [("pages/p/v.stellar.yaml".to_owned(), hash(9))].into(),
+            documents: base.document_digest(),
+            equivalent: [
+                ("pages/p/v.stellar.yaml".to_owned(), hash(9)),
+                ("tokens/t.stellar.yaml".to_owned(), hash(8)),
+            ]
+            .into(),
             record,
         }
     }
@@ -1648,6 +1690,7 @@ mod tests {
         for old in [
             &b"stellar-text-source-layout 1\n"[..],
             b"stellar-text-source-layout 2\n",
+            b"stellar-text-source-layout 3\n",
         ] {
             let mut older = old.to_vec();
             older.extend_from_slice(&bytes[LAYOUT_MAGIC.len()..bytes.len() - 32]);
@@ -1682,6 +1725,15 @@ mod tests {
             "문서 파일이 바뀌면 기록을 버림"
         );
         assert_eq!(layout.rebased(&base_b, &base_b), None, "다른 원본의 기록");
+        // 디스크 기록을 옮기지 않았어도(CLI 컴포넌트 쓰기) 문서 파일이 같으면 다음 저장이 그 기록을 씁니다. 바뀌었을 수
+        // 있는 문서 밖 의미 파일의 손 편집 판정은 버립니다(ADR-0150 개정 2).
+        let usable = layout.usable_for(&base_b).expect("문서 파일이 같음");
+        assert!(usable.describes(&base_b));
+        assert_eq!(usable.record, layout.record);
+        assert!(usable.equivalent.contains_key("pages/p/v.stellar.yaml"));
+        assert!(!usable.equivalent.contains_key("tokens/t.stellar.yaml"));
+        assert_eq!(layout.usable_for(&base_a), Some(layout.clone()));
+        assert_eq!(layout.usable_for(&base_c), None, "문서 파일이 바뀜");
     }
 
     #[test]
@@ -1789,6 +1841,7 @@ mod tests {
         record.sizes.insert(node, 2_000_000);
         let layout = SourceLayout {
             digest: base.digest(),
+            documents: base.document_digest(),
             equivalent: BTreeMap::new(),
             record,
         };
