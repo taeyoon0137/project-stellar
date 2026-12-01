@@ -300,9 +300,12 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
         let state = app.current_state();
         watches.retain(|project, _| state.project(*project).is_some());
         for summary in &state.projects {
-            watches
-                .entry(summary.project)
-                .or_insert_with(|| ProjectWatch::start(summary));
+            if let std::collections::btree_map::Entry::Vacant(slot) = watches.entry(summary.project)
+            {
+                slot.insert(ProjectWatch::start(summary));
+                #[cfg(test)]
+                app.external_watch_started.fetch_add(1, Ordering::SeqCst);
+            }
         }
         let now = origin.elapsed();
         let due: Vec<ProjectSessionId> = watches

@@ -89,6 +89,21 @@ fn wait_for(mut until: impl FnMut() -> bool) -> bool {
     until()
 }
 
+/// 감시 thread가 열린 프로젝트의 감시기를 시작할 때까지 기다립니다. FSEvents stream 시작(`FSEventStreamStart`)은
+/// fseventsd 왕복이라 기계가 바쁘면 오래 걸립니다(2026-12-01, 코드 서명 검사 시험과 runtime 시험을 함께 돌린 부하에서
+/// 12.7초). 시작 전의 외부 변경은 감시기가 시작 직후 한 번 반영하지만, 그러면 반영을 기다리는 시간([`wait_for`]의 10초)에
+/// OS 시작 지연이 섞여 시험이 실패했습니다. 그래서 외부 변경 전에 시작을 기다립니다. 상한은 멈춤을 막는 값입니다.
+fn wait_until_watching(app: &AppRuntime) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while app.shared.external_watch_started.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "외부 변경 감시기가 시작되지 않음"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn alerts(app: &AppRuntime) -> Vec<StaleAlert> {
     app.take_stale_alerts().unwrap().wait().unwrap()
 }
@@ -231,6 +246,7 @@ fn watcher_applies_a_cli_apply_to_a_clean_window_as_one_undoable_command() {
     app.enable_autosave_with(policy(60_000, 60_000));
     let owner = open_project(&app, project.path());
     let (a, _, _) = open_window(&app, owner);
+    wait_until_watching(&app);
     cli_rename(&project, &locks, 11, "CLI 편집");
     assert!(
         wait_for(|| generation(&app, a) == 2),
@@ -264,6 +280,7 @@ fn watcher_applies_an_external_text_source_edit_and_rebuilds_the_cache() {
             .is_some(),
         "열기가 원본으로 옮김"
     );
+    wait_until_watching(&app);
     // 열기 뒤 자기 원본 쓰기 event가 가라앉을 때까지 기다립니다.
     std::thread::sleep(Duration::from_millis(200));
     let mut text = stellar_project::external_change::source::TextSourceSession::open(
@@ -436,7 +453,20 @@ impl BlockedJournal {
     pub(crate) fn restore(self) {
         std::fs::remove_file(&self.journal).unwrap();
         if let Some(backup) = &self.backup {
-            std::fs::rename(backup, &self.journal).unwrap();
+            match std::fs::rename(backup, &self.journal) {
+                Ok(()) => {}
+                // 막은 파일을 지운 뒤 옮기기 전에 다시 시도한 자동 저장이 journal 폴더를 새로 만들 수 있습니다(병렬 시험
+                // 부하에서 rename이 DirectoryNotEmpty로 실패). 옛 폴더에 남은 거래가 없으면 버리고 새 폴더를 씁니다.
+                Err(_) if self.journal.is_dir() => {
+                    let leftover = std::fs::read_dir(backup)
+                        .unwrap()
+                        .filter_map(Result::ok)
+                        .any(|entry| entry.file_name().to_string_lossy().starts_with("tx-"));
+                    assert!(!leftover, "옛 journal에 남은 거래가 없어야 함");
+                    std::fs::remove_dir_all(backup).unwrap();
+                }
+                Err(error) => panic!("journal 되돌리기: {error}"),
+            }
         }
     }
 }

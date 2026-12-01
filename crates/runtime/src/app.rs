@@ -1778,6 +1778,9 @@ struct AppShared {
     >,
     /// 자동 저장 쓰기가 진행 중인지. 이미지 가져오기와 서로 배제합니다(ADR-0072).
     autosave_writing: std::sync::atomic::AtomicBool,
+    /// 외부 변경 감시 thread가 감시기를 시작한 프로젝트 수. 시험이 감시기 시작을 기다리는 데만 씁니다.
+    #[cfg(test)]
+    external_watch_started: AtomicUsize,
 }
 
 /// 접수했지만 아직 반영하지 않은 wheel 팬. `scheduled`면 그 합을 가져갈 job이 대기 중입니다.
@@ -1933,6 +1936,8 @@ impl AppRuntime {
             #[cfg(unix)]
             event_ready: Mutex::default(),
             autosave_writing: false.into(),
+            #[cfg(test)]
+            external_watch_started: AtomicUsize::new(0),
         });
         let fonts = {
             let sender = document.sender();
