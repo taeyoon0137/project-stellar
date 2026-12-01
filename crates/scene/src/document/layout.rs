@@ -499,6 +499,23 @@ fn box_host(model: &DocumentModel, id: StableId) -> Option<StableId> {
     None
 }
 
+/// Fragment `id` 아래의 첫 상자 자손(중첩 Fragment는 건너뛰고 그 아래까지).
+fn first_boxes_below(model: &DocumentModel, id: StableId) -> Vec<StableId> {
+    let mut out = Vec::new();
+    let mut stack = model.children_in_order(id);
+    stack.reverse();
+    while let Some(node) = stack.pop() {
+        if matches!(model.payload(node), Some(NodePayload::Fragment(_))) {
+            let mut children = model.children_in_order(node);
+            children.reverse();
+            stack.extend(children);
+        } else {
+            out.push(node);
+        }
+    }
+    out
+}
+
 /// container longhand record key(`0x0110`–`0x0121`, ADR-0086 결정 2): 바뀌면 자식 배치 규칙이 바뀔 수 있습니다.
 fn is_container_key(key: u32) -> bool {
     (0x0110..=0x0121).contains(&key)
@@ -825,6 +842,14 @@ impl DocumentLayout {
             let host = box_host(model, id);
             if matches!(payload, NodePayload::Fragment(_)) {
                 hosts.extend(host);
+                // Fragment는 상자가 없어 옮겨도 부모 표에 없습니다. 그 아래 첫 상자 자손(중첩 Fragment는 그 아래까지)의
+                // 옛 상자 host도 다시 펼쳐, 옛 자식 목록에서 빠지게 합니다(ADR-0155 개정 2). 펼치지 않으면 옛 host에
+                // 남은 상자가 숨긴 Frame 아래로 옮긴 뒤에도 남거나 새 host의 배치를 받지 못했습니다.
+                for below in first_boxes_below(model, id) {
+                    if let Some(old) = self.parent.get(&below) {
+                        hosts.insert(*old);
+                    }
+                }
                 continue;
             }
             build.insert(id);
@@ -905,6 +930,16 @@ impl DocumentLayout {
                     }
                 }
                 flattened.insert(host, flat);
+            }
+        }
+        // 펼친 자식 가운데 layout 부모가 바뀐 상자(Fragment가 옮겨 함께 옮겨진 상자 포함)는 다시 만들고(배치 입력이
+        // 부모에 따라 다름) 그 subtree 상자를 다시 확인합니다(ADR-0155 개정 2).
+        for (host, flat) in &flattened {
+            for (child, _) in flat {
+                if self.parent.get(child).is_some_and(|old| old != host) {
+                    reparented.push(*child);
+                    build.insert(*child);
+                }
             }
         }
         // 다시 만들 node 중 처음 보는 box의 자식도 펼칩니다(삽입한 subtree 안쪽).

@@ -587,6 +587,8 @@ struct Session {
     variant: VariantOverrideSet,
     built: DocumentSceneSource,
     scene: IncrementalScene,
+    /// 마지막 [`Session::edit`]의 증분 scene source가 새로 만든 `document_scene_source`(layout 포함)와 다른지.
+    scene_differs: bool,
 }
 
 impl Session {
@@ -607,6 +609,7 @@ impl Session {
             variant,
             built,
             scene,
+            scene_differs: false,
         }
     }
 
@@ -633,15 +636,64 @@ impl Session {
         self.scene
             .update(self.state.revision(), &edits, &dirty, &clock())
             .unwrap_or_else(|e| panic!("{context}: {e}"));
-        assert_same(
+        let stale = assert_same(
             &self.state,
             &self.built,
             &self.scene,
             library,
             &self.variant,
             context,
-        )
+        );
+        let fresh =
+            document_scene_source(self.state.model(), sid(10), options(library, &self.variant))
+                .unwrap();
+        self.scene_differs = self.built.source != fresh.source;
+        stale
     }
+}
+
+/// 증분 scene이 새로 만든 변환(layout 포함)과 처음 달라진 단계를 seed마다 모읍니다(ADR-0155 개정 2). 그 seed에서
+/// Fragment를 Frame으로 바꾸는 command를 이미 적용했으면 남은 차이로 알고 따로 셉니다(ADR-0155 Consequences). 그 밖의
+/// 차이는 실패입니다. 처음 차이 뒤의 단계는 같은 seed에서 차이가 이어지므로 세지 않습니다.
+#[derive(Default)]
+struct SceneDivergences {
+    /// Fragment→Frame 변환 뒤의 차이(남은 차이, 실패로 보지 않음).
+    known: Vec<String>,
+    /// 그 밖의 차이(실패).
+    unexpected: Vec<String>,
+}
+
+impl SceneDivergences {
+    fn note(&mut self, converted: bool, label: &str, context: String) {
+        let entry = format!("{context}: {label}");
+        if converted {
+            self.known.push(entry);
+        } else {
+            self.unexpected.push(entry);
+        }
+    }
+
+    fn check(&self, test: &str) {
+        if !self.known.is_empty() {
+            eprintln!(
+                "{test}: Fragment→Frame 변환 뒤 증분 scene이 새 변환과 다름(남은 차이) {}건",
+                self.known.len()
+            );
+            for entry in &self.known {
+                eprintln!("  {entry}");
+            }
+        }
+        assert!(
+            self.unexpected.is_empty(),
+            "{test}: 증분 scene이 새 변환과 다름 {:?}",
+            self.unexpected
+        );
+    }
+}
+
+/// command가 Fragment를 Frame으로 바꾸는지(ADR-0155 Consequences의 남은 차이 범주).
+fn converts_fragment(command: &Command) -> bool {
+    matches!(command, Command::ConvertFragmentToFrame(_))
 }
 
 /// 증분 layout 상자가 전체 계산과 달라진 첫 단계를 seed마다 범주(그 단계의 command 종류)별로 모읍니다. scene 변환
@@ -682,12 +734,15 @@ fn run_random_edits(
     seed: u64,
     placement: bool,
     divergences: &mut LayoutDivergences,
+    scene_divergences: &mut SceneDivergences,
 ) {
     let mut rng = Rng(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x1234);
     let mut session = Session::with_set(component, library, set);
     let mut next_id = 1_000u64;
     let mut applied = 0;
     let mut diverged = false;
+    let mut scene_diverged = false;
+    let mut converted = false;
     for step in 0..160u64 {
         let command = if placement && rng.below(3) == 0 {
             Some(random_placement_command(&mut rng, session.state.model()))
@@ -725,12 +780,17 @@ fn run_random_edits(
             }
         };
         let stale = session.edit(&changes, extra, library, &context);
+        converted |= command.as_ref().is_some_and(converts_fragment);
         if session.state.model().style_defaults() != set_before {
             // 세트를 바꾸면 명시하지 않은 모든 node의 배치 입력이 바뀝니다(layout 전체 재계산 뒤 전체 다시 변환).
             assert!(
                 session.built.last_edit_stats().full,
                 "{context}: 세트 전환이 전체 다시 변환을 타지 않음"
             );
+        }
+        if session.scene_differs && !scene_diverged {
+            scene_diverged = true;
+            scene_divergences.note(converted, &category(command.as_ref()), context.clone());
         }
         if !stale.is_empty() && !diverged {
             diverged = true;
@@ -748,10 +808,20 @@ fn run_random_edits(
 fn random_edits_keep_incremental_scene_equal_to_a_full_conversion() {
     let (library, component) = library();
     let mut divergences = LayoutDivergences::default();
-    for seed in 0..48u64 {
-        run_random_edits(&library, component, "css", seed, false, &mut divergences);
+    let mut scene = SceneDivergences::default();
+    for seed in seeds_or((0..48).collect()) {
+        run_random_edits(
+            &library,
+            component,
+            "css",
+            seed,
+            false,
+            &mut divergences,
+            &mut scene,
+        );
     }
     divergences.report("random_edits");
+    scene.check("random_edits");
 }
 
 #[test]
@@ -761,12 +831,22 @@ fn random_placement_edits_keep_incremental_scene_equal_to_a_full_conversion() {
     // absolute인 사용자 세트) 돌립니다.
     let (library, component) = library();
     let mut divergences = LayoutDivergences::default();
+    let mut scene = SceneDivergences::default();
     for set in SETS {
-        for seed in 0..16u64 {
-            run_random_edits(&library, component, set, seed, true, &mut divergences);
+        for seed in seeds_or((0..16).collect()) {
+            run_random_edits(
+                &library,
+                component,
+                set,
+                seed,
+                true,
+                &mut divergences,
+                &mut scene,
+            );
         }
     }
     divergences.report("random_placement_edits");
+    scene.check("random_placement_edits");
 }
 
 /// 흐름 컨테이너 longhand(`name`) 하나를 무작위 Frame에 `values` 중 하나로 바꾸는 command.
@@ -812,6 +892,7 @@ fn run_random_transactions(
     seed: u64,
     placement: bool,
     divergences: &mut LayoutDivergences,
+    scene_divergences: &mut SceneDivergences,
 ) {
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x7777);
     let mut session = Session::with_set(component, library, set);
@@ -819,6 +900,8 @@ fn run_random_transactions(
     let mut last_inverse: Option<CommandTransaction> = None;
     let mut applied = 0;
     let mut diverged = false;
+    let mut scene_diverged = false;
+    let mut converted = false;
     for step in 0..160u64 {
         let undo = last_inverse.is_some() && rng.below(4) == 0;
         let mut tx = if undo {
@@ -872,6 +955,10 @@ fn run_random_transactions(
                 .join("+")
         };
         let set_before = session.state.model().style_defaults().to_owned();
+        let converts = tx
+            .requests
+            .iter()
+            .any(|request| converts_fragment(&request.command));
         let changes = if tx.requests.is_empty() {
             ChangeRecorder::new().finish(session.state.revision())
         } else {
@@ -895,11 +982,17 @@ fn run_random_transactions(
             .map(|node| SceneInvalidation::Subtree { node })
             .collect();
         let stale = session.edit(&changes, extra, library, &context);
+        // 되돌리기도 Fragment↔Frame 변환을 거꾸로 적용할 수 있어 같은 범주로 봅니다.
+        converted |= converts;
         if session.state.model().style_defaults() != set_before {
             assert!(
                 session.built.last_edit_stats().full,
                 "{context}: 세트 전환이 전체 다시 변환을 타지 않음"
             );
+        }
+        if session.scene_differs && !scene_diverged {
+            scene_diverged = true;
+            scene_divergences.note(converted, &label, context.clone());
         }
         if !stale.is_empty() && !diverged {
             diverged = true;
@@ -921,10 +1014,20 @@ fn random_transactions_and_undo_keep_incremental_scene_equal_to_a_full_conversio
     // 이탈이 한 change set에 있는 드문 경우입니다. `SCENE_EDIT_SEEDS=0..1500`으로 범위를 바꿔 넓게 돌릴 수 있습니다.
     let (library, component) = library();
     let mut divergences = LayoutDivergences::default();
+    let mut scene = SceneDivergences::default();
     for seed in seeds_or((0..24).chain([481, 780, 1367, 1396, 1467]).collect()) {
-        run_random_transactions(&library, component, "css", seed, false, &mut divergences);
+        run_random_transactions(
+            &library,
+            component,
+            "css",
+            seed,
+            false,
+            &mut divergences,
+            &mut scene,
+        );
     }
     divergences.report("random_transactions");
+    scene.check("random_transactions");
 }
 
 #[test]
@@ -933,12 +1036,22 @@ fn random_placement_transactions_and_undo_keep_incremental_scene_equal_to_a_full
     // 컨테이너의 display)을 섞어 시작 세트마다 돌립니다. `SCENE_EDIT_SEEDS`로 범위를 바꿀 수 있습니다.
     let (library, component) = library();
     let mut divergences = LayoutDivergences::default();
+    let mut scene = SceneDivergences::default();
     for set in SETS {
         for seed in seeds_or((0..16).collect()) {
-            run_random_transactions(&library, component, set, seed, true, &mut divergences);
+            run_random_transactions(
+                &library,
+                component,
+                set,
+                seed,
+                true,
+                &mut divergences,
+                &mut scene,
+            );
         }
     }
     divergences.report("random_placement_transactions");
+    scene.check("random_placement_transactions");
 }
 
 /// 자식 `children`개를 가진 자유 배치 Frame 11과 flex Frame 12(자식 `children`개).
@@ -1782,5 +1895,90 @@ fn a_skipped_node_moved_under_a_subtree_that_changes_in_the_same_change_set_lose
             "{context}: {:?}",
             built.skipped
         );
+    }
+}
+
+/// change set 하나를 증분 반영하고, 같은 layout 결과로 다시 변환한 결과([`Session::edit`])뿐 아니라 새로 만든
+/// `document_scene_source`(layout 포함)와도 같은지 봅니다.
+fn edit_strictly(
+    session: &mut Session,
+    changes: &ChangeSet,
+    library: &ComponentLibrary,
+    context: &str,
+) {
+    let stale = session.edit(changes, Vec::new(), library, context);
+    assert!(
+        stale.is_empty(),
+        "{context}: 증분 layout 상자가 다름 {stale:?}"
+    );
+    let fresh = document_scene_source(
+        session.state.model(),
+        sid(10),
+        options(library, &session.variant),
+    )
+    .unwrap();
+    assert_eq!(
+        session.built.source, fresh.source,
+        "{context}: 새 변환과 다름"
+    );
+}
+
+/// 교차 검토 재현(ADR-0155 개정 2): Fragment를 숨긴 Frame 아래로 옮기면 그 아래 상자 자식(Frame 35·Rectangle 36)의 옛
+/// 상자가 남아, 그 안 operand를 읽는 보이는 Boolean host가 전체 변환과 달랐습니다(react-native 세트, 기준 커밋에도
+/// 있음). 옮긴 Fragment의 옛 상자 host도 다시 펼쳐야 합니다.
+#[test]
+fn a_fragment_moved_under_a_hidden_frame_drops_the_boxes_below_it() {
+    let (library, component) = library();
+    for set in SETS {
+        let mut session = Session::with_set(component, &library, set);
+        let steps: Vec<Vec<Command>> = vec![
+            vec![Command::InsertNode(InsertNode::single(record(
+                40,
+                35,
+                0x10,
+                rectangle(4., 4.),
+            )))],
+            vec![Command::InsertModifier(InsertModifier {
+                node: sid(30),
+                entry: boolean_modifier(sid(30), &[40]),
+            })],
+            vec![move_to(13, 14)],
+        ];
+        for (step, commands) in steps.into_iter().enumerate() {
+            let context = format!("{set} step {step}");
+            let changes = run_all(&mut session.state, commands, step as u64)
+                .unwrap_or_else(|| panic!("{context}"));
+            edit_strictly(&mut session, &changes, &library, &context);
+        }
+    }
+}
+
+/// 교차 검토 재현(ADR-0155 개정 2, css seed 2437 step 128을 줄인 것): 중첩 Fragment 안의 Fragment를 grid root로 옮기면
+/// 증분 layout이 root grid 배치를 반영하지 않아 보이는 node 위치가 전체 변환과 달랐습니다(기준 커밋에도 있음).
+#[test]
+fn a_fragment_moved_out_of_a_nested_fragment_into_a_grid_root_is_laid_out_like_a_full_conversion() {
+    let (library, component) = library();
+    let display = LayoutLonghand::from_name("display").unwrap();
+    for set in SETS {
+        let mut session = Session::with_set(component, &library, set);
+        let steps: Vec<Vec<Command>> = vec![
+            vec![Command::InsertNode(InsertNode::single(NodeRecord {
+                order_key: OrderKey::from_bytes(vec![185, 1]).unwrap(),
+                ..record(1005, 33, 0x10, NodePayload::Fragment(FragmentPayload))
+            }))],
+            vec![move_to(13, 1005)],
+            vec![Command::SetLayoutProperty(SetLayoutProperty {
+                node: sid(10),
+                longhand: display,
+                value: display.parse("grid").unwrap(),
+            })],
+            vec![move_to(13, 10)],
+        ];
+        for (step, commands) in steps.into_iter().enumerate() {
+            let context = format!("{set} step {step}");
+            let changes = run_all(&mut session.state, commands, step as u64)
+                .unwrap_or_else(|| panic!("{context}"));
+            edit_strictly(&mut session, &changes, &library, &context);
+        }
     }
 }
