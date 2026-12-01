@@ -293,3 +293,14 @@ cargo test -p stellar-runtime --release --lib window_session::source_bench::meas
 ## Migration
 
 기존 데이터 이전은 없습니다. 이미 손상된 cache는 다음 열기나 `stellar cache rebuild`가 고칩니다.
+
+## 개정(2026-12-01, ADR-0151과 함께 적용)
+
+- 결정 1과 Context·Alternatives·Consequences가 앞선 cache(Forward)의 예로 든 "CLI·MCP의 chunk 전용 쓰기"는 ADR-0151
+  결정 2 뒤에는 생기지 않습니다. 원본이 있으면 CLI·MCP는 root 문서 수와 관계없이 원본에 씁니다. 앞선 cache는 원본을 쓰지
+  않은 writer가 남긴 상태(예: ADR-0151 이전 판의 CLI·MCP가 root 문서가 둘 이상인 원본 프로젝트에 쓴 cache)이고, 판정과
+  고치기 규칙은 그대로입니다. 시험은 이 상태를 cache 쓰기로 직접 만듭니다.
+- 결정 6과 ADR-0151 결정 3은 같은 결과(cache를 원본의 모든 root 문서로 새로 만듦)를 두 경로로 냅니다. 앱 창 열기의 맞춤
+  쓰기는 결정 6의 경로(`plan_text_cache`·`write_text_cache`, 저장 경로 밖)가 합니다. ADR-0151 결정 3의 저장 경로 다시
+  만들기는 원본에서 읽은 다시 불러오기·외부 변경 반영 뒤의 첫 저장과, 열기 맞춤 쓰기가 실패해 다음 저장이 맞출 때
+  씁니다. 이때 다음 저장은 옛 cache chunk를 잇지 않습니다.
