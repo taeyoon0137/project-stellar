@@ -457,6 +457,72 @@ fn a_failed_open_fit_write_over_a_damaged_paired_cache_does_not_block_saves() {
 }
 
 #[test]
+fn a_save_without_a_current_pointer_numbers_past_leftover_generations() {
+    // 겹침 검증 재현: current pointer가 없고 옛 manifest가 남은 상태에서 연 창의 열기 맞춤 쓰기가 실패하면(여기서는 다른
+    // writer가 저장 잠금을 쥠), 다음 저장이 저장 경로로 cache를 원본에서 다시 만들며 번호 1을 썼습니다. 다음 pointer 손상 때
+    // 남은 옛 manifest가 새 stamp보다 번호가 커서 cache에만 있는 편집으로 보였고, 열기가 pointer를 그 옛 generation으로
+    // 되돌려 창에서 저장한 편집이 원본에서 사라졌습니다. base 없이 쓰는 저장도 남은 manifest보다 큰 번호를 씁니다
+    // (ADR-0152 결정 1).
+    let locks = TempDir::new("leftover-numbering-locks");
+    let (project, _) = text_project("leftover-numbering", &locks);
+    let root = project.path();
+    let mut a = open(&project, &locks, 2);
+    for (command, name) in [(5, "하나"), (6, "둘"), (7, "셋")] {
+        a.apply(&rename(a.document().unwrap(), command, 11, name), 0)
+            .unwrap();
+        assert!(a.save_now().unwrap().written);
+    }
+    let leftover = a.generation_number();
+    drop(a);
+    let pointer = stellar_storage::generation::current::current_pointer_path(root);
+    std::fs::remove_file(&pointer).unwrap();
+
+    let held = SaveLock::for_identity(locks.path(), &identity(root)).unwrap();
+    let mut b = open(&project, &locks, 3);
+    assert_eq!(b.open_plan(), OpenPlan::FromText);
+    assert!(b.reconcile_pending(), "열기 맞춤 쓰기 실패");
+    assert!(b.loaded_generation().is_none(), "base로 삼을 cache 없음");
+    drop(held);
+    b.apply(&rename(b.document().unwrap(), 8, 11, "창 편집"), 0)
+        .unwrap();
+    assert!(b.save_now().unwrap().written);
+    assert!(
+        b.generation_number() > leftover,
+        "{} > {leftover}",
+        b.generation_number()
+    );
+    assert!(stamped(root));
+    drop(b);
+
+    // pointer가 손상돼도 남은 옛 manifest는 stamp보다 옛 번호라 앞선 cache로 보지 않고 원본에서 엽니다.
+    std::fs::write(&pointer, b"garbage\n").unwrap();
+    assert_eq!(
+        stellar_project::document_io::session::observe(root)
+            .unwrap()
+            .plan,
+        OpenPlan::FromText
+    );
+    let c = open(&project, &locks, 4);
+    assert_eq!(c.open_plan(), OpenPlan::FromText);
+    assert_eq!(
+        c.document()
+            .unwrap()
+            .model()
+            .record(sid(11))
+            .unwrap()
+            .display_name,
+        "창 편집"
+    );
+    drop(c);
+    assert!(read_source(root)
+        .unwrap()
+        .unwrap()
+        .files
+        .values()
+        .any(|text| text.contains("창 편집")));
+}
+
+#[test]
 fn opening_an_ahead_cache_with_an_unreadable_pointer_restores_it_and_keeps_its_edits() {
     // 반박 검토 재현: cache에만 편집이 있는데 current pointer가 손상되면, 고치기 전에는 원본(옛 내용)으로 열고 열기 맞춤
     // 쓰기가 원본에서 cache를 다시 만들어 그 편집을 조용히 지웠습니다. 원본이 stamp와 같고 stamp보다 새 generation이

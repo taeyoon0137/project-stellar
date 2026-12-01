@@ -65,9 +65,10 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
     rebuild`를 하라고 안내합니다. 편집을 버리는 길은 안내하지 않습니다.
 - 읽을 수 없는 current pointer: 원본이 stamp의 원본 digest와 같고, stamp가 가리키는 manifest보다 generation 번호가 큰 이
   프로젝트의 manifest가 cache에 남아 있으면 cache가 원본보다 앞선 것입니다(`stellar_project::cache::generations_after_stamp`).
-  원본이 stamp와 같다는 것은 그 뒤 원본이 바뀌지 않았다는 뜻이고, 원본에서 cache를 만드는 쓰기(stamp를 함께 맞춤)는 남은
-  manifest보다 큰 번호를 쓰므로(결정 2) stamp보다 번호가 큰 manifest는 stamp를 맞추지 않는 cache 전용 쓰기(CLI·MCP)가 남긴
-  것이기 때문입니다. 이때 관찰은 current 없는 `Forward` 계획을 고르고(`DiskSource::cache_damage`에 판단 근거), 읽는 쪽은
+  원본이 stamp와 같다는 것은 그 뒤 원본이 바뀌지 않았다는 뜻이고, stamp를 함께 맞추는 쓰기(원본에서 cache를 만드는
+  쓰기, CLI·MCP 쓰기, 앱 창 저장)는 base generation 없이 쓸 때도 남은 manifest보다 큰 번호를 쓰므로(결정 2,
+  `stellar_project::cache::number_after_leftovers`) stamp보다 번호가 큰 manifest는 stamp를 맞추지 않는 cache 전용
+  쓰기(CLI·MCP)가 남긴 것이기 때문입니다. 이때 관찰은 current 없는 `Forward` 계획을 고르고(`DiskSource::cache_damage`에 판단 근거), 읽는 쪽은
   위 Forward 규칙대로 원본으로 대신 읽지 않습니다(`open_snapshot`은 `cache-ahead`). 고치기(결정 2)가 pointer를 그 편집을
   담은 generation으로 되돌립니다.
   - 원본이 stamp와 다르거나(원본이 앞섬), stamp보다 새 manifest가 없으면(cache가 원본과 짝) 지금처럼 원본에서 읽고
@@ -304,3 +305,11 @@ cargo test -p stellar-runtime --release --lib window_session::source_bench::meas
   쓰기는 결정 6의 경로(`plan_text_cache`·`write_text_cache`, 저장 경로 밖)가 합니다. ADR-0151 결정 3의 저장 경로 다시
   만들기는 원본에서 읽은 다시 불러오기·외부 변경 반영 뒤의 첫 저장과, 열기 맞춤 쓰기가 실패해 다음 저장이 맞출 때
   씁니다. 이때 다음 저장은 옛 cache chunk를 잇지 않습니다.
+- 두 경로는 generation 번호 규칙도 같습니다. 저장 경로(CLI·MCP 쓰기 `ops::snapshot::save`, 앱 창 저장)도 base generation
+  없이 쓰면(current pointer가 없음 등) 결정 2처럼 이 프로젝트의 읽을 수 있는 manifest 가운데 가장 큰 번호의 다음 번호를
+  씁니다(`stellar_project::cache::number_after_leftovers`, `plan_text_cache`와 공용). 이전에는 저장 경로가 번호 1을 써서,
+  남은 옛 manifest가 새 stamp보다 번호가 컸습니다. 그 뒤 current pointer가 손상되면 결정 1이 그 옛 manifest를 cache에만
+  있는 편집으로 보고 고치기가 pointer를 그리로 되돌려, 원본에 저장한 편집이 다음 열기나 쓰기에서 되돌려졌습니다(겹침 검증이
+  CLI와 앱 창에서 재현). 남은 manifest 확인은 base 없이 쓸 때만 `generations/`의 manifest 파일을 읽습니다.
+- 두 경로의 차이: 저장 경로는 같은 hash 자리의 손상 파일을 격리하지 않습니다. 그때 cache 쓰기가 실패하면 원본만 쓰고
+  cache가 뒤처진 상태(`cache_stale`)로 남기며, 다음 열기나 `stellar cache rebuild`가 결정 2로 고칩니다.

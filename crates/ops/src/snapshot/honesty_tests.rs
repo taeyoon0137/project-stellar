@@ -732,6 +732,84 @@ fn an_unreadable_pointer_over_two_newest_generations_is_not_guessed() {
 }
 
 #[test]
+fn a_write_without_a_current_pointer_numbers_past_leftover_generations() {
+    // 겹침 검증 재현: current pointer가 없고 옛 manifest가 남은 상태에서 CLI·MCP 쓰기가 원본에서 cache를 다시 만들며 번호
+    // 1을 썼습니다. 다음 pointer 손상 때 남은 옛 manifest가 새 stamp보다 번호가 커서 cache에만 있는 편집으로 보였고,
+    // `stellar cache rebuild`가 pointer를 그 옛 generation으로 되돌려 다음 쓰기가 원본에 저장한 편집을 되돌렸습니다.
+    // base 없이 쓰는 저장도 남은 manifest보다 큰 번호를 씁니다(ADR-0152 결정 1).
+    let (tmp, root, model) = text_project("leftover-numbering");
+    let document = model.document_id();
+    let mut nodes = model
+        .to_records()
+        .unwrap()
+        .nodes
+        .into_iter()
+        .filter(|node| node.parent.is_some())
+        .map(|node| node.id);
+    let (node, other) = (nodes.next().unwrap(), nodes.next().unwrap());
+    let locks = LockPolicy::Required {
+        dir: tmp.path.join("locks"),
+    };
+    let rename = |node: StableId, name: &str| {
+        let snapshot = open_snapshot(&root).unwrap();
+        crate::apply::apply(
+            &root,
+            &crate::apply::ApplyRequest {
+                base_revision: snapshot.revision(),
+                document,
+                commands: vec![crate::apply::CommandInput::Rename {
+                    node,
+                    name: name.into(),
+                }],
+            },
+            crate::apply::ApplyMode::Write,
+            &locks,
+        )
+        .unwrap();
+    };
+    rename(node, "둘째");
+    rename(node, "셋째");
+    let leftover = current_generation(&root);
+    std::fs::remove_file(current_pointer_path(&root)).unwrap();
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::FromText);
+
+    rename(node, "pointer 없이 저장");
+    let written = current_generation(&root);
+    assert!(written > leftover, "{written} > {leftover}");
+    let stamp = stellar_project::document_io::session::read_stamp(&root).unwrap();
+    assert_eq!(
+        stamp.manifest,
+        stellar_storage::generation::current::read_current_pointer(&root).unwrap()
+    );
+
+    // pointer가 손상돼도 남은 옛 manifest는 stamp보다 옛 번호라 앞선 cache로 보지 않고, 고치기는 원본에서 다시 만듭니다.
+    std::fs::write(current_pointer_path(&root), b"garbage\n").unwrap();
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::FromText);
+    assert!(
+        matches!(
+            rebuild(&root, &LockPolicy::None).unwrap(),
+            Rebuild::Rebuilt { .. }
+        ),
+        "옛 generation으로 되돌리지 않음"
+    );
+    rename(other, "다른 node");
+    let name = |records: DocumentRecords, id: StableId| {
+        records
+            .nodes
+            .into_iter()
+            .find(|record| record.id == id)
+            .unwrap()
+            .display_name
+    };
+    assert_eq!(name(source_records(&root), node), "pointer 없이 저장");
+    assert_eq!(name(source_records(&root), other), "다른 node");
+    assert_eq!(
+        display_name(&open_snapshot(&root).unwrap(), document, node),
+        "pointer 없이 저장"
+    );
+}
+
+#[test]
 fn a_write_over_an_unreadable_pointer_says_how_to_repair_it() {
     let (tmp, root, model) = text_project("pointer-write");
     std::fs::write(

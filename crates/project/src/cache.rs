@@ -675,8 +675,8 @@ fn repair_from_source(
 }
 
 /// 이 프로젝트의 manifest 가운데 stamp가 가리키는 generation보다 번호가 큰 것(번호, hash 순). current pointer를 읽을 수
-/// 없을 때 cache가 원본보다 앞섰는지 판단하는 근거입니다(ADR-0152 결정 1). 원본에서 cache를 만드는 쓰기(stamp를 함께
-/// 맞춤)는 남은 manifest보다 큰 번호를 쓰므로([`plan_text_cache`]), stamp보다 번호가 큰 manifest는 stamp를 맞추지 않는
+/// 없을 때 cache가 원본보다 앞섰는지 판단하는 근거입니다(ADR-0152 결정 1). stamp를 함께 맞추는 쓰기는 base 없이 쓸 때도
+/// 남은 manifest보다 큰 번호를 쓰므로([`number_after_leftovers`]), stamp보다 번호가 큰 manifest는 stamp를 맞추지 않는
 /// cache 전용 쓰기(CLI·MCP)가 남긴 것입니다. manifest 파일을 읽어 hash·형식·project id만 확인하고 chunk는 읽지
 /// 않습니다. stamp가 가리키는 manifest를 읽을 수 없으면 번호를 비교할 수 없어 `Err(이유)`입니다.
 pub fn generations_after_stamp(
@@ -910,13 +910,9 @@ pub fn plan_text_cache(
         plan.target_generation = base.generation + 1;
         plan.manifest.generation = base.generation + 1;
         plan.manifest.parent_generation = Some(base.generation);
-    } else if let Some(&(highest, _)) = readable_generations(root, project_id).last() {
-        // current를 읽을 수 없거나(손상·없음) 그 manifest를 읽을 수 없어도 남은 manifest보다 큰 번호를 씁니다. stamp보다
-        // 번호가 큰 manifest를 cache에만 있는 편집의 근거로 보기 때문입니다(ADR-0152 결정 1,
-        // [`generations_after_stamp`]). 번호 1로 쓰면 원본에서 다시 만든 뒤에도 옛 manifest가 stamp보다 새 것처럼 남습니다.
-        plan.target_generation = highest + 1;
-        plan.manifest.generation = highest + 1;
     }
+    // current를 읽을 수 없거나(손상·없음) 그 manifest를 읽을 수 없어도 남은 manifest보다 큰 번호를 씁니다.
+    number_after_leftovers(root, &mut plan);
     // 원본에서 만든 의미가 current generation과 같으면 새 generation을 쓰지 않습니다(번호·GC 보존 순서를 흔들지 않음).
     // chunk 파일이 온전한지는 쓰기 단계가 확인하고 고칩니다.
     let same_as_current = match (base_hash, base_manifest) {
@@ -942,6 +938,27 @@ pub fn plan_text_cache(
         pointer_damaged,
         same_as_current,
     })
+}
+
+/// base generation 없이 쓰는 cache 저장 계획(`plan.base_generation`이 `None`)의 번호를 이 프로젝트의 읽을 수 있는
+/// manifest 가운데 가장 큰 번호의 다음으로 올립니다(ADR-0152 결정 1·2). base가 있으면(base 다음 번호) 그대로 두고,
+/// 남은 manifest가 없으면 첫 번호(1) 그대로입니다. manifest 파일만 읽고 chunk는 읽지 않습니다.
+///
+/// stamp를 함께 맞추는 쓰기(원본에서 cache를 만드는 [`plan_text_cache`], CLI·MCP 쓰기, 앱 창 저장)는 모두 이 규칙을
+/// 씁니다. stamp보다 번호가 큰 manifest를 cache에만 있는 편집의 근거로 보기 때문입니다([`generations_after_stamp`]).
+/// current pointer가 없거나 손상돼 base 없이 쓰는 저장이 번호 1을 쓰면 남은 옛 manifest가 새 stamp보다 번호가 커서,
+/// 다음 pointer 손상 때 열기가 그 옛 generation을 cache에만 있는 편집으로 보고 고치기가 pointer를 그리로 되돌립니다(원본에
+/// 저장한 편집이 되돌려짐).
+pub fn number_after_leftovers(root: &Path, plan: &mut SavePlan) {
+    if plan.base_generation.is_some() {
+        return;
+    }
+    if let Some(&(highest, _)) = readable_generations(root, plan.manifest.project_id).last() {
+        if highest >= plan.target_generation {
+            plan.target_generation = highest + 1;
+            plan.manifest.generation = highest + 1;
+        }
+    }
 }
 
 /// 원본 문서들을 cache chunk로 직렬화한 결과([`text_cache_states`]).

@@ -746,7 +746,7 @@ impl SaveCapture {
         }
         let schema_version =
             base.map_or(CURRENT_SCHEMA_VERSION, |base| base.manifest.schema_version);
-        let plan = build_save_plan(
+        let mut plan = build_save_plan(
             base,
             self.identity.project_id(),
             schema_version,
@@ -754,6 +754,9 @@ impl SaveCapture {
             roots,
         )
         .map_err(WindowSessionSaveError::Plan)?;
+        // base 없이 쓰면(current pointer 없음 등) 남은 manifest보다 큰 번호를 씁니다. 번호 1로 쓰면 남은 옛 manifest가 새
+        // stamp보다 번호가 커서, 다음 pointer 손상 때 열기가 그 옛 generation으로 되돌립니다(ADR-0152 결정 1).
+        stellar_project::cache::number_after_leftovers(root, &mut plan);
         let generation_unchanged = base.is_some_and(|base| {
             plan.dirty_chunks.is_empty()
                 && plan.manifest.chunk_pointers == base.manifest.chunk_pointers

@@ -19,7 +19,8 @@
 //!    [`SaveError::ConcurrentWrite`]이고 아무것도 쓰지 않습니다.
 //! 5. cache generation을 세대 전환 저장으로 씁니다(문서가 아닌 chunk는 base pointer 재사용). 원본에서 읽은
 //!    snapshot(FromText)은 cache가 원본보다 뒤처졌으므로 `cache rebuild`처럼 원본의 모든 root 문서와 참조 이미지로 새로
-//!    만듭니다(ADR-0151 결정 3).
+//!    만듭니다(ADR-0151 결정 3). base generation이 없으면(current pointer 없음 등) 남은 manifest보다 큰 번호를 씁니다
+//!    (`stellar_project::cache::number_after_leftovers`, ADR-0152 결정 1).
 //! 6. stamp(원본 digest, 새 manifest hash)를 씁니다.
 //!
 //! 원본을 쓴 뒤 cache나 stamp 쓰기가 실패하면 저장은 성공이고 [`SaveOutcome::cache_stale`]입니다. revision은 그
@@ -386,7 +387,7 @@ fn write_documents(
         .map_or(crate::migrate::CURRENT_SCHEMA_VERSION, |base| {
             base.manifest.schema_version
         });
-    let plan = build_save_plan(
+    let mut plan = build_save_plan(
         base.as_ref(),
         snapshot.project_id(),
         schema_version,
@@ -394,6 +395,9 @@ fn write_documents(
         roots,
     )
     .map_err(|e| SaveError::Invalid(e.to_string()))?;
+    // base 없이 쓰면(current pointer 없음 등) 남은 manifest보다 큰 번호를 씁니다. 번호 1로 쓰면 남은 옛 manifest가 새
+    // stamp보다 번호가 커서, 다음 pointer 손상 때 고치기가 그 옛 generation으로 되돌립니다(ADR-0152 결정 1).
+    stellar_project::cache::number_after_leftovers(root, &mut plan);
     let written_chunks = plan.dirty_chunks.len();
 
     // 3. current pointer 확인.
