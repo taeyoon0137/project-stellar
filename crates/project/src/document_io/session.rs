@@ -602,8 +602,32 @@ pub fn recover_interrupted_saves(root: &Path) -> Result<Vec<RecoveredTransaction
 /// 3. current pointer를 읽을 수 없으면 원본이 있을 때는 cache가 없는 것으로 보고([`DiskSource::cache_damage`]에
 ///    이유, 계획은 [`OpenPlan::FromText`]), 원본이 없으면 cache가 유일한 원본이므로 [`ObserveError::Pointer`]입니다
 ///    (ADR-0152 결정 1).
+///
+/// 관찰이 실패해도 1단계의 복구 결과가 필요하면(복구가 원본을 바꾼 바로 그 읽기를 알리려면) [`observe_reporting`]을
+/// 씁니다.
 pub fn observe(root: &Path) -> Result<DiskSource, ObserveError> {
-    let recovered = recover_interrupted_saves(root).map_err(ObserveError::Journal)?;
+    observe_reporting(root).map_err(|(error, _)| error)
+}
+
+/// [`observe`]와 같되, 1단계 뒤에 실패하면 오류와 함께 그 전에 복구한 거래를 돌려줍니다(원본을 읽을 수 없어도 복구
+/// 결과를 알리기 위함, ADR-0152 결정 5).
+pub fn observe_reporting(
+    root: &Path,
+) -> Result<DiskSource, (ObserveError, Vec<RecoveredTransaction>)> {
+    let recovered = recover_interrupted_saves(root)
+        .map_err(|error| (ObserveError::Journal(error), Vec::new()))?;
+    match observe_recovered(root) {
+        Ok(observed) => Ok(DiskSource {
+            recovered,
+            ..observed
+        }),
+        Err(error) => Err((error, recovered)),
+    }
+}
+
+/// [`observe`]의 2·3단계(복구 결과는 빈 목록).
+fn observe_recovered(root: &Path) -> Result<DiskSource, ObserveError> {
+    let recovered = Vec::new();
     let migrated = crate::cache::migrate_working_tree(root);
     let text = read_source(root).map_err(ObserveError::Source)?;
     if let (Err(error), None) = (&migrated, &text) {

@@ -92,7 +92,8 @@ Accepted (2026-12-01). cache·열기·검증 경로를 점검한 결과를 고�
   으로 잠금 없이 확인한 뒤 `recover`). 다른 저장이 journal을 잡고 있으면 최대 5초 기다리고, 그래도 끝나지 않거나 복구가
   실패하면 반쯤 쓴 원본을 읽지 않고 오류입니다(CLI `save-in-progress` exit 69, `save-recovery` exit 65).
 - 복구 결과는 `DiskSource::recovered`로 돌려주고, snapshot `issues`(위 표)와 앱 창 `recovered_saves`, `stellar cache status`의
-  `recovered`가 알립니다. 앱 창 열기의 별도 복구 호출은 없앴습니다(관찰이 함).
+  `recovered`가 알립니다. 복구 뒤 원본을 읽을 수 없어도 그 복구 결과를 버리지 않습니다(`session::observe_reporting`이 오류와
+  함께 돌려주고 snapshot `issues`가 `source-unreadable`과 함께 싣습니다). 앱 창 열기의 별도 복구 호출은 없앴습니다(관찰이 함).
 - 보존한 거래는 `stellar cache status`의 `journal_quarantine`이 보이고, `stellar cache clean-journal <프로젝트>`가 목록을 보이며
   `<거래 ID>...`나 `--all`을 주면 지웁니다(`journal::quarantined`·`journal::remove_quarantined`, journal 잠금 안). 원본과 cache는
   바꾸지 않습니다.

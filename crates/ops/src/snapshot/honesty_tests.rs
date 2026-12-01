@@ -394,6 +394,27 @@ fn an_interrupted_multi_file_save_is_recovered_before_cli_reads() {
 }
 
 #[test]
+fn a_recovery_is_reported_even_when_the_source_cannot_be_read() {
+    // 복구가 원본을 바꾼 바로 그 읽기에서 원본을 읽을 수 없어도 복구 결과를 버리지 않습니다.
+    let (_tmp, root, _) = text_project("recovered-unreadable");
+    let doc_path = "design/document.stellar.yaml";
+    let old = std::fs::read(root.join(doc_path)).unwrap();
+    let new = [old.clone(), b"# new\n".to_vec()].concat();
+    let edited = [old.clone(), b"# hand edit\n".to_vec()].concat();
+    leave_transaction(&root, "0bad", &[(doc_path, old, new, edited)]);
+    let limit = stellar_project::yaml::loader::MAX_INPUT_BYTES;
+    std::fs::write(
+        root.join("design/pages/huge.stellar.yaml"),
+        vec![b'#'; limit + 1],
+    )
+    .unwrap();
+    let snapshot = open_snapshot(&root).unwrap();
+    let codes: Vec<&str> = snapshot.issues().iter().map(|issue| issue.code).collect();
+    assert!(codes.contains(&"source-unreadable"), "{codes:?}");
+    assert!(codes.contains(&"save-quarantined"), "{codes:?}");
+}
+
+#[test]
 fn a_quarantined_recovery_is_reported_and_the_user_can_clean_it_up() {
     // ADR-0152 결정 5: 판정하지 못한 대상은 건드리지 않고 경고하며, 사용자가 확인한 뒤 지웁니다.
     let (_tmp, root, _) = text_project("quarantined-save");
