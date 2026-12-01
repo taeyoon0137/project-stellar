@@ -482,10 +482,12 @@ fn a_save_without_a_current_pointer_numbers_past_leftover_generations() {
     assert_eq!(b.open_plan(), OpenPlan::FromText);
     assert!(b.reconcile_pending(), "열기 맞춤 쓰기 실패");
     assert!(b.loaded_generation().is_none(), "base로 삼을 cache 없음");
+    assert!(b.pending_rebuild.is_some());
     drop(held);
     b.apply(&rename(b.document().unwrap(), 8, 11, "창 편집"), 0)
         .unwrap();
     assert!(b.save_now().unwrap().written);
+    assert!(b.pending_rebuild.is_none(), "저장이 cache를 맞춤");
     assert!(
         b.generation_number() > leftover,
         "{} > {leftover}",

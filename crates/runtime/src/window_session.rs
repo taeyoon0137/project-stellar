@@ -2589,6 +2589,8 @@ impl ProjectWindowSession {
         }
         self.style_defaults_base = written.style_defaults;
         self.reconcile_pending = false;
+        // 열기 맞춤 쓰기가 실패해 남은 다시 만들기 입력(추가 root 문서 모델 사본 등)은 이 저장이 맞췄으므로 버립니다.
+        self.pending_rebuild = None;
         self.external_conflict = None;
         SaveOutcome {
             generation: self.generation_number(),
