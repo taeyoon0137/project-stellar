@@ -249,3 +249,7 @@ Release, Apple M3 Max, macOS 27.2, 로컬 SSD 임시 폴더(REF-MAC 판정 아�
 - 동작은 바꾸지 않습니다. 배타성은 그대로이고, 늦음은 자식 생성 시간만큼이며, `Busy`는 이미 일시적 실패(재시도는 호출자
   몫)입니다. 잠금 drop 직후 다시 잡는 시험(`lock::tests::second_holder_is_busy_until_the_first_is_dropped`)은 이 때문에 병렬 시험
   중 간헐적으로 실패했고, 이제 잠금이 잡힐 때까지 기다립니다.
+- 같은 원인으로 runtime 시험의 창 저장(`save_now`)이 `Lock(Busy)`를 받은 것을 한 번 봤습니다(시험 binary 넷을 함께 돌린 인위적
+  부하, workspace 전체 시험에서는 통과). Save Now가 `Busy`에서 잠깐 기다리게 하지는 않습니다. Save Now는 document thread job
+  (`perform_on_thread`) 안에서 잠금을 잡으므로, 기다리면 그동안 편집·그리기 job이 멈춥니다. 실패하면 편집은 메모리에 남고 다시
+  저장할 수 있습니다. 잠금 대기를 writer thread로 옮길지는 후속으로 둡니다.
