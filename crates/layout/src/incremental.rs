@@ -13,7 +13,11 @@
 //! 1. edit마다 node 입력 차이([`changed_properties`])로 dirty class를 구합니다(X.7.1 규칙과 같음). 레이아웃에 영향이
 //!    없는 class(PaintOnly, 예: transform)만 바뀐 node는 다시 배치하지 않습니다. transform은 subtree hash에도 없습니다.
 //! 2. dirty node `D`의 크기·부모 안 참여가 바뀔 수 있으면(SelfSize·ParentFlow) 부모부터, 아니면(자식에게 주는 제약만,
-//!    DescendantConstraint) `D`부터 시작합니다.
+//!    DescendantConstraint) `D`부터 시작합니다. 표시되는 `D`가 부모의 이전 배치에 자리가 없으면(새로 넣었거나 다른
+//!    부모에서 옮겨 옴, 숨긴 subtree를 거친 node 포함) 부모부터 시작합니다. 시작 node에 이전 배치가 없으면(한 번도
+//!    배치되지 않음) 이전 배치가 있는 가장 가까운 조상부터 시작합니다.
+//!    inset이 정해진 absolute node는 부모 안 자리만 다시 구합니다(부모의 이전 배치에 자리가 있을 때). 그 node가 자식
+//!    변경으로 relayout root가 되어 이전 자리에 다시 배치됐으면 그 뒤 자리를 다시 구합니다.
 //! 3. 시작 node에서 위로 올라가며 처음 만나는 **배치 경계**나 root를 relayout root로 씁니다. 배치 경계는 부모 배치가 그
 //!    node에서 border-box 크기만 읽는 node입니다: `width`·`height`가 모두 `<length>`이고(`min-*`·`max-*`에 콘텐츠
 //!    keyword 없음) `position: absolute`이거나 부모가 `display: block`입니다. 이때 크기와 min-content·max-content 기여가
@@ -879,21 +883,47 @@ impl IncrementalLayout {
             let Some(&index) = self.tree.index.get(&id) else {
                 continue;
             };
+            // 부모의 이전 배치에 이 node 자리가 있는지. 표시되는 node인데 자리가 없으면 새로 넣었거나 다른 부모에서
+            // 옮겨 온 node입니다(숨긴 subtree를 거쳐 옛 배치가 남은 node 포함). 그 node는 부모가 처음 배치해야 하므로
+            // 부모부터 다시 배치하고, inset이 정해진 absolute라도 부모 안 자리만 고치는 빠른 경로를 쓰지 않습니다.
+            let placed = self.tree.parent[index].is_none_or(|parent| {
+                self.finals[parent].as_ref().is_some_and(|fin| {
+                    fin.layout
+                        .placements
+                        .iter()
+                        .any(|placed| placed.child == id)
+                })
+            });
+            let arrived = !placed && displayed(&self.input, &self.tree, index);
             if let Some(parent) = self.tree.parent[index] {
                 if self.stable_absolute.contains(&id)
                     && self.finals[index].is_some()
                     && self.finals[parent].is_some()
+                    && !arrived
                 {
                     absolutes.push(index);
                     continue;
                 }
             }
-            let outer =
-                classes.contains(DirtyClass::SelfSize) || classes.contains(DirtyClass::ParentFlow);
-            let start = match (outer, self.tree.parent[index]) {
+            let outer = classes.contains(DirtyClass::SelfSize)
+                || classes.contains(DirtyClass::ParentFlow)
+                || arrived;
+            let mut start = match (outer, self.tree.parent[index]) {
                 (true, Some(parent)) => parent,
                 _ => index,
             };
+            // 표시되는데 이전 배치가 없는 node(숨긴 subtree에서 옮겨 와 처음 보이는 node 등)에서는 relayout root를 찾을
+            // 수 없습니다. 이전 배치가 있는 가장 가까운 조상부터 다시 배치하면 그 배치가 이 node subtree를 처음 씁니다.
+            // 부모가 inset이 정해진 absolute node면 그 부모는 아래 `absolutes`로 가므로 다른 start가 먼저 처리되면서
+            // 이 node를 만나 전체 레이아웃으로 대신하던 경우입니다(X.7.6).
+            if displayed(&self.input, &self.tree, start) {
+                while self.finals[start].is_none() {
+                    match self.tree.parent[start] {
+                        Some(parent) => start = parent,
+                        None => break,
+                    }
+                }
+            }
             starts.insert((depth_of(&self.tree, start), start));
         }
         if starts.is_empty() && absolutes.is_empty() {
@@ -1040,7 +1070,11 @@ impl DirtyWork {
             refresh_overflow(input, tree, finals, &mut self.stats, parent)?;
         }
         while let Some(&index) = self.absolutes.get(self.next_absolute) {
-            if !displayed(input, tree, index) || self.written.contains(&input.nodes[index].id) {
+            // 조상 배치가 이미 이 node를 새 자리에 썼으면 건너뜁니다. 이 node 자신이 relayout root였으면(자식 변경) 이전
+            // 자리에 썼으므로 자기 inset 변경을 반영하도록 자리를 다시 구합니다.
+            let placed_by_ancestor =
+                self.written.contains(&input.nodes[index].id) && !self.done.contains(&index);
+            if !displayed(input, tree, index) || placed_by_ancestor {
                 self.next_absolute += 1;
                 continue;
             }
