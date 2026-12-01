@@ -134,15 +134,16 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
 | 한도 | 값 | 판정 | 오류 |
 |---|---|---|---|
 | 파일 하나 | 1,048,576 byte(1 MiB, `MAX_INPUT_BYTES`) | metadata 크기 > 상한이면 거부. 정확히 1 MiB는 허용 | `Invalid`(`file-too-large`), 그 파일 경로와 크기 |
-| 파일 수 `MAX_PROJECT_FILES` | 32,768 | `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 수 > 상한이면 거부 | `Invalid`(`file-too-large`), 파일 수와 상한 |
+| 파일 수 `MAX_PROJECT_FILES` | 32,768 | `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 수 > 상한이면 거부 | `Invalid`(`file-too-large`). 읽기는 상한을 넘은 첫 파일과 "상한+1개 이상"(목록이 그 자리에서 멈춤), 쓰기 검사는 실제 파일 수와 상한 |
 | 전체 크기 `MAX_PROJECT_BYTES` | 536,870,912 byte(512 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 512 MiB는 허용 | `Invalid`(`file-too-large`), 합계와 상한 |
 | 컴포넌트 몫 파일 수 `MAX_COMPONENT_FILES` | 4,096 | 그 가운데 `components/` 바로 아래 `.stellar.yaml` 수 > 상한이면 거부 | `Invalid`(`file-too-large`), 파일 수와 상한 |
 | 컴포넌트 몫 크기 `MAX_COMPONENT_BYTES` | 67,108,864 byte(64 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 64 MiB는 허용 | `Invalid`(`file-too-large`), 합계와 상한 |
 | `$ref` 깊이 | 문서 깊이 상한(64) + 1 | View 파일에서 `$ref`를 따라온 횟수가 넘으면 그 파일을 해석하기 전에 거부 | `Invalid` |
 
-- 컴포넌트 몫은 컴포넌트 정의만 읽는 경로(`component_source::read_project_library`·`project_source_index`, HEAD 컴포넌트
-  라이브러리 `saved_project::head`)의 한도와 같은 상수입니다. 그 경로들은 `components/` 바로 아래 파일만 보므로, 아래 폴더의
-  파일은 컴포넌트 몫에 넣지 않고 전체 몫에만 셉니다(ADR-0148 결정 4).
+- 컴포넌트 몫은 컴포넌트 정의만 읽는 경로(`component_source::read_project_library`·`project_source_index`·`read_library`, HEAD
+  컴포넌트 라이브러리 `saved_project::head`)의 한도와 같은 상수입니다. 그 경로들은 `components/` 바로 아래 파일만 보므로, 아래
+  폴더의 파일은 컴포넌트 몫에 넣지 않고 전체 몫에만 셉니다(ADR-0148 결정 4). 그 경로의 한도 오류도 같은 `Invalid`
+  (`file-too-large`, `components/<파일>` 위치와 크기·합계·상한)입니다(ADR-0148 교차 검토 개정).
 - 읽기(`read_dir`)는 파일 목록과 metadata 크기만 먼저 모아 위 다섯 크기 한도를 판정하고, 통과할 때만 내용을 읽습니다. 목록은
   파일 수 상한을 넘는 순간 멈춥니다. 읽기 오류는 그 파일(합계 한도면 목록 순서로 처음 넘긴 파일) 위치를 붙입니다(ADR-0149
   결정 5). 목록은 폴더마다 이름순이고 하위 폴더는 그 이름 자리에서 먼저 훑습니다. 그래서 경로 문자열 순서와 달리
@@ -154,9 +155,12 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
   (`check_write_sizes`)로 쓰기 뒤 읽기가 볼 원본(새로 쓸 파일 + 디스크에 남는 다른 `.stellar.yaml`)을 컴포넌트 몫까지
   셉니다. 넘으면 아무것도 쓰지 않습니다. 그래서 이 경로들로 저장에 성공한 원본은 전체 원본 읽기와 컴포넌트만 읽는 경로
   모두에서 같은 한도로 다시 읽힙니다. 디스크 목록을 읽지 못하면 저장은 쓰기 실패(journal I/O)입니다(ADR-0148 개정).
-- **현재 구현의 빈틈**: 컴포넌트 원본을 직접 쓰는 경로(`component_source::create`·`add_frame`·`resize`·`edit_root`, CLI
-  `component-source`)는 `check_write`를 부르지 않습니다. `create`는 파일 수만 보고 bytes 합은 보지 않습니다. 이 경로로 컴포넌트
-  몫이나 전체 한도를 넘게 쓰면 쓰기는 성공하고 그 뒤 원본 열기가 거부합니다(ADR-0148 Consequences).
+- 컴포넌트 원본을 직접 쓰는 경로(`component_source::create`·`add_frame`·`resize`·`edit_root`, CLI `component-source`)도 쓰기
+  전에 같은 한도를 봅니다. 프로젝트의 `design/components`면 `check_write_sizes`로 전체와 컴포넌트 몫을, 프로젝트 밖 폴더면
+  컴포넌트 몫만 셉니다. conflict 세션 적용(`merge-driver resolve --apply`)도 쓰기 전에 `check_write_sizes`를 부릅니다(ADR-0148
+  교차 검토 개정).
+- **현재 구현의 빈틈**: driver 없는 일반 Git 병합과 Git checkout·pull은 한도를 넘는 원본을 작업 트리에 쓸 수 있습니다. 그런
+  원본은 쓰기가 아니라 열기(`read_dir`)가 거부합니다.
 - 1 MiB는 parser 비용의 상한이고 512 MiB는 원본 전체를 메모리에 읽는 양의 상한입니다. 512 MiB는 성능 계약의 활성 문서 규모
   (200,000 node, 기술 아키텍처 §5.3)를 담도록 정했습니다(ADR-0148 Performance).
 

@@ -252,3 +252,21 @@ frame마다 가시 후보 목록을 다시 계산해 넘깁니다(계산 시간�
 - 위 표의 재생 값은 culling이 없는 재생이라, 합친 build의 재생 결과와 비교할 수 없습니다(ADR-0158 Consequences). 합친 build로
   다시 잰 값은 아직 없습니다. 앱 그리기 경로는 여전히 culling을 하지 않으므로(`visible: None`) 앱에서는 목록이 없는 경우의
   값이 그대로입니다.
+
+## 개정(2026-12-01, 교차 검토 보완: 합친 build의 재생 값)
+
+위 개정 절의 "합친 build로 다시 잰 값은 아직 없습니다"를 교차 검토 측정으로 채웁니다(통합본 374059e2, release, Apple M3 Max
+14코어, 1분 load average 4.0\~6.9, REF-MAC 아님, 가시 2만 fixture 재생 5번, culling 포함).
+
+| 항목 | 값 | 상한 |
+|---|---|---|
+| pan.warm render graph p99 | 1.43·1.33·1.48·0.93·1.46 ms(5번 중 4번이 상한 초과) | §6.2 1.25 ms |
+| zoom.warm render graph p99 | 0.81\~1.17 ms | 1.25 ms |
+| 20만 node pan.warm render graph p99 | 1.26·1.59 ms(2번) | 1.25 ms |
+| 가시 후보 계산 p99 | pan 3.33\~4.23 ms, zoom 2.90\~3.42 ms, 다른 시나리오 3.0\~5.0 ms | — |
+| T3→T4 p99 | pan.warm 4.37\~5.54 ms, zoom.warm 3.74\~4.40 ms(22개 시나리오 모두 단계 예산 경고) | 3.0 ms |
+
+235e2191 build의 pan.warm render graph p99는 1.24·1.26 ms라 이번 병합으로 생긴 회귀는 아닙니다. Pan render graph p99가 §6.2 상한을
+대부분 넘는 것과, frame마다 하는 가시 후보 계산(3\~5 ms)이 모든 시나리오의 T3→T4를 단계 상한 밖으로 미는 것은 계약 밖 상태로
+후속 과제(render graph Pan·Zoom 비용과 가시 후보 계산 묶음)의 기준값으로 넘깁니다. culling은 재생 runner에만 있고 앱 그리기
+경로는 `visible: None`입니다(ADR-0158). 이번 보완에서 이 값들을 다시 재지 않았습니다.

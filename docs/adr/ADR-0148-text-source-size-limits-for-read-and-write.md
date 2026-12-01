@@ -172,3 +172,30 @@ View 하나, root 아래 묶음(Frame) 아래 잎 node인 200,001 node 문서 �
 - 같은 함수가 `cat-file --batch` 한 번의 출력 상한(`max_batch_bytes`)에도 `MAX_PROJECT_BYTES`를 써서, 한도가 오르며 batch 하나가
   512 MiB buffer와 그 복사본을 함께 잡을 수 있었습니다. batch 상한은 원본 한도와 관계가 없으므로 `BlobLimits::IN_MEMORY`와 같은
   64 MiB로 따로 둡니다. 읽을 수 있는 원본 범위는 그대로입니다.
+
+## 개정(2026-12-01, 교차 검토 보완)
+
+- **컴포넌트 원본 직접 쓰기(남은 위험 둘째 항목을 닫음).** `component_source::create`(새 파일)와 `add_frame`·`resize`·
+  `edit_root`(같은 파일 다시 쓰기)는 이제 쓰기 전에 한도를 검사합니다(`check_write_limit`). 폴더가 프로젝트의
+  `design/components`이면(그 위 프로젝트 root에 `stellar.yaml`, 컴포넌트 삭제와 같은 판정) 원본 저장과 같은
+  `project::check_write_sizes`로 `design/` 전체(512 MiB·32,768개)와 컴포넌트 몫(64 MiB·4,096개)을, 프로젝트 밖 폴더면 컴포넌트
+  몫만 셉니다. 같은 이름의 옛 파일은 새 크기로 셉니다. 넘으면 아무것도 쓰지 않고 `file-too-large` code의 Invalid(그
+  `components/<파일>` 위치)입니다. 삭제는 크기를 줄이기만 하므로 검사하지 않습니다. 교차 검토 재현(합계가 상한보다 600 bytes
+  작은 폴더에서 CLI `component-source create`가 성공하고 그 뒤 `validate`·`query`가 거부)은 이제 쓰기에서 거부됩니다. 시험은
+  `component_source::tests::direct_component_writes_respect_the_project_read_limits`(전체 한도에 100 bytes 못 미친 프로젝트에서
+  create·add_frame 거부와 파일 불변, 프로젝트 밖 폴더의 컴포넌트 몫)입니다. 디스크를 채우는 다른 원본은 sparse 파일이라
+  시험이 빠릅니다.
+- **컴포넌트만 읽는 경로의 한도 오류 분류.** 결정 4는 그 경로가 같은 값으로 막는다고만 적었고, 분류와 문장은 달랐습니다:
+  1 MiB를 넘는 컴포넌트 파일은 `component-source check`·`query components`에서 I/O(`FileTooLarge`, exit 74, 경로·크기 없음)였고,
+  합계 64 MiB를 넘는 폴더는 `query components`에서 같은 I/O, `component-source check`(`read_library`)에서는 합계 예산이 없어
+  통과했습니다. 이제 `project_library`·`project_source_index`·`read_library`·`open` 모두 파일 하나 1 MiB 초과는 다중 파일
+  reader와 같은 `file-too-large` Invalid(경로·크기·상한)이고, 합계 예산(64 MiB)에 걸리면 처음 넘긴 파일 위치와 합계·상한을 담은
+  같은 code의 Invalid입니다. `read_library`도 64 MiB 합계를 적용합니다(프로젝트 읽기와 같은 컴포넌트 몫). 합계 판정은 읽는
+  순서대로 넘긴 파일에서 합니다. 앞 파일의 ID 충돌이 뒤 파일의 크기 오류보다 먼저 보고되는 규칙(그 시험)은 그대로입니다.
+- **conflict 세션 적용.** `merge-driver resolve --apply`의 쓰기(`candidate::apply::write_plan`)는 저장 journal을 바로 불러 한도를
+  보지 않았습니다. 이제 쓰기 전에 대상 가운데 `design/` 아래 `.stellar.yaml`의 쓰기·지우기로 `check_write_sizes`를 부르고, 넘으면
+  아무것도 쓰지 않고 `PlanError::Encode`(conflict는 unresolved 그대로)입니다. 일반 Git 병합 결과가 한도를 넘는 원본을 만드는
+  경우는 막을 수 없고, 그 원본은 열기가 거부합니다(보안 명세 §4.1).
+- **결정 3의 파일 수 문장.** 읽기 목록은 파일 수 상한을 넘는 순간 멈추므로 전체 개수를 모릅니다. 문장은 "텍스트 원본 파일
+  수가 32769개 이상으로 상한 32768개를 넘습니다"이고 위치는 넘은 첫 파일입니다. 결정 3의 "그 합계와 상한"은 파일 수 한도에서는
+  "넘은 첫 파일과 '상한+1개 이상'"으로 읽습니다. 쓰기 검사(`SourceSize::check`)는 전체를 세므로 실제 개수를 냅니다.

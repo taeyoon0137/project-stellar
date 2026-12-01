@@ -253,3 +253,20 @@ Release, Apple M3 Max, macOS 27.2, 로컬 SSD 임시 폴더(REF-MAC 판정 아�
   부하, workspace 전체 시험에서는 통과). Save Now가 `Busy`에서 잠깐 기다리게 하지는 않습니다. Save Now는 document thread job
   (`perform_on_thread`) 안에서 잠금을 잡으므로, 기다리면 그동안 편집·그리기 job이 멈춥니다. 실패하면 편집은 메모리에 남고 다시
   저장할 수 있습니다. 잠금 대기를 writer thread로 옮길지는 후속으로 둡니다.
+
+## 개정(2026-12-01, 교차 검토 보완: 저장 반영의 해제를 document thread 밖으로)
+
+- 위 "점유 측정을 텍스트 원본 저장으로" 표의 값은 증분 저장(ADR-0150)을 합치기 전 build(load 19\~29)의 값입니다. 합친 build에서
+  교차 검토가 같은 시험을 잰 값(release, Apple M3 Max, load 5.1\~6.9, 7회 중앙값, REF-MAC 아님)은 20,000 Frame 캡처 5.07\~5.51 ms
+  (합치기 전 build를 번갈아 잰 값 5.54\~5.96 ms), writer 쓰기 2,000 Frame 99\~111 ms·20,000 Frame 141\~163 ms(번갈아 잰 회차에서
+  20,000 Frame 1,305\~1,316 ms → 144.6\~148.2 ms)로 쓰기가 크게 줄었습니다. 그러나 반영(document
+  thread)은 20,000 Frame 0.426\~0.450 ms, 2,000 Frame 0.058\~0.061 ms로 합치기 전(0.006\~0.008 ms, 0.002\~0.003 ms)의 약 60배였고
+  node 수에 비례했습니다(node당 약 22 ns, 20만 node면 약 4.4 ms로 `thread_occupancy_max_us` 2 ms를 넘는다고 추정). 위 표의 "반영
+  0.035 ms 이하"는 더 맞지 않았습니다.
+- 원인: 반영(`apply_save`)이 직전 원본 저장 기록(`SavedSource`, 문서 레코드 `Arc`)을 새 것으로 바꿔 낄 때, writer가 캡처를 이미
+  놓아 이 창이 마지막 소유자라 레코드 전체 해제가 document thread에서 일어났습니다. 이제 바꿔 낀 옛 값(저장 기록, 원본 상태,
+  generation, chunk 목록)을 따로 띄운 thread에서 버립니다(thread를 띄우지 못하면 그 자리에서 버림). 같은 시험을 debug로 번갈아
+  잰 반영은 20,000 Frame 1.53\~1.59 ms에서 0.040\~0.047 ms, 2,000 Frame 0.18\~0.24 ms에서 0.031\~0.050 ms로 node 수와 무관해졌습니다
+  (thread 하나 띄우는 비용). release로는 다시 재지 않았습니다.
+- 함께 볼 것: 캡처는 20,000 Frame에서 4.88\~8.20 ms로 2 ms 점유 예산을 넘습니다. 원래 있던 문제이고 자동 저장 캡처 후속 묶음의
+  몫입니다(ADR-0150 Consequences의 반영 비용 설명도 이 개정을 따름).

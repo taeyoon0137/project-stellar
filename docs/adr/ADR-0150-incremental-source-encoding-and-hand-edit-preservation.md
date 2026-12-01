@@ -350,3 +350,33 @@ View 50개의 416.4 ms는 셋째 바퀴 값이고, 같은 바퀴의 전체 인�
 
   여러 View 문서는 View마다 파일 하나라 증분 경로가 그대로이고 차이는 흔들림 범위입니다. 한 View 문서는 바뀐 View의 분할
   계획을 다시 세우는 비용(옛 `ViewLayout::splits`)이 선형 계획으로 바뀌어 줄었습니다. 측정 뒤 release 산출물은 지웠습니다.
+
+## 개정(2026-12-01, 교차 검토 보완)
+
+- **결정 3: 문서 밖 의미 파일만 바뀐 원본의 기록(기록 버전 4).** 기록은 원본 파일 집합 전체 digest로 묶여, 컴포넌트·token
+  파일만 바뀌어도(CLI `component-source add-frame` 등) 디스크 기록이 원본을 설명하지 않았습니다. 그래서 다음 CLI·MCP 저장이
+  한 번 모든 문서 파일을 렌더링했고(교차 검토 실측: 5,300여 node 문서, 원본 14개 파일에서 기록이 맞으면 3/14·280 ms, 컴포넌트
+  쓰기 직후 첫 저장 12/14·584 ms), 앱은 문서 밖 의미만 받은 뒤 메모리 기록만 옮겨 문서 변경 없는 저장에서는 디스크 기록이
+  옛 원본을 설명한 채 남았습니다. 이제 기록은 원본 전체 digest와 함께 문서 파일(문서 밖 의미 파일 `components/`·`tokens/`를
+  뺀 것)만의 digest를 담습니다(`SourceLayout::documents`, `SourceBase::document_digest`). 저장은 기록이 원본을 설명하지 않아도
+  문서 파일 digest가 같으면 그 기록을 지금 원본으로 옮겨 씁니다(`SourceLayout::usable_for`). 이때 문서 밖 의미 파일의 손 편집
+  판정(결정 4의 정규 hash)은 어느 파일이 바뀌었는지 모르므로 버리고, 다음 저장이 그 파일만 다시 읽어 판정합니다. 기록 첫 줄은
+  `stellar-text-source-layout 4`이고, 버전 3 기록은 기록 없음으로 읽어 한 번 전체 인코딩합니다(지금까지의 형식 변경과 같음).
+  쓰기 경로(앱·CLI·컴포넌트 쓰기)에 기록을 옮기는 코드를 더하지 않아도 되므로 그 경로의 I/O가 늘지 않습니다. 시험은
+  `incremental_tests::a_save_after_a_library_only_change_still_uses_the_disk_record`(컴포넌트 파일만 바뀐 원본의 저장이 기록이
+  맞을 때와 같은 수만 렌더링)와 `session::tests::a_layout_rebases_over_library_only_changes`입니다.
+- **저장 실패 일관성: journal 오류 뒤 다시 보기.** 저장 journal은 marker를 기록한 뒤의 오류(marker를 쓰고 지우기도 실패한 경우
+  등)를 새 세대로 확정된 채 돌려줄 수 있고, 호출자가 실제 파일을 다시 읽어야 합니다(journal 모듈 문서, ADR-0078). conflict 세션
+  적용은 그렇게 했지만 `commit_source_plan`·`commit_files`는 그대로 `SourceCommitError::Journal`을 돌려, 앱은 확정된 저장을
+  실패로 알리고 기본값 세트 `stellar.yaml`을 되돌렸으며 base가 옛것이라 다음 저장이 Stale이 됐습니다(코드 근거, I/O 실패가 두 번
+  겹쳐야 하는 경우라 재현하지 않음). 이제 journal 오류(`Stale` 제외) 뒤 변경 대상 파일을 다시 보고, 모두 새 상태(쓴 파일은 새
+  bytes, 지운 파일은 없음)면 저장 성공으로 보고 기록·base를 갱신합니다(`session::landed`). marker 단계 실패 주입은 storage의
+  Observer가 crate 밖에 없어 하지 못했고, 판정 함수를 직접 시험합니다(`session::tests::a_journal_error_after_the_files_landed_counts_as_a_commit`).
+- **Consequences의 `cache_stale`.** "CLI·MCP 쓰기는 `cache_stale`로 알립니다"는 Rust 결과(`SaveOutcome`·`ApplyOutcome`)에만 맞았고
+  CLI JSON에는 그 필드가 없었습니다(ADR-0113부터 이어진 상태). 이제 `stellar apply`와 `stellar css paste` 결과에 `cache_stale`
+  (bool)을 싣습니다(golden `apply-write.json`·`apply-dry-run.json` 갱신). headless MCP는 원본을 쓰지 않으므로 해당이 없고, 앱에 붙은
+  MCP 쓰기는 앱 저장 경로라 앱 로그로 남습니다.
+- **cache 없는 열기 뒤 첫 저장.** 저장 기록은 원본을 쓴 writer(`commit_source_plan`)만 남깁니다. cache 없는 열기(clone 직후,
+  FromText)는 원본을 읽기만 하므로 기록이 없고, 그 뒤 첫 저장은 전체 인코딩입니다(교차 검토 실측, release, 합성 10k 345\~367 ms,
+  50k 1,433\~1,556 ms, 20만 node 약 5.8\~6.2 s, 이후 저장은 증분). 열기에서 기록을 만들려면 열기 때 문서를 한 번 인코딩해야 해서
+  비용을 열기로 옮길 뿐이라 그대로 둡니다. 대신 이 첫 저장을 따로 예산 항목으로 판정합니다(ADR-0158 교차 검토 보완).

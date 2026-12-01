@@ -370,3 +370,72 @@ Consequences의 "무작위 시험에서 증분 layout이 전체 계산과 다른
   `crates/layout/src/cache.rs`의 `reduce`)가 둘을 고쳤습니다. Performance의 표본 수(u128 나머지 약 960, 배치 규칙 함수 약 840)는
   그 전 build에서 잰 값이라 그대로 둡니다. 합친 build로 Variant 전환 p50을 다시 재지 않았으므로 "10 ms 안에 들지 않음"은 그
   전 build 기준입니다.
+
+## 개정(2026-12-01, 교차 검토 보완)
+
+### 증분 layout: 옮긴 Fragment 아래 상자
+
+교차 검토가 같은 layout 결과로 다시 변환한 결과가 아니라 새로 만든 `document_scene_source`(layout 포함)와 비교해 두 경우를
+찾았습니다. 둘 다 기준 커밋(f678705f)에도 같은 값으로 있었습니다.
+
+- Fragment를 숨긴 Frame 아래로 옮기면(react-native 세트, `world` fixture에서 Frame 35 아래 Rectangle 40 삽입 → Rectangle 30에
+  operand 40인 Boolean → Fragment 13을 숨긴 Frame 14로 이동) 그 아래 상자 자식(Frame 35·Rectangle 36)의 옛 상자가 남아, 그 안
+  operand를 읽는 보이는 host 30의 operand transform이 전체 변환과 달랐습니다((390,35) 대 (390,0)). 위 개정의 "숨긴 부모 아래로
+  옮긴 node의 이전 상자"는 상자 node를 직접 옮긴 경우만 고쳤고, Fragment는 상자가 없어 부모 표에 없으므로 그 아래 상자의 옛
+  host를 다시 펼치지 않았습니다.
+- 중첩 Fragment 안의 Fragment를 grid root로 옮기면(css, Frame 33 아래 Fragment 1005 삽입 → Fragment 13을 1005 아래로 → root 10
+  `display: grid` → Fragment 13을 root로) 옮겨진 상자(35·36)의 layout node가 옛 부모 문맥으로 만든 그대로라 root grid 배치를 받지
+  못했고, 보이는 node 12·15·35·36 위치가 전체 변환과 달랐습니다(node 12 y 456.67 대 410, node 35 (0,0) 대 (0,460)).
+
+고친 것(`DocumentLayout::update_incremental`):
+
+- dirty node가 Fragment이면 새 상자 host와 함께, 그 Fragment 아래 첫 상자 자손(중첩 Fragment는 그 아래까지)의 옛 상자 host도
+  다시 펼칩니다. 옛 host 자식 목록에서 그 상자가 빠집니다.
+- 펼친 자식 가운데 layout 부모가 바뀐 상자는 다시 만들고(배치 입력이 부모 문맥에 따라 다름) 그 subtree 상자를 다시 확인합니다.
+  옮긴 상자 node만 보던 확인을 Fragment가 옮겨 함께 옮겨진 상자까지 넓혔습니다.
+
+위 개정 절 "숨긴 부모 아래로 옮긴 node의 이전 상자"의 범위는 이제 Fragment를 거쳐 옮겨진 상자까지입니다. 두 경우는 고정 시험
+`a_fragment_moved_under_a_hidden_frame_drops_the_boxes_below_it`·`a_fragment_moved_out_of_a_nested_fragment_into_a_grid_root_is_laid_out_like_a_full_conversion`
+(세 세트 모두, 새 변환과 source 비교)으로 남겼고, 고치기 전 코드에서 react-native step 2와 css step 3에서 실패합니다.
+
+### 무작위 시험의 비교 기준
+
+위 개정 절 "고친 코드로 … scene 결과가 다르거나 panic한 경우는 없었습니다"는 같은 layout 결과로 다시 변환한 결과와 비교한
+것이라 증분 layout의 차이를 실패로 보지 않았습니다(교차 검토 실측: 엄격 비교로 12,000회 중 Fragment→Frame 변환을 뺀 61회가 달랐고
+네 시험 모두 통과). 그 문장은 "같은 layout 결과로 다시 변환한 결과와 같았습니다"로 좁혀 읽습니다. 이제 네 무작위 시험은 단계마다
+새 `document_scene_source`와도 source를 비교하고(`Session::edit`), seed마다 처음 달라진 단계를 셉니다. 그 seed에서 Fragment를
+Frame으로 바꾸는 command를 이미 적용했으면 남은 차이로 따로 알리고(Consequences 그대로), 그 밖의 차이는 실패입니다. command 하나
+시험 두 개도 `SCENE_EDIT_SEEDS`로 범위를 받습니다. 고친 코드로 네 시험을 seed 0\~799(배치 입력 시험은 세 세트 각각)로 돌렸고
+실패한 seed는 없었습니다(debug, 약 12분). "남은 차이"는 위 개정 절의 둘(Fragment→Frame 경로 없는 구조 기록, overflow만 다름)
+그대로이고, 이번 범위에서 다른 범주는 보지 못했습니다.
+
+### 컴포넌트 정의 집합이 바뀐 경우
+
+증분 경로(`scene_edits`, `DocumentLayout::update`, 앱 `CanvasLayout::apply_with`)는 change set만 보고 컴포넌트 정의 집합이
+바뀐 것을 보지 않습니다. 정의 root 크기만 바꾼 정의 집합으로 빈 change set을 넘기면 인스턴스 상자가 그대로였습니다(교차 검토
+실측). 지금 제품 호출자는 정의 집합이 바뀌면 처음부터 만듭니다(앱 `CanvasCache::replace_library`, render·export·query는 매번
+읽음). 정의 집합 비교를 편집마다 하면 정의 node 수에 비례하는 비용이 들어, 처음부터 변환하는 것을 계약으로 정합니다:
+`scene_edits`·`apply_with` 문서에 적고, debug build는 처음 변환에 쓴 정의 집합 사본을 쥐어 다른 정의 집합으로 부르면
+멈춥니다(`incremental_edits_with_another_component_library_are_refused_in_debug`). release는 확인하지 않습니다. ADR-0134 결정 1의
+apply 경로를 UI에 연결할 때 이 계약을 지켜야 합니다.
+
+### 합친 build의 Variant 전환 값
+
+위 개정 절은 합친 build로 Variant 전환을 다시 재지 않았다고 적었습니다. 교차 검토가 통합본(374059e2) release로 쟀습니다(Apple
+M3 Max 14코어, 1분 load average 대부분 4\~7, REF-MAC 아님, `xtask replay record-suite --dir replay20k` 뒤 `xtask replay run`
+5번, culling 포함).
+
+| 항목 | 가시 2만 fixture | 20만 node(large-document, 200 sample, 2번) |
+|---|---|---|
+| warm p50 | 16.27\~17.70 ms(중앙값 16.76) | 18.96\~20.38 ms |
+| warm p99 | 21.06\~22.63 ms | 21.4\~25.5 ms |
+| cold p50 / p99 | 16.14\~17.65 / 21.54\~22.27 ms | — |
+| 10 ms 넘은 sample | 1,000개 모두 | — |
+| T2→T3(layout) p99 | 12.4\~12.7 ms | — |
+| T3→T4 p99 | 9.9\~10.6 ms | — |
+
+같은 재생 파일로 235e2191 build와 번갈아 재면 p50이 25.7\~26.9 ms에서 16.3\~17.4 ms로 줄어 회귀는 아닙니다. 그러나 예산(p50 5 ms,
+p95 7 ms, p99 9 ms, 통제 가능한 상한 10 ms, layout 단계 1.75 ms)과 이 작업의 목표(p50 10 ms 안)에 들지 못하는 계약 밖 상태입니다.
+남은 비용의 주 원인은 Variant 전환이 표시를 바꾼 subtree의 layout(T2→T3 약 12.5 ms)입니다. 후속 과제로 남깁니다(scene 지연 묶음).
+이번 보완(옮긴 Fragment 아래 상자)은 Fragment를 옮기는 change set에서만 일을 더하므로 이 값에 영향이 없다고 보고 다시 재지
+않았습니다.

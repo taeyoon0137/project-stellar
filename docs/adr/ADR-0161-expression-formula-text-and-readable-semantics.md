@@ -285,3 +285,13 @@ variants:
 - 같은 속성에 서로 다른 binding을 bindings 목록 앞(작은 id)과 뒤(큰 id)에 더한 View 파일은 줄 병합이 충돌 없지만 결과를 원본
   reader가 거부하고(ADR-0162 결정 5), driver는 그 결과를 받지 않고 의미 병합의 `invalid-result` conflict를 냅니다. 시험:
   `merge_text::tests::bindings_added_to_one_property_before_and_after_the_list_are_not_merged`.
+
+## 개정(2026-12-01, 교차 검토 보완: View 파일 schema 5 조건)
+
+- 결정 4 표의 View 파일 행과 "새 표기가 하나라도 있으면 `"5"`"는 글자 그대로 읽으면 node `bindings`의 식 문장·값 리터럴(ADR-0162)
+  도 새 표기라 그 View 파일이 `"5"`여야 하는 것처럼 읽혔습니다. 코드(`view_data::view_version`, `VariantFields::check_version`)는
+  View 변수·Variant만 셉니다. 그래서 binding에 값 리터럴(`shadow(…)` 등)을 쓴 View 파일을 명세대로 `"5"`로 쓰면 "schema 5 표기가
+  없는 파일은 `"4"`"로 거부되었습니다(교차 검토 재현). 결정을 코드대로 좁힙니다: View 파일의 버전을 정하는 새 표기는 View 변수
+  기본값·Variant 조건·override 목록(결정 6의 목록과 그 안의 값 리터럴)뿐입니다. node `bindings`의 식 문장·값 리터럴은
+  View·Frame·묶음 파일과 단일 View 원본의 버전을 바꾸지 않습니다(ADR-0162 결정 4, ADR-0126 선례: 새 선택 키는 버전을 올리지 않음).
+  명세 첫 절, 식 문장 절, View 변수·Variant 절을 같은 문장으로 고쳤습니다.

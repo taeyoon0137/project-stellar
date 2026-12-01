@@ -172,3 +172,40 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
 ## Migration
 
 - 없습니다. 기존 파일은 그대로 읽고, BOM이 있는 파일은 다음 저장 때 BOM 없이 쓰입니다.
+
+## 개정(2026-12-01, 교차 검토 보완)
+
+- **결정 5: 컴포넌트 원본만 읽는 경로의 위치.** `component-source check`, `query components`, `query component <id>`(컴포넌트
+  정의만 읽음, `component_source::read_library`·`project_library`)는 해석 오류에 파일·줄을 붙이지 않아 정상인 정의를 조회해도
+  "알 수 없는 키: colour"만 냈습니다. 이제 `decode_named`가 다중 파일 reader와 같은 규칙으로 `components/<파일 이름>` 경로를
+  붙입니다(`source_v4::project::locate_file_error`): 문법 오류(중복 키 등)는 그 줄·열과 `yaml-syntax` code, 모르는 키는 그 키
+  이름이 파일에 한 번만 있으면 그 줄·열, UTF-8이 아닌 bytes는 첫 잘못된 byte 위치입니다. 다중 파일 reader의 컴포넌트 파일
+  문법 오류도 같은 함수로 줄·열을 붙입니다. 시험은 `component_source::tests::component_only_reads_locate_errors_like_the_project_reader`.
+- **결정 5: modifier·layout 안 오류.** node 항목 안 `modifiers`·`layout`에서 난 오류는 node 항목(`nodes`의 그 항목 줄)만
+  가리켰고, modifier의 `kind` 오타(`knd`)는 node의 "필수 키 누락: kind"로 보고되어 그 node에 `kind: frame` 줄이 있는 사용자를
+  헷갈리게 했습니다. 이제
+  - 오류가 어느 modifier 항목·`layout`에서 났는지 그 부분만 다시 읽어 같은 오류인지로 정하고(`node::inner_place`, 오류 경로에서만),
+    위치를 그 modifier 항목(`modifiers`의 i번째 `-` 줄)이나 그 longhand 키 줄로 옮기며 `modifier <번호>(<id>)`·`layout` 문맥을 붙입니다.
+  - modifier에 `kind` 키가 없으면 모든 modifier 종류 키의 합집합에 없는 키를 먼저 모르는 키로 알립니다(`knd` 줄을 가리킴). 없으면
+    `kind` 누락입니다.
+  - 모르는 layout longhand(`row-gapp`)는 모르는 키 오류라 그 키 줄을 가리킵니다(전에는 "layout longhand가 아닙니다" 문장으로
+    항목 줄).
+  - 값 오류(`opacity: "abc"`, `enabled: "yes"`)는 그 modifier 항목 줄과 문맥입니다(값 줄까지는 정하지 않음). View 머리의 id 값
+    오류가 `view` 키 줄을 가리키는 경우는 그대로입니다.
+  시험은 `text_source_errors::modifier_and_layout_errors_point_inside_the_node_item`.
+- **결정 1: 둘째 BOM.** 맨 앞 BOM은 하나만 건너뛰므로 BOM이 둘이면 첫 키가 "U+FEFF format"이 되어 보이지 않는 문자가 섞인 모르는
+  키로만 보였습니다. 이제 모르는 키 이름이 U+FEFF로 시작하면 메시지에 "키 앞에 보이지 않는 BOM(U+FEFF)이 더 있습니다"를
+  덧붙입니다(동작은 그대로 거부).
+- **결정 6의 범위.** 충돌 표시 우선 알림은 목록·크기·UTF-8 단계를 통과해 내용을 읽은 파일에서만 합니다. 그 단계에서 읽기가
+  실패하면(예: 큰 파일의 두 쪽이 같은 구간을 바꾼 병합으로 1 MiB를 넘음) 충돌 표시 검사 전에 그 오류(`file-too-large` 등)를
+  냅니다. 큰 파일의 앞부분을 따로 읽어 표시를 찾는 일은 하지 않습니다(읽기 상한을 지키는 것이 우선). 결정 6의 "다른 원인
+  대신"은 "내용을 읽은 뒤의 다른 원인 대신"으로 읽습니다. 명세 오류 표에도 같은 문장을 적었습니다.
+- **Consequences의 `file-too-large` 범위.** "1 MiB 초과 원본은 Io(exit 74)에서 Invalid(exit 65)로 바뀌었습니다"는 처음에는 다중
+  파일 reader에만 맞았습니다. 컴포넌트만 읽는 경로도 이제 같은 Invalid입니다(ADR-0148 교차 검토 보완). library export 읽기의
+  `Corrupt`는 그대로입니다.
+- **결정 7: Git에서 읽는 원본.** conflict 세션이 세 쪽 commit에서 읽는 원본 집합(`candidate::session::tree_sides`)과 HEAD 컴포넌트
+  라이브러리(`saved_project::head`)는 blob만 있어 파일 경로를 받는 판정을 쓰지 않았습니다. exFAT에서 `git add -A`로 AppleDouble
+  파일이 commit에 들어가면 작업 트리 읽기는 건너뛰고 이 두 경로는 UTF-8·해석 오류로 갈렸습니다(ADR-0153 결정 2의 "작업 트리 원본
+  읽기와 같은 집합"과 다름, 코드로 확인). 이제 이름의 마지막 요소와 bytes로 같은 판정을 하는
+  `source_file::is_apple_double_bytes`로 두 경로에서도 뺍니다. 새 프로젝트 기본 `.gitignore`에 `._*`를 더해 그런 파일이 commit에
+  들어가지 않게 합니다(이미 있는 프로젝트의 `.gitignore`는 바꾸지 않음).

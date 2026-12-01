@@ -1,6 +1,6 @@
 # 텍스트 원본 쓰기 v4
 
-[ADR-0077](../adr/ADR-0077-text-source-full-semantics-and-migration-registry.md)의 형식입니다. 단일 View 원본(`stellar text-source export|check`), 컴포넌트 원본(`stellar component-source`)이 이 형식을 씁니다. 파일 머리는 `schema_version: "4"`이고, 식 문장이 있는 token set·Context·컴포넌트 interface 파일과 Variant 목록·새 값 리터럴이 있는 View 파일만 `"5"`입니다([ADR-0161](../adr/ADR-0161-expression-formula-text-and-readable-semantics.md), 아래 식 문장 절). View v1·v2와 컴포넌트 v1~v3은 읽기 전용입니다([단일 View v1·v2](text-view-source-v1.md), [컴포넌트 v1~v3](component-source-v1.md)).
+[ADR-0077](../adr/ADR-0077-text-source-full-semantics-and-migration-registry.md)의 형식입니다. 단일 View 원본(`stellar text-source export|check`), 컴포넌트 원본(`stellar component-source`)이 이 형식을 씁니다. 파일 머리는 `schema_version: "4"`이고, 식 문장이 있는 token set·Context·컴포넌트 interface 파일과 View 변수 기본값·Variant 조건·override 목록에 새 표기(목록, 값 리터럴)를 쓴 View 파일만 `"5"`입니다(node `bindings`의 식 문장·값 리터럴은 파일 버전을 바꾸지 않음, ADR-0162)([ADR-0161](../adr/ADR-0161-expression-formula-text-and-readable-semantics.md), 아래 식 문장 절). View v1·v2와 컴포넌트 v1\~v3은 읽기 전용입니다([단일 View v1·v2](text-view-source-v1.md), [컴포넌트 v1\~v3](component-source-v1.md)).
 
 구현 원본은 [`source_v4/`](../../crates/project/src/document_io/source_v4/)입니다.
 
@@ -49,9 +49,9 @@
 
 ### Frame
 
-registry 순서의 키입니다. 지금 registry 이름으로는 `transform`, `clipping`, `background`, border longhand 열두 줄, `layout-mode`, `width`, `height`, `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius`입니다.
+registry 순서의 키입니다. 지금 registry 이름으로는 `transform`, `clipping`, `background-color`, border longhand 열두 줄, `layout-mode`, `width`, `height`, `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius`입니다.
 
-- `background`: 색 또는 `transparent`(배경 없음).
+- `background-color`: 색 또는 `transparent`(배경 없음).
 - 테두리: `border-{top,right,bottom,left}-{width,style,color}` 열두 줄. 모델은 네 변 공통 테두리 하나이므로 네 변이 같아야 합니다. 테두리가 있으면 `<길이>`·`solid`·`<색>`, 없으면 CSS 초기값 `medium`·`none`·`currentcolor`입니다.
 - `clipping`(stellar-only): `disabled`, `frame-bounds`, `path <StableId>`.
 - `layout-mode`(stellar-only): 참조 또는 `none`.
@@ -278,9 +278,9 @@ nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오
 - node 크기는 그 node 하나만 담은 `nodes:` 목록을 canonical writer로 쓴 텍스트의 bytes이고, 하위 tree 크기는 그 node와 모든 자손의 node 크기 합입니다.
 - 하위 tree 크기가 64 KiB(65,536 bytes) 이상인 Frame(View root 제외)은 자기 하위 파일(`stellar-frame`)입니다. 크기 순위가 아니라 Frame마다 자기 크기로 정합니다.
 - 각 node가 들어갈 파일에서 차지할 몫은 자기 node 크기, 나뉜 Frame 자식마다 `$ref` 한 줄(256 bytes로 셈), 나뉘지 않은 자식들의 몫의 합입니다. 아래에서 위로 셉니다. 몫이 파일 한 개에 쓸 수 있는 크기(1 MiB에서 1 KiB를 뺀 값, View root는 View 파일 머리 크기도 뺌)를 넘으면 그 node의 자식 목록 전체를 묶음 파일(`stellar-part`)로 나눕니다. 나뉜 Frame 자식은 `$ref` 한 줄(몫 256 bytes)로 묶음에 들어가므로 그 node의 파일에는 묶음 `$ref`만 남고, 그 node의 몫은 자기 크기와 묶음 `$ref` 줄들이 됩니다. 그래서 나뉜 Frame 자식이 수천 개인 부모도 저장됩니다.
-- 묶음 경계: 나뉘지 않은 자식을 StableId 오름차순으로 늘어놓습니다. 자식 `c`(몫 `b`)는 `SHA-256("stellar/part-boundary/v1\0" ‖ c의 StableId 16 bytes)`의 앞 8 bytes를 big-endian 수 `u`로 읽어 `u × 262,144 < b × 2^64`이면 새 묶음을 시작합니다(평균 묶음 약 256 KiB). 첫 자식은 첫 묶음을 시작합니다. 묶음에 다음 자식을 더하면 파일 한 개 크기를 넘을 때도 그 앞에서 자릅니다.
+- 묶음 경계: 자식 전부(나뉜 Frame 자식은 `$ref` 한 줄, 몫 256 bytes)를 StableId 오름차순으로 늘어놓습니다. 자식 `c`(몫 `b`)는 `SHA-256("stellar/part-boundary/v1\0" ‖ c의 StableId 16 bytes)`의 앞 8 bytes를 big-endian 수 `u`로 읽어 `u × 262,144 < b × 2^64`이면 새 묶음을 시작합니다(평균 묶음 약 256 KiB). 첫 자식은 첫 묶음을 시작합니다. 묶음에 다음 자식을 더하면 파일 한 개 크기를 넘을 때도 그 앞에서 자릅니다.
 - 부모 몫이 이 경계를 넘나드는 편집 하나(경계 바로 아래에서 자식을 더하거나 이름을 길게 바꿈, 또는 그 반대)는 그 부모의 자식 목록 전체를 부모 파일과 묶음 파일 사이에서 한꺼번에 옮깁니다. Git에는 큰 diff로 보입니다. 그 뒤의 편집은 묶음 한두 개만 바꿉니다(ADR-0147 결정 2).
-- node 하나가 파일 한 개보다 크거나, 묶음 `$ref` 줄만으로 넘거나, View 파일 머리가 1 MiB를 넘으면 쓰지 않습니다. 오류에 View 파일, 원인 node의 StableId·이름, 직계 자식 수, 어림 크기를 넣습니다.
+- node 하나가 파일 한 개보다 크거나, 묶음 `$ref` 줄만으로 넘거나, View 파일 머리가 1 MiB에서 머리 여유 1 KiB를 뺀 값 이상이면 쓰지 않습니다. 오류에 View 파일, 원인 node의 StableId·이름, 직계 자식 수, 어림 크기를 넣습니다.
 
 ### 참조와 읽기
 
@@ -353,7 +353,9 @@ tokens:                     # id 오름차순, 이름은 set 안에서 유일
 
 - 정규형(연산자 양옆 공백 하나, 인자 구분 `, `, 필요한 괄호만)만 받습니다. 식의 AST 깊이는 64단계까지이고(왼쪽 결합 연산
   줄은 항 수가 깊이), 괄호·단항 접두·호출 인자 같은 문법 중첩은 128단계까지입니다. 넘으면 쓰기와 읽기가 모두 오류입니다.
-- 식 문장이 하나라도 있는 token set·Context·컴포넌트 interface 파일은 `schema_version: "5"`, 없으면 `"4"`입니다. `"4"`
+- 식 문장이 하나라도 있는 token set·Context·컴포넌트 interface 파일은 `schema_version: "5"`, 없으면 `"4"`입니다. node
+  항목 `bindings`의 식 문장·값 리터럴은 View·Frame·묶음 파일(과 단일 View 원본)의 버전을 바꾸지 않습니다(ADR-0162, 아래
+  Binding 절). `"4"`
   파일의 옛 표기(token `ast`, Context `default_ast`·`ast`, interface `<접두>_ast`: canonical AST bytes hex)도 계속 읽고,
   다시 쓰면 식 문장입니다. `"4"` 파일의 식 문장과 `"5"` 파일의 hex 표기는 거부합니다.
 - Context 원본은 key default를 `default_expression`·`default_formula`, provision 값을 `expression`·`formula`로 씁니다.
@@ -393,7 +395,8 @@ variants:
       - "<인스턴스 id> <slot id> reset"
 ```
 
-- 이 목록이나 새 값 리터럴을 쓰는 View 파일(다중 파일·단일 View)은 `schema_version: "5"`, 아니면 `"4"`입니다. `"4"` 파일의 옛
+- View 변수 기본값·Variant 조건·override 목록에 이 목록이나 새 값 리터럴을 쓰는 View 파일(다중 파일·단일 View)은
+  `schema_version: "5"`, 아니면 `"4"`입니다. node `bindings`의 값 리터럴은 세지 않습니다(ADR-0161 교차 검토 개정). `"4"` 파일의 옛
   표기(`overrides`·`bytes` hex)도 계속 읽습니다.
 - 해석할 수 없는 node payload bytes만 `payload_bytes`(hex), 해석할 수 없는 typography 값만 `typography_bytes(<hex>)`로
   보존합니다.
@@ -401,7 +404,9 @@ variants:
 ## node 속성 Binding
 
 [ADR-0162](../adr/ADR-0162-node-binding-persistence.md). binding은 target 경로의 root인 node 항목의 선택 키 `bindings`에
-binding StableId 순으로 씁니다. 새 선택 키라 파일 버전은 바뀌지 않습니다.
+binding StableId 순으로 씁니다. 새 선택 키라 파일 버전은 바뀌지 않습니다. 이 키는 문서 node(View·Frame·묶음 파일, 단일 View
+원본)만 받습니다. 컴포넌트 정의 파일(`components/`)의 node는 아직 받지 않고 모르는 키로 거부합니다(ADR-0162 결정 7: 저장 위치만
+정하고 연결은 후속).
 
 ```yaml
 bindings:
@@ -465,21 +470,22 @@ text-styles:                 # 문서 StableId 오름차순, 각 항목은 위 T
 
 ## Git 병합
 
-줄이 병합 단위입니다. 사이에 바뀌지 않은 줄이 있는 두 속성(예: `background`와 `width`)은 일반 `git merge`로 합쳐집니다. registry 순서에서 바로 이웃한 두 줄(`width`·`height`, 이웃한 모서리)을 서로 다른 브랜치가 바꾸면 Git 텍스트 충돌로 남고 자동 해결은 merge driver(XXIV.2.1) 이후입니다.
+줄이 병합 단위입니다. 사이에 바뀌지 않은 줄이 있는 두 속성(예: `background-color`와 `width`)은 일반 `git merge`로 합쳐집니다. registry 순서에서 바로 이웃한 두 줄(`width`·`height`, 이웃한 모서리)을 서로 다른 브랜치가 바꾸면 Git 텍스트 충돌로 남고 자동 해결은 merge driver(XXIV.2.1) 이후입니다.
 
 ## 읽기 오류와 위치
 
-다중 파일 원본을 읽지 못하면 오류에 파일(`design/` 기준)과 1부터 센 줄·열을 붙입니다(ADR-0149 결정 5·6). `stellar text-source check-project`는 메시지 앞에 `경로:줄:열`을 쓰고, 열기·외부 변경·`stellar query`의 진단(`SourceDiagnostic`)은 같은 위치와 아래 code를 냅니다.
+다중 파일 원본을 읽지 못하면 오류에 파일(`design/` 기준)과 1부터 센 줄·열을 붙입니다(ADR-0149 결정 5·6). `stellar text-source check-project`는 메시지 앞에 `경로:줄:열`을 쓰고, 열기·외부 변경의 진단(`SourceDiagnostic`)은 같은 위치와 아래 code를 냅니다. CLI·MCP snapshot의 `issues`(`stellar validate`·`query project` 등)는 code가 `source-unreadable`이고, 아래 code는 message 앞 `[code]`로 싣습니다(위치는 `path`·`line`·`column`). 컴포넌트 원본만 읽는 경로(`component-source check`, `query components`·`component`)도 같은 위치(`components/<파일>`)와 분류를 냅니다(ADR-0148·0149 교차 검토 개정).
 
 | 원인 | 위치 | 진단 code |
 |---|---|---|
 | 제한 YAML 문법 오류(중복 키, anchor, tag 등) | loader가 가리킨 곳 | `yaml-syntax` |
-| 남은 Git 병합 충돌 표시(줄 맨 앞 `<<<<<<<`·`\|\|\|\|\|\|\|`·`>>>>>>>`, 줄 전체 `=======`) | 경로 순서로 첫 파일의 첫 표시 줄, 열 1. 다른 원인보다 먼저 알림 | `merge-conflict` |
-| 파일 하나 1 MiB 초과, 원본 파일 수·전체 크기·컴포넌트 몫 상한 초과(ADR-0148) | 그 파일. 합계 한도는 목록 순서로 처음 넘긴 파일, 1 MiB 초과가 여럿이면 같은 순서의 첫 파일. 목록은 폴더마다 이름순이고 하위 폴더는 그 이름 자리에서 먼저 훑음(경로 문자열 순서와 달리 `x/` 안 파일이 `x.stellar.yaml`보다 앞) | `file-too-large` |
+| 남은 Git 병합 충돌 표시(줄 맨 앞 `<<<<<<<`·`\|\|\|\|\|\|\|`·`>>>>>>>`, 줄 전체 `=======`) | 경로 순서로 첫 파일의 첫 표시 줄, 열 1. 내용을 읽은 뒤의 다른 원인보다 먼저 알림. 목록·크기·UTF-8 단계에서 읽기가 실패하면(예: 충돌로 1 MiB를 넘은 파일) 충돌 표시 검사 전에 그 오류 | `merge-conflict` |
+| 파일 하나 1 MiB 초과, 원본 파일 수·전체 크기·컴포넌트 몫 상한 초과(ADR-0148) | 그 파일. 합계 한도는 목록 순서로 처음 넘긴 파일(파일 수는 목록이 상한에서 멈추므로 "상한+1개 이상"), 1 MiB 초과가 여럿이면 같은 순서의 첫 파일. 목록은 폴더마다 이름순이고 하위 폴더는 그 이름 자리에서 먼저 훑음(경로 문자열 순서와 달리 `x/` 안 파일이 `x.stellar.yaml`보다 앞) | `file-too-large` |
 | 파일을 읽지 못함(권한 등 I/O) | 그 파일(줄 없음). `check-project` 종료 코드는 I/O 종류를 따름 | `io` |
 | UTF-8이 아님 | 첫 잘못된 byte의 줄·열. 열은 loader처럼 맨 앞 BOM 다음 문자부터 셈 | `invalid-source` |
 | `nodes` 항목의 모르는 키 | 그 키. 같은 이름의 정상 키가 함께 있어 어느 쪽인지 정할 수 없으면 그 항목의 `-` | `unsupported-source` |
 | `nodes` 항목의 빠진 키, 값 정규형 위반, 모르는 node 종류, 순서 위반, 부모 위치 위반 | 그 항목의 `-`(메시지에 `node <id>`) | `invalid-source` 또는 `unsupported-source` |
+| node 항목 `modifiers`·`layout` 안의 오류 | 모르는 키(modifier `kind` 오타, 모르는 layout longhand)는 그 키. modifier 값 오류는 그 modifier 항목의 `-`, layout 값 오류는 그 longhand 키. 메시지에 `node <id>: modifier <번호>(<id>)` 또는 `layout` 문맥(ADR-0149 교차 검토 개정) | `invalid-source` 또는 `unsupported-source` |
 | View·문서 파일의 키·값 오류 | 그 파일의 해당 키. View 변수·Variant 오류는 `view` 키이고, 그 표기와 파일 버전이 맞지 않으면 `schema_version` 키. 키를 모르면 줄 없이 파일만 | 원인 종류 |
 | catalog·Context·컴포넌트·token·interface 파일의 오류 | 모르는 키는 그 키(같은 이름이 직접 키와 안쪽 키로 함께 있거나 안쪽에 여러 번 있으면 파일만). 값·식 문장·버전 오류는 줄 없이 파일만(ADR-0149 결정 5). 파일 사이 검사인 catalog Text style 표 오류는 `text-styles` 키, 중복 token set id는 `set` 키 | 원인 종류 |
 | 문서 validator 위반(파일 사이 id 중복, 부모 순환, OrderKey 중복, layout 기록 등) | 첫 위반의 node 항목·View·페이지 정의. Binding 위반은 그 binding 항목의 해당 키(`id`·`owner`·`property`). id 중복이면 먼저 나온 곳도 메시지에 적음 | `invalid-source` |

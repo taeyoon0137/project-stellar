@@ -219,3 +219,61 @@ Accepted
 
 - 재생 파일은 그대로 쓸 수 있습니다. 새 fixture·시나리오는 `record`·`record-suite`로 새로 기록합니다.
 - 결과 JSON v2를 읽는 도구는 없으므로 옮길 데이터가 없습니다.
+
+## 개정(2026-12-01, 교차 검토 보완: 합친 build의 값)
+
+교차 검토가 통합본(374059e2) release로 다시 쟀습니다(Apple M3 Max 14코어, 5초마다 기록한 1분 load average 3.75\~9.25, 대부분
+4\~7, REF-MAC 판정 아님). 위 표와 Consequences의 수치는 증분 저장(ADR-0150)·cache 검증(ADR-0152)·scene 증분(ADR-0155)을 합치기
+전 build를 높은 부하(load 11\~31)에서 잰 값입니다.
+
+### 열기·저장 예산을 합친 build 값으로 다시 정함
+
+`text_source_io_stays_within_budget`를 세 번 돌린 중앙값(load 4.1\~8.1, 위반은 세 번 모두 없음)과 새 예산입니다. 같은 1.5배
+원칙(가장 큰 회차 중앙값의 1.5배를 10 ms 단위로 올림)이고 최종 값은 REF-MAC에서 다시 정합니다. 옛 예산은 이 값의 1.4\~19배라
+회귀를 거의 잡지 못했습니다.
+
+| 항목 | 회차별 중앙값(ms) | 옛 예산 | 새 예산 |
+|---|---|---:|---:|
+| `cold_open_10k_ms` | 581.4 / 635.0 / 632.0 | 2,000 | 960 |
+| `warm_open_10k_ms` | 34.5 / 35.3 / 37.2 | 60 | 60 |
+| `save_edit_10k_ms` | 129.1 / 124.5 / 157.1 | 1,000 | 240 |
+| `cold_open_50k_ms` | 2,865 / 2,988 / 3,072 | 9,000 | 4,610 |
+| `warm_open_50k_ms` | 188.8 / 178.0 / 176.8 | 250 | 290 |
+| `save_edit_50k_ms` | 311.4 / 322.5 / 307.7 | 6,000 | 490 |
+| `first_save_10k_ms`(새 항목) | 344.8\~367.4(첫 저장 하나) | — | 560 |
+| `first_save_50k_ms`(새 항목) | 1,433\~1,556(첫 저장 하나) | — | 2,340 |
+
+- `warm_open_50k_ms`는 1.5배 원칙으로 250에서 290으로 올렸습니다(옛 값은 이 build에서 여유 1.3\~1.4배).
+- **첫 저장을 따로 판정합니다.** bench의 저장 반복 5회 가운데 첫 저장만 따로 느립니다. cache 없는 열기(차가운 열기) 뒤에는 저장
+  기록이 없어 첫 저장이 전체 인코딩이기 때문입니다(ADR-0150 교차 검토 개정). 중앙값은 이 저장을 보지 않으므로 새 항목
+  `first_save_10k_ms`·`first_save_50k_ms`는 측정의 첫 저장 하나를 판정합니다(reader `TextSourceIoItem::FirstSave*`, 첫 저장 <
+  편집 저장인 값은 거부). 20만 node의 첫 저장은 synthetic 5,844 ms, one-view 6,175 ms였고(나머지 4회 0.9\~1.1 s) 예산 항목은
+  두지 않습니다.
+- 이번 보완에서 bench를 다시 돌리지는 않았습니다(값은 교차 검토 측정). 예산 reader·판정 코드의 시험은 debug로 돌렸습니다.
+
+### 상호작용 값
+
+| 측정(warm) | 합친 build(가시 2만, 5번) | 위 표·Consequences |
+|---|---|---|
+| hover | p50 2.71\~2.90 ms, p99 4.25\~4.73 ms | gate 위반 |
+| select | p50 2.62\~3.26 ms, p99 3.59\~5.12 ms | gate 위반 |
+| drag | p50 3.23\~3.43 ms, p99 4.64\~5.22 ms | gate 위반 |
+| pan | p50 3.27\~3.48 ms, p99 4.37\~5.54 ms | p50 위반 |
+| property-edit | p50 3.55\~4.16 ms, p99 5.6\~8.4 ms | p50 7.7 ms, p99 88.1 ms |
+
+- Consequences의 "hover·select·drag가 위반으로 바뀌고 pan은 p50 위반이 새로 생깁니다"는 그 build의 결과입니다. 합친 build에서는
+  p50·p95·p99가 모두 gate 안이고, 넘는 것은 가끔 나오는 최댓값(resize 10.3 ms, undo 16.0 ms 각 1회)뿐입니다.
+- 20만 node(large-document, `--samples 200`, 2번) warm: pan·hover·drag p50 2.9\~4.3 ms. property-edit은 p50 4.67\~5.65 ms, p95
+  145.9\~147.5 ms, p99 152.3\~155.7 ms이고 200개 가운데 51개가 10 ms를 넘습니다(큰 컨테이너 변환 단계, T3→T4 p99 151\~155 ms, 그중
+  scene build p99 69.6\~72.0 ms, render graph p99 24.6\~25.3 ms). 위 표의 p95 3,235 ms에서 크게 줄었지만 §6.4 "단일 속성 변경 10 ms
+  이하"는 여전히 넘습니다(원래 있던 문제, 회귀 아님). 큰 컨테이너 변환의 scene build(공간 인덱스 포함으로 추정)와 render graph 비용은
+  후속 과제의 기준값입니다.
+- cold 첫 event(각 cold 시나리오의 최댓값): 가시 2만 통합본 83.1\~99.1 ms(235e2191 build는 181.5\~205.8 ms), 20만 node 857\~1,093 ms.
+  ADR-0154의 89\~107 ms와 같은 수준이고 상한 10 ms를 넘습니다(원래 있던 문제).
+- setup event가 없는 warm 재생은 첫 frame의 render graph compile을 측정 첫 sample에 넣어, 20만 node에서 그 sample 하나가 9.72\~11.18 ms
+  였습니다(setup이 있는 undo·redo 최댓값 4.46\~5.74 ms). 결정: warm(XVI.2.6)은 그리기 경로도 데운 상태입니다. 재생 runner는 setup
+  event가 없는 warm 시나리오에서 측정 전에 frame 하나를 그리고 그 단계 기록(render graph·가시 후보 계산)을 버립니다. large-document는
+  gate 대상 fixture가 아니라 판정에는 영향이 없고, 가시 2만 warm 시나리오의 최댓값만 낮아질 수 있습니다. 이 변경 뒤 재생 값은 다시
+  재지 않았습니다.
+- 위 "열기·저장 예산" 마지막 항목의 ADR-0072 텍스트 원본 쓰기 값(770\~1,046 ms·2,256\~3,790 ms)은 합친 build에서 99\~111 ms·
+  141\~163 ms입니다(ADR-0072 교차 검토 개정).

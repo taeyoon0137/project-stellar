@@ -343,3 +343,50 @@ cargo test -p stellar-runtime --release --lib window_session::source_bench::meas
   보아, exFAT 같은 볼륨에 남은 AppleDouble 파일(`._<이름>.stellar.yaml`) 하나로 원본 없는 프로젝트의 열기를 거부했습니다. 원본
   목록은 이 파일을 원본으로 보지 않으므로(ADR-0149 결정 7) 판정도 같은 `source_file::is_apple_double`로 뺍니다. 이름만 `._`로
   시작하는 보통 텍스트는 지금처럼 문서 원본입니다. 시험: `snapshot::honesty_tests::source_files_without_the_document_file_are_an_error`.
+
+## 개정(2026-12-01, 교차 검토 보완)
+
+- **결정 1의 "잃는 편집이 없습니다"를 고침: 원본과 cache가 함께 움직인 경우.** stamp가 짝지은 generation보다 새 cache
+  generation(원본에 아직 쓰지 않은 편집)이 current인데 원본도 stamp와 달라지면(cache에만 편집이 있는 상태에서 `git pull`·
+  `checkout`·손 편집) 계획은 FromText이고 원본이 이깁니다(ADR-0088 결정의 "원본이 이깁니다"는 그대로). 그 generation에만 있던
+  편집은 결과에 없고, 고치기 전에는 아무 진단도 없었습니다(교차 검토 재현: `css paste`로 만든 generation 2의 `width: 37px`이 다른
+  node 이름 하나를 바꾼 원본에서 `width: 0px`로 읽히고 `cache rebuild`가 generation 3으로 덮음). 결정 1의 "원본이 stamp와
+  다르거나(원본이 앞섬) … 잃는 편집이 없습니다"는 "원본이 stamp와 다르고 current가 stamp의 generation이거나 그보다 오래면"으로
+  좁힙니다. 이제 관찰이 이 경우를 찾아(stamp가 있고, 원본 ≠ stamp 원본, current ≠ stamp manifest, current generation 번호 >
+  stamp generation 번호, stamp manifest를 읽을 수 없으면 알리는 쪽) 그 번호를 `DiskSource::superseded_generation`에 담고,
+  snapshot `issues`에 `cache-edits-superseded` 경고(덮인 generation 번호와 되살리는 길: 원본 변경을 잠시 되돌려 cache에서 읽고
+  저장한 뒤 다시 적용)를, `stellar cache status`·`cache rebuild` 결과에 `superseded_generation`을 싣습니다. 그 generation은
+  보존 정책(`config/storage-gc.yaml`: current와 직전 generation, unreferenced 파일 유예 24시간)이 바로 지우지 않으므로 GC 규칙은
+  바꾸지 않았습니다. 다음 저장 두 번이 지나면 보존 범위를 벗어납니다. 앱 창 열기 맞춤 쓰기의 결과 보고는 이번에 더하지 않았습니다
+  (앱 UI가 없어 보일 곳이 없음, 열기 경로는 같은 관찰 함수라 값은 있음). 시험은
+  `honesty_tests::source_and_cache_moving_together_report_the_superseded_generation`.
+- **결정 3의 "잃는 편집이 없을 때만"을 고침: 판단할 수 없는 경우.** current pointer를 읽을 수 없고 stamp가 없거나 stamp의
+  manifest를 읽을 수 없으면 cache에만 있는 편집이 있는지 판단할 수 없습니다. 그래도 `cache-damaged` 경고는 "`stellar cache
+  rebuild`나 앱에서 프로젝트를 열면 cache를 새로 만듭니다"라고만 했고, 그 rebuild는 남은 generation의 편집을 버렸습니다. 이제
+  관찰이 그 경우(읽을 수 있는 generation이 남았을 때) `DiskSource::cache_edits_unknown`을 세우고, 경고 문장은 "stamp와 짝지을 수
+  없는 generation이 남아 원본에 없는 편집이 cache에만 있을 수 있습니다. rebuild나 앱 열기는 그런 편집을 버립니다. 먼저
+  `stellar cache status`로 확인하세요"입니다. `cache status`·`cache rebuild` 결과에 `cache_edits_unknown`을 싣습니다. 결정 3의
+  문장은 "이 경고는 원본에서 다시 만들어도 잃는 편집이 없거나, 있는지 판단할 수 없을 때 나오고, 판단할 수 없으면 그렇다고
+  적습니다"로 읽습니다. 시험은 `honesty_tests::an_unreadable_pointer_without_a_stamp_warns_that_cache_only_edits_may_be_lost`.
+- **결정 3: 원본에서 읽은 snapshot의 chunk 개수.** `query project`의 `chunks`와 `query tokens`·`components`의 `chunk_count`는
+  원본에서 읽은 snapshot에서도 cache generation의 값(원본보다 뒤처졌거나 cache가 없으면 비어 있음)을 원본 revision과 함께
+  냈습니다. 이제 원본에서 읽으면 원본을 cache와 같은 방법으로 직렬화한 개수(`ProjectSnapshot::read_chunk_kinds`, 내보내기가
+  쓰는 것과 같음, `stellar cache rebuild`가 만들 generation과 같음)이고, 원본을 읽을 수 없으면 비어 있습니다. 시험은
+  `honesty_tests::chunk_counts_of_a_snapshot_read_from_the_source_come_from_the_source`.
+- **결정 3: 깨진 원본과 낡은 cache.** 원본을 읽을 수 없으면 snapshot의 문서 목록은 문서 읽기가 원본 진단으로 거부되도록 cache의
+  것으로 둡니다(그대로). 다만 `query project`·`inspect --structure`의 개요는 그 목록(원본보다 뒤처질 수 있음)을 원본 revision과
+  함께 내지 않고 비우며, `validate`·`ci`는 같은 원본 오류를 감싼 `document-load`를 문서마다 더 세지 않습니다. 그래서 cache가
+  있든 없든 같은 깨진 원본에 오류 1건(`source-unreadable`)과 빈 개요입니다(Consequences의 "같은 원본에 같은 판정"이 내용까지
+  같음). 시험은 `honesty_tests::a_broken_source_with_a_cache_counts_and_outlines_like_no_cache`.
+- **결정 3: `diagnose` 요약 수치.** `diagnose`는 원본을 읽을 수 없어도 `summary.by_severity.error`·`filter.matching`이 0이었습니다
+  (오류는 `issues`에만). exit 0은 그대로이고, 이제 `summary.total`·`summary.by_severity`와 `filter.matching`에 프로젝트 진단
+  (`issues`)도 셉니다. `summary.issues`와 `filter.matching_issues`가 그중 프로젝트 진단 수입니다. page `items`는 엔진 진단만
+  넘기고(프로젝트 진단은 `issues`에 모두 있음), 종류(`--kind`)·source 조건이 있거나 특정 문서만 보면 프로젝트 진단은 조건에
+  맞지 않습니다. `query project`·`inspect --structure`의 `ok: true`와 `documents: []`는 결정대로입니다(오류는 `issues`와 진단).
+- **결정 1: 조회·내보내기의 cache 진단.** 결정 1은 cache 손상을 원본으로 대신 읽으면 `cache-damaged` 경고를 남긴다고 했지만
+  `query tree`·`query node`·`query tokens`·`query components`·`query component`와 `export web`(HTML, `--out-dir`)·`export styles`·
+  native 내보내기는 `issues`를 출력하지 않았습니다. 이제 이 명령들은 결과를 만든 뒤 snapshot `issues`를 envelope 진단에
+  옮깁니다(읽은 뒤에 모아 대신 읽은 경고가 들어감). `export png`·`export svg`(`stellar render`)는 ops 함수가 snapshot을 안에서
+  열어 진단을 돌려주지 않으므로 이번에 하지 않았습니다.
+- **cache 없는 열기 뒤 첫 저장.** 결정 6의 원본에서 읽은 열기는 원본을 쓰지 않으므로 저장 기록(ADR-0150 결정 3)을 남기지 않고,
+  그 뒤 첫 저장은 전체 인코딩입니다(ADR-0150 교차 검토 개정). 이 결정은 그대로 둡니다.

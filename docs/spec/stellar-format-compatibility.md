@@ -176,13 +176,14 @@ ADR-0009).
 | 기존 kind payload의 스키마 변경 | DocumentManifest는 pointer `schema_version`이 1·2·3이 아니거나 payload로 정한 값과 다르면 `UnsupportedSchema`로 읽기 실패. 그 밖의 kind는 감지하지 않음(§4.2) | migration step 등록 + golden fixture 기대값 갱신 + ADR(ADR-0011) |
 | 새 optional tagged field | 건너뛰거나(storage) 보존(AssetRecord) | 없음 |
 | 새 mandatory tagged field | `UnknownMandatoryTag` | 스키마 변경으로 취급 |
-| YAML 키 추가 | `UnknownKey`로 열기 실패 | 스키마 변경으로 취급. `schema_version` 비교가 없으므로(§4.6) 버전 번호만으로는 구분 불가 |
+| `stellar.yaml`·`stellar.lock` YAML 키 추가 | `UnknownKey`로 열기 실패 | 스키마 변경으로 취급. `schema_version` 비교가 없으므로(§4.6) 버전 번호만으로는 구분 불가 |
+| 텍스트 원본(`design/`) 파일의 새 선택 키(`guides` ADR-0126, `bindings` ADR-0162 등) | 모르는 키로 거부(열기 실패, 오독 없음) | ADR + 텍스트 원본 명세 갱신. 그 키가 필요한 항목에만 쓰고 파일 `schema_version`은 올리지 않음(ADR-0126 선례). 표기 자체를 바꾸는 변경은 아래 schema `"5"` 행처럼 버전을 올림 |
 | numeric registry 값 변경·재사용 | 오독 | 금지(§7 D1) |
 | chunk 분할 임계치 변경 | 영향 없음(포맷 필드 아님) | ADR-0012 supersede |
 | 텍스트 원본 분할 배치·파일 이름 규칙 변경(ADR-0147) | 영향 없음. reader는 배치 규칙과 파일 이름을 검사하지 않고 `$ref`로 따라감 | ADR + 텍스트 원본 명세 갱신. 옛 배치는 계속 읽고 다음 저장이 새 규칙으로 다시 씀 |
 | 텍스트 원본 새 파일 종류(`stellar-part`, ADR-0147) | `$ref` 대상 형식 검사에서 거부(열기 실패, 오독 없음) | ADR + 텍스트 원본 명세 갱신. 그 파일 종류가 필요한 원본에만 씀 |
 | 텍스트 원본 읽기 한도 상향(전체 512 MiB·파일 32,768개, ADR-0148) | 64 MiB·4,096개를 넘는 원본은 한도 오류로 거부(열기 실패, 오독 없음) | ADR + 보안·텍스트 원본 명세 갱신. 쓰기도 같은 한도를 검사 |
-| 텍스트 원본 schema `"5"`(식 문장·View Variant 목록·새 값 리터럴, ADR-0161) | `"5"` 파일을 모르는 텍스트 원본 버전으로 거부(열기 실패, 오독 없음) | 스키마 변경으로 취급. 새 표기가 있는 파일만 `"5"`로 쓰고 `"4"` 파일의 옛 표기도 계속 읽음 |
+| 텍스트 원본 schema `"5"`(식 문장·View 변수·Variant 목록과 그 값 리터럴, ADR-0161. node `bindings`의 식은 세지 않음) | `"5"` 파일을 모르는 텍스트 원본 버전으로 거부(열기 실패, 오독 없음) | 스키마 변경으로 취급. 새 표기가 있는 파일만 `"5"`로 쓰고 `"4"` 파일의 옛 표기도 계속 읽음 |
 | node 항목 선택 키 `bindings`(ADR-0162) | 모르는 키(`알 수 없는 키: bindings`, Unsupported)로 거부(열기 실패, 오독 없음) | ADR + 텍스트 원본 명세 갱신. binding이 있는 node에만 쓰고 파일 버전은 그대로 |
 
 ## 6. 과거 fixture 검증
