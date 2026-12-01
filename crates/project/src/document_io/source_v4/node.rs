@@ -57,8 +57,8 @@ use super::keys::{frame_lines, image_lines, modifier_lines, shape_lines, FrameLi
 use crate::yaml::YamlValue;
 
 /// 문서 node mapping이 가질 수 있는 키 전체: 공통 일곱 키, `payload`, 문서 node만의 `modifiers`와 선택 `layout`·
-/// `guides`. [`parse_node`]의 키 검사와 읽기 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
-pub(crate) const DOCUMENT_NODE_KEYS: [&str; 11] = [
+/// `guides`·`bindings`(ADR-0162). [`parse_node`]의 키 검사와 읽기 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
+pub(crate) const DOCUMENT_NODE_KEYS: [&str; 12] = [
     "id",
     "parent",
     "order_key",
@@ -70,6 +70,7 @@ pub(crate) const DOCUMENT_NODE_KEYS: [&str; 11] = [
     "modifiers",
     "layout",
     "guides",
+    "bindings",
 ];
 
 fn line(value: impl Into<String>) -> YamlValue {
@@ -988,7 +989,7 @@ pub(crate) fn payload(value: &NodePayload) -> Result<YamlValue, TextSourceError>
     }
 }
 
-fn parse_payload(kind: &str, value: &YamlValue) -> Result<NodePayload, TextSourceError> {
+pub(crate) fn parse_payload(kind: &str, value: &YamlValue) -> Result<NodePayload, TextSourceError> {
     if let Some(shape_kind) = ShapeKind::ALL.into_iter().find(|s| s.name() == kind) {
         return Ok(NodePayload::Shape(parse_shape(value, shape_kind)?));
     }
@@ -1059,15 +1060,17 @@ pub(crate) fn node(
     stack: Option<Option<&ModifierStack>>,
     layout_record: Option<&LayoutRecord>,
 ) -> Result<YamlValue, TextSourceError> {
-    document_node(record, stack, layout_record, None)
+    document_node(record, stack, layout_record, None, &[])
 }
 
-/// [`node`]에 Frame 가이드 기록(`guides` 목록, ADR-0126)을 더해 씁니다.
+/// [`node`]에 Frame 가이드 기록(`guides` 목록, ADR-0126)과 그 node가 target root인 Binding(`bindings` 목록,
+/// ADR-0162)을 더해 씁니다.
 pub(crate) fn document_node(
     record: &NodeRecord,
     stack: Option<Option<&ModifierStack>>,
     layout_record: Option<&LayoutRecord>,
     guides: Option<&stellar_document::guides::NodeGuides>,
+    bindings: &[&stellar_document::binding_record::BindingRecord],
 ) -> Result<YamlValue, TextSourceError> {
     let mut out = vec![
         (scalar("id"), line(css::id(record.id))),
@@ -1087,6 +1090,9 @@ pub(crate) fn document_node(
     }
     if let Some(value) = super::view_data::guides_value(guides) {
         out.push((scalar("guides"), value));
+    }
+    if let Some(value) = super::binding::bindings_value(record.id, bindings)? {
+        out.push((scalar("bindings"), value));
     }
     if let Some(stack) = stack {
         out.push((
@@ -1111,12 +1117,12 @@ pub(crate) fn parse_node(
     value: &YamlValue,
     with_modifiers: bool,
 ) -> Result<ParsedNode, TextSourceError> {
-    // `layout`·`guides`는 있을 때만 받습니다. `guides`는 [`parse_document_node`]가 읽습니다.
+    // `layout`·`guides`·`bindings`는 있을 때만 받습니다. `guides`·`bindings`는 [`parse_document_node`]가 읽습니다.
     let keys: Vec<&str> = DOCUMENT_NODE_KEYS
         .into_iter()
         .filter(|key| match *key {
             "modifiers" => with_modifiers,
-            "layout" | "guides" => with_modifiers && value.get(key).is_some(),
+            "layout" | "guides" | "bindings" => with_modifiers && value.get(key).is_some(),
             _ => true,
         })
         .collect();
@@ -1159,14 +1165,25 @@ pub(crate) fn parse_node(
     Ok((record, stack, layout_record))
 }
 
-/// 문서 node 항목을 읽습니다([`document_node`]의 역): [`parse_node`] 결과와 Frame 가이드 기록.
+/// 문서 node 항목을 읽은 결과: [`parse_node`] 결과, Frame 가이드 기록, 그 node가 target root인 Binding.
+pub(crate) type ParsedDocumentNode = (
+    ParsedNode,
+    Option<stellar_document::guides::NodeGuides>,
+    Vec<stellar_document::binding_record::BindingRecord>,
+);
+
+/// 문서 node 항목을 읽습니다([`document_node`]의 역).
 pub(crate) fn parse_document_node(
     value: &YamlValue,
-) -> Result<(ParsedNode, Option<stellar_document::guides::NodeGuides>), TextSourceError> {
+) -> Result<ParsedDocumentNode, TextSourceError> {
     let parsed = parse_node(value, true)?;
     let guides = match value.get("guides") {
         Some(item) => Some(super::view_data::parse_guides(item, parsed.0.id)?),
         None => None,
     };
-    Ok((parsed, guides))
+    let bindings = match value.get("bindings") {
+        Some(item) => super::binding::parse_bindings(item, parsed.0.id)?,
+        None => Vec::new(),
+    };
+    Ok((parsed, guides, bindings))
 }

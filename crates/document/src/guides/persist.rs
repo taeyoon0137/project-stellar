@@ -16,8 +16,10 @@ use std::fmt;
 
 use stellar_core_types::ids::StableId;
 use stellar_core_types::reserved::guides::{
-    SUBTREE_SECTION_NODE_GUIDES, SUBTREE_SECTION_VIEW_VARIANTS,
+    SUBTREE_SECTION_NODE_BINDINGS, SUBTREE_SECTION_NODE_GUIDES, SUBTREE_SECTION_VIEW_VARIANTS,
 };
+
+use crate::binding_record::BindingRecord;
 
 use super::NodeGuides;
 use crate::node_kind::NodeKind;
@@ -204,6 +206,13 @@ pub enum SectionError {
         /// 소유 node.
         owner: StableId,
     },
+    /// Binding record bytes 오류(ADR-0162).
+    Binding(String),
+    /// Binding의 target root node가 그 subtree에 없습니다.
+    ForeignBinding {
+        /// binding.
+        binding: StableId,
+    },
 }
 
 impl fmt::Display for SectionError {
@@ -214,6 +223,10 @@ impl fmt::Display for SectionError {
             SectionError::ViewVariants(e) => write!(f, "View 변수 model: {e}"),
             SectionError::ForeignGuides { owner } => {
                 write!(f, "subtree 밖 node {owner}의 가이드 기록입니다")
+            }
+            SectionError::Binding(e) => write!(f, "Binding record: {e}"),
+            SectionError::ForeignBinding { binding } => {
+                write!(f, "Binding {binding}의 target node가 subtree 밖에 있습니다")
             }
         }
     }
@@ -228,12 +241,14 @@ pub struct SubtreeSections {
     pub node_guides: Vec<NodeGuides>,
     /// View root subtree의 View model(View StableId 순).
     pub view_variants: Vec<ViewVariantModel>,
+    /// target root node가 subtree 안에 있는 Binding(binding StableId 순, ADR-0162).
+    pub bindings: Vec<BindingRecord>,
 }
 
 impl SubtreeSections {
     /// 절이 하나도 없으면 참.
     pub fn is_empty(&self) -> bool {
-        self.node_guides.is_empty() && self.view_variants.is_empty()
+        self.node_guides.is_empty() && self.view_variants.is_empty() && self.bindings.is_empty()
     }
 }
 
@@ -254,7 +269,12 @@ fn put_section(buf: &mut Vec<u8>, tag: u8, records: impl ExactSizeIterator<Item 
 }
 
 /// 확장 절 bytes(절이 없으면 빈 bytes). 호출자는 목록을 canonical 순서로 넘깁니다.
-pub fn encode_sections(guides: &[NodeGuides], variants: &[ViewVariantModel]) -> Vec<u8> {
+pub fn encode_sections(sections: &SubtreeSections) -> Vec<u8> {
+    let SubtreeSections {
+        node_guides: guides,
+        view_variants: variants,
+        bindings,
+    } = sections;
     let mut buf = Vec::new();
     put_section(
         &mut buf,
@@ -265,6 +285,11 @@ pub fn encode_sections(guides: &[NodeGuides], variants: &[ViewVariantModel]) -> 
         &mut buf,
         SUBTREE_SECTION_VIEW_VARIANTS,
         variants.iter().map(ViewVariantModel::encode),
+    );
+    put_section(
+        &mut buf,
+        SUBTREE_SECTION_NODE_BINDINGS,
+        bindings.iter().map(BindingRecord::encode),
     );
     buf
 }
@@ -353,6 +378,25 @@ pub fn decode_sections(
                     }
                     out.view_variants.push(model);
                 }
+                SUBTREE_SECTION_NODE_BINDINGS => {
+                    let binding = BindingRecord::decode(record)
+                        .map_err(|e| SectionError::Binding(e.to_string()))?;
+                    if !members.contains(&binding.node()) {
+                        return Err(SectionError::ForeignBinding {
+                            binding: binding.id,
+                        });
+                    }
+                    if out
+                        .bindings
+                        .last()
+                        .is_some_and(|last| last.id >= binding.id)
+                    {
+                        return Err(SectionError::Malformed(
+                            "Binding은 StableId 순서로 한 번씩 씁니다",
+                        ));
+                    }
+                    out.bindings.push(binding);
+                }
                 _ => return Err(SectionError::Malformed("알 수 없는 확장 절 tag")),
             }
         }
@@ -401,10 +445,11 @@ mod tests {
         let sections = SubtreeSections {
             node_guides: vec![guides(1), guides(2)],
             view_variants: vec![view_model(50)],
+            bindings: Vec::new(),
         };
-        let bytes = encode_sections(&sections.node_guides, &sections.view_variants);
+        let bytes = encode_sections(&sections);
         assert_eq!(decode_sections(&bytes, &members).unwrap(), sections);
-        assert!(encode_sections(&[], &[]).is_empty());
+        assert!(encode_sections(&SubtreeSections::default()).is_empty());
 
         // subtree 밖 owner.
         assert!(matches!(
@@ -412,13 +457,60 @@ mod tests {
             Err(SectionError::ForeignGuides { .. })
         ));
         // owner 역순, 남는 bytes, 모르는 tag, 빈 절.
-        let reversed = encode_sections(&[guides(2), guides(1)], &[]);
+        let reversed = encode_sections(&SubtreeSections {
+            node_guides: vec![guides(2), guides(1)],
+            ..SubtreeSections::default()
+        });
         assert!(decode_sections(&reversed, &members).is_err());
         let mut trailing = bytes.clone();
         trailing.push(0);
         assert!(decode_sections(&trailing, &members).is_err());
         assert!(decode_sections(&[0x7f, 1, 0, 0, 0, 0, 0, 0, 0], &members).is_err());
         assert!(decode_sections(&[SUBTREE_SECTION_NODE_GUIDES, 0, 0, 0, 0], &members).is_err());
+    }
+
+    /// Binding 절(tag 0x03, ADR-0162)은 target node가 subtree 안에 있는 binding을 id 순으로 담고, 밖 node·역순은 거부합니다.
+    #[test]
+    fn binding_section_round_trips_and_rejects_foreign_targets() {
+        use crate::binding_record::{BindingOwner, BindingRecord};
+        use stellar_core_types::property::{PropertyKey, PropertyPath};
+        use stellar_expressions::ast::{ExprNode, ExprNodeId, ExpressionAst};
+        let binding = |id: u64, node: u64| {
+            let root = ExprNodeId::new(sid(id + 500));
+            BindingRecord {
+                id: sid(id),
+                target: PropertyPath::with_keys(sid(node), vec![PropertyKey(0x0104)]),
+                value_type: stellar_expressions::types::TypeSpec::required(
+                    stellar_expressions::types::ExpressionType::Boolean,
+                ),
+                owner: BindingOwner::Node(sid(node)),
+                source: ExpressionAst::new(
+                    root,
+                    vec![ExprNode::literal(
+                        root,
+                        stellar_core_types::typed_value::TypedValue::Boolean(true),
+                    )],
+                )
+                .unwrap(),
+            }
+        };
+        let members: BTreeSet<StableId> = [sid(1), sid(2)].into();
+        let sections = SubtreeSections {
+            node_guides: vec![guides(1)],
+            bindings: vec![binding(60, 2), binding(61, 1)],
+            ..SubtreeSections::default()
+        };
+        let bytes = encode_sections(&sections);
+        assert_eq!(decode_sections(&bytes, &members).unwrap(), sections);
+        assert!(matches!(
+            decode_sections(&bytes, &[sid(1)].into()),
+            Err(SectionError::ForeignBinding { .. }) | Err(SectionError::ForeignGuides { .. })
+        ));
+        let reversed = encode_sections(&SubtreeSections {
+            bindings: vec![binding(61, 1), binding(60, 2)],
+            ..SubtreeSections::default()
+        });
+        assert!(decode_sections(&reversed, &members).is_err());
     }
 
     #[test]

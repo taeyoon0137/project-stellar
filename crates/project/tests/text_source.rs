@@ -84,6 +84,7 @@ fn fixture() -> DocumentModel {
         layout_records: Vec::new(),
         node_guides: Vec::new(),
         view_variants: Vec::new(),
+        bindings: Vec::new(),
     };
     DocumentModel::from_records(records).unwrap().0
 }

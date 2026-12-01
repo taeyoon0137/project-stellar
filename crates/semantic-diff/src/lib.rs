@@ -50,4 +50,7 @@ pub mod records;
 /// Frame 가이드·레이아웃 그리드와 View 변수·Variant의 snapshot 투영 (ADR-0126).
 pub mod guides;
 
+/// node 속성 Binding 투영(ADR-0162).
+pub mod bindings;
+
 mod text_styles;

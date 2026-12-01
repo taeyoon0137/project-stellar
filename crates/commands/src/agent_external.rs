@@ -103,6 +103,8 @@ pub enum RecordTarget {
     Guides(StableId),
     /// View의 변수·Variant model(ADR-0126).
     ViewVariants(StableId),
+    /// node 속성 Binding 하나(ADR-0162).
+    Binding(StableId),
 }
 
 impl RecordTarget {
@@ -119,6 +121,7 @@ impl RecordTarget {
             RecordChange::Context { .. } => RecordTarget::Context,
             RecordChange::Guides { node, .. } => RecordTarget::Guides(*node),
             RecordChange::ViewVariants { view, .. } => RecordTarget::ViewVariants(*view),
+            RecordChange::Binding { id, .. } => RecordTarget::Binding(*id),
         }
     }
 }

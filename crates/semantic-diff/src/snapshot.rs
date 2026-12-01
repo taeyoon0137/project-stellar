@@ -178,6 +178,11 @@ pub enum SnapshotError {
         /// 소유 node 또는 View.
         owner: StableId,
     },
+    /// Binding의 target root node 객체가 snapshot에 없습니다(ADR-0162).
+    BindingTargetMissing {
+        /// binding.
+        binding: StableId,
+    },
     /// Context requirement·Slot 공개 목록의 컴포넌트·Slot 객체가 snapshot에 없습니다(XXX.7.10).
     ContextOwnerMissing {
         /// 컴포넌트 또는 Slot.
@@ -215,6 +220,9 @@ impl fmt::Display for SnapshotError {
                     f,
                     "가이드·View 변수의 소유 객체 {owner}가 snapshot에 없습니다"
                 )
+            }
+            SnapshotError::BindingTargetMissing { binding } => {
+                write!(f, "Binding {binding}의 target node가 snapshot에 없습니다")
             }
             SnapshotError::ContextOwnerMissing { owner } => {
                 write!(

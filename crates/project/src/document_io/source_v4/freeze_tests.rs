@@ -218,9 +218,62 @@ fn new_file_kinds_have_fixed_golden_bytes() {
             .map(|(_, text)| text.as_str())
             .unwrap_or_else(|| panic!("{prefix} 파일이 없음"))
     };
-    golden("interface-v4.stellar.yaml", pick("interfaces/"));
-    golden("tokens-v4.stellar.yaml", pick("tokens/"));
+    // 식 문장을 쓰는 파일은 schema 5입니다(ADR-0161). `*-v4` golden은 옛 hex 표기의 읽기 fixture로 남깁니다.
+    golden("interface-v5.stellar.yaml", pick("interfaces/"));
+    golden("tokens-v5.stellar.yaml", pick("tokens/"));
     golden("documents-v4.stellar.yaml", pick(documents::DOCUMENTS_PATH));
+}
+
+/// 검증 기준(ADR-0161 결정 4): ADR-0161 이전에 쓴 schema 4 파일(식을 `ast` hex로 씀)은 그대로 읽히고 의미가 같으며,
+/// 다시 쓰면 식 문장을 쓴 schema 5 파일입니다. 새 파일에는 canonical bytes hex 줄이 없습니다.
+#[test]
+fn schema_four_hex_files_still_read_and_rewrite_as_formulas() {
+    let (project, files) = full_project_files();
+    let fixture = |name: &str| {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/document_io/source_v4/golden")
+                .join(name),
+        )
+        .unwrap()
+    };
+    let mut old = files.clone();
+    for (prefix, name) in [
+        ("interfaces/", "interface-v4.stellar.yaml"),
+        ("tokens/", "tokens-v4.stellar.yaml"),
+    ] {
+        let path = files
+            .keys()
+            .find(|p| p.starts_with(prefix))
+            .unwrap()
+            .clone();
+        let text = fixture(name);
+        assert!(
+            text.contains("schema_version: \"4\"") && text.contains("_ast: ")
+                || text.contains("ast: ")
+        );
+        old.insert(path, text);
+    }
+    assert_ne!(old, files);
+    let decoded = decode(&old).unwrap();
+    assert_eq!(
+        decoded.semantic_key().unwrap(),
+        project.semantic_key().unwrap()
+    );
+    let rewritten = encode(&decoded).unwrap().files;
+    for (path, text) in &rewritten {
+        assert_eq!(files.get(path), Some(text), "{path}");
+    }
+    for (path, text) in &files {
+        for line in text.lines() {
+            let longest_hex = line
+                .split(|c: char| !c.is_ascii_hexdigit())
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            assert!(longest_hex < 40, "{path}: hex 줄 {line}");
+        }
+    }
 }
 
 #[test]

@@ -160,3 +160,10 @@ guides:
 ## Migration
 
 없습니다. 새 기록은 선택 값이고 기록이 없으면 가이드·View 변수가 없는 것입니다.
+
+## 개정(2026-12-01, ADR-0161)
+
+결정 4.2의 Variant `overrides`(`VariantOverrideSet` canonical bytes hex)와 값 문장으로 쓸 수 없던 변수·Variant의 `bytes` hex를
+사람이 읽는 목록(`properties`·`structure`·`slots`)과 식 문장 값 리터럴로 바꿨습니다. 이 표기를 쓰는 View 파일은 schema
+`"5"`이고 옛 hex 표기(`"4"`)는 계속 읽습니다([ADR-0161](ADR-0161-expression-formula-text-and-readable-semantics.md) 결정 4·6).
+Consequences의 "Variant override는 텍스트 원본에서 hex입니다"는 이 개정으로 바뀝니다. chunk·snapshot·command 형식은 그대로입니다.

@@ -205,6 +205,7 @@ impl SnapshotBuilder {
             }
         }
         crate::guides::project(records, &mut objects)?;
+        crate::bindings::project(records, &mut objects)?;
         self.commit(objects)
     }
 

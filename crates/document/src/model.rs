@@ -171,6 +171,9 @@ pub struct DocumentModel {
     /// View별 변수·Variant(XVI.11.1, ADR-0126). View를 지워도 남아 있다가 같은 View가 되돌아오면 다시 보입니다. 조회·영속
     /// 레코드에는 문서 정의에 있는 View의 model만 나옵니다.
     view_variants: BTreeMap<StableId, crate::view_variant::commands::ViewVariantModel>,
+    /// node 속성 Binding(ADR-0162, binding StableId → record). 가이드처럼 target node를 지워도 남아 있다가 같은 id의
+    /// node가 되돌아오면 다시 보입니다. 조회·영속 레코드에는 target root가 살아 있는 binding만 나옵니다.
+    bindings: BTreeMap<StableId, crate::binding_record::BindingRecord>,
 }
 
 fn remove_non_node_id(ids: &mut BTreeMap<StableId, usize>, id: StableId) {
@@ -209,7 +212,72 @@ impl DocumentModel {
             context: crate::context::set::ContextSet::new(),
             guides: BTreeMap::new(),
             view_variants: BTreeMap::new(),
+            bindings: BTreeMap::new(),
         }
+    }
+
+    /// target root가 살아 있는 Binding 하나(ADR-0162).
+    pub fn binding(&self, id: StableId) -> Option<&crate::binding_record::BindingRecord> {
+        self.bindings
+            .get(&id)
+            .filter(|binding| self.payloads.contains_key(&binding.node()))
+    }
+
+    /// target root가 살아 있는 Binding 전체(binding StableId 순).
+    pub fn all_bindings(&self) -> impl Iterator<Item = &crate::binding_record::BindingRecord> + '_ {
+        self.bindings
+            .values()
+            .filter(|binding| self.payloads.contains_key(&binding.node()))
+    }
+
+    /// node `node`가 target root인 Binding(binding StableId 순).
+    pub fn node_bindings(
+        &self,
+        node: StableId,
+    ) -> impl Iterator<Item = &crate::binding_record::BindingRecord> + '_ {
+        self.all_bindings()
+            .filter(move |binding| binding.node() == node)
+    }
+
+    /// Binding을 넣거나 바꾸고 이전 record를 돌려줍니다. target root가 살아 있는 node가 아니거나, node owner가 target root가
+    /// 아니거나, 다른 살아 있는 binding이 같은 target 속성을 가지면 거부합니다. 문서 전체 id 유일성은
+    /// validator(`validate_document`)가 봅니다.
+    pub fn set_binding(
+        &mut self,
+        record: crate::binding_record::BindingRecord,
+    ) -> Result<Option<crate::binding_record::BindingRecord>, ModelError> {
+        let node = record.node();
+        if !self.payloads.contains_key(&node) {
+            return Err(ModelError::UnknownNode { id: node });
+        }
+        if record.target.keys().is_empty() {
+            return Err(ModelError::Inconsistent {
+                id: record.id,
+                reason: "binding target 경로에 key가 없습니다",
+            });
+        }
+        if matches!(record.owner, crate::binding_record::BindingOwner::Node(owner) if owner != node)
+        {
+            return Err(ModelError::Inconsistent {
+                id: record.id,
+                reason: "binding의 소유 node가 target node가 아닙니다",
+            });
+        }
+        if self
+            .all_bindings()
+            .any(|other| other.id != record.id && other.target == record.target)
+        {
+            return Err(ModelError::Inconsistent {
+                id: record.id,
+                reason: "같은 target 속성에 binding이 이미 있습니다",
+            });
+        }
+        Ok(self.bindings.insert(record.id, record))
+    }
+
+    /// Binding을 지우고 돌려줍니다(없으면 `None`).
+    pub fn remove_binding(&mut self, id: StableId) -> Option<crate::binding_record::BindingRecord> {
+        self.bindings.remove(&id)
     }
 
     /// 살아 있는 Frame의 가이드·레이아웃 그리드 기록(ADR-0126). 기록이 없으면 `None`입니다.
@@ -834,6 +902,7 @@ impl DocumentModel {
             layout_records,
             node_guides,
             view_variants,
+            bindings,
         } = records;
         let roots: Vec<StableId> = definition
             .pages
@@ -900,6 +969,9 @@ impl DocumentModel {
                 .set_view_variants(variants)
                 .map_err(LoadModelError::Model)?;
         }
+        for binding in bindings {
+            model.set_binding(binding).map_err(LoadModelError::Model)?;
+        }
         Ok((model, diagnostics))
     }
 
@@ -935,6 +1007,7 @@ impl DocumentModel {
             .filter(|(view, _)| self.definition.view_position(**view).is_some())
             .map(|(_, model)| model.clone())
             .collect();
+        records.bindings = self.all_bindings().cloned().collect();
         records.sort_canonical();
         Ok(records)
     }

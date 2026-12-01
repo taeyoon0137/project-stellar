@@ -102,6 +102,8 @@ pub struct DocumentRecords {
     pub node_guides: Vec<crate::guides::NodeGuides>,
     /// View별 변수·Variant(빈 model은 저장하지 않음, XVI.11.1, ADR-0126).
     pub view_variants: Vec<crate::view_variant::commands::ViewVariantModel>,
+    /// node 속성 Binding(target root가 살아 있는 node, binding StableId 순, ADR-0162).
+    pub bindings: Vec<crate::binding_record::BindingRecord>,
 }
 
 impl DocumentRecords {
@@ -114,6 +116,7 @@ impl DocumentRecords {
             layout_records: Vec::new(),
             node_guides: Vec::new(),
             view_variants: Vec::new(),
+            bindings: Vec::new(),
         }
     }
 
@@ -130,6 +133,7 @@ impl DocumentRecords {
         self.layout_records.sort_by_key(|r| r.node);
         self.node_guides.sort_by_key(|r| r.owner());
         self.view_variants.sort_by_key(|m| m.variables().view());
+        self.bindings.sort_by_key(|b| b.id);
     }
 }
 

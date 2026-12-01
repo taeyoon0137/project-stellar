@@ -13,7 +13,7 @@ use stellar_document::validate::validate_document;
 use super::super::text_codec::{field, fields, mapping, scalar, text};
 use super::super::text_source::TextSourceError;
 use super::css::{self, invalid, unsupported};
-use super::{node, styles, view_data, VERSION};
+use super::{node, styles, view_data};
 use crate::yaml::{write_canonical_checked, YamlValue};
 
 fn styles_value(
@@ -50,12 +50,15 @@ pub(crate) fn encode(model: &DocumentModel) -> Result<String, TextSourceError> {
         (scalar("root_frame"), scalar(css::id(view.root_frame))),
     ];
     view_fields.extend(
-        view_data::variant_fields(model.view_variants(view.id))
+        view_data::variant_fields(model.view_variants(view.id))?
             .into_iter()
             .map(|(k, v)| (scalar(k), v)),
     );
     let value = mapping([
-        ("schema_version", scalar(VERSION)),
+        (
+            "schema_version",
+            scalar(view_data::view_version(model.view_variants(view.id))),
+        ),
         (
             "document",
             mapping([
@@ -87,6 +90,7 @@ pub(crate) fn encode(model: &DocumentModel) -> Result<String, TextSourceError> {
                             Some(model.modifier_stack(record.id)),
                             model.layout_record(record.id),
                             guides.get(&record.id).copied(),
+                            &model.node_bindings(record.id).collect::<Vec<_>>(),
                         )
                     })
                     .collect::<Result<_, _>>()?,
@@ -149,7 +153,7 @@ pub(crate) fn decode(value: &YamlValue) -> Result<DocumentModel, TextSourceError
         .as_sequence()
         .ok_or_else(|| invalid("nodes는 sequence여야 합니다"))?
     {
-        let ((record, stack, layout), guides) = node::parse_document_node(item)?;
+        let ((record, stack, layout), guides, bindings) = node::parse_document_node(item)?;
         if last.is_some_and(|prev| prev >= record.id) {
             return Err(invalid("node는 StableId 오름차순, 중복 없이 씁니다"));
         }
@@ -158,10 +162,12 @@ pub(crate) fn decode(value: &YamlValue) -> Result<DocumentModel, TextSourceError
         records.modifier_stacks.extend(stack);
         records.layout_records.extend(layout);
         records.node_guides.extend(guides);
+        records.bindings.extend(bindings);
     }
+    let version = text(field(value, "schema_version")?)?;
     records
         .view_variants
-        .extend(view_data::parse_variant_fields(view, view_id)?);
+        .extend(view_data::parse_variant_fields(view, view_id, version)?);
     DocumentModel::from_records(records)
         .map(|(model, _)| model)
         .map_err(invalid)

@@ -168,9 +168,13 @@ fn sequence<'a>(value: &'a YamlValue, key: &str) -> Result<&'a [YamlValue], Text
 }
 
 fn header(format: &str) -> Vec<(YamlValue, YamlValue)> {
+    header_version(format, VERSION)
+}
+
+fn header_version(format: &str, version: &str) -> Vec<(YamlValue, YamlValue)> {
     vec![
         (scalar("format"), line(format)),
-        (scalar("schema_version"), line(VERSION)),
+        (scalar("schema_version"), line(version)),
     ]
 }
 
@@ -188,7 +192,9 @@ fn check_header(
             unsupported(format!("{format} 파일이 아닙니다")),
         ));
     }
-    if get(value, "schema_version").map_err(|e| at("schema_version", e))? != VERSION {
+    // View 파일은 Variant override 목록을 쓰면 schema 5입니다(ADR-0161 결정 4). 표기와 버전의 일치는 view_data가 봅니다.
+    let version = get(value, "schema_version").map_err(|e| at("schema_version", e))?;
+    if version != VERSION && !(format == "stellar-view" && version == super::FORMULA_VERSION) {
         return Err(at("schema_version", unsupported("텍스트 원본 버전")));
     }
     Ok(())
@@ -232,6 +238,7 @@ struct ViewLayout<'a> {
     stacks: &'a BTreeMap<StableId, &'a ModifierStack>,
     layouts: &'a BTreeMap<StableId, &'a LayoutRecord>,
     guides: &'a BTreeMap<StableId, &'a stellar_document::guides::NodeGuides>,
+    bindings: &'a BTreeMap<StableId, Vec<&'a stellar_document::binding_record::BindingRecord>>,
     sizes: BTreeMap<StableId, usize>,
 }
 
@@ -242,6 +249,7 @@ impl ViewLayout<'_> {
             Some(self.stacks.get(&id).copied()),
             self.layouts.get(&id).copied(),
             self.guides.get(&id).copied(),
+            self.bindings.get(&id).map_or(&[][..], Vec::as_slice),
         )
     }
 
@@ -575,6 +583,11 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
             children.entry(parent).or_default().push(record.id);
         }
     }
+    let mut bindings: BTreeMap<StableId, Vec<&stellar_document::binding_record::BindingRecord>> =
+        BTreeMap::new();
+    for binding in &records.bindings {
+        bindings.entry(binding.node()).or_default().push(binding);
+    }
     let mut sizes = BTreeMap::new();
     for record in &records.nodes {
         let value = node::document_node(
@@ -582,6 +595,7 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
             Some(stacks.get(&record.id).copied()),
             layouts.get(&record.id).copied(),
             guides.get(&record.id).copied(),
+            bindings.get(&record.id).map_or(&[][..], Vec::as_slice),
         )?;
         let text = write_canonical(&YamlValue::Mapping(vec![(
             scalar("nodes"),
@@ -595,6 +609,7 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
         stacks: &stacks,
         layouts: &layouts,
         guides: &guides,
+        bindings: &bindings,
         sizes,
     };
 
@@ -610,21 +625,20 @@ pub fn encode(project: &TextProject) -> Result<EncodedProject, TextSourceError> 
         for view in &page.views {
             let view_path = join(&page_dir, &format!("{}{EXT}", view_slugs[&view.id]));
             let view_dir = join(&page_dir, &view_slugs[&view.id]);
-            let mut head = header("stellar-view");
+            let model = records
+                .view_variants
+                .iter()
+                .find(|m| m.variables().view() == view.id);
+            let mut head = header_version("stellar-view", super::view_data::view_version(model));
             let mut view_fields = vec![
                 (scalar("id"), line(css::id(view.id))),
                 (scalar("display_name"), line(view.display_name())),
                 (scalar("root_frame"), line(css::id(view.root_frame))),
             ];
             view_fields.extend(
-                super::view_data::variant_fields(
-                    records
-                        .view_variants
-                        .iter()
-                        .find(|m| m.variables().view() == view.id),
-                )
-                .into_iter()
-                .map(|(k, v)| (scalar(k), v)),
+                super::view_data::variant_fields(model)?
+                    .into_iter()
+                    .map(|(k, v)| (scalar(k), v)),
             );
             head.push((scalar("view"), YamlValue::Mapping(view_fields)));
             layout.write_view(view.root_frame, &view_path, &view_dir, head, &mut files)?;
@@ -876,7 +890,8 @@ impl Reader<'_> {
             if !refs.is_empty() {
                 return Err(at(invalid("$ref 항목은 node 뒤에 씁니다")));
             }
-            let ((record, stack, layout), guides) = node::parse_document_node(item).map_err(at)?;
+            let ((record, stack, layout), guides, bindings) =
+                node::parse_document_node(item).map_err(at)?;
             if last.is_some_and(|prev| prev >= record.id) {
                 return Err(at(invalid("node는 StableId 오름차순, 중복 없이 씁니다")));
             }
@@ -888,6 +903,7 @@ impl Reader<'_> {
             self.records.modifier_stacks.extend(stack);
             self.records.layout_records.extend(layout);
             self.records.node_guides.extend(guides);
+            self.records.bindings.extend(bindings);
         }
         match root {
             FileRoot::Node(root) if !ids.contains(&root) => {
@@ -1185,7 +1201,11 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
                 let view_id = css::parse_id(get(view, "id")?)?;
                 Ok((
                     ViewDefinition::new(view_id, get(view, "display_name")?.to_owned(), root),
-                    super::view_data::parse_variant_fields(view, view_id)?,
+                    super::view_data::parse_variant_fields(
+                        view,
+                        view_id,
+                        get(&value, "schema_version")?,
+                    )?,
                 ))
             })()
             .map_err(|e| at_view(&[Step::Key("view")], Some(&view_allowed), e))?;

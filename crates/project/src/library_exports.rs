@@ -62,10 +62,12 @@ pub fn read_library_resources(
     root: &Path,
     library_id: LibraryId,
 ) -> Result<(ComponentLibrary, Vec<TokenSetSource>), ExportReadFailure> {
-    read_library_root(root, library_id).map_err(|error| match error {
-        LibraryRootError::Text(error) => source_failure(error),
-        LibraryRootError::Storage(_) | LibraryRootError::Conflict => ExportReadFailure::Corrupt,
-    })
+    read_library_root(root, library_id)
+        .map(|resources| (resources.components, resources.token_sets))
+        .map_err(|error| match error {
+            LibraryRootError::Text(error) => source_failure(error),
+            LibraryRootError::Storage(_) | LibraryRootError::Conflict => ExportReadFailure::Corrupt,
+        })
 }
 
 fn source_failure(error: TextSourceError) -> ExportReadFailure {

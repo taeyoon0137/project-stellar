@@ -342,3 +342,11 @@ AST의 reference payload `0x04`에 `u32` LE로 기록됩니다.
 
 - 해당 없음. 이 결정 전에도 후에도 binding bytes를 담은 프로젝트 파일이나 세대는 없습니다. 저장을
   처음 연결할 때는 버전 1로 씁니다. 그 뒤의 변경은 2절 규칙을 따릅니다.
+
+## 개정(2026-12-01, ADR-0162)
+
+1절 "형식에 넣지 않은 것"의 binding 배치를 [ADR-0162](ADR-0162-node-binding-persistence.md)가 정했습니다. node 속성 binding은
+target root node에 붙고, chunk는 subtree 확장 절 tag `0x03`, 텍스트 원본은 node 항목의 `bindings` 목록, semantic snapshot은
+node 객체의 `[0xED20] + binding id` 속성입니다. record bytes는 1절 버전 1 배치 그대로이며 document crate가 같은 배치를 따로
+구현하고(`stellar_document::binding_record`), 통합 시험이 `ValueBinding::to_bytes`와 byte 단위로 대조합니다. 저장된 binding은
+버전 1로 씁니다. 그래서 이 형식 버전을 올리면 2절 규칙 3(storage 스키마·migration step)이 적용됩니다.

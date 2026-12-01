@@ -6,6 +6,8 @@
 //!   거부합니다. 손실 저장은 없습니다.
 //! - View·컴포넌트 원본 v1~v3은 읽기 전용이고, 실제 편집 때만 v4로 다시 씁니다.
 
+/// node 속성 Binding 표기(ADR-0162).
+pub(crate) mod binding;
 /// 텍스트 asset catalog(V.10.9).
 pub mod catalog;
 /// Component Context 원본(XXX.7, ADR-0099).
@@ -14,6 +16,8 @@ pub mod context;
 pub(crate) mod css;
 /// 추가 root 문서(ADR-0131 결정 3).
 pub mod documents;
+/// 식 문장·값 리터럴(ADR-0161).
+pub mod formula;
 /// 컴포넌트 Property·Slot·상태 머신 원본(ADR-0131 결정 1).
 pub mod interface;
 /// registry 기반 파일 키.
@@ -37,6 +41,10 @@ pub mod view_data;
 
 /// 텍스트 원본의 쓰기 버전.
 pub const VERSION: &str = "4";
+
+/// 식을 식 문장으로 쓰는 파일(token set·Context·컴포넌트 interface)의 버전(ADR-0161 결정 4). 식 문장이 하나라도 있는
+/// 파일만 이 버전이고, 없으면 [`VERSION`] 그대로입니다.
+pub const FORMULA_VERSION: &str = "5";
 
 /// 공개 포맷 동결 전 검증(V.10.4, ADR-0131 결정 5).
 #[cfg(test)]

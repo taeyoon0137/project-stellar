@@ -774,8 +774,11 @@ fn parse_view_node(
 /// `schema_version: "3"`)은 거부합니다.
 pub fn decode(source: &str) -> Result<DocumentModel, TextSourceError> {
     let value = load_restricted(source).map_err(invalid)?;
-    if value.get("schema_version").and_then(YamlValue::as_scalar) == Some(super::source_v4::VERSION)
-    {
+    // View v4와 Variant override 목록을 쓴 View v5(ADR-0161 결정 4)는 같은 codec입니다.
+    if matches!(
+        value.get("schema_version").and_then(YamlValue::as_scalar),
+        Some(super::source_v4::VERSION | super::source_v4::FORMULA_VERSION)
+    ) {
         return super::source_v4::view::decode(&value);
     }
     fields(
@@ -843,9 +846,10 @@ pub fn decode(source: &str) -> Result<DocumentModel, TextSourceError> {
         modifier_stacks,
         // View v1·v2 원본에는 layout record가 없습니다(IX.11.6 이전 형식).
         layout_records: Vec::new(),
-        // 가이드·View 변수도 없습니다(ADR-0126 이전 형식).
+        // 가이드·View 변수·Binding도 없습니다(ADR-0126·ADR-0162 이전 형식).
         node_guides: Vec::new(),
         view_variants: Vec::new(),
+        bindings: Vec::new(),
     };
     DocumentModel::from_records(records)
         .map(|(model, _)| model)
