@@ -29,9 +29,21 @@
 //!
 //! # 저장
 //!
-//! 저장은 원본을 먼저 씁니다([`commit`]: 바뀐 파일만 저장 journal 한 거래, 기대 hash = base). 그다음 cache
-//! generation을 쓰고, 둘이 모두 맞으면 stamp를 씁니다. cache 쓰기가 실패해도 원본은 이미 저장되었고 stamp가 옛
-//! 짝이라 다음 열기가 [`OpenPlan::FromText`]로 cache를 다시 만듭니다.
+//! 저장은 원본을 먼저 씁니다([`commit`]·[`plan_source_save`]: 바뀐 파일만 저장 journal 한 거래, 기대 hash = base).
+//! 그다음 cache generation을 쓰고, 둘이 모두 맞으면 stamp를 씁니다. cache 쓰기가 실패해도 원본은 이미 저장되었고
+//! stamp가 옛 짝이라 다음 열기가 [`OpenPlan::FromText`]로 cache를 다시 만듭니다.
+//!
+//! 앱 창·CLI·MCP 저장은 [`plan_source_save`] 하나로 무엇을 쓸지 정합니다(ADR-0150).
+//!
+//! - 인코딩은 증분입니다([`super::source_v4::incremental`]). 직전 인코딩의 기록([`SourceLayout`],
+//!   `.stellar/cache/text-source.layout`)이 지금 디스크 원본을 설명하고 지금 인코더가 만든 것이며 직전 의미(레코드)를
+//!   알면, 의미가 그대로인 View·하위 파일은 렌더링하지 않습니다. 기준이 있는 인코딩이 거부하면 한 번 기준 없이 다시
+//!   인코딩합니다. 어느 쪽이든 reader가 다시 읽을 수 없는 배치는 쓰지 않습니다.
+//! - 파일 단위로 의미가 바뀐 파일만 씁니다. 렌더링한 텍스트가 디스크 bytes와 달라도, 디스크 파일을 제한 loader로 읽은
+//!   값이 새 텍스트의 값과 같으면(주석·따옴표·들여쓰기만 다름) 그 파일은 쓰지 않고 디스크 bytes를 둡니다. 그 판정은
+//!   기록에 남겨 다음 저장이 다시 읽지 않습니다. 의미가 바뀐 파일은 정규 텍스트로 쓰므로 그 파일의 주석은 사라집니다.
+//! - 컴포넌트·interface·token set 파일은 원본이 처음 생길 때만 씁니다. 이미 원본이 있으면 디스크 것을 그대로 둡니다.
+//! - 저장 뒤 base는 저장 전 base에 이번 변경을 적용한 것입니다(쓰지 않은 추가 root 문서 파일을 그대로 담음).
 //!
 //! # 원본 파일 집합
 //!
@@ -47,14 +59,20 @@ use std::path::{Path, PathBuf};
 use stellar_assets::record::AssetRecord;
 use stellar_core_types::ids::StableId;
 use stellar_document::component::definition::ComponentLibrary;
+use stellar_document::context::set::ContextSet;
 use stellar_document::model::DocumentModel;
+use stellar_document::records::DocumentRecords;
 use stellar_storage::generation::current::{read_current_pointer, CurrentPointerError};
 use stellar_storage::generation::lazy::LazyGeneration;
 use stellar_storage::hash::ContentHash;
 use stellar_storage::journal::{self, JournalChange, JournalError};
 
-use super::component_source::read_project_library;
+use super::component_source::{read_project_library, ComponentSource};
 use super::source_v4::documents;
+use super::source_v4::incremental::{
+    encode_files, encoder_fingerprint, EncodeBase, EncodedFiles, FileOutput, LayoutRecord,
+    LibraryInput, ProjectInput, ViewSplits,
+};
 use super::source_v4::project::{
     decode, encode, from_saved_documents, read_dir, TextProject, DOCUMENT_PATH,
 };
@@ -121,6 +139,23 @@ impl SourceBase {
     pub fn differs_only_in_library(&self, other: &SourceBase) -> bool {
         let changed = self.changed_paths(other);
         !changed.is_empty() && changed.iter().all(|path| is_library_path(path))
+    }
+
+    /// 이 base에 쓰기(`written`: 경로와 새 bytes hash)와 지우기(`deleted`)를 적용한 base. 바꾸지 않은 경로는 그대로
+    /// 남습니다(ADR-0151 결정 1).
+    pub fn applied<'a>(
+        &self,
+        written: impl IntoIterator<Item = (&'a String, ContentHash)>,
+        deleted: impl IntoIterator<Item = &'a String>,
+    ) -> SourceBase {
+        let mut files = self.files.clone();
+        for path in deleted {
+            files.remove(path);
+        }
+        for (path, hash) in written {
+            files.insert(path.clone(), hash);
+        }
+        SourceBase { files }
     }
 
     /// `other`와 hash가 다른 경로(추가·삭제 포함).
@@ -222,6 +257,31 @@ pub fn decode_extra_documents(
     primary: StableId,
 ) -> Result<Vec<DocumentModel>, TextSourceError> {
     documents::decode(primary, &files.files)
+}
+
+/// 원본 첫 문서(`document.stellar.yaml`)의 id. 다른 파일은 읽지 않습니다.
+pub fn source_primary(files: &BTreeMap<String, String>) -> Result<StableId, TextSourceError> {
+    let text = files
+        .get(DOCUMENT_PATH)
+        .ok_or_else(|| super::source_v4::css::invalid("document.stellar.yaml이 없습니다"))?;
+    let value = load_restricted(text)
+        .map_err(|e| super::source_v4::css::invalid(format!("{DOCUMENT_PATH}: {e}")))?;
+    let id = value
+        .get("document")
+        .and_then(|document| document.get("id"))
+        .and_then(|id| id.as_scalar())
+        .ok_or_else(|| super::source_v4::css::invalid("document.id가 없습니다"))?;
+    super::source_v4::css::parse_id(id)
+}
+
+/// 원본 catalog의 이미지 record. catalog 파일만 읽습니다.
+pub fn source_images(
+    files: &BTreeMap<String, String>,
+) -> Result<BTreeMap<StableId, AssetRecord>, TextSourceError> {
+    let text = files
+        .get(super::source_v4::catalog::CATALOG_PATH)
+        .ok_or_else(|| super::source_v4::css::invalid("asset catalog가 없습니다"))?;
+    Ok(super::source_v4::catalog::decode(text)?.images)
 }
 
 /// cache가 만들어진 원본·generation 짝.
@@ -352,6 +412,9 @@ pub struct SourceCommit {
     pub written: usize,
     /// 지운 파일 수.
     pub deleted: usize,
+    /// 원본은 썼지만 저장 기록(`.stellar/cache/text-source.layout`)을 쓰지 못한 이유. 기록은 지워져도 되는 cache라
+    /// 저장은 성공이고 다음 저장이 모든 파일을 렌더링해 기록을 다시 남깁니다. 호출자가 표시합니다.
+    pub layout_error: Option<String>,
 }
 
 /// 인코딩한 파일 집합을 base 위에 쓸 journal 변경 목록. base와 같은 파일은 빼고, base에만 있는 파일은 지웁니다.
@@ -379,31 +442,60 @@ pub fn plan_changes(base: &SourceBase, files: &BTreeMap<String, String>) -> Vec<
     changes
 }
 
-/// 원본 프로젝트를 인코딩해 `base` 위에 저장 journal 한 거래로 씁니다(바뀐 파일만). 바뀐 것이 없으면 쓰지 않고
-/// 같은 base를 돌려줍니다. 기대 hash는 base이므로 그 사이 외부가 바꾼 파일이 있으면 [`SourceCommitError::Stale`]
-/// 이고 아무것도 쓰지 않습니다.
+/// 원본 프로젝트를 인코딩해 `base` 위에 저장 journal 한 거래로 씁니다(의미가 바뀐 파일만, [`plan_source_save`]와 같은
+/// 판정). 바뀐 것이 없으면 쓰지 않고 같은 base를 돌려줍니다. 기대 hash는 base이므로 그 사이 외부가 바꾼 파일이 있으면
+/// [`SourceCommitError::Stale`]이고 아무것도 쓰지 않습니다.
 pub fn commit(
     root: &Path,
     base: &SourceBase,
     project: &TextProject,
 ) -> Result<SourceCommit, SourceCommitError> {
-    let encoded = encode(project).map_err(SourceCommitError::Encode)?;
-    commit_files(root, base, &encoded.files)
+    let records = project
+        .document
+        .to_records()
+        .map_err(|error| SourceCommitError::Encode(super::source_v4::css::invalid(error)))?;
+    let context = project.document.context().live(&project.document);
+    let plan = plan_source_save(
+        base,
+        None,
+        Some(&DocumentSave {
+            records: &records,
+            context: &context,
+            library: Some(LibraryInput {
+                components: &project.components,
+                token_sets: &project.token_sets,
+            }),
+            images: &project.images,
+            before: None,
+        }),
+        None,
+        SourceTexts::Disk(root),
+    )?;
+    commit_source_plan(root, &plan)
 }
 
-/// 이미 인코딩한 파일 집합을 [`commit`]과 같은 규칙으로 씁니다.
+/// 이미 인코딩한 파일 집합을 [`plan_changes`] 규칙(bytes 비교)으로 씁니다. 저장 뒤 base는 `base`에 이 변경을
+/// 적용한 것입니다(지우지 않은 추가 root 문서 파일을 그대로 담음, ADR-0151 결정 1).
 pub fn commit_files(
     root: &Path,
     base: &SourceBase,
     files: &BTreeMap<String, String>,
 ) -> Result<SourceCommit, SourceCommitError> {
-    let next = SourceBase::of(files);
+    let next = base.applied(
+        files
+            .iter()
+            .map(|(path, text)| (path, ContentHash::compute(text.as_bytes()))),
+        base.files
+            .keys()
+            .filter(|path| !files.contains_key(*path) && !documents::is_documents_path(path)),
+    );
     let changes = plan_changes(base, files);
     if changes.is_empty() {
         return Ok(SourceCommit {
             base: next,
             written: 0,
             deleted: 0,
+            layout_error: None,
         });
     }
     let report = match journal::commit(root, &changes, MAX_INPUT_BYTES as u64) {
@@ -426,6 +518,466 @@ pub fn commit_files(
         base: next,
         written: report.written,
         deleted: report.deleted,
+        layout_error: None,
+    })
+}
+
+/// 원본 저장 기록 파일(프로젝트 root 기준, ADR-0150 결정 3). Git 밖 로컬 cache입니다.
+pub const LAYOUT_PATH: [&str; 3] = [".stellar", "cache", "text-source.layout"];
+
+/// 기록 파일 첫 줄. 버전 2부터 다음 항목이 기록을 만든 인코더 지문([`encoder_fingerprint`])입니다.
+const LAYOUT_MAGIC: &[u8] = b"stellar-text-source-layout 2\n";
+
+/// 기록 파일 읽기 상한(bytes).
+const LAYOUT_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// 디스크 원본 상태 하나를 설명하는 저장 기록(ADR-0150 결정 3): 그 원본을 만든 인코딩의 기록과, 디스크 bytes가 정규
+/// 텍스트와 다르지만 의미가 같은 파일(손 편집)의 정규 hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceLayout {
+    /// 설명하는 원본 파일 집합 digest([`SourceBase::digest`]).
+    pub digest: ContentHash,
+    /// 디스크 bytes와 다르지만 의미가 같은 정규 텍스트의 hash(`design/` 기준 경로).
+    pub equivalent: BTreeMap<String, ContentHash>,
+    /// 인코딩 기록(View 분할·node 크기 추정).
+    pub record: LayoutRecord,
+}
+
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+struct LayoutReader<'a> {
+    bytes: &'a [u8],
+}
+
+impl LayoutReader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        if self.bytes.len() < n {
+            return None;
+        }
+        let (head, rest) = self.bytes.split_at(n);
+        self.bytes = rest;
+        Some(head)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn id(&mut self) -> Option<StableId> {
+        Some(StableId::from_bytes(self.take(16)?.try_into().ok()?))
+    }
+
+    fn text(&mut self) -> Option<String> {
+        let len = self.u32()? as usize;
+        String::from_utf8(self.take(len)?.to_vec()).ok()
+    }
+
+    fn hash(&mut self) -> Option<ContentHash> {
+        self.text()?.parse().ok()
+    }
+}
+
+impl SourceLayout {
+    /// 이 기록이 `base` 원본 상태를 설명하는지.
+    pub fn describes(&self, base: &SourceBase) -> bool {
+        self.digest == base.digest()
+    }
+
+    /// 기록 파일 bytes: 첫 줄, 인코더 지문, digest, 손 편집 파일, View 분할, node 크기, 끝에 앞 bytes 전체의 SHA-256.
+    pub fn encode(&self) -> Vec<u8> {
+        self.encode_by(&encoder_fingerprint())
+    }
+
+    /// [`SourceLayout::encode`]와 같고 인코더 지문이 `encoder`입니다.
+    fn encode_by(&self, encoder: &str) -> Vec<u8> {
+        let mut out = LAYOUT_MAGIC.to_vec();
+        put_bytes(&mut out, encoder.as_bytes());
+        put_bytes(&mut out, self.digest.to_string().as_bytes());
+        out.extend_from_slice(&(self.equivalent.len() as u32).to_le_bytes());
+        for (path, hash) in &self.equivalent {
+            put_bytes(&mut out, path.as_bytes());
+            put_bytes(&mut out, hash.to_string().as_bytes());
+        }
+        out.extend_from_slice(&(self.record.views.len() as u32).to_le_bytes());
+        for (view, splits) in &self.record.views {
+            out.extend_from_slice(&view.to_bytes());
+            out.extend_from_slice(&splits.root.to_bytes());
+            out.extend_from_slice(&(splits.splits.len() as u32).to_le_bytes());
+            for id in &splits.splits {
+                out.extend_from_slice(&id.to_bytes());
+            }
+        }
+        out.extend_from_slice(&(self.record.sizes.len() as u32).to_le_bytes());
+        for (id, size) in &self.record.sizes {
+            out.extend_from_slice(&id.to_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+        }
+        let check = ContentHash::compute(&out);
+        out.extend_from_slice(check.digest());
+        out
+    }
+
+    /// [`SourceLayout::encode`] bytes를 읽습니다. 형식이 다르거나 끝 hash가 맞지 않거나 다른 인코더(분할 규칙·writer
+    /// 판)가 만든 기록이면 `None`(기록 없음으로 봄)입니다.
+    pub fn decode(bytes: &[u8]) -> Option<SourceLayout> {
+        let body = bytes.strip_prefix(LAYOUT_MAGIC)?;
+        let (body, check) = body.split_at(body.len().checked_sub(32)?);
+        let (all, _) = bytes.split_at(bytes.len() - 32);
+        if ContentHash::compute(all).digest().as_slice() != check {
+            return None;
+        }
+        let mut reader = LayoutReader { bytes: body };
+        if reader.text()? != encoder_fingerprint() {
+            return None;
+        }
+        let digest = reader.hash()?;
+        let mut equivalent = BTreeMap::new();
+        for _ in 0..reader.u32()? {
+            let path = reader.text()?;
+            equivalent.insert(path, reader.hash()?);
+        }
+        let mut record = LayoutRecord::default();
+        for _ in 0..reader.u32()? {
+            let view = reader.id()?;
+            let root = reader.id()?;
+            let mut splits = BTreeSet::new();
+            for _ in 0..reader.u32()? {
+                splits.insert(reader.id()?);
+            }
+            record.views.insert(view, ViewSplits { root, splits });
+        }
+        for _ in 0..reader.u32()? {
+            let id = reader.id()?;
+            record.sizes.insert(id, reader.u32()?);
+        }
+        reader.bytes.is_empty().then_some(SourceLayout {
+            digest,
+            equivalent,
+            record,
+        })
+    }
+
+    /// `old`를 설명하는 기록을, 문서 밖 의미 파일(컴포넌트·token)에서만 다른 `new`를 설명하도록 고칩니다. 문서
+    /// 파일까지 다르면 `None`입니다(그 기록은 더 쓰지 않음).
+    pub fn rebased(&self, old: &SourceBase, new: &SourceBase) -> Option<SourceLayout> {
+        if !self.describes(old) {
+            return None;
+        }
+        let changed = old.changed_paths(new);
+        if changed.iter().any(|path| !is_library_path(path)) {
+            return None;
+        }
+        let mut layout = self.clone();
+        layout.digest = new.digest();
+        layout.equivalent.retain(|path, _| !changed.contains(path));
+        Some(layout)
+    }
+}
+
+fn layout_path(root: &Path) -> PathBuf {
+    LAYOUT_PATH
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
+/// 저장 기록을 읽습니다. 없거나 깨졌으면 `None`입니다(다음 저장이 모든 파일을 렌더링하고 다시 씀).
+pub fn read_layout(root: &Path) -> Option<SourceLayout> {
+    let bytes = stellar_storage::source_file::read(&layout_path(root), LAYOUT_LIMIT).ok()?;
+    SourceLayout::decode(&bytes)
+}
+
+/// 저장 기록을 temp 파일 → rename으로 씁니다(`.stellar/cache/.gitignore`도 맞춤). 기록은 지워져도 되는 cache라
+/// fsync하지 않습니다. 중단으로 내용이 잘리면 끝 hash가 맞지 않아 기록 없음으로 읽힙니다([`SourceLayout::decode`]).
+pub fn write_layout(root: &Path, layout: &SourceLayout) -> io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    stellar_storage::location::ensure_cache_ignore(root)?;
+    let target = layout_path(root);
+    let temp = target.with_file_name(format!(
+        ".text-source.layout.tmp-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    // 이미 있는 이름(심어 둔 symlink 포함)은 열지 않습니다.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let written = file
+        .write_all(&layout.encode())
+        .and_then(|()| std::fs::rename(&temp, &target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
+/// 저장할 문서 하나(첫 root 문서)와 문서 밖 의미.
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentSave<'a> {
+    /// 문서 레코드.
+    pub records: &'a DocumentRecords,
+    /// 영속 Component Context.
+    pub context: &'a ContextSet,
+    /// 컴포넌트·token set. `None`이면 원본의 그 파일을 그대로 둡니다(원본이 이미 있을 때).
+    pub library: Option<LibraryInput<'a>>,
+    /// catalog 이미지 record.
+    pub images: &'a BTreeMap<StableId, AssetRecord>,
+    /// 디스크 원본과 같은 의미인 직전 레코드(알면 증분 인코딩).
+    pub before: Option<&'a DocumentRecords>,
+}
+
+/// 파일별 판정에 쓸 디스크 원본 내용.
+#[derive(Debug, Clone, Copy)]
+pub enum SourceTexts<'a> {
+    /// 이미 읽은 내용(`design/` 기준 경로 → 내용). base를 만든 그 bytes여야 합니다.
+    Memory(&'a BTreeMap<String, String>),
+    /// 필요한 파일만 프로젝트 root에서 읽습니다. 읽은 bytes가 base hash와 다르면 그 파일은 정규 텍스트로 씁니다
+    /// (journal 기대 hash가 외부 변경을 거부함).
+    Disk(&'a Path),
+}
+
+impl SourceTexts<'_> {
+    fn text(&self, path: &str, expected: &ContentHash) -> Option<String> {
+        match self {
+            SourceTexts::Memory(files) => files.get(path).cloned(),
+            SourceTexts::Disk(root) => {
+                let bytes = stellar_storage::source_file::read(
+                    &root.join(DESIGN_DIR).join(path),
+                    MAX_INPUT_BYTES as u64,
+                )
+                .ok()?;
+                (ContentHash::compute(&bytes) == *expected)
+                    .then(|| String::from_utf8(bytes).ok())
+                    .flatten()
+            }
+        }
+    }
+}
+
+/// 원본 저장 계획([`plan_source_save`]).
+#[derive(Debug, Clone)]
+pub struct SourcePlan {
+    /// 저장 journal 변경(바뀐 파일만).
+    pub changes: Vec<JournalChange>,
+    /// 저장 뒤 base(저장 전 base에 변경을 적용한 것).
+    pub next: SourceBase,
+    /// 저장 뒤 원본을 설명하는 기록.
+    pub layout: SourceLayout,
+    /// 쓸 파일 수.
+    pub writes: usize,
+    /// 지울 파일 수.
+    pub deletes: usize,
+    /// 렌더링한 파일 수(쓰지 않은 것 포함).
+    pub rendered: usize,
+    /// 기록이 입력 기록과 달라 다시 써야 하는지.
+    pub layout_changed: bool,
+}
+
+/// 디스크 파일과 새 정규 텍스트가 같은 의미인지: 제한 loader로 읽은 값이 같거나, 컴포넌트 원본이면 디스크 파일을
+/// 읽어 다시 쓴 정규 텍스트가 같습니다(옛 v1~v3 문법 포함).
+fn same_meaning(path: &str, disk: &str, new: &str) -> bool {
+    if let (Ok(a), Ok(b)) = (load_restricted(disk), load_restricted(new)) {
+        if a == b {
+            return true;
+        }
+    }
+    path.starts_with("components/")
+        && ComponentSource::from_text(disk)
+            .and_then(|source| source.to_text())
+            .is_ok_and(|text| text == new)
+}
+
+/// 문서(첫 root 문서)와 추가 root 문서를 `base` 원본 위에 저장할 계획을 세웁니다(모듈 문서 "저장", ADR-0150·0151).
+///
+/// `layout`이 `base`를 설명하고 `document.before`가 있으면 증분 인코딩합니다. `document`가 `None`이면 첫 문서 파일은
+/// 다루지 않습니다(바뀌지 않음). `extras`가 있으면 `(첫 문서 id, 추가 root 문서 전부)`를 `documents/`로 다시 인코딩하고
+/// 그 폴더에서 결과에 없는 파일은 지웁니다. 없으면 추가 root 문서 파일은 그대로입니다. 인코딩할 수 없으면
+/// [`SourceCommitError::Encode`]입니다. 파일은 쓰지 않습니다.
+pub fn plan_source_save(
+    base: &SourceBase,
+    layout: Option<&SourceLayout>,
+    document: Option<&DocumentSave<'_>>,
+    extras: Option<(StableId, &[&DocumentModel])>,
+    texts: SourceTexts<'_>,
+) -> Result<SourcePlan, SourceCommitError> {
+    let layout = layout.filter(|layout| layout.describes(base));
+    let has_base = layout.is_some() && document.is_some_and(|document| document.before.is_some());
+    let encode_document = |incremental: bool| -> Result<Option<EncodedFiles>, SourceCommitError> {
+        let Some(document) = document else {
+            return Ok(None);
+        };
+        let input = ProjectInput {
+            records: document.records,
+            context: document.context,
+            library: document.library,
+            images: document.images,
+        };
+        let base_record = match (incremental, layout, document.before) {
+            (true, Some(layout), Some(records)) => Some(EncodeBase {
+                records,
+                layout: &layout.record,
+            }),
+            _ => None,
+        };
+        encode_files(&input, base_record.as_ref())
+            .map(Some)
+            .map_err(SourceCommitError::Encode)
+    };
+    // 기준이 있는 인코딩이 거부하면(기록이 문서와 맞지 않는 경우 포함) 한 번 기준 없이 다시 인코딩합니다. 그래도
+    // 거부하면 원본이 담을 수 없는 결과입니다.
+    let mut encoded = match encode_document(has_base) {
+        Err(_) if has_base => encode_document(false)?,
+        result => result?,
+    };
+    // 그대로 둔 파일은 디스크에 있어야 합니다. 기록이 디스크와 맞지 않으면 모든 파일을 렌더링합니다.
+    if encoded.as_ref().is_some_and(|encoded| {
+        encoded.files.iter().any(|(path, output)| {
+            *output == FileOutput::Unchanged && !base.files.contains_key(path)
+        })
+    }) {
+        encoded = encode_document(false)?;
+    }
+    let mut outputs: BTreeMap<String, FileOutput> = BTreeMap::new();
+    let mut record = layout
+        .map(|layout| layout.record.clone())
+        .unwrap_or_default();
+    if let Some(encoded) = &encoded {
+        outputs.extend(encoded.files.clone());
+        record = encoded.layout.clone();
+    }
+    let extras_encoded = extras.is_some();
+    if let Some((primary, models)) = extras {
+        let copies = models
+            .iter()
+            .map(|model| documents::copy_model(model))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(SourceCommitError::Encode)?;
+        let files = documents::encode(primary, &copies).map_err(SourceCommitError::Encode)?;
+        outputs.extend(
+            files
+                .into_iter()
+                .map(|(path, text)| (path, FileOutput::Rendered(text))),
+        );
+    }
+    let owns = |path: &str| {
+        encoded.as_ref().is_some_and(|encoded| encoded.owns(path))
+            || (extras_encoded && documents::is_documents_path(path))
+    };
+
+    let mut changes = Vec::new();
+    let mut written: Vec<(String, ContentHash)> = Vec::new();
+    let mut deleted: Vec<String> = Vec::new();
+    let mut equivalent: BTreeMap<String, ContentHash> = BTreeMap::new();
+    let mut rendered = 0;
+    for (path, output) in &outputs {
+        let disk = base.files.get(path);
+        let text = match output {
+            FileOutput::Unchanged => {
+                if let Some(hash) = layout.and_then(|layout| layout.equivalent.get(path)) {
+                    equivalent.insert(path.clone(), *hash);
+                }
+                continue;
+            }
+            FileOutput::Rendered(text) => text,
+        };
+        rendered += 1;
+        let hash = ContentHash::compute(text.as_bytes());
+        if let Some(disk) = disk {
+            if *disk == hash {
+                continue;
+            }
+            // 손 편집(주석·따옴표·들여쓰기)만 다른 파일은 쓰지 않습니다. 기록에 같은 판정이 있으면 다시 읽지 않습니다.
+            let known = layout.and_then(|layout| layout.equivalent.get(path)) == Some(&hash);
+            if known
+                || texts
+                    .text(path, disk)
+                    .is_some_and(|current| same_meaning(path, &current, text))
+            {
+                equivalent.insert(path.clone(), hash);
+                continue;
+            }
+        }
+        changes.push(JournalChange::write(
+            format!("{DESIGN_DIR}/{path}"),
+            text.as_bytes().to_vec(),
+            disk.copied(),
+        ));
+        written.push((path.clone(), hash));
+    }
+    for (path, hash) in &base.files {
+        if owns(path) && !outputs.contains_key(path) {
+            changes.push(JournalChange::delete(format!("{DESIGN_DIR}/{path}"), *hash));
+            deleted.push(path.clone());
+        }
+    }
+    // 렌더링하지 않은 경로(문서 밖 의미 파일 등)의 손 편집 판정은 그대로 둡니다.
+    if let Some(layout) = layout {
+        for (path, hash) in &layout.equivalent {
+            if !outputs.contains_key(path) && !deleted.contains(path) {
+                equivalent.insert(path.clone(), *hash);
+            }
+        }
+    }
+    let next = base.applied(written.iter().map(|(p, h)| (p, *h)), deleted.iter());
+    let next_layout = SourceLayout {
+        digest: next.digest(),
+        equivalent,
+        record,
+    };
+    // 첫 문서를 인코딩하지 않았고 맞는 기록도 없었으면 남길 기록이 없습니다(빈 기록을 쓰지 않음).
+    let layout_changed = (encoded.is_some() || layout.is_some()) && layout != Some(&next_layout);
+    Ok(SourcePlan {
+        writes: written.len(),
+        deletes: deleted.len(),
+        rendered,
+        changes,
+        layout_changed,
+        layout: next_layout,
+        next,
+    })
+}
+
+/// [`plan_source_save`] 계획을 저장 journal 한 거래로 쓰고(바뀐 것이 없으면 쓰지 않음) 저장 기록을 남깁니다. 기록을
+/// 쓰지 못해도 저장은 성공입니다(다음 저장이 모든 파일을 렌더링함). 그 이유는 [`SourceCommit::layout_error`]입니다.
+pub fn commit_source_plan(
+    root: &Path,
+    plan: &SourcePlan,
+) -> Result<SourceCommit, SourceCommitError> {
+    let (written, deleted) = if plan.changes.is_empty() {
+        (0, 0)
+    } else {
+        match journal::commit(root, &plan.changes, MAX_INPUT_BYTES as u64) {
+            Ok(report) => (report.written, report.deleted),
+            Err(JournalError::Stale { paths }) => {
+                let prefix = format!("{DESIGN_DIR}/");
+                return Err(SourceCommitError::Stale {
+                    paths: paths
+                        .into_iter()
+                        .map(|path| {
+                            path.strip_prefix(&prefix)
+                                .map_or(path.clone(), str::to_owned)
+                        })
+                        .collect(),
+                });
+            }
+            Err(error) => return Err(SourceCommitError::Journal(error)),
+        }
+    };
+    let layout_error = plan
+        .layout_changed
+        .then(|| write_layout(root, &plan.layout).err())
+        .flatten()
+        .map(|error| error.to_string());
+    Ok(SourceCommit {
+        base: plan.next.clone(),
+        written,
+        deleted,
+        layout_error,
     })
 }
 
@@ -690,6 +1242,248 @@ mod tests {
         std::fs::write(stamp_path(&dir), b"stellar-text-source-stamp 1\nsource x\n").unwrap();
         assert_eq!(read_stamp(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn sample_layout(base: &SourceBase) -> SourceLayout {
+        let id = |n: u8| StableId::from_bytes([n; 16]);
+        let mut record = LayoutRecord::default();
+        record.views.insert(
+            id(1),
+            ViewSplits {
+                root: id(2),
+                splits: [id(3), id(4)].into(),
+            },
+        );
+        record.sizes.insert(id(2), 300);
+        record.sizes.insert(id(3), 70_000);
+        SourceLayout {
+            digest: base.digest(),
+            equivalent: [("pages/p/v.stellar.yaml".to_owned(), hash(9))].into(),
+            record,
+        }
+    }
+
+    #[test]
+    fn the_layout_record_round_trips_and_damaged_bytes_read_as_no_record() {
+        let files: BTreeMap<String, String> = [("document.stellar.yaml", "x")]
+            .into_iter()
+            .map(|(p, t)| (p.to_owned(), t.to_owned()))
+            .collect();
+        let base = SourceBase::of(&files);
+        let layout = sample_layout(&base);
+        let bytes = layout.encode();
+        assert_eq!(SourceLayout::decode(&bytes), Some(layout.clone()));
+        assert!(layout.describes(&base));
+        let mut damaged = bytes.clone();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 1;
+        assert_eq!(SourceLayout::decode(&damaged), None, "끝 hash가 맞지 않음");
+        assert_eq!(SourceLayout::decode(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(SourceLayout::decode(b"other"), None);
+        // 다른 인코더(분할 규칙·writer 판)가 만든 기록과 옛 버전 1 기록은 기록 없음입니다(ADR-0150 Compatibility).
+        assert_eq!(SourceLayout::decode(&layout.encode_by("v4 r0")), None);
+        let mut version_one = b"stellar-text-source-layout 1\n".to_vec();
+        version_one.extend_from_slice(&bytes[LAYOUT_MAGIC.len()..bytes.len() - 32]);
+        let check = ContentHash::compute(&version_one);
+        version_one.extend_from_slice(check.digest());
+        assert_eq!(SourceLayout::decode(&version_one), None);
+    }
+
+    #[test]
+    fn a_layout_rebases_over_library_only_changes() {
+        let a: BTreeMap<String, String> = [
+            ("document.stellar.yaml", "1"),
+            ("pages/p/v.stellar.yaml", "2"),
+            ("tokens/t.stellar.yaml", "3"),
+        ]
+        .into_iter()
+        .map(|(p, t)| (p.to_owned(), t.to_owned()))
+        .collect();
+        let mut b = a.clone();
+        b.insert("tokens/t.stellar.yaml".into(), "4".into());
+        let mut c = a.clone();
+        c.insert("pages/p/v.stellar.yaml".into(), "5".into());
+        let (base_a, base_b, base_c) = (SourceBase::of(&a), SourceBase::of(&b), SourceBase::of(&c));
+        let layout = sample_layout(&base_a);
+        let rebased = layout.rebased(&base_a, &base_b).unwrap();
+        assert!(rebased.describes(&base_b));
+        assert_eq!(rebased.record, layout.record);
+        assert_eq!(
+            layout.rebased(&base_a, &base_c),
+            None,
+            "문서 파일이 바뀌면 기록을 버림"
+        );
+        assert_eq!(layout.rebased(&base_b, &base_b), None, "다른 원본의 기록");
+    }
+
+    #[test]
+    fn the_base_after_a_commit_keeps_unwritten_extra_root_document_files() {
+        // 첫 문서만 쓴 저장 뒤 base에도 추가 root 문서 파일이 남아야 stamp가 실제 원본과 짝입니다(ADR-0151 결정 1).
+        let dir = std::env::temp_dir().join(format!(
+            "stellar-commit-extra-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(DESIGN_DIR).join("documents")).unwrap();
+        let disk: BTreeMap<String, String> = [
+            ("document.stellar.yaml", "old"),
+            ("documents.stellar.yaml", "list"),
+            ("documents/x/document.stellar.yaml", "x"),
+        ]
+        .into_iter()
+        .map(|(p, t)| (p.to_owned(), t.to_owned()))
+        .collect();
+        for (path, text) in &disk {
+            let target = dir.join(DESIGN_DIR).join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, text).unwrap();
+        }
+        let base = SourceBase::of(&disk);
+        let files: BTreeMap<String, String> = [("document.stellar.yaml", "new")]
+            .into_iter()
+            .map(|(p, t)| (p.to_owned(), t.to_owned()))
+            .collect();
+        let commit = commit_files(&dir, &base, &files).unwrap();
+        let mut now = disk.clone();
+        now.insert("document.stellar.yaml".into(), "new".into());
+        assert_eq!(commit.base, SourceBase::of(&now));
+        assert_eq!(
+            commit.base,
+            read_source_dir(&dir.join(DESIGN_DIR))
+                .map(|files| SourceBase::of(&files))
+                .unwrap()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// View 둘: 첫 View는 root 10 아래 Frame 11·12, 둘째 View는 root 20 아래 Frame 21.
+    fn two_view_document() -> DocumentModel {
+        use stellar_core_types::order_key::OrderKey;
+        use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
+        use stellar_document::frame::FramePayload;
+        use stellar_document::records::{NodePayload, NodeRecord};
+        let id = |n: u64| StableId::new_v7(4_300_000_000 + n, 0x0123, n);
+        let frame = |n: u64, parent: Option<u64>, index: usize| NodeRecord {
+            id: id(n),
+            parent: parent.map(id),
+            order_key: OrderKey::evenly_spaced(2)[index].clone(),
+            visible: true,
+            locked: false,
+            display_name: format!("node {n}"),
+            payload: NodePayload::Frame(FramePayload::default()),
+        };
+        let mut definition = DocumentDefinition::new(id(1), "문서".into());
+        let mut page = PageDefinition::new(id(2), "페이지".into());
+        page.add_view(ViewDefinition::new(id(3), "첫 화면".into(), id(10)))
+            .unwrap();
+        page.add_view(ViewDefinition::new(id(4), "둘째 화면".into(), id(20)))
+            .unwrap();
+        definition.add_page(page).unwrap();
+        let mut records = DocumentRecords::new(definition);
+        records.nodes.extend([
+            frame(10, None, 0),
+            frame(20, None, 1),
+            frame(11, Some(10), 0),
+            frame(12, Some(10), 1),
+            frame(21, Some(20), 0),
+        ]);
+        DocumentModel::from_records(records).unwrap().0
+    }
+
+    #[test]
+    fn a_record_the_incremental_encoding_rejects_falls_back_to_full_encoding() {
+        // 옛 판의 크기 추정처럼 기록이 지금 인코더와 맞지 않아 기준이 있는 인코딩이 거부하면, 기준 없이 다시
+        // 인코딩합니다(ADR-0150 결정 3).
+        let model = two_view_document();
+        let records = model.to_records().unwrap();
+        let context = model.context().live(&model);
+        let images = BTreeMap::new();
+        let full = encode_files(
+            &ProjectInput {
+                records: &records,
+                context: &context,
+                library: None,
+                images: &images,
+            },
+            None,
+        )
+        .unwrap();
+        let disk = full.clone().into_rendered().unwrap();
+        let base = SourceBase::of(&disk);
+        let node = *records
+            .nodes
+            .iter()
+            .find(|node| node.display_name == "node 11")
+            .map(|node| &node.id)
+            .unwrap();
+        let mut record = full.layout.clone();
+        record.sizes.insert(node, 2_000_000);
+        let layout = SourceLayout {
+            digest: base.digest(),
+            equivalent: BTreeMap::new(),
+            record,
+        };
+        let mut next = DocumentModel::from_records(records.clone()).unwrap().0;
+        let renamed = records
+            .nodes
+            .iter()
+            .find(|node| node.display_name == "node 12")
+            .unwrap()
+            .id;
+        next.set_display_name(renamed, "바뀐 이름".into()).unwrap();
+        let next_records = next.to_records().unwrap();
+        let save = DocumentSave {
+            records: &next_records,
+            context: &context,
+            library: None,
+            images: &images,
+            before: Some(&records),
+        };
+        let input = ProjectInput {
+            records: &next_records,
+            context: &context,
+            library: None,
+            images: &images,
+        };
+        assert!(
+            encode_files(
+                &input,
+                Some(&EncodeBase {
+                    records: &records,
+                    layout: &layout.record,
+                }),
+            )
+            .is_err(),
+            "기록의 크기 추정으로는 파일 상한을 지킬 수 없음"
+        );
+        let plan = plan_source_save(
+            &base,
+            Some(&layout),
+            Some(&save),
+            None,
+            SourceTexts::Memory(&disk),
+        )
+        .expect("기준 없이 다시 인코딩");
+        assert_eq!(plan.writes, 1, "바뀐 View 파일 하나만 씀");
+        let expected = encode_files(&input, None).unwrap();
+        assert_eq!(plan.layout.record, expected.layout);
+    }
+
+    #[test]
+    fn same_meaning_accepts_comments_quotes_and_indentation_only() {
+        let canonical = "format: stellar-view\nview:\n  id: a\n";
+        assert!(same_meaning(
+            "pages/p/v.stellar.yaml",
+            "# 메모\nformat: \"stellar-view\"\nview:\n    id: 'a'   # 끝 주석\n",
+            canonical
+        ));
+        assert!(!same_meaning(
+            "pages/p/v.stellar.yaml",
+            "format: stellar-view\nview:\n  id: b\n",
+            canonical
+        ));
+        assert!(!same_meaning("pages/p/v.stellar.yaml", "{{", canonical));
     }
 
     #[test]

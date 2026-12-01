@@ -14,6 +14,8 @@ pub mod context;
 pub(crate) mod css;
 /// 추가 root 문서(ADR-0131 결정 3).
 pub mod documents;
+/// 증분 인코딩(ADR-0150).
+pub mod incremental;
 /// 컴포넌트 Property·Slot·상태 머신 원본(ADR-0131 결정 1).
 pub mod interface;
 /// registry 기반 파일 키.
@@ -41,5 +43,6 @@ pub const VERSION: &str = "4";
 /// 공개 포맷 동결 전 검증(V.10.4, ADR-0131 결정 5).
 #[cfg(test)]
 pub(crate) mod freeze_tests;
+mod incremental_tests;
 #[cfg(test)]
 mod tests;

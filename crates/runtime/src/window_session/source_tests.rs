@@ -689,9 +689,9 @@ fn a_library_only_source_change_is_taken_even_by_a_dirty_window() {
 
 #[test]
 fn a_cache_opened_window_saving_over_a_library_only_change_keeps_its_own_save() {
-    // cache로 연 창은 문서 밖 의미를 모르므로 writer가 디스크 원본에서 읽습니다. 그 사이 token 파일만 바뀌었으면
-    // writer는 디스크 base 위에 쓰고, 창은 그 저장을 자기 저장으로 받아야 합니다(다음 저장이 자기 저장을 stale로
-    // 보지 않음).
+    // cache로 연 창은 문서 밖 의미를 모릅니다. writer는 원본 전체를 읽지 않고 컴포넌트·token 파일을 건드리지 않으므로
+    // (ADR-0150 결정 4), 그 사이 token 파일만 바뀌어도 저장은 성공하고 그 파일은 그대로입니다. 창은 그 저장을 자기
+    // 저장으로 받고(다음 저장이 자기 저장을 stale로 보지 않음), token 변화는 외부 변경 반영이 받습니다.
     let project = saved_project("source-cache-library");
     let locks = TempDir::new("source-cache-library-locks");
     drop(open(&project, &locks, 1));
@@ -707,12 +707,22 @@ fn a_cache_opened_window_saving_over_a_library_only_change_keeps_its_own_save() 
     let outcome = a.save_now().unwrap();
     assert_eq!(outcome.source_files, 1, "View 파일 하나만 씀");
     assert!(!a.has_unsaved_changes(), "저장을 반영함");
+    let disk = read_source(project.path()).unwrap().unwrap().base;
     assert_eq!(
-        a.source_base(),
-        Some(&read_source(project.path()).unwrap().unwrap().base),
-        "창의 원본 base가 디스크와 같음"
+        a.source_base()
+            .unwrap()
+            .changed_paths(&disk)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![path.clone()],
+        "창의 원본 base는 token 파일만 디스크와 다름"
     );
     assert_eq!(a.stale_state().unwrap(), None, "자기 저장은 stale이 아님");
+    match a.sync_external(command(43)) {
+        ExternalSync::Applied { changes: None, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(a.source_base(), Some(&disk), "반영 뒤 base가 디스크와 같음");
     a.apply(&rename(a.document().unwrap(), 42, 12, "다음 편집"), 0)
         .unwrap();
     assert!(a.save_now().unwrap().wrote_anything(), "다음 저장도 성공");
@@ -921,4 +931,231 @@ fn an_external_context_source_edit_reaches_the_open_window_and_is_not_overwritte
     let saved = text.document().model().context();
     assert_eq!(saved.key(spacing.id()).map(|k| k.name()), Some("space"));
     assert_eq!(saved.key(radius.id()).map(|k| k.name()), Some("radius"));
+}
+
+/// 원본 파일(`design/` 기준) 전체 내용.
+fn design_files(root: &Path) -> std::collections::BTreeMap<String, String> {
+    stellar_project::document_io::session::read_source_dir(&root.join("design")).unwrap()
+}
+
+/// `prefix`로 시작하는 원본 파일 하나에 손 편집(맨 위 주석, 첫 줄 plain 값을 따옴표 표기로)을 넣고 그 경로를
+/// 돌려줍니다. 읽은 값은 같습니다.
+fn hand_edit(root: &Path, prefix: &str) -> String {
+    let files = design_files(root);
+    let (path, text) = files
+        .iter()
+        .find(|(path, _)| path.starts_with(prefix))
+        .unwrap_or_else(|| panic!("{prefix} 파일"));
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let value = lines[0]
+        .strip_prefix("format: ")
+        .expect("첫 줄은 format")
+        .to_owned();
+    lines[0] = format!("format: \"{value}\"");
+    let edited = format!("# 메모: 손으로 적은 설명\n{}\n", lines.join("\n"));
+    std::fs::write(root.join("design").join(path), edited).unwrap();
+    path.clone()
+}
+
+/// 두 원본 파일 집합에서 내용이 다른 경로.
+fn changed(
+    before: &std::collections::BTreeMap<String, String>,
+    after: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn a_window_keeps_hand_edited_files_on_open_and_on_an_unrelated_save() {
+    // 손으로 주석·따옴표를 단 다른 View 파일과 catalog는 열기의 맞춤 쓰기와 관계없는 저장이 다시 쓰지 않습니다
+    // (ADR-0150 결정 2).
+    let project = saved_project("source-hand");
+    let locks = TempDir::new("source-hand-locks");
+    drop(open(&project, &locks, 1));
+    let view_of_20 = design_files(project.path())
+        .iter()
+        .find(|(path, text)| path.starts_with("pages/") && text.contains("둘째 화면"))
+        .map(|(path, _)| path.clone())
+        .unwrap();
+    let edited = [
+        hand_edit(project.path(), &view_of_20),
+        hand_edit(project.path(), "assets/catalog"),
+    ];
+    let before = design_files(project.path());
+
+    // 원본이 바뀌었으므로 원본에서 열고 cache를 다시 만듭니다. 원본 파일은 쓰지 않습니다.
+    let mut a = open(&project, &locks, 2);
+    assert_eq!(a.open_plan(), OpenPlan::FromText);
+    assert_eq!(
+        changed(&before, &design_files(project.path())),
+        Vec::<String>::new(),
+        "열기가 손 편집 파일을 다시 쓰지 않음"
+    );
+    assert!(stamped(project.path()));
+
+    a.apply(&rename(a.document().unwrap(), 50, 11, "창 편집"), 0)
+        .unwrap();
+    assert_eq!(a.save_now().unwrap().source_files, 1);
+    let after = design_files(project.path());
+    let paths = changed(&before, &after);
+    assert_eq!(paths.len(), 1, "편집한 View 파일만: {paths:?}");
+    assert!(!edited.contains(&paths[0]));
+    for path in &edited {
+        assert_eq!(before[path], after[path], "{path}: 손 편집 그대로");
+    }
+    assert!(stamped(project.path()));
+    let b = open(&project, &locks, 3);
+    assert_eq!(b.open_plan(), OpenPlan::Cache);
+    assert_eq!(name_of(&b, 11), "창 편집");
+}
+
+/// 원본에 추가 root 문서(`documents/`, [`other_document`])를 더하고 cache를 원본의 모든 root 문서로 다시 만듭니다.
+fn add_other_document(project: &TempDir) {
+    let files =
+        stellar_project::document_io::source_v4::documents::encode(sid(1), &[other_document()])
+            .unwrap();
+    for (path, text) in files {
+        let target = project.path().join("design").join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    }
+    stellar_project::cache::rebuild_from_text(project.path()).unwrap();
+}
+
+#[test]
+fn a_window_save_in_a_multi_root_source_pairs_the_stamp_with_the_whole_source() {
+    // 저장 뒤 base는 저장 전 base에 변경을 적용한 것이라 쓰지 않은 추가 root 문서 파일도 담습니다. 그래서 stamp가 실제
+    // 원본과 짝이고 다음 열기가 cache입니다(ADR-0151 결정 1).
+    let project = saved_project("source-multi");
+    let locks = TempDir::new("source-multi-locks");
+    drop(open(&project, &locks, 1));
+    add_other_document(&project);
+    let mut a = open(&project, &locks, 2);
+    assert_eq!(a.open_plan(), OpenPlan::Cache);
+    a.apply(&rename(a.document().unwrap(), 51, 11, "여러 문서 원본"), 0)
+        .unwrap();
+    a.save_now().unwrap();
+    assert!(
+        stamped(project.path()),
+        "stamp가 추가 root 문서까지 포함한 원본과 짝"
+    );
+    assert_eq!(
+        a.source_base(),
+        Some(&read_source(project.path()).unwrap().unwrap().base)
+    );
+    let b = open(&project, &locks, 3);
+    assert_eq!(b.open_plan(), OpenPlan::Cache);
+}
+
+#[test]
+fn a_window_opened_from_text_rebuilds_the_cache_with_the_sources_other_root_documents() {
+    // 원본에서 연 창의 맞춤 쓰기는 cache를 원본의 모든 root 문서로 새로 만듭니다. 옛 cache의 추가 root 문서가 원본보다
+    // 뒤처졌어도 stamp가 그 cache를 원본과 짝짓지 않습니다(ADR-0151 결정 3).
+    let project = saved_project("source-multi-text");
+    let locks = TempDir::new("source-multi-text-locks");
+    drop(open(&project, &locks, 1));
+    add_other_document(&project);
+    // Git pull 흉내: 추가 root 문서의 node 이름을 원본에서만 바꿉니다.
+    let files = design_files(project.path());
+    let (path, text) = files
+        .iter()
+        .find(|(path, text)| path.starts_with("documents/") && text.contains("display_name: n511"))
+        .unwrap();
+    std::fs::write(
+        project.path().join("design").join(path),
+        text.replace("display_name: n511", "display_name: pulled"),
+    )
+    .unwrap();
+    let a = open(&project, &locks, 2);
+    assert_eq!(a.open_plan(), OpenPlan::FromText);
+    assert!(stamped(project.path()));
+    let snapshot = open_snapshot(project.path()).unwrap();
+    assert_eq!(snapshot.open_plan(), OpenPlan::Cache);
+    assert_eq!(snapshot.documents().len(), 2);
+    let other = snapshot.document_model(sid(500)).unwrap();
+    assert_eq!(
+        other.record(sid(511)).unwrap().display_name,
+        "pulled",
+        "cache의 추가 root 문서가 원본과 같음"
+    );
+}
+
+#[test]
+fn sync_external_reads_the_source_once_and_only_the_hinted_files_after_an_own_save() {
+    // 외부 변경 반영은 원본을 한 번만 읽고(문서 밖 의미 판정과 문서 판정이 나눠 씀), 디스크가 base와 같았던 뒤 감시가
+    // 알린 파일만 바뀌었으면 그 파일만 읽습니다(ADR-0151 결정 4).
+    use super::source::SOURCE_READS;
+    let reads = || SOURCE_READS.with(std::cell::Cell::get);
+    let project = saved_project("source-sync-reads");
+    let locks = TempDir::new("source-sync-reads-locks");
+    let mut a = open(&project, &locks, 1);
+    a.apply(&rename(a.document().unwrap(), 52, 11, "자기 저장"), 0)
+        .unwrap();
+    let before = design_files(project.path());
+    a.save_now().unwrap();
+    let written: std::collections::BTreeSet<String> =
+        changed(&before, &design_files(project.path()))
+            .into_iter()
+            .collect();
+    assert_eq!(written.len(), 1);
+
+    let start = reads();
+    assert!(matches!(
+        a.sync_external(command(20)),
+        ExternalSync::Unchanged
+    ));
+    assert_eq!(reads() - start, 1, "원본을 한 번만 읽음");
+
+    let start = reads();
+    assert!(matches!(
+        a.sync_external_hinted(command(21), Some(&written)),
+        ExternalSync::Unchanged
+    ));
+    assert_eq!(reads() - start, 0, "알린 파일만 읽음");
+
+    // 다른 writer가 다른 파일을 바꾸면 알린 파일이 base와 달라 원본 전체로 판정합니다.
+    text_rename(&project, 20, "외부 편집");
+    let moved: std::collections::BTreeSet<String> = changed(&before, &design_files(project.path()))
+        .into_iter()
+        .filter(|path| !written.contains(path))
+        .collect();
+    assert!(!moved.is_empty());
+    let start = reads();
+    assert!(matches!(
+        a.sync_external_hinted(command(22), Some(&moved)),
+        ExternalSync::Applied { .. }
+    ));
+    assert_eq!(reads() - start, 1);
+    assert_eq!(name_of(&a, 20), "외부 편집");
+}
+
+#[test]
+fn a_hint_is_not_trusted_while_the_disk_is_known_to_differ_from_the_base() {
+    // dirty 창이 외부 변경을 stale로 남긴 뒤에는, 다음 job이 알린 파일이 base와 같아도 원본 전체로 판정합니다.
+    let project = saved_project("source-sync-stale");
+    let locks = TempDir::new("source-sync-stale-locks");
+    let mut a = open(&project, &locks, 1);
+    let mut b = open(&project, &locks, 2);
+    b.apply(&rename(b.document().unwrap(), 53, 12, "다른 창"), 0)
+        .unwrap();
+    b.save_now().unwrap();
+    a.apply(&rename(a.document().unwrap(), 54, 11, "이 창"), 0)
+        .unwrap();
+    assert!(matches!(
+        a.sync_external(command(23)),
+        ExternalSync::Stale { .. }
+    ));
+    let unrelated: std::collections::BTreeSet<String> =
+        ["assets/catalog.stellar.yaml".to_owned()].into();
+    assert!(matches!(
+        a.sync_external_hinted(command(24), Some(&unrelated)),
+        ExternalSync::Stale { .. }
+    ));
 }

@@ -203,3 +203,16 @@ DEV-MAC(Apple Silicon, release, 다른 lane 5개가 동시에 빌드·시험하�
 - 기존 chunk 프로젝트: 앱에서 처음 열 때 결정 2의 검증을 통과하면 원본 파일을 만들고 stamp를 씁니다. generation은 그대로
   둡니다. 통과하지 못하면 아무것도 쓰지 않고 chunk 전용으로 엽니다.
 - 되돌리기: `design/` 아래 원본 파일과 `.stellar/cache/text-source.stamp`를 지우면 다음 열기가 다시 `Migrate`입니다.
+
+## 개정(2026-12-01, 증분 인코딩과 손 편집 보존, ADR-0150·0151)
+
+- 결정 3: cache로 연 창의 writer는 문서 밖 의미를 얻으려고 디스크 원본 전체를 읽지 않습니다. 원본이 있으면 컴포넌트·token
+  파일은 쓰지 않으므로 catalog(이미지 record)만 읽고, 그 catalog가 캡처한 base와 다르면 `SourceStale`입니다. 인코딩은 직전
+  인코딩 기록(`.stellar/cache/text-source.layout`)과 직전 레코드로 증분하고, 의미가 바뀐 파일만 씁니다(ADR-0150).
+- 결정 3: 저장 뒤 원본 base는 저장 전 base에 이번 변경을 적용한 것입니다(ADR-0151 결정 1). 원본에서 연 창의 첫 맞춤
+  쓰기는 cache를 원본의 모든 root 문서로 새로 만듭니다(ADR-0151 결정 3).
+- 결정 5의 "창 저장은 그 파일(`components/`·`tokens/`)을 바꾸지 않음"은 이제 손 편집된 파일에서도 성립합니다. 캡처 뒤 그
+  파일만 바뀌었으면 저장은 그 파일을 건드리지 않고 성공하며, 외부 변경 반영이 그 변화와 base를 받습니다.
+- 결정 6: 감시 job은 event가 알린 원본 파일 목록을 함께 보내고, 창은 디스크가 base와 같았던 뒤라면 그 파일만 확인합니다
+  (ADR-0151 결정 4). 원본 전체 판정은 원본을 한 번만 읽습니다.
+- Performance의 "codec의 증분 인코딩(바뀐 View·Frame 파일만)"은 ADR-0150이 합니다.

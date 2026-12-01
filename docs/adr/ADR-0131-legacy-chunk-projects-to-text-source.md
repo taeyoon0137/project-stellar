@@ -181,3 +181,12 @@ ADR-0122 결정 3("옛 pointer는 새 pointer를 바꿈")의 작업 트리 부�
   stage·commit 또는 `stellar cache migrate`가 원본을 index에 넣고 옛 배치를 뺍니다. commit하면 전환이 끝납니다.
 - 되돌리기: 그 commit을 되돌리면 옛 배치가 돌아옵니다. 변환만 하고 commit하지 않았다면 `design/` 아래 새 원본 파일과
   `.stellar/cache/`를 지우면 변환 전 상태입니다(옛 배치는 그대로 있음).
+
+## 개정(2026-12-01, 추가 root 문서의 CLI·MCP 쓰기, ADR-0151)
+
+- 결정 3의 "첫 문서만 다루는 경로(앱 창 session·CLI·MCP·semantic Git)는 추가 문서를 바꾸지 않습니다"에서 CLI·MCP 쓰기를
+  뺍니다. CLI·MCP가 추가 root 문서를 편집하면 `documents/`를 다시 인코딩해 그 문서의 바뀐 파일만 씁니다(다시 읽은 의미가
+  같을 때만, 결과에 없는 `documents/` 파일은 지움). 첫 문서만 편집하면 지금처럼 추가 문서 파일을 건드리지 않습니다
+  (ADR-0151 결정 2). 앱 창 session과 semantic Git은 그대로입니다.
+- 원본 저장 뒤 base는 쓰지 않은 추가 문서 파일을 그대로 담습니다(ADR-0151 결정 1). 원본에서 읽은 상태를 맞추는 쓰기는
+  cache를 원본의 모든 root 문서로 새로 만듭니다(ADR-0151 결정 3).

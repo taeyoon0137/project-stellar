@@ -300,33 +300,84 @@ pub(crate) enum SourceMark {
     Unreadable,
 }
 
+/// 디스크 원본을 한 번 읽은 결과(P13: 외부 변경 반영의 판정들이 같은 읽기를 나눠 씀). 읽지 못했으면 `Err(())`입니다.
+pub(crate) type SourceObservation = Result<Option<SourceFiles>, ()>;
+
+#[cfg(test)]
+thread_local! {
+    /// 이 thread에서 원본 전체를 읽은 횟수(외부 변경 반영 시험).
+    pub(crate) static SOURCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 디스크 원본을 읽습니다(파일 내용과 hash).
+pub(crate) fn observe_source(identity: &ProjectIdentity) -> SourceObservation {
+    #[cfg(test)]
+    SOURCE_READS.with(|reads| reads.set(reads.get() + 1));
+    read_source(identity.canonical_target()).map_err(|_| ())
+}
+
 /// 디스크 원본의 문서 파일이 `base`와 다르면 그 관찰값을 돌려줍니다. 문서 밖 의미 파일(컴포넌트·token)만 바뀌었으면
 /// `None`입니다(그 변화는 [`library_moved`]가 받음, ADR-0088 결정 5).
 pub(crate) fn document_source_moved(
     identity: &ProjectIdentity,
     base: &SourceBase,
 ) -> Option<(SourceMark, SourceBase)> {
-    source_moved(identity, base).filter(|(mark, now)| {
+    document_moved_in(&observe_source(identity), base)
+}
+
+/// [`document_source_moved`]를 이미 읽은 원본으로 판정합니다.
+pub(crate) fn document_moved_in(
+    observed: &SourceObservation,
+    base: &SourceBase,
+) -> Option<(SourceMark, SourceBase)> {
+    moved_in(observed, base).filter(|(mark, now)| {
         !(matches!(mark, SourceMark::Digest(_)) && base.differs_only_in_library(now))
     })
 }
 
-/// 디스크 원본이 문서 밖 의미 파일에서만 `base`와 다르면 지금 원본을 돌려줍니다.
-pub(crate) fn library_moved(identity: &ProjectIdentity, base: &SourceBase) -> Option<SourceFiles> {
-    let files = read_source(identity.canonical_target()).ok().flatten()?;
-    base.differs_only_in_library(&files.base).then_some(files)
+/// 디스크 원본이 문서 밖 의미 파일에서만 `base`와 다르면 지금 원본을 돌려줍니다(이미 읽은 원본으로 판정).
+pub(crate) fn library_moved_in(
+    observed: &SourceObservation,
+    base: &SourceBase,
+) -> Option<SourceFiles> {
+    let files = observed.as_ref().ok()?.as_ref()?;
+    base.differs_only_in_library(&files.base)
+        .then(|| files.clone())
 }
 
-/// 디스크 원본이 `base`와 다르면 그 관찰값을 돌려줍니다.
-pub(crate) fn source_moved(
-    identity: &ProjectIdentity,
-    base: &SourceBase,
-) -> Option<(SourceMark, SourceBase)> {
-    match read_source(identity.canonical_target()) {
+fn moved_in(observed: &SourceObservation, base: &SourceBase) -> Option<(SourceMark, SourceBase)> {
+    match observed {
         Ok(text) => {
-            let now = text.map(|text| text.base).unwrap_or_default();
+            let now = text
+                .as_ref()
+                .map(|text| text.base.clone())
+                .unwrap_or_default();
             (now != *base).then(|| (SourceMark::Digest(now.digest()), now))
         }
-        Err(_) => Some((SourceMark::Unreadable, SourceBase::default())),
+        Err(()) => Some((SourceMark::Unreadable, SourceBase::default())),
     }
+}
+
+/// 감시 event가 알린 원본 파일(`design/` 기준 경로)만 읽어 모두 `base`와 같은지 봅니다. 읽지 못한 파일이 있거나 다르면
+/// `false`입니다(호출자는 원본 전체를 읽어 판정함).
+pub(crate) fn hinted_unchanged(
+    identity: &ProjectIdentity,
+    base: &SourceBase,
+    paths: &BTreeSet<String>,
+) -> bool {
+    let design = identity
+        .canonical_target()
+        .join(stellar_project::document_io::session::DESIGN_DIR);
+    paths.iter().all(|path| {
+        match stellar_storage::source_file::read(
+            &design.join(path),
+            stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
+        ) {
+            Ok(bytes) => base.files().get(path) == Some(&ContentHash::compute(&bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                !base.files().contains_key(path)
+            }
+            Err(_) => false,
+        }
+    })
 }

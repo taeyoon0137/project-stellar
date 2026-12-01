@@ -179,3 +179,15 @@ generation은 그대로라 revision도 그대로입니다.
 - 텍스트 원본이 있는 프로젝트: 바꿀 것이 없습니다. 다음 CLI·MCP 쓰기가 원본과 cache를 함께 씁니다.
 - 텍스트 원본이 없는 chunk 프로젝트: 지금처럼 generation만 씁니다. 앱에서 처음 열거나 `stellar text-source adopt`로 옮깁니다.
 - merge driver를 이미 등록한 저장소: `stellar merge-driver install <프로젝트>`를 다시 실행하면 텍스트 원본 pattern 줄만 더합니다.
+
+## 개정(2026-12-01, root 문서가 여럿인 원본의 쓰기, ADR-0151)
+
+- 결정 3의 "root 문서가 둘 이상인 프로젝트는 generation만 씁니다"는 원본이 없는 프로젝트에만 해당합니다. 원본이 있으면
+  root 문서 수와 관계없이 원본에 씁니다. 원본 첫 문서(`document.stellar.yaml`)는 그 파일들에, 추가 root 문서는 바꾼
+  문서일 때 `documents/`에 씁니다(ADR-0151 결정 2). `SourceWrite::ChunkOnly`는 원본이 없는 chunk 프로젝트뿐입니다.
+- 결정 3의 4번 "바뀐 원본 파일만"은 의미가 바뀐 파일만입니다. 손 편집(주석·표기)만 다른 파일과 컴포넌트·token 파일은
+  쓰지 않습니다(ADR-0150 결정 4). 저장 뒤 base·stamp는 저장 전 base에 이번 변경을 적용한 것입니다(ADR-0151 결정 1).
+- 결정 3의 1번 "문서 밖 의미는 원본 것": 원본이 있으면 컴포넌트·token 파일은 다루지 않고 catalog 이미지 record만 원본
+  catalog에서 읽습니다(원본 전체를 해석하지 않음).
+- 원본에서 읽은 snapshot(FromText)의 쓰기는 cache를 `cache rebuild`처럼 원본의 모든 root 문서로 새로 만듭니다(ADR-0151
+  결정 3).

@@ -406,13 +406,21 @@ fn external_command_id(window: &ProjectWindowSession) -> stellar_commands::id::C
 
 /// 창 하나에 디스크의 외부 변경을 반영합니다(UX.4.1). 반영했으면 `true`입니다.
 fn sync_window(entry: &mut WindowEntry) -> bool {
+    sync_window_hinted(entry, None)
+}
+
+/// [`sync_window`]와 같고, 감시 event가 알린 원본 파일 목록(`design/` 기준, 모르면 `None`)을 넘깁니다(ADR-0151 결정 4).
+fn sync_window_hinted(
+    entry: &mut WindowEntry,
+    hint: Option<&std::collections::BTreeSet<String>>,
+) -> bool {
     if entry.autosave.in_flight.is_some() {
         // 진행 중인 자기 저장이 곧 base를 바꿉니다. 결과를 반영한 뒤 다시 판단합니다.
         entry.autosave.external_deferred = true;
         return false;
     }
     let command = external_command_id(&entry.session);
-    match entry.session.sync_external(command) {
+    match entry.session.sync_external_hinted(command, hint) {
         ExternalSync::Unchanged => {
             entry.autosave.external_deferred = false;
             false
@@ -451,6 +459,16 @@ fn sync_window(entry: &mut WindowEntry) -> bool {
 
 /// `project`의 모든 창에 외부 변경을 반영하고, 반영한 창에 요청 없는 표시 변경을 알립니다.
 fn sync_project(ctx: &mut DocumentContext, shared: &AppShared, project: ProjectSessionId) {
+    sync_project_hinted(ctx, shared, project, None);
+}
+
+/// [`sync_project`]와 같고, 감시 event가 알린 원본 파일 목록을 창마다 넘깁니다([`sync_window_hinted`]).
+fn sync_project_hinted(
+    ctx: &mut DocumentContext,
+    shared: &AppShared,
+    project: ProjectSessionId,
+    hint: Option<&std::collections::BTreeSet<String>>,
+) {
     let sessions = ctx.app_sessions_mut();
     let mut applied = Vec::new();
     for (handle, entry) in sessions
@@ -458,7 +476,7 @@ fn sync_project(ctx: &mut DocumentContext, shared: &AppShared, project: ProjectS
         .iter_mut()
         .filter(|(_, entry)| entry.project == project)
     {
-        if sync_window(entry) {
+        if sync_window_hinted(entry, hint) {
             applied.push(*handle);
         }
     }
