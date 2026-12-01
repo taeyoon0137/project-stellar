@@ -476,6 +476,30 @@ fn a_forward_cache_with_a_damaged_other_document_keeps_cache_only_edits() {
 }
 
 #[test]
+fn a_forward_document_read_with_source_chunks_keeps_the_user_style_set() {
+    // 앞선 cache의 손상 chunk만 원본 chunk로 대신 읽은 문서도 열 때 읽은 사용자 기본값 세트를 모델 거울로 받습니다
+    // (ADR-0152 결정 1·ADR-0154 결정 2).
+    let (_tmp, root, first, second) = two_root_project("forward-style-set");
+    select_user_style_set(&root);
+    edit_first_in_cache_only(&root, &first, "앞선 편집");
+    let damaged = pick_chunk(&root, true, &document_hashes(&first));
+    flip_byte(&damaged, None);
+
+    let snapshot = open_snapshot(&root).unwrap();
+    assert_eq!(snapshot.open_plan(), OpenPlan::Forward);
+    let read = snapshot.document_model(second.document_id()).unwrap();
+    assert!(
+        snapshot
+            .issues()
+            .iter()
+            .any(|issue| issue.code == "cache-damaged"),
+        "손상 chunk를 원본 chunk로 대신 읽음: {:?}",
+        snapshot.issues()
+    );
+    assert_user_style_set(&snapshot, &read, "원본 chunk로 대신 읽은 문서");
+}
+
+#[test]
 fn a_forward_cache_with_unreproducible_damage_is_not_replaced_without_consent() {
     // cache에만 있는 편집을 담은 chunk가 손상되면 원본으로 똑같이 만들 수 없습니다. 원본의 옛 내용으로 읽거나 덮지 않고,
     // `--discard-cache-edits`를 고를 때만 원본에서 다시 만듭니다.
