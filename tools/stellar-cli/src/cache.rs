@@ -44,6 +44,20 @@ fn rebuild_json(rebuild: Rebuild) -> JsonValue {
             ("manifest", JsonValue::string(manifest.to_string())),
             ("repaired_chunks", count(chunks)),
         ]),
+        // 읽을 수 없던 current pointer를 cache에만 있는 편집을 담은 가장 새 generation으로 되돌림(ADR-0152 결정 1·2).
+        Rebuild::Restored {
+            generation,
+            manifest,
+            chunks,
+        } => JsonValue::object(vec![
+            (
+                "generation",
+                JsonValue::int(i64::try_from(generation).unwrap_or(i64::MAX)),
+            ),
+            ("manifest", JsonValue::string(manifest.to_string())),
+            ("restored_current", JsonValue::Bool(true)),
+            ("repaired_chunks", count(chunks)),
+        ]),
     }
 }
 

@@ -787,7 +787,9 @@ fn decode_text(files: &SourceFiles) -> Result<TextState, OpenError> {
 /// 원본이 있는 프로젝트(원본을 읽을 수 없어도)의 cache는 언제든 다시 만들 수 있는 사본입니다(ADR-0059 결정 3). current
 /// pointer·manifest·DocumentManifest chunk를 읽을 수 없으면 열기를 실패시키지 않고 cache 없이 원본에서 읽습니다
 /// ([`OpenPlan::FromText`], `cache-damaged` 경고, ADR-0152 결정 1). 원본이 없는 chunk 프로젝트는 cache가 유일한
-/// 원본이라 그대로 [`OpenError::Storage`]입니다.
+/// 원본이라 그대로 [`OpenError::Storage`]입니다. cache가 원본보다 앞서면(Forward 계획, 읽을 수 없는 current pointer
+/// 뒤에 stamp보다 새 generation이 남은 경우 포함) 원본은 최신이 아니므로 원본으로 대신 읽지 않고
+/// [`OpenError::CacheAhead`]입니다.
 pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
     let probe = probe(path)?;
     let project_id = parse_project_id(&probe.manifest.project.id).ok_or_else(|| {
@@ -801,6 +803,14 @@ pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
     let mut cache_damage = disk.cache_damage.clone();
 
     let cache = match disk.current {
+        // current pointer를 읽을 수 없는데 stamp보다 새 generation이 남아 cache가 원본보다 앞섰습니다(관찰이 Forward로
+        // 정함). 원본은 최신이 아니므로 원본으로 대신 읽지 않습니다(ADR-0152 결정 1). `stellar cache rebuild`가 pointer를
+        // 되돌립니다.
+        None if plan == OpenPlan::Forward => {
+            return Err(OpenError::CacheAhead(
+                cache_damage.unwrap_or_else(|| "current pointer를 읽을 수 없습니다".into()),
+            ))
+        }
         None => None,
         Some(_) => match open_cache(&probe.root, project_id) {
             Ok(cache) => Some(cache),

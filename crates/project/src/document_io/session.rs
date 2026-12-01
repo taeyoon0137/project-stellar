@@ -43,7 +43,8 @@
 //! # cache 손상과 중단된 저장
 //!
 //! cache는 원본에서 다시 만들 수 있는 사본이라, 원본이 있으면 읽을 수 없는 current pointer는 cache가 없는 것으로
-//! 봅니다([`DiskSource::cache_damage`], ADR-0152 결정 1). [`observe`]는 원본을 읽기 전에 중단된 원본 저장 거래를
+//! 봅니다([`DiskSource::cache_damage`], ADR-0152 결정 1). 원본이 stamp와 같은데 stamp보다 새 generation이 남았으면
+//! cache가 원본보다 앞선 것이라 원본에서 읽지 않습니다([`DiskSource::plan`]). [`observe`]는 원본을 읽기 전에 중단된 원본 저장 거래를
 //! 복구하고 그 결과를 돌려줍니다([`DiskSource::recovered`], ADR-0152 결정 5).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -518,14 +519,17 @@ pub fn active_style_defaults(root: &Path) -> Result<String, String> {
 pub struct DiskSource {
     /// 텍스트 원본(없으면 `None`).
     pub text: Option<SourceFiles>,
-    /// current manifest hash(cache가 없으면 `None`).
+    /// current manifest hash(cache가 없거나 current pointer를 읽을 수 없으면 `None`).
     pub current: Option<ContentHash>,
     /// 원본·cache 짝.
     pub stamp: Option<Stamp>,
-    /// 고른 계획.
+    /// 고른 계획. current pointer를 읽을 수 없는데 cache가 원본보다 앞섰으면(원본이 stamp와 같고 stamp보다 새
+    /// generation이 남음) `current`가 `None`인 [`OpenPlan::Forward`]입니다(ADR-0152 결정 1). 이때 읽는 쪽은 원본으로
+    /// 대신 읽지 않고, `stellar cache rebuild`가 pointer를 되돌립니다.
     pub plan: OpenPlan,
-    /// 원본이 있어 cache 없이 관찰한 cache 손상(읽을 수 없는 current pointer의 이유). 열기는 원본에서 하고 다음 맞춤
-    /// 쓰기나 `stellar cache rebuild`가 cache를 새로 만듭니다(ADR-0152 결정 1). 손상이 없으면 `None`입니다.
+    /// 원본이 있어 cache 없이 관찰한 cache 손상(읽을 수 없는 current pointer의 이유와, cache가 원본보다 앞섰는지의
+    /// 판단). 앞서지 않았으면 열기는 원본에서 하고 다음 맞춤 쓰기나 `stellar cache rebuild`가 cache를 새로 만듭니다
+    /// (ADR-0152 결정 1). 손상이 없으면 `None`입니다.
     pub cache_damage: Option<String>,
     /// 관찰 전에 복구한 중단된 원본 저장 거래(ADR-0152 결정 5). 없으면 빈 목록입니다.
     pub recovered: Vec<RecoveredTransaction>,
@@ -601,7 +605,9 @@ pub fn recover_interrupted_saves(root: &Path) -> Result<Vec<RecoveredTransaction
 ///    Git 원본), 원본이 없으면 cache를 읽을 수 없으므로 [`ObserveError::Pointer`]입니다.
 /// 3. current pointer를 읽을 수 없으면 원본이 있을 때는 cache가 없는 것으로 보고([`DiskSource::cache_damage`]에
 ///    이유, 계획은 [`OpenPlan::FromText`]), 원본이 없으면 cache가 유일한 원본이므로 [`ObserveError::Pointer`]입니다
-///    (ADR-0152 결정 1).
+///    (ADR-0152 결정 1). 다만 원본이 stamp와 같고 stamp가 가리키는 generation보다 번호가 큰 manifest가 남았으면
+///    ([`crate::cache::generations_after_stamp`]) cache에만 있는 편집이 있으므로 `current`가 `None`인
+///    [`OpenPlan::Forward`]입니다.
 ///
 /// 관찰이 실패해도 1단계의 복구 결과가 필요하면(복구가 원본을 바꾼 바로 그 읽기를 알리려면) [`observe_reporting`]을
 /// 씁니다.
@@ -638,7 +644,29 @@ fn observe_recovered(root: &Path) -> Result<DiskSource, ObserveError> {
     }
     let (current, cache_damage) = observe_pointer(root, text.is_some())?;
     let stamp = read_stamp(root);
-    let plan = OpenPlan::decide(text.as_ref().map(|text| text.base.digest()), current, stamp);
+    let source = text.as_ref().map(|text| text.base.digest());
+    let mut plan = OpenPlan::decide(source, current, stamp);
+    let cache_damage = match (cache_damage, stamp, source) {
+        // 읽을 수 없는 pointer라도 원본이 stamp와 같으면 stamp보다 새 generation이 남았는지로 cache가 앞섰는지 봅니다.
+        // 앞섰으면 원본은 최신이 아니므로 원본에서 읽지 않습니다(ADR-0152 결정 1).
+        (Some(reason), Some(stamp), Some(source)) if stamp.source == source => {
+            match crate::cache::generations_after_stamp(root, &stamp) {
+                Ok(newer) if !newer.is_empty() => {
+                    plan = OpenPlan::Forward;
+                    let (newest, _) = newer[newer.len() - 1];
+                    Some(format!(
+                        "{reason}. 원본이 stamp와 같은데 stamp의 generation보다 새 generation(가장 새 것 {newest})이 cache에 \
+                         남아 있어, 원본에 없는 편집이 cache에만 있는 것으로 봅니다"
+                    ))
+                }
+                Ok(_) => Some(reason),
+                Err(why) => Some(format!(
+                    "{reason}. cache가 원본보다 앞섰는지 판단할 수 없습니다: {why}"
+                )),
+            }
+        }
+        (damage, _, _) => damage,
+    };
     Ok(DiskSource {
         text,
         current,

@@ -411,9 +411,10 @@ fn opening_an_ahead_cache_with_unreproducible_damage_refuses_without_writing() {
         matches!(error, WindowSessionLoadError::CacheAhead(_)),
         "{error}"
     );
-    assert!(
-        error.to_string().contains("--discard-cache-edits"),
-        "{error}"
+    assert_eq!(
+        error.to_string().matches("--discard-cache-edits").count(),
+        1,
+        "편집을 버리는 길은 한 번만 안내: {error}"
     );
     assert_eq!(read_current_pointer(root).unwrap(), current);
     assert_eq!(read_stamp(root), stamp);
@@ -452,6 +453,98 @@ fn a_failed_open_fit_write_over_a_damaged_paired_cache_does_not_block_saves() {
             .unwrap()
             .display_name,
         "저장됨"
+    );
+}
+
+#[test]
+fn opening_an_ahead_cache_with_an_unreadable_pointer_restores_it_and_keeps_its_edits() {
+    // 반박 검토 재현: cache에만 편집이 있는데 current pointer가 손상되면, 고치기 전에는 원본(옛 내용)으로 열고 열기 맞춤
+    // 쓰기가 원본에서 cache를 다시 만들어 그 편집을 조용히 지웠습니다. 원본이 stamp와 같고 stamp보다 새 generation이
+    // 남았으면 cache가 앞선 것이므로, 원본으로 열지 않고 pointer를 그 generation으로 되돌린 뒤 cache의 편집으로 엽니다.
+    let locks = TempDir::new("open-ahead-pointer-locks");
+    let (project, _) = text_project("open-ahead-pointer", &locks);
+    let root = project.path();
+    rename_in_cache_only(root, 11, "앞선 편집");
+    let ahead = read_current_pointer(root).unwrap();
+    std::fs::write(
+        stellar_storage::generation::current::current_pointer_path(root),
+        b"garbage\n",
+    )
+    .unwrap();
+    let observed = stellar_project::document_io::session::observe(root).unwrap();
+    assert_eq!(observed.plan, OpenPlan::Forward);
+    assert_eq!(observed.current, None);
+
+    let a = open(&project, &locks, 2);
+    assert_eq!(a.open_plan(), OpenPlan::Forward);
+    assert_eq!(
+        a.document()
+            .unwrap()
+            .model()
+            .record(sid(11))
+            .unwrap()
+            .display_name,
+        "앞선 편집"
+    );
+    assert!(
+        stellar_project::cache::quarantine_count(root) >= 1,
+        "읽을 수 없던 pointer 격리"
+    );
+    assert!(read_source(root)
+        .unwrap()
+        .unwrap()
+        .files
+        .values()
+        .any(|text| text.contains("앞선 편집")));
+    drop(a);
+    assert_eq!(read_current_pointer(root).unwrap(), ahead, "pointer 되돌림");
+    assert!(stamped(root));
+    assert!(verify_current_cache(root, project_id()).is_ok());
+}
+
+#[test]
+fn opening_an_ahead_cache_while_another_writer_holds_the_lock_does_not_say_to_discard_edits() {
+    // 반박 검토 재현: 원본에서 고칠 수 있는 손상인데 다른 writer가 저장 잠금을 잠시 쥐고 있으면, 고치기 전에는 편집을 버리는
+    // `--discard-cache-edits`만 안내했습니다. 지금은 잠금을 잠시 기다리고, 그래도 못 잡으면 다시 열라고만 알립니다.
+    let locks = TempDir::new("open-ahead-busy-locks");
+    let (project, _) = text_project("open-ahead-busy", &locks);
+    let root = project.path();
+    rename_in_cache_only(root, 11, "앞선 편집");
+    flip(&chunk_file(root, true), None);
+    let held = SaveLock::for_identity(locks.path(), &identity(root)).unwrap();
+    let Err(error) =
+        ProjectWindowSession::load_with_lock_dir(identity(root), window(2), locks_of(&locks))
+    else {
+        panic!("잠금을 쥔 동안 열지 않음");
+    };
+    assert!(
+        matches!(
+            error,
+            WindowSessionLoadError::CacheRepair { busy: true, .. }
+        ),
+        "{error}"
+    );
+    assert!(
+        !error.to_string().contains("--discard-cache-edits"),
+        "{error}"
+    );
+
+    // 잠금이 기다리는 사이 풀리면 고친 뒤 cache의 편집으로 엽니다.
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(held);
+    });
+    let a = open(&project, &locks, 3);
+    release.join().unwrap();
+    assert_eq!(a.open_plan(), OpenPlan::Forward);
+    assert_eq!(
+        a.document()
+            .unwrap()
+            .model()
+            .record(sid(11))
+            .unwrap()
+            .display_name,
+        "앞선 편집"
     );
 }
 

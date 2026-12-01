@@ -178,6 +178,15 @@ pub enum WindowSessionLoadError {
     /// cache가 원본보다 앞서(원본에 없는 편집이 cache에만 있음) 손상됐고, 원본에서 똑같이 만들어 고칠 수 없습니다. 원본의
     /// 옛 내용으로 열면 그 편집을 잃으므로 열지 않았습니다(ADR-0152 결정 1). 값은 이유입니다.
     CacheAhead(String),
+    /// cache가 원본보다 앞서 손상됐고 원본에서 똑같이 만들어 고칠 수 있을지도 모르지만, 고치는 일 자체가 실패해 열지
+    /// 않았습니다(다른 writer가 저장 잠금을 계속 쥠, 잠금 폴더·cache 쓰기 실패 등). cache의 편집은 그대로이고, 원인이
+    /// 풀린 뒤 다시 열면 고칩니다(ADR-0152 결정 1).
+    CacheRepair {
+        /// 이유.
+        reason: String,
+        /// 다른 writer가 이 프로젝트의 저장 잠금을 쥐고 있었는지(그 저장이 끝난 뒤 다시 열면 됨).
+        busy: bool,
+    },
 }
 
 impl fmt::Display for WindowSessionLoadError {
@@ -204,9 +213,21 @@ impl fmt::Display for WindowSessionLoadError {
             WindowSessionLoadError::Journal(reason) => f.write_str(reason),
             WindowSessionLoadError::CacheAhead(reason) => write!(
                 f,
-                "로컬 cache에 텍스트 원본에 없는 편집이 있는데 cache가 손상되어 열지 않았습니다: {reason}. \
-                 `stellar cache rebuild --discard-cache-edits <프로젝트>`가 그 편집을 버리고 원본에서 cache를 다시 \
-                 만듭니다"
+                "로컬 cache에 텍스트 원본에 없는 편집이 있는데 cache가 손상되었고, 손상된 내용을 원본에서 똑같이 만들 수 \
+                 없어 열지 않았습니다: {reason}. `stellar cache rebuild --discard-cache-edits <프로젝트>`가 그 편집을 \
+                 버리고 원본에서 cache를 다시 만듭니다"
+            ),
+            WindowSessionLoadError::CacheRepair { reason, busy: true } => write!(
+                f,
+                "로컬 cache에 텍스트 원본에 없는 편집이 있는데 cache가 손상되어 열기 전에 고쳐야 합니다. 다른 저장(다른 \
+                 창의 자동 저장, CLI·에이전트 쓰기)이 이 프로젝트의 저장 잠금을 쓰고 있어 고치지 못했습니다. cache의 \
+                 편집은 그대로 있으니 그 저장이 끝난 뒤 다시 여십시오: {reason}"
+            ),
+            WindowSessionLoadError::CacheRepair { reason, busy: false } => write!(
+                f,
+                "로컬 cache에 텍스트 원본에 없는 편집이 있는데 cache가 손상되어 열기 전에 고치려 했지만 실패해 열지 \
+                 않았습니다: {reason}. cache의 편집은 그대로 있습니다. 원인을 해결한 뒤 다시 열거나 \
+                 `stellar cache rebuild <프로젝트>`로 고치십시오"
             ),
         }
     }
@@ -802,22 +823,50 @@ impl SaveCapture {
     }
 }
 
+/// 앞선 cache를 고칠 때 다른 writer의 저장 잠금이 풀리기를 기다리는 최대 시간과 간격(자동 저장·CLI 쓰기는 짧습니다).
+const REPAIR_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const REPAIR_LOCK_STEP: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// cache가 원본보다 앞선 프로젝트의 손상된 cache를 저장 잠금 안에서 고칩니다: 손상되거나 없는 chunk를 원본에서 같은
-/// 주소(hash·kind)로 만들 수 있으면 그 파일만 다시 쓰고 current generation·stamp는 그대로 둡니다
-/// (`stellar cache rebuild`와 같은 [`stellar_project::cache::rebuild_from_text`], ADR-0152 결정 2). 고칠 수 없거나 잠금을
-/// 잡지 못하면 [`WindowSessionLoadError::CacheAhead`]입니다(cache에만 있는 편집을 버리지 않음).
+/// 주소(hash·kind)로 만들 수 있으면 그 파일만 다시 쓰고, 읽을 수 없는 current pointer는 cache에만 있는 편집을 담은 가장
+/// 새 generation으로 되돌립니다. stamp는 그대로 둡니다(`stellar cache rebuild`와 같은
+/// [`stellar_project::cache::rebuild_from_text`], ADR-0152 결정 1·2).
+///
+/// 원본에서 똑같이 만들 수 없다고 확인되면 [`WindowSessionLoadError::CacheAhead`]입니다. 다른 writer가 저장 잠금을
+/// [`REPAIR_LOCK_WAIT`] 동안 놓지 않거나 고치는 일 자체가 실패하면 [`WindowSessionLoadError::CacheRepair`]입니다(편집을
+/// 버리라고 안내하지 않음). 어느 쪽이든 cache에만 있는 편집을 버리지 않습니다.
 fn repair_ahead_cache(
     identity: &ProjectIdentity,
     lock_dir: &LockDir,
-    reason: String,
+    reason: &str,
 ) -> Result<(), WindowSessionLoadError> {
-    let refused = |why: String| WindowSessionLoadError::CacheAhead(format!("{reason} ({why})"));
-    let dir = lock_dir.get().map_err(|error| refused(error.to_string()))?;
-    let _guard =
-        SaveLock::for_identity(&dir, identity).map_err(|error| refused(error.to_string()))?;
-    stellar_project::cache::rebuild_from_text(identity.canonical_target())
-        .map(|_| ())
-        .map_err(|error| refused(error.to_string()))
+    let failed = |why: String, busy: bool| WindowSessionLoadError::CacheRepair {
+        reason: format!("{reason}; {why}"),
+        busy,
+    };
+    let dir = lock_dir
+        .get()
+        .map_err(|error| failed(error.to_string(), false))?;
+    let started = std::time::Instant::now();
+    let _guard = loop {
+        match SaveLock::for_identity(&dir, identity) {
+            Ok(guard) => break guard,
+            Err(LockError::Busy { .. }) if started.elapsed() < REPAIR_LOCK_WAIT => {
+                std::thread::sleep(REPAIR_LOCK_STEP);
+            }
+            Err(error) => {
+                let busy = matches!(error, LockError::Busy { .. });
+                return Err(failed(error.to_string(), busy));
+            }
+        }
+    };
+    match stellar_project::cache::rebuild_from_text(identity.canonical_target()) {
+        Ok(_) => Ok(()),
+        Err(stellar_project::cache::CacheError::CacheAhead(why)) => Err(
+            WindowSessionLoadError::CacheAhead(format!("{reason}; {why}")),
+        ),
+        Err(error) => Err(failed(error.to_string(), false)),
+    }
 }
 
 /// 문서가 참조하는 이미지 asset StableId.
@@ -1239,10 +1288,11 @@ impl ProjectWindowSession {
     ) -> Result<ProjectWindowSession, WindowSessionLoadError> {
         // 관찰(`session::observe`)이 중단된 원본 저장을 먼저 복구하고 그 결과를 알립니다([`Self::recovered_saves`]).
         let disk = match read_disk_state(&identity, DocumentPick::FirstRoot, None, ReadMode::Open) {
-            // cache가 원본보다 앞서 손상됐으면 원본으로 대신 열지 않습니다. 원본에서 똑같이 만들 수 있는 손상이면 저장
-            // 잠금 안에서 고친 뒤 다시 읽습니다(ADR-0152 결정 1·2).
+            // cache가 원본보다 앞서 손상됐으면 원본으로 대신 열지 않습니다. 원본에서 똑같이 만들 수 있는 손상이면(읽을 수
+            // 없는 current pointer는 stamp보다 새 generation으로 되돌림) 저장 잠금 안에서 고친 뒤 다시 읽습니다
+            // (ADR-0152 결정 1·2).
             Err(WindowSessionLoadError::CacheAhead(reason)) => {
-                repair_ahead_cache(&identity, &lock_dir, reason)?;
+                repair_ahead_cache(&identity, &lock_dir, &reason)?;
                 read_disk_state(&identity, DocumentPick::FirstRoot, None, ReadMode::Open)?
             }
             other => other?,

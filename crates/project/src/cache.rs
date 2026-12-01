@@ -8,7 +8,7 @@
 //! | [`migrate_layout`] | 옛 배치(`design/current`·`generations/`·`objects/`)를 cache 위치로 옮김(옛 pointer가 cache pointer를 바꿈) | Git snapshot을 푼 비공개 폴더 |
 //! | [`migrate_working_tree`] | 작업 트리의 옛 배치: 원본이 있으면 옮기되 옛 pointer는 버리고, 없으면 원본으로 변환([`convert_legacy`]) | 열기 관찰(`document_io::session::observe`), semantic Git, `stellar cache status·migrate` |
 //! | [`convert_legacy`] | 원본 없는 옛 chunk 프로젝트를 텍스트 원본으로 바꾸고 cache에 복사(옛 배치는 Git에 들어갈 때까지 둠) | 열기 관찰, `stellar cache migrate --convert` |
-//! | [`rebuild_from_text`]·[`rebuild_from_text_with`] | 원본과 짝이 아니거나 손상된 cache를 원본에서 다시 만듦(짝이면 모든 chunk를 검증, [`inspect_current_cache`]). cache가 원본보다 앞서면 원본으로 덮지 않고 원본에서 똑같이 만들 수 있는 손상만 고침 | clone 직후·Git pull 뒤 `stellar cache rebuild`, materialize한 Git snapshot, 앱 창 열기(cache가 앞선 손상) |
+//! | [`rebuild_from_text`]·[`rebuild_from_text_with`] | 원본과 짝이 아니거나 손상된 cache를 원본에서 다시 만듦(짝이면 모든 chunk를 검증, [`inspect_current_cache`]). cache가 원본보다 앞서면 원본으로 덮지 않고 원본에서 똑같이 만들 수 있는 손상만 고침(읽을 수 없는 current pointer는 stamp보다 새 generation으로 되돌림) | clone 직후·Git pull 뒤 `stellar cache rebuild`, materialize한 Git snapshot, 앱 창 열기(cache가 앞선 손상) |
 //! | [`SourceChunks`]·[`load_document_with_source_chunks`] | 손상된 chunk를 원본에서 같은 주소(hash·kind)로 만든 chunk로 대신 읽음(cache revision 그대로) | CLI·MCP snapshot의 문서 읽기(cache가 앞선 손상) |
 //! | [`plan_text_cache`]·[`write_text_cache`] | 원본에서 해석한 문서로 cache generation·stamp를 씀(옛 chunk를 검증 없이 잇지 않고 손상 파일은 격리) | [`rebuild_from_text`], 앱 창의 원본에서 읽은 열기 |
 //! | [`quarantine_cache_file`] | cache 안 손상 파일을 지우지 않고 `.stellar/cache/quarantine/`으로 옮김 | [`write_text_cache`], 앞선 cache 고치기 |
@@ -309,6 +309,18 @@ pub enum Rebuild {
         /// 다시 쓴 chunk 수.
         chunks: usize,
     },
+    /// current pointer를 읽을 수 없었고 cache가 원본보다 앞서(stamp의 generation보다 번호가 큰 manifest가 남음)
+    /// 있었습니다. 그 가운데 가장 새 generation 하나를 검증한 뒤 current pointer를 그것으로 되돌렸습니다(읽을 수 없던
+    /// pointer는 격리, 손상 chunk는 원본에서 같은 주소로 만든 내용으로 다시 씀). cache에만 있는 편집과 stamp는
+    /// 그대로입니다(ADR-0152 결정 1·2).
+    Restored {
+        /// 되돌린 current generation 번호.
+        generation: u64,
+        /// 되돌린 current manifest hash.
+        manifest: ContentHash,
+        /// 다시 쓴 chunk 수.
+        chunks: usize,
+    },
     /// 텍스트 원본이 없습니다(옛 chunk 프로젝트 또는 빈 폴더). 쓰지 않았습니다.
     NoTextSource,
 }
@@ -341,8 +353,11 @@ pub fn rebuild_from_text(root: &Path) -> Result<Rebuild, CacheError> {
 ///   실패하면 위와 같이 원본에서 다시 만듭니다(cache와 원본이 같은 의미라 잃는 것이 없음).
 /// - [`OpenPlan::Forward`]: cache에 원본에 없는 편집이 있습니다. 검증이 실패하면 원본으로 덮지 않고, 손상되거나 없는
 ///   chunk를 원본에서 똑같이(같은 hash·kind) 만들 수 있을 때만 그 파일을 다시 써서 current generation을 고칩니다
-///   ([`Rebuild::Repaired`]). 만들 수 없으면 `edits`가 [`CacheEdits::Keep`]일 때 아무것도 쓰지 않고
-///   [`CacheError::CacheAhead`]이고, [`CacheEdits::Discard`]일 때만 원본에서 다시 만듭니다.
+///   ([`Rebuild::Repaired`]). current pointer를 읽을 수 없으면(관찰이 stamp보다 새 generation을 보고 Forward로 정함)
+///   그 가운데 가장 새 generation 하나를 같은 방법으로 검증·고친 뒤 pointer를 되돌립니다([`Rebuild::Restored`],
+///   [`generations_after_stamp`]). 고칠 수 없으면 `edits`가 [`CacheEdits::Keep`]일 때 [`CacheError::CacheAhead`]이고
+///   (검증 전 단계에서 고칠 수 없다고 판단하면 아무것도 쓰지 않음), [`CacheEdits::Discard`]일 때만 원본에서 다시
+///   만듭니다.
 ///
 /// 교차 프로세스 저장 잠금은 호출자가 잡습니다(materialize한 비공개 snapshot은 잠금 대상이 아님). 원본 파일은 쓰지
 /// 않습니다.
@@ -365,12 +380,17 @@ fn rebuild_observed(
             }
         }
         OpenPlan::Forward => {
-            let damage = match inspect_current_cache(root, project_id(root)?) {
-                Ok(_) => return Ok(Rebuild::Fresh),
-                Err(damage) => damage,
-            };
+            let project = project_id(root)?;
             let files = disk.text.as_ref().expect("Forward 계획에는 원본이 있음");
-            match repair_from_source(root, &damage, files)? {
+            let fixed = match inspect_current_cache(root, project) {
+                Ok(_) => return Ok(Rebuild::Fresh),
+                // 읽을 수 없는 current pointer: 관찰이 stamp보다 새 generation을 보고 Forward로 정했습니다.
+                Err(_) if pointer_unreadable(root) => {
+                    restore_current(root, project, disk.stamp, files)?
+                }
+                Err(damage) => repair_from_source(root, &damage, files)?,
+            };
+            match fixed {
                 Ok(repaired) => return Ok(repaired),
                 Err(reason) if edits == CacheEdits::Keep => {
                     return Err(CacheError::CacheAhead(reason))
@@ -419,12 +439,25 @@ pub fn inspect_current_cache(
     root: &Path,
     project_id: StableId,
 ) -> Result<LoadedGeneration, CacheDamage> {
+    let hash = read_current_pointer(root).map_err(|error| CacheDamage {
+        loaded: None,
+        chunks: Vec::new(),
+        reason: error.to_string(),
+    })?;
+    inspect_generation(root, project_id, hash)
+}
+
+/// [`inspect_current_cache`]의 검증을 manifest `hash`의 generation에 합니다(current pointer는 읽지 않음).
+fn inspect_generation(
+    root: &Path,
+    project_id: StableId,
+    hash: ContentHash,
+) -> Result<LoadedGeneration, CacheDamage> {
     let unreadable = |reason: String| CacheDamage {
         loaded: None,
         chunks: Vec::new(),
         reason,
     };
-    let hash = read_current_pointer(root).map_err(|error| unreadable(error.to_string()))?;
     let manifest =
         read_manifest_file(root, &hash).map_err(|error| unreadable(error.to_string()))?;
     if manifest.project_id != project_id {
@@ -558,9 +591,56 @@ pub fn load_document_with_source_chunks(
     Ok((loaded, chunks.replaced))
 }
 
+/// 손상되거나 없는 chunk(`damaged`)를 모두 원본 직렬화에서 같은 주소(hash·kind)로 만들 수 있으면 그 (kind, payload),
+/// 하나라도 없으면 안쪽 `Err(이유)`입니다(`first`는 처음 손상의 이유). 아무것도 쓰지 않습니다.
+type Reproduced = Vec<(ChunkKindCode, Vec<u8>)>;
+
+fn reproduce_chunks(
+    damaged: &[ChunkPointer],
+    first: &str,
+    files: &crate::document_io::session::SourceFiles,
+) -> Result<Result<Reproduced, String>, CacheError> {
+    if damaged.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
+    let source = SourceChunks::from_source(files)?;
+    let missing = damaged
+        .iter()
+        .filter(|pointer| {
+            source
+                .payload(&pointer.content_hash, pointer.kind)
+                .is_none()
+        })
+        .count();
+    if missing > 0 {
+        return Ok(Err(format!(
+            "손상되거나 없는 chunk {}개 가운데 {missing}개는 원본에 같은 내용이 없습니다(처음 손상: {first})",
+            damaged.len(),
+        )));
+    }
+    Ok(Ok(damaged
+        .iter()
+        .map(|pointer| {
+            let payload = source
+                .payload(&pointer.content_hash, pointer.kind)
+                .expect("위에서 확인함");
+            (pointer.kind, payload.to_vec())
+        })
+        .collect()))
+}
+
+/// current pointer 파일이 있는데 읽을 수 없는지(손상·I/O). 없으면 `false`입니다.
+fn pointer_unreadable(root: &Path) -> bool {
+    matches!(
+        read_current_pointer(root),
+        Err(error) if !matches!(error, CurrentPointerError::Missing { .. })
+    )
+}
+
 /// cache가 원본보다 앞선 current generation의 손상을 원본으로 고칩니다(ADR-0152 결정 2). 손상되거나 없는 모든 chunk가
 /// 원본 직렬화에 같은 주소(hash·kind)로 있으면 그 bytes로 다시 쓰고(같은 자리의 손상 파일은 격리) 다시 검증해
-/// [`Rebuild::Repaired`]입니다. manifest·current pointer·stamp는 바꾸지 않습니다. 고칠 수 없으면 아무것도 쓰지 않고 안쪽
+/// [`Rebuild::Repaired`]입니다. manifest·current pointer·stamp는 바꾸지 않습니다. 쓰기 전에 고칠 수 없다고 판단하면
+/// 아무것도 쓰지 않고 안쪽 `Err(이유)`입니다. 다시 쓴 뒤에도 검증이 실패하면(그 사이 다른 손상) 쓴 것은 남기고 안쪽
 /// `Err(이유)`입니다. 교차 프로세스 저장 잠금은 호출자가 잡습니다.
 fn repair_from_source(
     root: &Path,
@@ -573,29 +653,13 @@ fn repair_from_source(
             damage.reason
         )));
     };
-    let source = SourceChunks::from_source(files)?;
-    let missing = damage
-        .chunks
-        .iter()
-        .filter(|pointer| {
-            source
-                .payload(&pointer.content_hash, pointer.kind)
-                .is_none()
-        })
-        .count();
-    if missing > 0 {
-        return Ok(Err(format!(
-            "손상되거나 없는 chunk {}개 가운데 {missing}개는 원본에 같은 내용이 없습니다(처음 손상: {})",
-            damage.chunks.len(),
-            damage.reason
-        )));
-    }
+    let reproduced = match reproduce_chunks(&damage.chunks, &damage.reason, files)? {
+        Ok(reproduced) => reproduced,
+        Err(reason) => return Ok(Err(reason)),
+    };
     let mut quarantined = Vec::new();
-    for pointer in &damage.chunks {
-        let payload = source
-            .payload(&pointer.content_hash, pointer.kind)
-            .expect("위에서 확인함");
-        write_repaired_chunk(root, pointer.kind, payload, &mut quarantined)?;
+    for (kind, payload) in &reproduced {
+        write_repaired_chunk(root, *kind, payload, &mut quarantined)?;
     }
     match inspect_current_cache(root, loaded.manifest.project_id) {
         Ok(repaired) => Ok(Ok(Rebuild::Repaired {
@@ -607,6 +671,119 @@ fn repair_from_source(
             "고친 뒤에도 검증하지 못했습니다: {}",
             still.reason
         ))),
+    }
+}
+
+/// 이 프로젝트의 manifest 가운데 stamp가 가리키는 generation보다 번호가 큰 것(번호, hash 순). current pointer를 읽을 수
+/// 없을 때 cache가 원본보다 앞섰는지 판단하는 근거입니다(ADR-0152 결정 1). 원본에서 cache를 만드는 쓰기(stamp를 함께
+/// 맞춤)는 남은 manifest보다 큰 번호를 쓰므로([`plan_text_cache`]), stamp보다 번호가 큰 manifest는 stamp를 맞추지 않는
+/// cache 전용 쓰기(CLI·MCP)가 남긴 것입니다. manifest 파일을 읽어 hash·형식·project id만 확인하고 chunk는 읽지
+/// 않습니다. stamp가 가리키는 manifest를 읽을 수 없으면 번호를 비교할 수 없어 `Err(이유)`입니다.
+pub fn generations_after_stamp(
+    root: &Path,
+    stamp: &Stamp,
+) -> Result<Vec<(u64, ContentHash)>, String> {
+    let project = project_id(root).map_err(|error| error.to_string())?;
+    let paired = read_manifest_file(root, &stamp.manifest)
+        .ok()
+        .filter(|manifest| manifest.project_id == project)
+        .ok_or_else(|| {
+            format!(
+                "stamp가 가리키는 manifest({})를 읽을 수 없습니다",
+                stamp.manifest
+            )
+        })?;
+    Ok(readable_generations(root, project)
+        .into_iter()
+        .filter(|(generation, _)| *generation > paired.generation)
+        .collect())
+}
+
+/// current pointer를 읽을 수 없고 관찰이 cache가 원본보다 앞섰다고 본 cache를 고칩니다(ADR-0152 결정 1·2): stamp보다
+/// 번호가 큰 generation 가운데 가장 새 것이 하나뿐이고, 그 generation의 모든 chunk가 온전하거나 손상 chunk를 원본에서
+/// 같은 주소로 만들 수 있으면, 손상 chunk를 다시 쓰고 읽을 수 없는 pointer를 격리한 뒤 pointer를 그 generation으로
+/// 되돌립니다([`Rebuild::Restored`]). stamp는 그대로라 다음 관찰은 [`OpenPlan::Forward`]입니다. 가장 새 번호가 여럿이거나
+/// (어느 것이 current였는지 정할 수 없음) 고칠 수 없으면 아무것도 쓰지 않고 안쪽 `Err(이유)`입니다. 교차 프로세스 저장
+/// 잠금은 호출자가 잡습니다.
+fn restore_current(
+    root: &Path,
+    project: StableId,
+    stamp: Option<Stamp>,
+    files: &crate::document_io::session::SourceFiles,
+) -> Result<Result<Rebuild, String>, CacheError> {
+    let refuse = |reason: String| Ok(Err(reason));
+    let Some(stamp) = stamp else {
+        return refuse("current pointer를 읽을 수 없고 stamp가 없습니다".into());
+    };
+    let newer = match generations_after_stamp(root, &stamp) {
+        Ok(newer) => newer,
+        Err(reason) => return refuse(reason),
+    };
+    let Some(&(top, _)) = newer.last() else {
+        return refuse("current pointer를 읽을 수 없고 stamp보다 새 generation이 없습니다".into());
+    };
+    let tops: Vec<ContentHash> = newer
+        .iter()
+        .filter(|(generation, _)| *generation == top)
+        .map(|(_, hash)| *hash)
+        .collect();
+    let [hash] = tops[..] else {
+        return refuse(format!(
+            "current pointer를 읽을 수 없고 stamp보다 새 generation {top}의 manifest가 {}개라 어느 것이 current였는지 \
+             정할 수 없습니다",
+            tops.len()
+        ));
+    };
+    let damaged = match inspect_generation(root, project, hash) {
+        Ok(_) => Vec::new(),
+        Err(CacheDamage {
+            loaded: Some(_),
+            chunks,
+            reason,
+        }) => match reproduce_chunks(&chunks, &reason, files)? {
+            Ok(reproduced) => reproduced,
+            Err(reason) => {
+                return refuse(format!(
+                    "current pointer를 읽을 수 없고, stamp보다 새 generation {top}({hash})을 고칠 수 없습니다: {reason}"
+                ))
+            }
+        },
+        Err(damage) => {
+            return refuse(format!(
+                "current pointer를 읽을 수 없고, stamp보다 새 generation {top}({hash})을 읽을 수 없습니다: {}",
+                damage.reason
+            ))
+        }
+    };
+    let write_error = |error: &dyn fmt::Display| CacheError::Write(error.to_string());
+    let mut quarantined = Vec::new();
+    for (kind, payload) in &damaged {
+        write_repaired_chunk(root, *kind, payload, &mut quarantined)?;
+    }
+    let pointer = stellar_storage::generation::current::current_pointer_path(root);
+    match read_current_pointer(root) {
+        Err(CurrentPointerError::Missing { .. }) => {}
+        Err(_) => {
+            quarantine_cache_file(root, &pointer).map_err(|error| write_error(&error))?;
+        }
+        Ok(_) => {
+            return Err(CacheError::Write(
+                "cache를 고치는 사이 다른 저장이 current pointer를 썼습니다".into(),
+            ))
+        }
+    }
+    stellar_storage::generation::current::write_current_pointer(root, &hash)
+        .map_err(|error| write_error(&error))?;
+    match inspect_current_cache(root, project) {
+        Ok(restored) => Ok(Ok(Rebuild::Restored {
+            generation: restored.manifest.generation,
+            manifest: restored.manifest_hash,
+            chunks: damaged.len(),
+        })),
+        Err(still) => refuse(format!(
+            "current pointer를 generation {top}({hash})으로 되돌린 뒤에도 검증하지 못했습니다: {}",
+            still.reason
+        )),
     }
 }
 
@@ -733,6 +910,12 @@ pub fn plan_text_cache(
         plan.target_generation = base.generation + 1;
         plan.manifest.generation = base.generation + 1;
         plan.manifest.parent_generation = Some(base.generation);
+    } else if let Some(&(highest, _)) = readable_generations(root, project_id).last() {
+        // current를 읽을 수 없거나(손상·없음) 그 manifest를 읽을 수 없어도 남은 manifest보다 큰 번호를 씁니다. stamp보다
+        // 번호가 큰 manifest를 cache에만 있는 편집의 근거로 보기 때문입니다(ADR-0152 결정 1,
+        // [`generations_after_stamp`]). 번호 1로 쓰면 원본에서 다시 만든 뒤에도 옛 manifest가 stamp보다 새 것처럼 남습니다.
+        plan.target_generation = highest + 1;
+        plan.manifest.generation = highest + 1;
     }
     // 원본에서 만든 의미가 current generation과 같으면 새 generation을 쓰지 않습니다(번호·GC 보존 순서를 흔들지 않음).
     // chunk 파일이 온전한지는 쓰기 단계가 확인하고 고칩니다.
@@ -963,20 +1146,7 @@ fn damaged_chunk_at(
 
 /// cache의 manifest 파일 가운데 하나라도 `hash`·`kind` chunk를 가리키는지. 읽을 수 없는 manifest는 건너뜁니다.
 fn manifest_references(root: &Path, hash: &ContentHash, kind: ChunkKindCode) -> bool {
-    let dir = cache_dir(root).join(stellar_storage::location::GENERATIONS_DIR);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name();
-        let Some(manifest) = name
-            .to_str()
-            .and_then(|name| name.strip_suffix(".starmanifest"))
-            .and_then(|stem| stem.split_once('-'))
-            .and_then(|(algo, hex)| format!("{algo}:{hex}").parse::<ContentHash>().ok())
-        else {
-            return false;
-        };
+    manifest_hashes(root).into_iter().any(|manifest| {
         read_manifest_file(root, &manifest).is_ok_and(|manifest| {
             manifest
                 .chunk_pointers
@@ -1106,14 +1276,14 @@ pub fn prepare_snapshot_with(
 
 /// cache가 없는 snapshot이면 보관 generation을 먼저 찾고, 없으면 원본에서 만든 뒤 보관합니다(ADR-0138 결정 1).
 /// snapshot에 이미 cache가 있으면(옛 배치를 옮김) 그 다음 번호로 잇는 결과가 입력에만 달린 값이 아니므로 보관소를
-/// 쓰지 않습니다.
+/// 쓰지 않습니다. current pointer 없이 manifest만 남은 경우도 그 다음 번호로 잇기 때문에([`plan_text_cache`]) 같습니다.
 fn snapshot_from_text(
     root: &Path,
     store: Option<&SnapshotStore>,
 ) -> Result<SnapshotCache, CacheError> {
     let disk = observe(root).map_err(|error| CacheError::Source(error.to_string()))?;
     let reusable = match (store, disk.plan, disk.current, &disk.text) {
-        (Some(store), OpenPlan::FromText, None, Some(text)) => {
+        (Some(store), OpenPlan::FromText, None, Some(text)) if manifest_hashes(root).is_empty() => {
             let project = project_id(root)?;
             let source = text.base.digest();
             SnapshotKey::new(project, source).map(|key| (store, key, project, source))
@@ -1210,27 +1380,53 @@ pub struct GcReport {
     pub quarantine_deleted: usize,
 }
 
-/// cache의 정상 세대 목록(번호, manifest hash). 읽을 수 없거나 다른 프로젝트 세대는 뺍니다.
-fn valid_generations(root: &Path, project_id: StableId) -> Vec<(u64, ContentHash)> {
+/// cache `generations/`의 manifest 파일 hash(이름이 `<algo>-<hex>.starmanifest` 형식인 것만, 정렬). 내용은 읽지 않습니다.
+fn manifest_hashes(root: &Path) -> Vec<ContentHash> {
     let dir = cache_dir(root).join(stellar_storage::location::GENERATIONS_DIR);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(hash) = name
-            .to_str()
-            .and_then(|name| name.strip_suffix(".starmanifest"))
-            .and_then(|stem| stem.split_once('-'))
-            .and_then(|(algo, hex)| format!("{algo}:{hex}").parse::<ContentHash>().ok())
-        else {
-            continue;
-        };
-        if let Ok(loaded) = verify_generation(root, &hash, project_id) {
-            out.push((loaded.manifest.generation, hash));
-        }
-    }
+    let mut hashes: Vec<ContentHash> = entries
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_suffix(".starmanifest"))
+                .and_then(|stem| stem.split_once('-'))
+                .and_then(|(algo, hex)| format!("{algo}:{hex}").parse::<ContentHash>().ok())
+        })
+        .collect();
+    hashes.sort();
+    hashes
+}
+
+/// 이 프로젝트의 읽을 수 있는 manifest 목록(번호, hash 순). manifest 파일의 hash·형식·project id만 확인하고 chunk는 보지
+/// 않습니다.
+fn readable_generations(root: &Path, project_id: StableId) -> Vec<(u64, ContentHash)> {
+    let mut out: Vec<(u64, ContentHash)> = manifest_hashes(root)
+        .into_iter()
+        .filter_map(|hash| {
+            read_manifest_file(root, &hash)
+                .ok()
+                .filter(|manifest| manifest.project_id == project_id)
+                .map(|manifest| (manifest.generation, hash))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// cache의 정상 세대 목록(번호, manifest hash). 읽을 수 없거나 다른 프로젝트 세대는 뺍니다.
+fn valid_generations(root: &Path, project_id: StableId) -> Vec<(u64, ContentHash)> {
+    let mut out: Vec<(u64, ContentHash)> = manifest_hashes(root)
+        .into_iter()
+        .filter_map(|hash| {
+            verify_generation(root, &hash, project_id)
+                .ok()
+                .map(|loaded| (loaded.manifest.generation, hash))
+        })
+        .collect();
     out.sort();
     out
 }

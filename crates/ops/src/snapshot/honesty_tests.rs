@@ -503,6 +503,150 @@ fn a_forward_cache_with_a_damaged_manifest_does_not_open_from_the_source() {
     assert!(status.cache_damage.is_some(), "{status:?}");
 }
 
+/// current generation 번호.
+fn current_generation(root: &Path) -> u64 {
+    stellar_storage::generation::loader::load_current_generation(
+        root,
+        crate::test_support::project_id(),
+    )
+    .unwrap()
+    .manifest
+    .generation
+}
+
+#[test]
+fn a_forward_cache_with_an_unreadable_pointer_is_not_read_from_the_source_and_rebuild_restores_it()
+{
+    // 반박 검토 재현: CLI 편집이 cache에만 있는데 current pointer가 손상되면, 고치기 전에는 원본(옛 내용)을 최신처럼 읽고
+    // `stellar cache rebuild`가 원본에서 cache를 다시 만들어 그 편집을 조용히 지웠습니다. stamp는 온전해 원본이 stamp와
+    // 같고, stamp보다 새 generation이 남아 있으므로 cache가 앞선 것입니다.
+    let (_tmp, root, first, _) = two_root_project("forward-pointer");
+    let node = edit_first_in_cache_only(&root, &first, "앞선 편집");
+    let ahead = stellar_storage::generation::current::read_current_pointer(&root).unwrap();
+    std::fs::write(current_pointer_path(&root), b"garbage\n").unwrap();
+
+    let observed = observe(&root).unwrap();
+    assert_eq!(observed.plan, OpenPlan::Forward);
+    assert_eq!(observed.current, None);
+    assert!(
+        observed
+            .cache_damage
+            .as_deref()
+            .is_some_and(|reason| reason.contains("cache에만 있는")),
+        "{observed:?}"
+    );
+    let Err(OpenError::CacheAhead(reason)) = open_snapshot(&root) else {
+        panic!("원본으로 대신 열지 않음");
+    };
+    assert!(reason.contains("current pointer"), "{reason}");
+    assert_eq!(crate::git_cache::status(&root).unwrap().plan, "forward");
+
+    // rebuild: 원본으로 덮지 않고 pointer를 그 편집을 담은 generation으로 되돌립니다(stamp는 그대로라 Forward).
+    let restored = rebuild(&root, &LockPolicy::None).unwrap();
+    assert!(
+        matches!(restored, Rebuild::Restored { manifest, chunks: 0, .. } if manifest == ahead),
+        "{restored:?}"
+    );
+    assert_eq!(
+        stellar_storage::generation::current::read_current_pointer(&root).unwrap(),
+        ahead
+    );
+    assert!(
+        stellar_project::cache::quarantine_count(&root) >= 1,
+        "읽을 수 없던 pointer 격리"
+    );
+    let reopened = open_snapshot(&root).unwrap();
+    assert_eq!(reopened.open_plan(), OpenPlan::Forward);
+    assert_eq!(
+        display_name(&reopened, first.document_id(), node),
+        "앞선 편집"
+    );
+    assert!(reopened.issues().is_empty(), "{:?}", reopened.issues());
+    assert_eq!(rebuild(&root, &LockPolicy::None).unwrap(), Rebuild::Fresh);
+}
+
+#[test]
+fn an_unreadable_pointer_over_an_unrepairable_edit_is_kept_until_the_user_discards_it() {
+    // pointer 뒤의 앞선 generation도 원본으로 고칠 수 없게 손상되면(편집을 담은 chunk) 되돌리지도 원본으로 덮지도 않습니다.
+    // `--discard-cache-edits`로 원본에서 다시 만들 때는 남은 manifest보다 큰 번호를 씁니다. 번호 1로 쓰면 버린 편집의
+    // generation이 stamp보다 새 것처럼 남아, 다음 pointer 손상 때 앞선 cache로 잘못 보입니다.
+    let (_tmp, root, first, _) = two_root_project("forward-pointer-discard");
+    let node = edit_first_in_cache_only(&root, &first, "앞선 편집");
+    let ahead_generation = current_generation(&root);
+    let damaged = pick_chunk(&root, false, &[]);
+    flip_byte(&damaged, None);
+    let damaged_bytes = std::fs::read(&damaged).unwrap();
+    std::fs::write(current_pointer_path(&root), b"garbage\n").unwrap();
+
+    let refused = rebuild(&root, &LockPolicy::None).unwrap_err();
+    assert!(
+        refused.to_string().contains("고칠 수 없습니다"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(&damaged).unwrap(), damaged_bytes);
+    assert_eq!(
+        std::fs::read(current_pointer_path(&root)).unwrap(),
+        b"garbage\n"
+    );
+    assert_eq!(stellar_project::cache::quarantine_count(&root), 0);
+
+    let rebuilt = crate::git_cache::rebuild_with(
+        &root,
+        &LockPolicy::None,
+        stellar_project::cache::CacheEdits::Discard,
+    )
+    .unwrap();
+    let Rebuild::Rebuilt { generation, .. } = rebuilt else {
+        panic!("{rebuilt:?}");
+    };
+    assert!(
+        generation > ahead_generation,
+        "{generation} > {ahead_generation}"
+    );
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::Cache);
+    assert_ne!(
+        display_name(&open_snapshot(&root).unwrap(), first.document_id(), node),
+        "앞선 편집"
+    );
+
+    // 다시 pointer가 손상돼도 버린 편집은 stamp보다 옛 번호라 원본에서 읽습니다.
+    std::fs::write(current_pointer_path(&root), b"garbage\n").unwrap();
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::FromText);
+}
+
+#[test]
+fn an_unreadable_pointer_over_two_newest_generations_is_not_guessed() {
+    // stamp보다 새 generation 가운데 가장 새 번호의 manifest가 둘이면 어느 것이 current였는지 정할 수 없습니다. 원본으로
+    // 덮지도 고르지도 않고, 아무것도 쓰지 않습니다.
+    let (_tmp, root, first, _) = two_root_project("forward-pointer-tie");
+    edit_first_in_cache_only(&root, &first, "첫 편집");
+    let stamp = stellar_project::document_io::session::read_stamp(&root).unwrap();
+    stellar_storage::generation::current::write_current_pointer(&root, &stamp.manifest).unwrap();
+    edit_first_in_cache_only(&root, &first, "둘째 편집");
+    std::fs::write(current_pointer_path(&root), b"garbage\n").unwrap();
+    assert_eq!(observe(&root).unwrap().plan, OpenPlan::Forward);
+
+    let refused = rebuild(&root, &LockPolicy::None).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            crate::git_cache::CacheCommandError::Cache(
+                stellar_project::cache::CacheError::CacheAhead(_)
+            )
+        ),
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().contains("정할 수 없습니다"),
+        "{refused}"
+    );
+    assert_eq!(
+        std::fs::read(current_pointer_path(&root)).unwrap(),
+        b"garbage\n"
+    );
+    assert_eq!(stellar_project::cache::quarantine_count(&root), 0);
+}
+
 #[test]
 fn a_write_over_an_unreadable_pointer_says_how_to_repair_it() {
     let (tmp, root, model) = text_project("pointer-write");
