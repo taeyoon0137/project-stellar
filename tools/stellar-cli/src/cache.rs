@@ -204,7 +204,10 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                     "cache_damage",
                     JsonValue::opt_string(status.cache_damage.as_deref()),
                 ),
-                ("cache_edits_unknown", JsonValue::Bool(status.cache_edits_unknown)),
+                (
+                    "cache_edits_unknown",
+                    JsonValue::Bool(status.cache_edits_unknown),
+                ),
                 (
                     "superseded_generation",
                     status.superseded_generation.map_or(JsonValue::Null, |n| {

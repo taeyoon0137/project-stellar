@@ -110,13 +110,18 @@ fn a_damaged_cache_is_read_from_the_source_with_a_warning() {
     assert_eq!(issue_codes(result), ["cache-damaged"]);
     // 문서를 읽는 조회도 cache 손상을 원본으로 대신 읽었다고 알립니다(ADR-0152 결정 1).
     let structure = envelope(&["query", root, "project"], 0);
-    let document = structure.get("result").unwrap().get("documents").unwrap().as_array().unwrap()
-        [0]
-    .get("id")
-    .unwrap()
-    .as_str()
-    .unwrap()
-    .to_owned();
+    let document = structure
+        .get("result")
+        .unwrap()
+        .get("documents")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .get("id")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
     let tree = envelope(&["query", root, "tree", &document], 0);
     let codes: Vec<&str> = tree
         .get("diagnostics")

@@ -436,15 +436,16 @@ pub fn wide_document(children: usize, frame: bool) -> DocumentModel {
         .expect("view");
     definition.add_page(page).expect("page");
     let mut model = DocumentModel::new(definition);
-    let record = |id: StableId, parent: Option<StableId>, order_key: OrderKey, payload| NodeRecord {
-        id,
-        parent,
-        order_key,
-        visible: true,
-        locked: false,
-        display_name: String::new(),
-        payload,
-    };
+    let record =
+        |id: StableId, parent: Option<StableId>, order_key: OrderKey, payload| NodeRecord {
+            id,
+            parent,
+            order_key,
+            visible: true,
+            locked: false,
+            display_name: String::new(),
+            payload,
+        };
     model
         .insert_node(record(
             root,

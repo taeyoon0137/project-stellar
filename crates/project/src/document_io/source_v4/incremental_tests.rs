@@ -1173,7 +1173,10 @@ fn a_save_after_a_library_only_change_still_uses_the_disk_record() {
     // 컴포넌트 원본 하나가 디스크에서 바뀌었습니다(기록은 그대로).
     let component = "components/Card-000000000000.stellar.yaml".to_owned();
     let changed = base.applied(
-        [(&component, stellar_storage::hash::ContentHash::compute(b"card"))],
+        [(
+            &component,
+            stellar_storage::hash::ContentHash::compute(b"card"),
+        )],
         std::iter::empty::<&String>(),
     );
     assert!(read_layout(&dir).is_some_and(|layout| !layout.describes(&changed)));

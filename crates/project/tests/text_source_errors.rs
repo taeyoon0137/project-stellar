@@ -769,11 +769,17 @@ fn modifier_and_layout_errors_point_inside_the_node_item() {
     let base = edit(A, with_opacity);
     decode(&base).unwrap();
     // kind 오타: 모르는 키 줄.
-    let broken = edit(A, |t| with_opacity(t).replacen("kind: opacity", "knd: opacity", 1));
+    let broken = edit(A, |t| {
+        with_opacity(t).replacen("kind: opacity", "knd: opacity", 1)
+    });
     let error = decode(&broken).unwrap_err();
     let (path, line, column, message) = located(&error);
     let at = position(&broken[A], "knd: opacity");
-    assert_eq!((path.as_str(), line, column), (A, Some(at.0), Some(at.1)), "{message}");
+    assert_eq!(
+        (path.as_str(), line, column),
+        (A, Some(at.0), Some(at.1)),
+        "{message}"
+    );
     assert!(message.contains("알 수 없는 키: knd"), "{message}");
     assert!(message.contains("modifier 1("), "{message}");
     // 값 오류: 그 modifier 항목과 문맥.
@@ -784,9 +790,15 @@ fn modifier_and_layout_errors_point_inside_the_node_item() {
         let broken = edit(A, |t| with_opacity(t).replacen(from, to, 1));
         let error = decode(&broken).unwrap_err();
         let (path, line, _, message) = located(&error);
-        let item = broken[A].find(&format!("        id: \"{}\"", id(0x40))).unwrap();
+        let item = broken[A]
+            .find(&format!("        id: \"{}\"", id(0x40)))
+            .unwrap();
         let item_line = broken[A][..item].matches('\n').count();
-        assert_eq!((path.as_str(), line), (A, Some(item_line)), "{to}: {message}");
+        assert_eq!(
+            (path.as_str(), line),
+            (A, Some(item_line)),
+            "{to}: {message}"
+        );
         assert!(message.contains("modifier 1("), "{message}");
     }
     // layout longhand 오타: 그 키 줄.
@@ -796,7 +808,11 @@ fn modifier_and_layout_errors_point_inside_the_node_item() {
     let error = decode(&broken).unwrap_err();
     let (path, line, column, message) = located(&error);
     let at = position(&broken[A], "row-gapp");
-    assert_eq!((path.as_str(), line, column), (A, Some(at.0), Some(at.1)), "{message}");
+    assert_eq!(
+        (path.as_str(), line, column),
+        (A, Some(at.0), Some(at.1)),
+        "{message}"
+    );
     assert!(message.contains("layout"), "{message}");
 }
 

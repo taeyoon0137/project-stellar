@@ -12,9 +12,10 @@ use std::{
 
 use stellar_cli::json::{parse, JsonLimits, JsonValue};
 use stellar_ops::test_support::{
-    edited_first_leaf, large_document, renamed_document, replaced_first_leaf, save_documents,
-    flat_document, save_text_document, scaffold_project, wide_document, with_child_names,
-    with_root_child_names, with_root_name, with_view, without_first_group, FixtureDocument, TempDir,
+    edited_first_leaf, flat_document, large_document, renamed_document, replaced_first_leaf,
+    save_documents, save_text_document, scaffold_project, wide_document, with_child_names,
+    with_root_child_names, with_root_name, with_view, without_first_group, FixtureDocument,
+    TempDir,
 };
 
 const STELLAR: &str = env!("CARGO_BIN_EXE_stellar");
@@ -553,7 +554,10 @@ fn a_frame_moved_across_the_64_kib_boundary_and_deleted_on_the_other_branch_stay
     repo.branch_with("grow", &grown);
     repo.git(&["switch", "-q", "grow"]);
     let split = repo.source_files();
-    assert!(split.len() > inline.len(), "분할이 생겨야 함: {inline:?} {split:?}");
+    assert!(
+        split.len() > inline.len(),
+        "분할이 생겨야 함: {inline:?} {split:?}"
+    );
     repo.branch_with("delete", &without_first_group(&base, true));
     repo.merge_stays_a_conflict("delete", "grow");
     repo.merge_stays_a_conflict("grow", "delete");
@@ -562,7 +566,11 @@ fn a_frame_moved_across_the_64_kib_boundary_and_deleted_on_the_other_branch_stay
     repo.git(&["switch", "-q", "grow"]);
     repo.git(&["switch", "-qc", "split-base"]);
     repo.branch_from("split-base", "shrink", &base);
-    repo.branch_from("split-base", "delete-split", &without_first_group(&grown, true));
+    repo.branch_from(
+        "split-base",
+        "delete-split",
+        &without_first_group(&grown, true),
+    );
     repo.merge_stays_a_conflict("delete-split", "shrink");
     repo.merge_stays_a_conflict("shrink", "delete-split");
 }
@@ -611,7 +619,10 @@ fn a_part_boundary_edit_and_a_root_rename_merge_through_the_driver() {
         result(&repo.stellar(&["validate", "."]), 0);
         let view = fs::read_to_string(repo.view_file()).unwrap();
         assert!(view.contains("Root2"), "{view}");
-        assert!(repo.source_files().iter().any(|path| path.contains(".part-")));
+        assert!(repo
+            .source_files()
+            .iter()
+            .any(|path| path.contains(".part-")));
         repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
     }
 }

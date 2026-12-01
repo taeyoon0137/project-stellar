@@ -1130,7 +1130,10 @@ fn a_broken_source_with_a_cache_counts_and_outlines_like_no_cache() {
     let (_tmp, root, _) = text_project("broken-with-cache");
     break_view(&root);
     let snapshot = open_snapshot(&root).unwrap();
-    assert!(!snapshot.documents().is_empty(), "문서 읽기용 목록은 cache의 것");
+    assert!(
+        !snapshot.documents().is_empty(),
+        "문서 읽기용 목록은 cache의 것"
+    );
     let report = validate_snapshot(&snapshot);
     assert_eq!(report.error_count(), 1, "{report:?}");
     assert!(report.documents.is_empty(), "{report:?}");
@@ -1151,7 +1154,10 @@ fn chunk_counts_of_a_snapshot_read_from_the_source_come_from_the_source() {
     let snapshot = open_snapshot(&root).unwrap();
     assert!(snapshot.reads_from_text());
     assert!(snapshot.chunk_kinds().is_empty(), "cache 없음");
-    assert_eq!(crate::query::project_structure(&snapshot).chunk_kinds, cached);
+    assert_eq!(
+        crate::query::project_structure(&snapshot).chunk_kinds,
+        cached
+    );
 }
 
 /// cache에만 있던 편집(Forward) 위로 원본도 바뀌면 원본이 이기고(FromText), 그 편집이 든 generation 번호를 진단·cache
@@ -1176,9 +1182,14 @@ fn source_and_cache_moving_together_report_the_superseded_generation() {
         .into_iter()
         .find(|issue| issue.code == "cache-edits-superseded")
         .expect("덮인 편집 진단");
-    assert!(issue.message.contains(&format!("generation {ahead}")), "{issue:?}");
+    assert!(
+        issue.message.contains(&format!("generation {ahead}")),
+        "{issue:?}"
+    );
     assert_eq!(
-        crate::git_cache::status(&root).unwrap().superseded_generation,
+        crate::git_cache::status(&root)
+            .unwrap()
+            .superseded_generation,
         Some(ahead)
     );
     // 원본 변경을 되돌리면 다시 cache에서 읽습니다(그 편집이 보임).
@@ -1207,6 +1218,9 @@ fn an_unreadable_pointer_without_a_stamp_warns_that_cache_only_edits_may_be_lost
         .into_iter()
         .find(|issue| issue.code == "cache-damaged")
         .expect("cache 손상 진단");
-    assert!(issue.message.contains("cache에만 있을 수 있습니다"), "{issue:?}");
+    assert!(
+        issue.message.contains("cache에만 있을 수 있습니다"),
+        "{issue:?}"
+    );
     assert!(crate::git_cache::status(&root).unwrap().cache_edits_unknown);
 }

@@ -620,7 +620,10 @@ fn the_fallback_line_merge_is_refused_when_the_result_itself_is_invalid() {
             root_binding(600, 0x0104, false),
         ],
     );
-    assert!(theirs.len() > ours.len(), "theirs는 Frame 하위 파일이 생겨야 함");
+    assert!(
+        theirs.len() > ours.len(),
+        "theirs는 Frame 하위 파일이 생겨야 함"
+    );
     let view = base
         .keys()
         .find(|path| path.starts_with("pages/") && path.matches('/').count() == 2)
@@ -670,7 +673,10 @@ fn the_fallback_line_merge_is_refused_when_the_result_itself_is_invalid() {
 #[test]
 fn one_token_changed_on_different_lines_by_both_sides_is_not_line_merged() {
     let base = token_files(vec![token_set("Brand", vec![token(710, "space/4", 4.0)])]);
-    let ours = token_files(vec![token_set("Brand", vec![token(710, "space/four", 4.0)])]);
+    let ours = token_files(vec![token_set(
+        "Brand",
+        vec![token(710, "space/four", 4.0)],
+    )]);
     let theirs = token_files(vec![token_set("Brand", vec![token(710, "space/4", 6.0)])]);
     let path = token_path(&base);
     let (b, o, t) = (

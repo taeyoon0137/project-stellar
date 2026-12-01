@@ -567,7 +567,7 @@ fn decode_named(
     let name = path.file_name().and_then(|name| name.to_str());
     if !name.is_some_and(|name| name.ends_with(&id_suffix(source.definition.id))) {
         return Err(
-            invalid("파일명의 StableId 접미사가 정의와 일치하지 않습니다").at(relative, None, None)
+            invalid("파일명의 StableId 접미사가 정의와 일치하지 않습니다").at(relative, None, None),
         );
     }
     Ok((source, ContentHash::compute(bytes)))
@@ -830,9 +830,7 @@ impl ProjectSourceIndex {
         let mut remaining = MAX_INPUT_BYTES as u64;
         let bytes = read_project_source(&self.root, self.access, path, &mut remaining).map_err(
             |error| match error {
-                ReadFailure::Io(error) => {
-                    read_error(path, error, 0, MAX_INPUT_BYTES as u64)
-                }
+                ReadFailure::Io(error) => read_error(path, error, 0, MAX_INPUT_BYTES as u64),
                 ReadFailure::Source(error) => error,
             },
         )?;
@@ -906,14 +904,15 @@ struct ProjectSourcePaths {
 
 impl ProjectSourcePaths {
     /// 파일 하나를 남은 예산 안에서 읽습니다. 예산(`limit`에서 시작)에 걸리면 합계 오류입니다.
-    fn read(&self, path: &Path, remaining: &mut u64, limit: u64) -> Result<Vec<u8>, TextSourceError> {
-        read_project_source(&self.root, self.access, path, remaining).map_err(|error| {
-            match error {
-                ReadFailure::Io(error) => {
-                    read_error(path, error, metadata_total(&self.files), limit)
-                }
-                ReadFailure::Source(error) => error,
-            }
+    fn read(
+        &self,
+        path: &Path,
+        remaining: &mut u64,
+        limit: u64,
+    ) -> Result<Vec<u8>, TextSourceError> {
+        read_project_source(&self.root, self.access, path, remaining).map_err(|error| match error {
+            ReadFailure::Io(error) => read_error(path, error, metadata_total(&self.files), limit),
+            ReadFailure::Source(error) => error,
         })
     }
 }
@@ -1076,7 +1075,10 @@ mod tests {
         let error = project_library(&root, length - 1, ExternalAccess::Allowed).unwrap_err();
         let located = error.location().expect("위치");
         assert_eq!(located.code, Some("file-too-large"));
-        assert!(matches!(located.cause, TextSourceError::Invalid(_)), "{error}");
+        assert!(
+            matches!(located.cause, TextSourceError::Invalid(_)),
+            "{error}"
+        );
         assert_eq!(
             located.path,
             format!(
@@ -1084,7 +1086,10 @@ mod tests {
                 files.last().unwrap().file_name().unwrap().to_str().unwrap()
             )
         );
-        assert!(error.to_string().contains(&format!("크기 {length} bytes")), "{error}");
+        assert!(
+            error.to_string().contains(&format!("크기 {length} bytes")),
+            "{error}"
+        );
 
         // 파일 간 ID 충돌이 뒤쪽 파일의 구문 오류·읽기 상한보다 먼저 보고되어야 합니다.
         let duplicate = ComponentSource::new(id(5), "Card 02".into(), id(2)).unwrap();
@@ -1107,12 +1112,19 @@ mod tests {
         use super::source_v4::project::MAX_PROJECT_BYTES;
         let temp = crate::saved_project::tests::TempDir::new();
         let root = temp.path.canonicalize().unwrap();
-        fs::write(root.join(crate::root::MANIFEST_FILE), "format: stellar-project\n").unwrap();
+        fs::write(
+            root.join(crate::root::MANIFEST_FILE),
+            "format: stellar-project\n",
+        )
+        .unwrap();
         let dir = root.join("design/components");
         fs::create_dir_all(&dir).unwrap();
         let id = |n| StableId::new_v7(1, 0, n);
-        let (card, card_hash) =
-            create(&dir, &ComponentSource::new(id(1), "Card".into(), id(2)).unwrap()).unwrap();
+        let (card, card_hash) = create(
+            &dir,
+            &ComponentSource::new(id(1), "Card".into(), id(2)).unwrap(),
+        )
+        .unwrap();
         let card_len = fs::metadata(&card).unwrap().len();
         // 디스크의 다른 원본(기본값 세트 폴더, sparse 파일)으로 전체 512 MiB에 100 bytes 못 미치게 채웁니다.
         let filler = root.join("design/style-defaults");
@@ -1128,11 +1140,21 @@ mod tests {
             left -= len;
             index += 1;
         }
-        let error = create(&dir, &ComponentSource::new(id(3), "Badge".into(), id(4)).unwrap())
-            .unwrap_err();
-        assert_eq!(error.location().and_then(|l| l.code), Some("file-too-large"));
+        let error = create(
+            &dir,
+            &ComponentSource::new(id(3), "Badge".into(), id(4)).unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.location().and_then(|l| l.code),
+            Some("file-too-large")
+        );
         assert!(error.to_string().contains("전체 상한"), "{error}");
-        assert_eq!(read_library(&dir).unwrap().1.len(), 1, "새 파일을 만들지 않음");
+        assert_eq!(
+            read_library(&dir).unwrap().1.len(),
+            1,
+            "새 파일을 만들지 않음"
+        );
         let before = fs::read(&card).unwrap();
         let grown = add_frame(
             &card,
@@ -1143,11 +1165,22 @@ mod tests {
             Size2::new(10.0, 10.0).unwrap(),
         )
         .unwrap_err();
-        assert_eq!(grown.location().and_then(|l| l.code), Some("file-too-large"));
+        assert_eq!(
+            grown.location().and_then(|l| l.code),
+            Some("file-too-large")
+        );
         assert_eq!(fs::read(&card).unwrap(), before, "원본을 바꾸지 않음");
         // 줄이는 편집(같은 크기 이하)은 그대로 됩니다.
         fs::remove_file(filler.join("f0.stellar.yaml")).unwrap();
-        add_frame(&card, card_hash, id(2), id(5), "Inner".into(), Size2::new(10.0, 10.0).unwrap()).unwrap();
+        add_frame(
+            &card,
+            card_hash,
+            id(2),
+            id(5),
+            "Inner".into(),
+            Size2::new(10.0, 10.0).unwrap(),
+        )
+        .unwrap();
 
         // 프로젝트 밖 폴더는 컴포넌트 몫(64 MiB)만 셉니다.
         let outside = root.join("loose");
@@ -1176,10 +1209,16 @@ mod tests {
         let dir = temp.path.canonicalize().unwrap().join("components");
         fs::create_dir_all(&dir).unwrap();
         let id = |n| StableId::new_v7(1, 0, n);
-        let (button, _) =
-            create(&dir, &ComponentSource::new(id(1), "Button".into(), id(2)).unwrap()).unwrap();
-        let (card, _) =
-            create(&dir, &ComponentSource::new(id(3), "Card".into(), id(4)).unwrap()).unwrap();
+        let (button, _) = create(
+            &dir,
+            &ComponentSource::new(id(1), "Button".into(), id(2)).unwrap(),
+        )
+        .unwrap();
+        let (card, _) = create(
+            &dir,
+            &ComponentSource::new(id(3), "Card".into(), id(4)).unwrap(),
+        )
+        .unwrap();
         let text = fs::read_to_string(&card).unwrap();
         let name = card.file_name().unwrap().to_str().unwrap().to_owned();
         // 모르는 키: 그 키의 줄·열.
@@ -1190,10 +1229,17 @@ mod tests {
         let error = read_library(&dir).unwrap_err();
         let located = error.location().expect("위치");
         assert_eq!(located.path, format!("components/{name}"));
-        assert_eq!((located.line, located.column), (Some(line), Some(3)), "{error}");
+        assert_eq!(
+            (located.line, located.column),
+            (Some(line), Some(3)),
+            "{error}"
+        );
         // 문법 오류(중복 키): 줄·열과 yaml-syntax code.
-        fs::write(&card, text.replacen("  name: Card\n", "  name: Card\n  name: Card\n", 1))
-            .unwrap();
+        fs::write(
+            &card,
+            text.replacen("  name: Card\n", "  name: Card\n  name: Card\n", 1),
+        )
+        .unwrap();
         let error = read_library(&dir).unwrap_err();
         let located = error.location().expect("위치");
         assert_eq!(located.path, format!("components/{name}"));
@@ -1209,7 +1255,12 @@ mod tests {
         let located = error.location().expect("위치");
         assert_eq!(located.code, Some("file-too-large"));
         assert!(matches!(located.cause, TextSourceError::Invalid(_)));
-        assert!(error.to_string().contains(&format!("{}", MAX_INPUT_BYTES + 10)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{}", MAX_INPUT_BYTES + 10)),
+            "{error}"
+        );
     }
 
     #[test]

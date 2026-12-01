@@ -538,14 +538,13 @@ pub fn merge_text_file(
         }
     }
     match merge_text_file_semantic(context, relative, base, ours, theirs) {
-        Err(error @ (TextMergeError::Decode { .. } | TextMergeError::OtherFiles(_))) => {
-            match lines {
-                Some(merged) if reads_leniently_with(context, relative, &merged) => {
-                    Ok(file_outcome(&merged))
-                }
-                _ => Err(error),
+        Err(error @ (TextMergeError::Decode { .. } | TextMergeError::OtherFiles(_))) => match lines
+        {
+            Some(merged) if reads_leniently_with(context, relative, &merged) => {
+                Ok(file_outcome(&merged))
             }
-        }
+            _ => Err(error),
+        },
         other => other,
     }
 }

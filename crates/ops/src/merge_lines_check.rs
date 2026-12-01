@@ -94,10 +94,11 @@ pub fn may_move_across_files(base: &[u8], ours: &[u8], theirs: &[u8]) -> bool {
     if base_refs == ours_refs && base_refs == theirs_refs {
         return false;
     }
-    let removed_by_both = |base: &BTreeSet<String>, ours: &BTreeSet<String>, theirs: &BTreeSet<String>| {
-        base.iter()
-            .any(|entry| !ours.contains(entry) && !theirs.contains(entry))
-    };
+    let removed_by_both =
+        |base: &BTreeSet<String>, ours: &BTreeSet<String>, theirs: &BTreeSet<String>| {
+            base.iter()
+                .any(|entry| !ours.contains(entry) && !theirs.contains(entry))
+        };
     removed_by_both(&base_ids, &ours_ids, &theirs_ids)
         || removed_by_both(&base_refs, &ours_refs, &theirs_refs)
 }
