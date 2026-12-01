@@ -183,3 +183,5 @@ Accepted (2026-11-23). 엔진 lane `text-source-codec`(V.10.3·V.10.4·IX.11.21�
 1. Security의 "다중 파일 원본 전체 읽기는 64 MiB, 파일 4,096개"는
    [ADR-0148](ADR-0148-text-source-size-limits-for-read-and-write.md)이 대체합니다. 전체 512 MiB, 파일 32,768개이고, 쓰기(원본
    저장·export)도 쓰기 전에 같은 한도를 검사합니다.
+2. 그 가운데 `components/` 바로 아래 컴포넌트 정의 파일은 컴포넌트만 읽는 경로의 한도(4,096개, 64 MiB)를 그대로 몫으로
+   두고, 읽기와 쓰기가 함께 검사합니다(ADR-0148 결정 4).

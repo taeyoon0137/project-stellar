@@ -136,14 +136,23 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
 | 파일 하나 | 1,048,576 byte(1 MiB, `MAX_INPUT_BYTES`) | metadata 크기 > 상한이면 거부. 정확히 1 MiB는 허용 | I/O `FileTooLarge`, 경로와 크기 |
 | 파일 수 `MAX_PROJECT_FILES` | 32,768 | `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 수 > 상한이면 거부 | I/O `FileTooLarge`, 파일 수와 상한 |
 | 전체 크기 `MAX_PROJECT_BYTES` | 536,870,912 byte(512 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 512 MiB는 허용 | I/O `FileTooLarge`, 합계와 상한 |
+| 컴포넌트 몫 파일 수 `MAX_COMPONENT_FILES` | 4,096 | 그 가운데 `components/` 바로 아래 `.stellar.yaml` 수 > 상한이면 거부 | I/O `FileTooLarge`, 파일 수와 상한 |
+| 컴포넌트 몫 크기 `MAX_COMPONENT_BYTES` | 67,108,864 byte(64 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 64 MiB는 허용 | I/O `FileTooLarge`, 합계와 상한 |
 | `$ref` 깊이 | 문서 깊이 상한(64) + 1 | View 파일에서 `$ref`를 따라온 횟수가 넘으면 그 파일을 해석하기 전에 거부 | `Invalid` |
 
-- 읽기(`read_dir`)는 파일 목록과 metadata 크기만 먼저 모아 위 세 크기 한도를 판정하고, 통과할 때만 내용을 읽습니다. 목록은
+- 컴포넌트 몫은 컴포넌트 정의만 읽는 경로(`component_source::read_project_library`·`project_source_index`, HEAD 컴포넌트
+  라이브러리 `saved_project::head`)의 한도와 같은 상수입니다. 그 경로들은 `components/` 바로 아래 파일만 보므로, 아래 폴더의
+  파일은 컴포넌트 몫에 넣지 않고 전체 몫에만 셉니다(ADR-0148 결정 4).
+- 읽기(`read_dir`)는 파일 목록과 metadata 크기만 먼저 모아 위 다섯 크기 한도를 판정하고, 통과할 때만 내용을 읽습니다. 목록은
   파일 수 상한을 넘는 순간 멈춥니다. 목록 뒤에 파일이 커지면 남은 예산을 상한으로 다시 막습니다(`storage::source_file::read`).
   symlink(폴더·파일)는 따르지 않고 거부합니다.
 - 쓰기도 같은 한도를 씁니다. 원본 저장(`commit_files`)은 저장 journal을 쓰기 전에, export(`write_new`)는 폴더를 만들기 전에
-  `check_write`로 쓰기 뒤 읽기가 볼 원본(새 파일 전부 + 디스크에 남는 다른 `.stellar.yaml`)을 셉니다. 넘으면 아무것도 쓰지
-  않습니다. 그래서 저장에 성공한 원본은 같은 한도로 다시 읽힙니다.
+  `check_write`로 쓰기 뒤 읽기가 볼 원본(새 파일 전부 + 디스크에 남는 다른 `.stellar.yaml`)을 컴포넌트 몫까지 셉니다. 넘으면
+  아무것도 쓰지 않습니다. 그래서 이 두 경로로 저장에 성공한 원본은 전체 원본 읽기와 컴포넌트만 읽는 경로 모두에서 같은
+  한도로 다시 읽힙니다.
+- **현재 구현의 빈틈**: 컴포넌트 원본을 직접 쓰는 경로(`component_source::create`·`add_frame`·`resize`·`edit_root`, CLI
+  `component-source`)는 `check_write`를 부르지 않습니다. `create`는 파일 수만 보고 bytes 합은 보지 않습니다. 이 경로로 컴포넌트
+  몫이나 전체 한도를 넘게 쓰면 쓰기는 성공하고 그 뒤 원본 열기가 거부합니다(ADR-0148 Consequences).
 - 1 MiB는 parser 비용의 상한이고 512 MiB는 원본 전체를 메모리에 읽는 양의 상한입니다. 512 MiB는 성능 계약의 활성 문서 규모
   (200,000 node, 기술 아키텍처 §5.3)를 담도록 정했습니다(ADR-0148 Performance).
 

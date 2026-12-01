@@ -9,7 +9,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -25,8 +25,9 @@ use stellar_document::records::{DocumentRecords, NodePayload, NodeRecord};
 use stellar_document::shape::{RectangleParams, ShapeGeometry};
 use stellar_project::document_io::session::{commit_files, SourceBase};
 use stellar_project::document_io::source_v4::project::{
-    decode, encode, read_dir, write_new, EncodedProject, TextProject, MAX_PROJECT_BYTES,
-    MAX_PROJECT_FILES, SPLIT_FILE_BYTES,
+    check_write, decode, encode, read_dir, write_new, EncodedProject, TextProject,
+    MAX_COMPONENT_BYTES, MAX_COMPONENT_FILES, MAX_PROJECT_BYTES, MAX_PROJECT_FILES,
+    SPLIT_FILE_BYTES,
 };
 use stellar_project::yaml::loader::MAX_INPUT_BYTES;
 use stellar_storage::hash::ContentHash;
@@ -692,6 +693,58 @@ fn saving_past_the_total_read_limit_is_refused_and_reading_names_the_limit() {
     assert!(!root.join("design/document.stellar.yaml").exists());
     let error = read_dir(&root.join("design")).unwrap_err().to_string();
     assert!(error.contains("전체"), "{error}");
+}
+
+/// 컴포넌트 원본만 읽는 경로(병합 적용, HEAD 컴포넌트 라이브러리, 원본 없는 변환)의 한도(`components/` 바로 아래 파일
+/// 4,096개·64 MiB)도 읽기와 쓰기가 함께 검사합니다. 전체 한도(512 MiB) 안이어도 컴포넌트 몫이 넘으면 저장하지 않고 열지
+/// 않습니다. 정확히 상한이면 통과합니다(ADR-0148 결정 4).
+#[test]
+fn component_sources_past_the_component_reader_limit_are_refused() {
+    let dir = TempDir::new("layout-component-limit");
+    let design = dir.path.join("design");
+    let components = design.join("components");
+    std::fs::create_dir_all(&components).unwrap();
+    // 1 MiB sparse 파일로 컴포넌트 한도를 1 MiB 넘깁니다(전체 한도보다는 훨씬 작음).
+    let count = MAX_COMPONENT_BYTES / MAX_INPUT_BYTES as u64 + 1;
+    for n in 0..count {
+        let file =
+            std::fs::File::create(components.join(format!("c{n:03}-000000000000.stellar.yaml")))
+                .unwrap();
+        file.set_len(MAX_INPUT_BYTES as u64).unwrap();
+    }
+    let none = BTreeSet::new();
+    let error = check_write(&design, &BTreeMap::new(), &none)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("컴포넌트 상한"), "{error}");
+    let error = read_dir(&design).unwrap_err().to_string();
+    assert!(error.contains("컴포넌트 상한"), "{error}");
+    // 이번 저장이 하나를 지우면 정확히 64 MiB라 통과합니다.
+    let removed = BTreeSet::from(["components/c000-000000000000.stellar.yaml".to_owned()]);
+    let size = check_write(&design, &BTreeMap::new(), &removed).unwrap();
+    assert_eq!(size.component_bytes, MAX_COMPONENT_BYTES);
+    // 다른 폴더의 파일과 `components/` 아래 폴더의 파일은 컴포넌트 몫에 넣지 않습니다.
+    let elsewhere: BTreeMap<String, String> =
+        ["tokens/c.stellar.yaml", "components/nested/c.stellar.yaml"]
+            .into_iter()
+            .map(|path| (path.to_owned(), "x".repeat(10)))
+            .collect();
+    let size = check_write(&design, &elsewhere, &removed).unwrap();
+    assert_eq!(
+        (size.component_files, size.component_bytes),
+        (count as usize - 1, MAX_COMPONENT_BYTES)
+    );
+    // 파일 수: 새로 쓸 컴포넌트 파일이 4,096개를 넘으면 거부합니다.
+    let files: BTreeMap<String, String> = (0..=MAX_COMPONENT_FILES)
+        .map(|n| (format!("components/c{n}.stellar.yaml"), String::new()))
+        .collect();
+    let error = check_write(&dir.path.join("absent"), &files, &none)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("컴포넌트 원본(components/) 파일 수"),
+        "{error}"
+    );
 }
 
 /// 분할 계획 비용 실측(지적 P05·I07). View 하나에 node를 몰아 넣은 문서(root 아래 Frame 묶음, 묶음마다 Frame 249개)의

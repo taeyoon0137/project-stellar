@@ -37,7 +37,7 @@ use stellar_document::validate::{validate_document, MAX_NODE_DEPTH};
 use stellar_storage::hash::ContentHash;
 use stellar_storage::source_file;
 
-use super::super::component_source::ComponentSource;
+use super::super::component_source::{self, ComponentSource};
 use super::super::text_codec::{field, fields, mapping, scalar, text};
 use super::super::text_source::TextSourceError;
 use super::catalog::{self, AssetCatalog, CATALOG_PATH};
@@ -65,6 +65,11 @@ pub const PART_TARGET_BYTES: usize = 256 * 1024;
 pub const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 /// 다중 파일 원본 파일 수 상한(`design/` 아래 모든 `.stellar.yaml`). 읽기와 쓰기가 같은 값을 씁니다(ADR-0148).
 pub const MAX_PROJECT_FILES: usize = 32_768;
+/// `components/` 바로 아래 컴포넌트 정의 파일 수 상한. 컴포넌트 원본만 읽는 경로(병합 적용, HEAD 컴포넌트 라이브러리,
+/// 원본 없는 변환)의 상한과 같은 값이라, 전체 원본이 읽히면 그 경로들도 읽힙니다(ADR-0148 결정 4).
+pub const MAX_COMPONENT_FILES: usize = component_source::MAX_COMPONENT_FILES;
+/// `components/` 바로 아래 컴포넌트 정의 파일 bytes 합 상한(64 MiB). [`MAX_COMPONENT_FILES`]와 같은 이유입니다.
+pub const MAX_COMPONENT_BYTES: u64 = component_source::MAX_PROJECT_SOURCE_BYTES;
 
 const EXT: &str = ".stellar.yaml";
 const REF: &str = "$ref";
@@ -1014,17 +1019,37 @@ fn collect(
     Ok(())
 }
 
-/// 원본 크기: `design/` 아래 `.stellar.yaml` 파일 수와 bytes 합. 읽기와 쓰기가 같은 한도로 검사합니다(ADR-0148).
+/// 원본 크기: `design/` 아래 `.stellar.yaml` 파일 수와 bytes 합, 그 가운데 `components/` 바로 아래 컴포넌트 정의
+/// 파일의 수와 bytes 합. 읽기와 쓰기가 같은 한도로 검사합니다(ADR-0148).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SourceSize {
     /// 파일 수.
     pub files: usize,
     /// bytes 합.
     pub bytes: u64,
+    /// `components/` 바로 아래 파일 수.
+    pub component_files: usize,
+    /// `components/` 바로 아래 파일 bytes 합.
+    pub component_bytes: u64,
 }
 
 impl SourceSize {
-    /// [`MAX_PROJECT_FILES`]·[`MAX_PROJECT_BYTES`] 안인지 검사합니다.
+    /// `design/` 기준 경로 `relative`(크기 `len`)인 파일 하나를 셉니다.
+    fn add(&mut self, relative: &str, len: u64) {
+        self.files += 1;
+        self.bytes += len;
+        // 컴포넌트 원본만 읽는 경로는 `design/components` 바로 아래 `.stellar.yaml`을 셉니다.
+        if relative
+            .strip_prefix("components/")
+            .is_some_and(|name| !name.contains('/') && name.ends_with(EXT))
+        {
+            self.component_files += 1;
+            self.component_bytes += len;
+        }
+    }
+
+    /// [`MAX_PROJECT_FILES`]·[`MAX_PROJECT_BYTES`]와 컴포넌트 몫의 [`MAX_COMPONENT_FILES`]·[`MAX_COMPONENT_BYTES`]
+    /// 안인지 검사합니다.
     pub fn check(self) -> Result<(), TextSourceError> {
         if self.files > MAX_PROJECT_FILES {
             return Err(too_large(format!(
@@ -1036,6 +1061,19 @@ impl SourceSize {
             return Err(too_large(format!(
                 "텍스트 원본 전체 크기 {} bytes가 전체 상한 {MAX_PROJECT_BYTES} bytes(512 MiB)를 넘습니다",
                 self.bytes
+            )));
+        }
+        if self.component_files > MAX_COMPONENT_FILES {
+            return Err(too_large(format!(
+                "컴포넌트 원본(components/) 파일 수 {}개가 컴포넌트 상한 {MAX_COMPONENT_FILES}개를 넘습니다",
+                self.component_files
+            )));
+        }
+        if self.component_bytes > MAX_COMPONENT_BYTES {
+            return Err(too_large(format!(
+                "컴포넌트 원본(components/) 크기 {} bytes가 컴포넌트 상한 {MAX_COMPONENT_BYTES} bytes(64 MiB)를 \
+                 넘습니다",
+                self.component_bytes
             )));
         }
         Ok(())
@@ -1056,7 +1094,7 @@ fn file_too_large(path: &str, len: u64) -> TextSourceError {
 }
 
 /// `design` 폴더의 `.stellar.yaml` 파일을 모두 읽습니다. symlink는 거부합니다. 내용을 읽기 전에 파일 수·파일 하나의
-/// 크기·전체 크기 상한을 먼저 검사하므로, 상한을 넘는 폴더는 읽지 않고 어느 상한인지 알립니다.
+/// 크기·전체 크기·컴포넌트 몫 상한을 먼저 검사하므로, 상한을 넘는 폴더는 읽지 않고 어느 상한인지 알립니다.
 pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceError> {
     if fs::symlink_metadata(design)?.file_type().is_symlink() {
         return Err(invalid("design 폴더가 symlink입니다"));
@@ -1066,11 +1104,11 @@ pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceErr
     if let Some(entry) = entries.iter().find(|e| e.len > MAX_INPUT_BYTES as u64) {
         return Err(file_too_large(&entry.relative, entry.len));
     }
-    SourceSize {
-        files: entries.len(),
-        bytes: entries.iter().map(|e| e.len).sum(),
+    let mut size = SourceSize::default();
+    for entry in &entries {
+        size.add(&entry.relative, entry.len);
     }
-    .check()?;
+    size.check()?;
     let mut budget = MAX_PROJECT_BYTES;
     let mut files = BTreeMap::new();
     for entry in entries {
@@ -1086,9 +1124,9 @@ pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceErr
 }
 
 /// `design` 폴더에 `files`(`design/` 기준 경로 → 내용)를 쓰고 `removed`를 지운 뒤 [`read_dir`]가 볼 원본이 읽기 한도
-/// 안인지 검사합니다(ADR-0148). 디스크에 남는 다른 `.stellar.yaml`(기본값 세트·추가 root 문서 등 읽기가 세는 파일)도
-/// 셉니다. 새 파일 하나가 1 MiB를 넘어도 오류입니다. 저장(`session::commit_files`)과 export([`write_new`])가 쓰기 전에
-/// 부릅니다.
+/// (컴포넌트 몫 포함) 안인지 검사합니다(ADR-0148). 디스크에 남는 다른 `.stellar.yaml`(기본값 세트·추가 root 문서 등
+/// 읽기가 세는 파일)도 셉니다. 새 파일 하나가 1 MiB를 넘어도 오류입니다. 저장(`session::commit_files`)과
+/// export([`write_new`])가 쓰기 전에 부릅니다.
 pub fn check_write(
     design: &Path,
     files: &BTreeMap<String, String>,
@@ -1100,8 +1138,7 @@ pub fn check_write(
         if len > MAX_INPUT_BYTES as u64 {
             return Err(file_too_large(path, len));
         }
-        size.files += 1;
-        size.bytes += len;
+        size.add(path, len);
     }
     match fs::symlink_metadata(design) {
         Ok(metadata) if metadata.is_dir() => {
@@ -1109,8 +1146,7 @@ pub fn check_write(
             collect(design, "", Symlinks::Skip, &mut entries)?;
             for entry in entries {
                 if !files.contains_key(&entry.relative) && !removed.contains(&entry.relative) {
-                    size.files += 1;
-                    size.bytes += entry.len;
+                    size.add(&entry.relative, entry.len);
                 }
             }
         }

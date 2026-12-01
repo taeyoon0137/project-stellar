@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-01). 저장 구조 점검(2026-12-01)에서 재현까지 마친 지적 S01·P00의 결정입니다.
+Accepted (2026-12-01). 저장 구조 점검(2026-12-01)에서 재현까지 마친 지적 S01·P00의 결정입니다. 결정 4(컴포넌트 원본 몫)는
+같은 날 구현 검토에서 나온 지적(전체 한도만 올리면 컴포넌트만 읽는 경로가 실패하는 원본을 저장함)의 결정입니다.
 [ADR-0077](ADR-0077-text-source-full-semantics-and-migration-registry.md) Security의 "다중 파일 원본 전체 읽기는 64 MiB, 파일
 4,096개"를 대체합니다. ADR-0077 본문은 고치지 않고 개정 절에 이 ADR을 가리킵니다. 분할 배치는
 [ADR-0147](ADR-0147-text-source-split-layout-parts-and-stable-names.md)입니다.
@@ -51,6 +52,23 @@ Accepted (2026-12-01). 저장 구조 점검(2026-12-01)에서 재현까지 마�
   - 문장 예는 Performance 절에 있습니다.
 - 목록을 만든 뒤 파일이 커진 경우는 저장소 파일 읽기 함수가 남은 예산으로 다시 막습니다(그때 문장은 저장소의 것).
 
+### 4. 컴포넌트 원본 몫은 컴포넌트만 읽는 경로의 한도를 그대로 쓴다
+
+- `design/components/` 바로 아래 `.stellar.yaml`(컴포넌트 정의 파일)은 4,096개(`MAX_COMPONENT_FILES`), 합계 64 MiB
+  (67,108,864 bytes, `MAX_COMPONENT_BYTES`)까지입니다. 전체 한도(결정 1) 안의 몫입니다. 정확히 상한이면 허용합니다.
+- 이유: 컴포넌트 정의만 따로 읽는 함수가 있습니다. `component_source::read_project_library`·`project_source_index`와 HEAD
+  컴포넌트 라이브러리 읽기(`saved_project::head`)입니다. 병합 적용(`ops::merge_apply`), 원본 비교(`ops::compare`), 원본 없는
+  변환(`cache_convert`)과 원본 없는 저장 기준(`session`) 등이 이 함수들을 부릅니다. 이 함수들은 `components/` 바로 아래 파일만
+  보고 `component_source`의 상수(4,096개, 64 MiB)로 막습니다. 전체 한도만 512 MiB로 올리면 전체 원본 읽기는 되지만 이 경로들은
+  실패하는 원본을 저장할 수 있습니다.
+- 그래서 `source_v4::project`의 `MAX_COMPONENT_FILES`·`MAX_COMPONENT_BYTES`는 `component_source`의 상수를 그대로 다시
+  내보냅니다(값을 따로 두지 않음). `SourceSize`가 `components/` 바로 아래 파일의 수와 bytes를 따로 세고(`component_files`·
+  `component_bytes`), `check`가 결정 1의 두 한도와 이 두 한도를 함께 봅니다. `read_dir`(내용을 읽기 전 목록 단계)와
+  `check_write`(쓰기 전)가 같은 `SourceSize`를 씁니다. `components/` 아래 폴더 안의 파일은 컴포넌트 함수가 보지 않으므로 이
+  몫에 넣지 않고 전체 몫에만 셉니다.
+- 오류 문장 예: "컴포넌트 원본(components/) 크기 68157440 bytes가 컴포넌트 상한 67108864 bytes(64 MiB)를 넘습니다"(시험
+  `component_sources_past_the_component_reader_limit_are_refused`).
+
 ## Alternatives
 
 | 대안 | 판단 |
@@ -60,20 +78,32 @@ Accepted (2026-12-01). 저장 구조 점검(2026-12-01)에서 재현까지 마�
 | 프로젝트 전체 노드 1,000,000(§5.3)에 맞춰 1 GiB 이상 | §5.3의 프로젝트 전체 규모는 동시에 열린 여러 문서에 걸친 값이고, 텍스트 원본은 열 때 전부 메모리에 읽습니다. 활성 문서 규모에 맞춥니다. 미선택 |
 | encode 끝에서 encode 출력만 검사 | 기본값 세트·추가 root 문서처럼 encode가 만들지 않지만 읽기가 세는 파일을 빠뜨립니다. 저장 직전 디스크와 합쳐 셉니다. 미선택 |
 | 한도 초과를 새 오류 변형(`SourceCommitError::TooLarge`)으로 | 호출자(앱 창 session, 엔진 session, CLI 저장, 옛 배치 변환)가 모두 변형을 나눠 처리해야 합니다. 오류 문장이 원인을 말하므로 기존 `Encode`로 둡니다. 미선택 |
+| 컴포넌트만 읽는 경로의 한도(4,096개·64 MiB)를 전체 한도(512 MiB)까지 올리고 컴포넌트 몫은 따로 세지 않음(결정 4) | 그 상수는 병합 적용·원본 비교·HEAD 읽기·컴포넌트 CLI가 함께 쓰는 값이라, 올리면 그 경로들의 메모리 상한이 함께 8배가 됩니다. §5.3은 컴포넌트 정의의 수나 크기를 정하지 않고(표의 "활성 문서의 컴포넌트 인스턴스 50,000"은 문서 파일에 쓰는 인스턴스 node), 200,000 node 문서는 컴포넌트 몫과 상관없이 저장됩니다. 저장한 원본을 모든 경로가 다시 읽게 하는 목적은 같은 값을 쓰기에서 검사해 이룹니다. 미선택 |
 
 ## Consequences
 
-- 장점: 저장이 성공한 원본은 같은 한도로 다시 읽힙니다. 200,000 node 문서를 저장하고 다시 엽니다. 한도 초과 오류가 어느
-  한도인지(파일 하나·파일 수·전체 크기)와 실제 값을 말합니다.
+- 장점: 저장이 성공한 원본은 같은 한도로 다시 읽힙니다. 전체 원본 읽기뿐 아니라 컴포넌트 정의만 읽는 경로(결정 4)도
+  같습니다. 200,000 node 문서를 저장하고 다시 엽니다. 한도 초과 오류가 어느 한도인지(파일 하나·파일 수·전체 크기·컴포넌트
+  몫)와 실제 값을 말합니다.
 - 단점: 신뢰할 수 없는 저장소의 텍스트 원본이 읽기에서 최대 512 MiB를 메모리에 올릴 수 있습니다(파일당 parser 비용은 1 MiB
-  상한 그대로). 저장마다 `design/` 폴더 목록과 metadata를 한 번 더 봅니다(내용은 읽지 않음).
+  상한 그대로). 저장마다 `design/` 폴더 목록과 metadata를 한 번 더 봅니다(내용은 읽지 않음). 컴포넌트 정의가 4,096개나
+  64 MiB를 넘는 프로젝트는 전체가 512 MiB 안이어도 저장하지 못합니다.
+- 남은 위험:
+  - 컴포넌트 원본을 직접 쓰는 경로(`component_source::create`·`add_frame`·`resize`·`edit_root`, CLI `component-source`)는
+    `check_write`를 부르지 않습니다. `create`는 파일 수(4,096개)만 보고 bytes 합은 보지 않습니다. 그래서 이 경로로 컴포넌트
+    몫이나 전체 한도를 넘게 쓰면 쓰기는 성공하고 그 뒤 원본 열기가 거부합니다. 이 결정 전에도 64 MiB 전체 한도와 컴포넌트
+    한도로 같은 일이 있었습니다(회귀 아님). 컴포넌트 원본 쓰기 경로를 맡은 작업에서 같은 검사를 더합니다.
 
 ## Compatibility
 
 - 파일 포맷은 바뀌지 않습니다. 이전 한도로 읽히던 원본은 모두 읽힙니다.
 - 이전 버전 앱·CLI는 64 MiB·4,096개를 넘는 원본(이 결정으로 저장할 수 있게 된 문서)을 읽지 못합니다.
-- 공개 API: `MAX_PROJECT_BYTES`·`MAX_PROJECT_FILES` 값이 바뀌고 `SourceSize`·`check_write`를 더했습니다. CLI·MCP 출력 형식은
-  바뀌지 않습니다(오류 문장만 바뀜).
+- 컴포넌트 몫(결정 4)도 이전 버전이 읽던 원본을 거부하지 않습니다. 이전 전체 한도(64 MiB·4,096개)가 컴포넌트 몫(64 MiB·
+  4,096개)보다 크지 않아, 이전 전체 한도 안의 원본은 컴포넌트 몫 안입니다. 컴포넌트만 읽는 경로는 이전부터 같은 값으로
+  막았습니다.
+- 공개 API: `MAX_PROJECT_BYTES`·`MAX_PROJECT_FILES` 값이 바뀌었습니다. `SourceSize`(필드 `files`·`bytes`·`component_files`·
+  `component_bytes`), `check_write`, 상수 `MAX_COMPONENT_FILES`·`MAX_COMPONENT_BYTES`(`component_source`의 crate 안 상수를 다시
+  내보냄)를 더했습니다. CLI·MCP 출력 형식은 바뀌지 않습니다(오류 문장만 바뀜).
 
 ## Performance
 
@@ -100,9 +130,9 @@ View 하나, root 아래 묶음(Frame) 아래 잎 node인 200,001 node 문서 �
 
 ## Security
 
-- 보안 명세(`docs/spec/stellar-format-security.md`)의 텍스트 원본 한도 절에 값과 판정을 적었습니다. 파일 하나 1 MiB, 중첩
-  64, `$ref` 규칙은 그대로입니다. 읽기는 내용을 읽기 전에 목록 단계에서 한도를 판정하므로, 한도를 넘는 폴더에서 512 MiB를
-  다 읽은 뒤 실패하지 않습니다. 목록은 파일 수 상한을 넘는 순간 멈춥니다.
+- 보안 명세(`docs/spec/stellar-format-security.md`)의 텍스트 원본 한도 절에 값과 판정을 적었습니다(컴포넌트 몫 포함). 파일
+  하나 1 MiB, 중첩 64, `$ref` 규칙은 그대로입니다. 읽기는 내용을 읽기 전에 목록 단계에서 한도를 판정하므로, 한도를 넘는
+  폴더에서 512 MiB를 다 읽은 뒤 실패하지 않습니다. 목록은 파일 수 상한을 넘는 순간 멈춥니다.
 
 ## Migration
 
