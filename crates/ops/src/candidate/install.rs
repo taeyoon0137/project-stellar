@@ -84,9 +84,12 @@ pub fn install_driver(
         return Err(InstallError::NotProject);
     }
     let mut changed = Vec::new();
+    // driver 명령을 이름보다 먼저 씁니다. `merge.stellar.name`만 있고 `merge.stellar.driver`가 없으면 Git은
+    // `merge=stellar` 파일이 걸린 병합을 "custom merge driver stellar lacks command line"으로 아예 멈춥니다(Git 2.54
+    // 실험, ADR-0153 개정). 이름 쓰기가 실패해 driver만 남으면 Git은 driver를 그대로 씁니다.
     for (key, value) in [
-        (format!("merge.{DRIVER_NAME}.name"), DRIVER_DESCRIPTION),
         (format!("merge.{DRIVER_NAME}.driver"), driver_command),
+        (format!("merge.{DRIVER_NAME}.name"), DRIVER_DESCRIPTION),
     ] {
         let current = git.local_config(project, &key).map_err(InstallError::Git)?;
         if current.as_deref() != Some(value) {
@@ -151,6 +154,8 @@ pub(crate) mod tests {
     pub(crate) struct FakeGit {
         pub(crate) config: RefCell<BTreeMap<String, String>>,
         pub(crate) calls: RefCell<Vec<String>>,
+        /// 이 key의 config 쓰기를 실패시킵니다.
+        pub(crate) fail_key: Option<String>,
     }
 
     impl MergeGit for FakeGit {
@@ -172,6 +177,9 @@ pub(crate) mod tests {
             Ok(self.config.borrow().get(key).cloned())
         }
         fn set_local_config(&self, _: &Path, key: &str, value: &str) -> Result<(), GitPortError> {
+            if self.fail_key.as_deref() == Some(key) {
+                return Err(GitPortError("쓰기 실패".into()));
+            }
             self.calls.borrow_mut().push(format!("config {key}"));
             self.config.borrow_mut().insert(key.into(), value.into());
             Ok(())
@@ -186,7 +194,7 @@ pub(crate) mod tests {
         let first = install_driver(&git, &dir.path, "stellar merge-driver %O %A %B %P").unwrap();
         assert_eq!(
             first.config_changed,
-            vec!["merge.stellar.name", "merge.stellar.driver"]
+            vec!["merge.stellar.driver", "merge.stellar.name"]
         );
         assert!(first.attributes_added);
         let attributes = std::fs::read_to_string(dir.path.join(".gitattributes")).unwrap();
@@ -206,6 +214,32 @@ pub(crate) mod tests {
             2,
             "두 번째 실행은 config를 쓰지 않음"
         );
+    }
+
+    #[test]
+    fn a_failed_install_never_leaves_a_name_without_the_driver() {
+        // 이름만 남은 config는 `merge=stellar` 파일이 걸린 모든 병합을 Git이 멈추게 합니다(ADR-0153 개정). 두 번째
+        // 쓰기가 실패해도 남는 것은 driver 명령뿐이고, 다시 실행하면 이름을 마저 씁니다.
+        let dir = TempDir::new("install-partial");
+        scaffold_project(&dir.path);
+        let git = FakeGit {
+            fail_key: Some("merge.stellar.name".into()),
+            ..FakeGit::default()
+        };
+        assert!(matches!(
+            install_driver(&git, &dir.path, "stellar merge-driver %O %A %B %P"),
+            Err(InstallError::Git(_))
+        ));
+        assert_eq!(
+            git.config.borrow().keys().collect::<Vec<_>>(),
+            vec!["merge.stellar.driver"]
+        );
+        let git = FakeGit {
+            config: git.config,
+            ..FakeGit::default()
+        };
+        let report = install_driver(&git, &dir.path, "stellar merge-driver %O %A %B %P").unwrap();
+        assert_eq!(report.config_changed, vec!["merge.stellar.name"]);
     }
 
     #[test]
