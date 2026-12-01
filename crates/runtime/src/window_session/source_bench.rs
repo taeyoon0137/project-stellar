@@ -96,7 +96,9 @@ fn measure_text_source_open_and_save() {
         text.save().unwrap();
         let (session, from_text) = time(open);
         assert_eq!(session.open_plan(), OpenPlan::FromText);
-        // 이름 하나 바꾼 저장: 원본 인코딩 + 바뀐 파일 journal + cache generation + stamp.
+        // 이름 하나 바꾼 저장: 원본 인코딩 + 바뀐 파일 journal + cache generation + stamp. 바꾸는 node는 첫 group의 잎
+        // Frame입니다. group Frame 자신의 이름을 바꾸면, 그 group이 자기 하위 파일일 때(하위 tree 64 KiB 이상) 파일 이름이
+        // 이름을 따라 바뀌어 파일 셋을 씁니다(ADR-0147 결정 4).
         let mut session = session;
         let mut saves = Vec::new();
         let mut serialize = Vec::new();
@@ -105,7 +107,7 @@ fn measure_text_source_open_and_save() {
             let tx = rename(
                 session.document().unwrap(),
                 500 + i,
-                1_000,
+                100_003,
                 &format!("s{i}"),
             );
             session.apply(&tx, 0).unwrap();
