@@ -901,6 +901,53 @@ fn measure_many_split_frames_under_one_parent() {
     }
 }
 
+/// 부모 몫이 파일 한 개 크기 경계를 넘을 때 옮겨지는 양을 실측합니다. View root 아래 Rectangle을 하나씩 늘려 묶음
+/// 파일이 처음 생기는 곳에서 파일 수와 바뀐 파일·줄 수를 찍습니다(ADR-0147 Consequences). 기본 시험에서는 빼고 release로
+/// 실행합니다.
+///
+/// ```text
+/// cargo test -p stellar-project --release --test text_project_layout measure_part_threshold_crossing -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "실측(release로 실행)"]
+fn measure_part_threshold_crossing() {
+    let build = |count: u64| {
+        let mut doc = Doc::new("Page").view(sid(10), "Main", sid(11));
+        for n in 0..count {
+            doc = doc.node_at(
+                sid(100_000 + n),
+                sid(11),
+                &format!("r{n:05}"),
+                rectangle(),
+                n,
+            );
+        }
+        round_trip(doc.model())
+    };
+    let mut before = build(2_000);
+    for count in 2_001..3_000 {
+        let after = build(count);
+        if after.len() != before.len() {
+            let (paths, lines) = changes(&before, &after);
+            let moved: usize = after
+                .iter()
+                .filter(|(path, _)| path.contains(".part-"))
+                .map(|(_, text)| text.len())
+                .sum();
+            println!(
+                "children {} -> {count}: files {} -> {}, changed files={} changed lines={lines}, part bytes={moved}",
+                count - 1,
+                before.len(),
+                after.len(),
+                paths.len()
+            );
+            return;
+        }
+        before = after;
+    }
+    panic!("3,000개까지 묶음 파일이 생기지 않았습니다");
+}
+
 /// 분할 계획 비용 실측(지적 P05·I07). View 하나에 node를 몰아 넣은 문서(root 아래 Frame 묶음, 묶음마다 Frame 249개)의
 /// encode·decode 시간을 잽니다. 기본 시험에서는 빼고 release로 실행합니다.
 ///
