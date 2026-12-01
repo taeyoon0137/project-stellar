@@ -210,11 +210,14 @@ fn run_paste(args: &[String]) -> Result<Success, CliError> {
         Some(outcome) => {
             fields.push(("revision", views::revision(outcome.revision)));
             fields.push(("command_count", views::count(outcome.command_count)));
+            // 원본은 썼지만 로컬 cache·stamp·저장 기록을 쓰지 못했으면 true입니다(ADR-0150).
+            fields.push(("cache_stale", JsonValue::Bool(outcome.cache_stale)));
             fields.push(("changes", views::diff_report(&outcome.diff)));
         }
         None => {
             fields.push(("revision", views::revision(pasted.base_revision)));
             fields.push(("command_count", views::count(0)));
+            fields.push(("cache_stale", JsonValue::Bool(false)));
             fields.push(("changes", JsonValue::Null));
         }
     }

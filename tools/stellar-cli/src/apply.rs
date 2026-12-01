@@ -341,6 +341,8 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
             ("revision", views::revision(outcome.revision)),
             ("command_count", views::count(outcome.command_count)),
             ("written_chunks", views::count(outcome.written_chunks)),
+            // 원본은 썼지만 로컬 cache·stamp·저장 기록을 쓰지 못했으면 true입니다(다음 쓰기·열기가 맞춤, ADR-0150).
+            ("cache_stale", JsonValue::Bool(outcome.cache_stale)),
             ("changes", views::diff_report(&outcome.diff)),
         ]),
         diagnostics: Vec::new(),
