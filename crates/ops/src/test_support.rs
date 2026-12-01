@@ -424,6 +424,165 @@ pub fn replaced_first_leaf(model: &DocumentModel) -> DocumentModel {
     copy
 }
 
+/// root Frame 아래 group 하나(`frame`이면 Frame, 아니면 Fragment)에 Fragment `children`개를 두고, group 뒤에 형제
+/// Fragment(`Side`, 모든 node보다 큰 id) 하나를 둔 문서(파일 분할 경계와 병합 시험용, ADR-0147). id는
+/// [`large_document`]와 같은 규칙이고 group은 `id(100)`입니다.
+pub fn wide_document(children: usize, frame: bool) -> DocumentModel {
+    let id = |n: u64| StableId::new_v7(1_900_000_000_000 + n, 0x0123, n);
+    let root = id(4);
+    let mut definition = DocumentDefinition::new(id(1), "Wide".to_string());
+    let mut page = PageDefinition::new(id(3), "Page".to_string());
+    page.add_view(ViewDefinition::new(id(2), "View".to_string(), root))
+        .expect("view");
+    definition.add_page(page).expect("page");
+    let mut model = DocumentModel::new(definition);
+    let record = |id: StableId, parent: Option<StableId>, order_key: OrderKey, payload| NodeRecord {
+        id,
+        parent,
+        order_key,
+        visible: true,
+        locked: false,
+        display_name: String::new(),
+        payload,
+    };
+    model
+        .insert_node(record(
+            root,
+            None,
+            OrderKey::between(None, None),
+            NodePayload::Frame(FramePayload::default()),
+        ))
+        .expect("root");
+    let group = id(100);
+    let payload = if frame {
+        NodePayload::Frame(FramePayload::default())
+    } else {
+        NodePayload::Fragment(FragmentPayload)
+    };
+    let group_key = OrderKey::between(None, None);
+    model
+        .insert_node(record(group, Some(root), group_key.clone(), payload))
+        .expect("group");
+    for (index, key) in OrderKey::evenly_spaced(children).into_iter().enumerate() {
+        model
+            .insert_node(record(
+                id(101 + index as u64),
+                Some(group),
+                key,
+                NodePayload::Fragment(FragmentPayload),
+            ))
+            .expect("child");
+    }
+    let mut side = record(
+        id(1_000_000),
+        Some(root),
+        OrderKey::between(Some(&group_key), None),
+        NodePayload::Fragment(FragmentPayload),
+    );
+    side.display_name = "Side".into();
+    model.insert_node(side).expect("side");
+    model
+}
+
+/// 첫 group(root의 자식 가운데 가장 작은 id)의 StableId.
+fn first_group(records: &stellar_document::records::DocumentRecords) -> StableId {
+    let root = records.definition.pages[0].views[0].root_frame;
+    records
+        .nodes
+        .iter()
+        .filter(|node| node.parent == Some(root))
+        .map(|node| node.id)
+        .min()
+        .expect("group")
+}
+
+/// 첫 group의 자식 가운데 id가 작은 `count`개의 이름을 `L` `len`개로 바꾼 문서(`len` 0이면 빈 이름). 이름 길이로 group
+/// 원본 크기를 분할 경계 너머로 옮기는 편집입니다.
+pub fn with_child_names(model: &DocumentModel, count: usize, len: usize) -> DocumentModel {
+    renamed_children(model, false, count, len)
+}
+
+/// [`with_child_names`]와 같되 View root의 자식 이름을 바꿉니다([`flat_document`]용).
+pub fn with_root_child_names(model: &DocumentModel, count: usize, len: usize) -> DocumentModel {
+    renamed_children(model, true, count, len)
+}
+
+/// View root 아래 Fragment `children`개만 둔 문서(묶음 경계 병합 시험용). id는 [`wide_document`]의 자식과 같습니다.
+pub fn flat_document(children: usize) -> DocumentModel {
+    let mut records = wide_document(children, false)
+        .to_records()
+        .expect("records");
+    let root = records.definition.pages[0].views[0].root_frame;
+    let group = first_group(&records);
+    records
+        .nodes
+        .retain(|node| node.id != group && node.display_name != "Side");
+    for node in &mut records.nodes {
+        if node.parent == Some(group) {
+            node.parent = Some(root);
+        }
+    }
+    DocumentModel::from_records(records).expect("model").0
+}
+
+fn renamed_children(model: &DocumentModel, root: bool, count: usize, len: usize) -> DocumentModel {
+    let mut records = model.to_records().expect("records");
+    let group = if root {
+        records.definition.pages[0].views[0].root_frame
+    } else {
+        first_group(&records)
+    };
+    let mut kids: Vec<&mut NodeRecord> = records
+        .nodes
+        .iter_mut()
+        .filter(|node| node.parent == Some(group))
+        .collect();
+    kids.sort_by_key(|node| node.id);
+    for node in kids.into_iter().take(count) {
+        node.display_name = "L".repeat(len);
+    }
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
+/// View root node 이름만 `name`으로 바꾼 문서(병합 시험용, View 원본 한 줄 변경).
+pub fn with_root_name(model: &DocumentModel, name: &str) -> DocumentModel {
+    let mut records = model.to_records().expect("records");
+    let root = records.definition.pages[0].views[0].root_frame;
+    if let Some(node) = records.nodes.iter_mut().find(|node| node.id == root) {
+        node.display_name = name.into();
+    }
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
+/// 첫 group의 아래 node를 모두 지운 문서. `group`이면 group 자신도 지웁니다.
+pub fn without_first_group(model: &DocumentModel, group: bool) -> DocumentModel {
+    let mut records = model.to_records().expect("records");
+    let top = first_group(&records);
+    let mut gone: std::collections::BTreeSet<StableId> = [top].into();
+    loop {
+        let before = gone.len();
+        for node in &records.nodes {
+            if node.parent.is_some_and(|parent| gone.contains(&parent)) {
+                gone.insert(node.id);
+            }
+        }
+        if gone.len() == before {
+            break;
+        }
+    }
+    if !group {
+        gone.remove(&top);
+    }
+    records.nodes.retain(|node| !gone.contains(&node.id));
+    let (mut copy, _) = DocumentModel::from_records(records).expect("model");
+    copy.replace_context(model.context().live(model));
+    copy
+}
+
 /// 서로 다른 누락 Path를 clip하는 Frame을 만들어 실제 validator 경고를 생성합니다.
 pub fn document_with_unresolved_clips(count: usize) -> DocumentModel {
     use crate::core_types::reference::NodeRef;

@@ -27,7 +27,8 @@ use crate::candidate::file_merge::FileMergeOutcome;
 use crate::core_types::ids::StableId;
 use crate::core_types::reference::ComponentRef;
 use crate::merge_text::{
-    checked_line_merge, design_relative, merge_text_file, reads_with, Files, TextMergeError,
+    checked_line_merge, design_relative, merge_text_file, reads_leniently_with, reads_with, Files,
+    TextMergeError,
 };
 
 /// merge driver 등록이 `.gitattributes`에 더하는 경로 pattern([`is_unit_source_path`]와 같은 집합).
@@ -96,9 +97,9 @@ pub fn merge_source_file(
         return merge_text_file(&sub, inner, base, ours, theirs);
     }
     // interface 줄 병합 결과는 작업 트리 문맥과 함께 원본 reader를 통과해야 받습니다. 줄 병합은 표기를 모르므로 옛 hex
-    // 표기(schema 4)와 식 문장(schema 5)이 섞인 결과(머리 "5"에 hex 항목)를 깨끗이 낼 수 있기 때문입니다(ADR-0161). 다만
-    // 세 쪽 중 하나라도 문맥과 함께 읽히지 않으면(작업 트리에 없는 다른 쪽 정의를 참조하는 등) driver가 판정할 수 없으므로
-    // 일반 Git과 같은 bytes를 받습니다([`merge_text_file`]과 같은 규칙).
+    // 표기(schema 4)와 식 문장(schema 5)이 섞인 결과(머리 "5"에 hex 항목)를 깨끗이 낼 수 있기 때문입니다(ADR-0161). 세 쪽
+    // 중 하나라도 문맥과 함께 읽히지 않으면(작업 트리에 없는 다른 쪽 정의를 참조하는 등) 결과가 문맥에 없는 대상만 빼고
+    // 읽힐 때 받습니다([`merge_text_file`]과 같은 규칙, ADR-0153 개정 2: 결과 자체의 오류는 받지 않음).
     let readable = |bytes: &[u8]| reads_with(context, relative, bytes);
     or_clean_lines(
         merge_interface(context, relative, base, ours, theirs),
@@ -106,7 +107,10 @@ pub fn merge_source_file(
         ours,
         theirs,
         |merged| {
-            merged.is_empty() || readable(merged) || ![base, ours, theirs].into_iter().all(readable)
+            merged.is_empty()
+                || readable(merged)
+                || (![base, ours, theirs].into_iter().all(readable)
+                    && reads_leniently_with(context, relative, merged))
         },
     )
 }

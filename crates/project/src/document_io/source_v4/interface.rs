@@ -378,6 +378,16 @@ fn ascending(ids: &[StableId], what: &str) -> Result<(), TextSourceError> {
     Ok(())
 }
 
+/// interface 텍스트가 `library`에 있는 컴포넌트를 가리키는지(읽을 수 없는 텍스트도 `true`라 [`apply`]가 그 오류를
+/// 냅니다). 파일 집합 일부만 아는 읽기(`project::decode_lenient`)가 정의 없는 interface를 건너뛸 때 씁니다.
+pub(super) fn names_known_component(library: &ComponentLibrary, source: &str) -> bool {
+    let component = load_restricted(source).ok().and_then(|value| {
+        let id = value.get("component")?.as_scalar()?.to_owned();
+        css::parse_id(&id).ok()
+    });
+    component.is_none_or(|id| library.get(ComponentRef::new(id)).is_some())
+}
+
 /// interface 텍스트 하나를 `library`의 해당 컴포넌트에 적용합니다. 컴포넌트가 없거나, interface가 비었거나, 이미
 /// interface가 있거나, `path`가 그 컴포넌트의 interface 파일 이름이 아니면 거부합니다. 적용 뒤 library 전체 검증은
 /// [`validate_library`]가 합니다.

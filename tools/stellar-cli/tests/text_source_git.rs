@@ -13,7 +13,8 @@ use std::{
 use stellar_cli::json::{parse, JsonLimits, JsonValue};
 use stellar_ops::test_support::{
     edited_first_leaf, large_document, renamed_document, replaced_first_leaf, save_documents,
-    save_text_document, scaffold_project, with_view, TempDir,
+    flat_document, save_text_document, scaffold_project, wide_document, with_child_names,
+    with_root_child_names, with_root_name, with_view, without_first_group, FixtureDocument, TempDir,
 };
 
 const STELLAR: &str = env!("CARGO_BIN_EXE_stellar");
@@ -56,13 +57,18 @@ struct Repo {
 impl Repo {
     /// 텍스트 원본으로 옮긴 프로젝트를 담은 Git 저장소(main에 commit).
     fn new(label: &str) -> Repo {
+        Repo::with_document(label, &large_document(4))
+    }
+
+    /// `model`을 텍스트 원본으로 옮긴 프로젝트를 담은 Git 저장소(main에 commit).
+    fn with_document(label: &str, model: &FixtureDocument) -> Repo {
         let fixture = TempDir::new(label);
         let root = fixture.path.join("project");
         let home = fixture.path.join("home");
         fs::create_dir(&home).unwrap();
         fs::write(home.join(".gitconfig"), "").unwrap();
         scaffold_project(&root);
-        save_documents(&root, &[&large_document(4)]);
+        save_documents(&root, &[model]);
         let repo = Repo {
             _fixture: fixture,
             root,
@@ -195,8 +201,13 @@ impl Repo {
     }
 
     /// `name` branch를 main에서 만들고 원본을 `model`로 저장해 commit합니다.
-    fn branch_with(&self, name: &str, model: &stellar_ops::test_support::FixtureDocument) {
-        self.git(&["switch", "-q", "main"]);
+    fn branch_with(&self, name: &str, model: &FixtureDocument) {
+        self.branch_from("main", name, model);
+    }
+
+    /// `name` branch를 `from`에서 만들고 원본을 `model`로 저장해 commit합니다.
+    fn branch_from(&self, from: &str, name: &str, model: &FixtureDocument) {
+        self.git(&["switch", "-q", from]);
         self.git(&["switch", "-qc", name]);
         save_text_document(&self.root, model);
         self.git(&["add", "-A"]);
@@ -220,6 +231,54 @@ impl Repo {
             .unwrap()
             .len();
         (string(document, "name").to_owned(), views)
+    }
+
+    /// `design/` 아래 원본 파일(상대 경로).
+    fn source_files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.root.join("design")];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    out.push(
+                        path.strip_prefix(&self.root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// `ours` branch에서 `theirs`를 병합하면 Git이 conflict로 남기고(driver가 줄 병합 결과를 받지 않음), conflict 세션이
+    /// 세 쪽 commit으로 병합해 conflict를 냅니다. 확인한 뒤 병합을 되돌립니다.
+    fn merge_stays_a_conflict(&self, ours: &str, theirs: &str) {
+        self.git(&["switch", "-q", ours]);
+        let merged = self.git_output(&["merge", "--no-edit", theirs]);
+        assert_eq!(
+            merged.status.code(),
+            Some(1),
+            "{ours} <- {theirs}: {}\n{}",
+            String::from_utf8_lossy(&merged.stdout),
+            String::from_utf8_lossy(&merged.stderr)
+        );
+        assert!(!self.unmerged().is_empty());
+        let listed = result(&self.stellar(&["merge-driver", "resolve", "."]), 0);
+        let units = listed.get("result").unwrap().get("units").unwrap();
+        let conflicts: usize = units
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|unit| unit.get("conflicts").unwrap().as_array().unwrap().len())
+            .sum();
+        assert!(conflicts > 0, "{ours} <- {theirs}: {listed:?}");
+        self.git(&["merge", "--abort"]);
     }
 
     fn unmerged(&self) -> Vec<String> {
@@ -478,4 +537,81 @@ fn a_change_to_a_node_deleted_on_the_other_branch_stays_a_conflict_with_the_driv
     let listed = result(&repo.stellar(&["merge-driver", "resolve", "."]), 0);
     let units = listed.get("result").unwrap().get("units").unwrap();
     assert_eq!(units.as_array().unwrap().len(), 1, "{listed:?}");
+}
+
+/// 한 branch가 Frame 아래 이름 하나를 키워 그 Frame을 64 KiB 경계 너머 하위 파일로 옮기고(ADR-0147) 다른 branch가 그
+/// Frame을 지우면, View 파일만 보면 두 쪽이 같은 node 항목을 뺀 깨끗한 줄 병합입니다. driver는 그 결과를 받지 않고
+/// conflict 세션으로 넘겨야 합니다(ADR-0153 개정 2). 받으면 옮긴 쪽의 새 하위 파일 때문에 지운 Frame이 되살아납니다.
+/// 반대 경계(하위 파일을 부모 파일로 되돌림 대 나뉜 Frame 삭제)도 같습니다.
+#[test]
+fn a_frame_moved_across_the_64_kib_boundary_and_deleted_on_the_other_branch_stays_a_conflict() {
+    let base = wide_document(240, true);
+    let grown = with_child_names(&base, 1, 9_000);
+    let repo = Repo::with_document("text-driver-split-delete", &base);
+    repo.trust_and_install();
+    let inline = repo.source_files();
+    repo.branch_with("grow", &grown);
+    repo.git(&["switch", "-q", "grow"]);
+    let split = repo.source_files();
+    assert!(split.len() > inline.len(), "분할이 생겨야 함: {inline:?} {split:?}");
+    repo.branch_with("delete", &without_first_group(&base, true));
+    repo.merge_stays_a_conflict("delete", "grow");
+    repo.merge_stays_a_conflict("grow", "delete");
+
+    // 반대 경계: 나뉜 상태에서 한쪽은 이름을 줄여 Frame을 부모 파일로 되돌리고, 다른 쪽은 나뉜 Frame을 지웁니다.
+    repo.git(&["switch", "-q", "grow"]);
+    repo.git(&["switch", "-qc", "split-base"]);
+    repo.branch_from("split-base", "shrink", &base);
+    repo.branch_from("split-base", "delete-split", &without_first_group(&grown, true));
+    repo.merge_stays_a_conflict("delete-split", "shrink");
+    repo.merge_stays_a_conflict("shrink", "delete-split");
+}
+
+/// 한 branch가 Fragment 아래 이름 둘을 키워 View 파일을 묶음 파일로 나누고(ADR-0147) 다른 branch가 그 Fragment의 자식을
+/// 모두 지워도 같습니다. 묶음 경계를 넘는 편집은 View 파일 약 4만 줄을 옮기므로 줄 병합의 차이 계산도 큰 영역을 다룹니다.
+#[test]
+fn children_moved_into_parts_and_deleted_on_the_other_branch_stay_a_conflict() {
+    let base = wide_document(4_140, false);
+    let repo = Repo::with_document("text-driver-part-delete", &base);
+    repo.trust_and_install();
+    let inline = repo.source_files();
+    repo.branch_with("grow", &with_child_names(&base, 2, 20_000));
+    repo.git(&["switch", "-q", "grow"]);
+    let parts = repo.source_files();
+    assert!(
+        parts.iter().any(|path| path.contains(".part-")),
+        "묶음이 생겨야 함: {inline:?} {parts:?}"
+    );
+    repo.branch_with("delete-kids", &without_first_group(&base, false));
+    repo.merge_stays_a_conflict("delete-kids", "grow");
+    repo.merge_stays_a_conflict("grow", "delete-kids");
+}
+
+/// 묶음 경계를 넘는 편집(View 파일 약 4만 줄이 묶음 파일로 옮겨 감)과 같은 파일의 다른 줄(root 이름) 변경은 driver 없는
+/// Git처럼 driver도 깨끗이 병합합니다. 줄 병합의 Myers 차이가 탐색 반경 상한에 닿아도 충돌로 답하지 않습니다(ADR-0153
+/// 개정 2).
+#[test]
+fn a_part_boundary_edit_and_a_root_rename_merge_through_the_driver() {
+    let base = flat_document(4_150);
+    let repo = Repo::with_document("text-driver-part-rename", &base);
+    repo.trust_and_install();
+    repo.branch_with("grow", &with_root_child_names(&base, 2, 20_000));
+    repo.branch_with("rename-root", &with_root_name(&base, "Root2"));
+    for (ours, theirs) in [("rename-root", "grow"), ("grow", "rename-root")] {
+        repo.git(&["switch", "-q", ours]);
+        let merged = repo.git_output(&["merge", "--no-edit", theirs]);
+        assert_eq!(
+            merged.status.code(),
+            Some(0),
+            "{ours} <- {theirs}: {}\n{}",
+            String::from_utf8_lossy(&merged.stdout),
+            String::from_utf8_lossy(&merged.stderr)
+        );
+        assert!(repo.unmerged().is_empty());
+        result(&repo.stellar(&["validate", "."]), 0);
+        let view = fs::read_to_string(repo.view_file()).unwrap();
+        assert!(view.contains("Root2"), "{view}");
+        assert!(repo.source_files().iter().any(|path| path.contains(".part-")));
+        repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    }
 }

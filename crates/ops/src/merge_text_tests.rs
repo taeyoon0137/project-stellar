@@ -540,3 +540,147 @@ fn bindings_added_to_one_property_before_and_after_the_list_are_not_merged() {
         "{conflicts:?}"
     );
 }
+
+/// 한쪽은 Binding의 속성을, 다른 쪽은 같은 Binding의 값을 바꾸면 두 줄이 떨어져 있어 줄 병합은 충돌이 없지만 결과는
+/// 어느 쪽도 쓰지 않은 조합입니다. 의미 병합은 같은 binding을 두 쪽이 다르게 바꾼 conflict로 보므로(ADR-0162 결정 5)
+/// driver도 그 줄 병합을 받지 않습니다(ADR-0153 개정 2: `bindings` 항목은 통째 한 값).
+#[test]
+fn one_binding_changed_on_different_lines_by_both_sides_is_not_line_merged() {
+    let base = binding_files(vec![root_binding(500, 0x0105, true)]);
+    let ours = binding_files(vec![root_binding(500, 0x0106, true)]);
+    let theirs = binding_files(vec![root_binding(500, 0x0105, false)]);
+    let view = base
+        .iter()
+        .find(|(_, text)| text.contains("bindings:"))
+        .map(|(path, _)| path.clone())
+        .expect("binding을 담은 View 파일");
+    let (b, o, t) = (
+        base[&view].as_bytes(),
+        ours[&view].as_bytes(),
+        theirs[&view].as_bytes(),
+    );
+    assert!(
+        matches!(merge_lines(b, o, t), LineMerge::Clean(_)),
+        "줄 병합은 충돌이 없어야 이 시험의 경우입니다"
+    );
+    assert_eq!(checked_line_merge(b, o, t), None);
+    let outcome = merge_text_file(&ours, &view, b, o, t).unwrap();
+    assert!(
+        matches!(&outcome, FileMergeOutcome::Conflicts(c) if !c.is_empty()),
+        "{outcome:?}"
+    );
+}
+
+/// 의미 병합이 한쪽을 문맥과 함께 읽지 못해 줄 병합으로 물러설 때도, 줄 병합 결과 자체가 원본 reader의 검증을 어기면
+/// (같은 속성에 binding 둘) 받지 않습니다(ADR-0153 개정 2). 문맥에 없는 하위 파일 참조만 건너뛰고 읽어 봅니다.
+#[test]
+fn the_fallback_line_merge_is_refused_when_the_result_itself_is_invalid() {
+    use crate::test_support::{wide_document, with_child_names};
+    let with_bindings = |model: &stellar_document::model::DocumentModel,
+                         bindings: Vec<BindingRecord>| {
+        let mut records = model.to_records().unwrap();
+        let root = records.definition.pages[0].views[0].root_frame;
+        records.bindings = bindings
+            .into_iter()
+            .map(|mut binding| {
+                binding.target = crate::core_types::property::PropertyPath::with_keys(
+                    root,
+                    binding.target.keys().to_vec(),
+                );
+                binding.owner = BindingOwner::Node(root);
+                binding
+            })
+            .collect();
+        let document = stellar_document::model::DocumentModel::from_records(records)
+            .unwrap()
+            .0;
+        encode(&TextProject {
+            document,
+            components: ComponentLibrary::new(),
+            token_sets: Vec::new(),
+            images: Default::default(),
+        })
+        .unwrap()
+        .files
+    };
+    let plain = wide_document(240, true);
+    let grown = with_child_names(&plain, 1, 9_000);
+    let base = with_bindings(&plain, vec![root_binding(500, 0x0105, true)]);
+    let ours = with_bindings(
+        &plain,
+        vec![
+            root_binding(400, 0x0104, true),
+            root_binding(500, 0x0105, true),
+        ],
+    );
+    let theirs = with_bindings(
+        &grown,
+        vec![
+            root_binding(500, 0x0105, true),
+            root_binding(600, 0x0104, false),
+        ],
+    );
+    assert!(theirs.len() > ours.len(), "theirs는 Frame 하위 파일이 생겨야 함");
+    let view = base
+        .keys()
+        .find(|path| path.starts_with("pages/") && path.matches('/').count() == 2)
+        .cloned()
+        .unwrap();
+    let (b, o, t) = (
+        base[&view].as_bytes(),
+        ours[&view].as_bytes(),
+        theirs[&view].as_bytes(),
+    );
+    let lines = checked_line_merge(b, o, t).expect("구조 확인을 통과하는 줄 병합");
+    assert!(!reads_with(&ours, &view, &lines));
+    assert!(!reads_leniently_with(&ours, &view, &lines));
+    let outcome = merge_text_file(&ours, &view, b, o, t);
+    assert!(
+        matches!(outcome, Err(TextMergeError::Decode { .. })),
+        "{outcome:?}"
+    );
+    // 결과가 문맥에 없는 하위 파일만 빼고 읽히면 받습니다(Git과 같은 bytes).
+    let ours_plain = with_bindings(&plain, vec![root_binding(500, 0x0105, true)]);
+    let theirs_ok = with_bindings(
+        &grown,
+        vec![
+            root_binding(500, 0x0105, true),
+            root_binding(600, 0x0104, false),
+        ],
+    );
+    let renamed = ours_plain[&view].replacen("display_name: \"\"", "display_name: Renamed", 1);
+    let mut ours_renamed = ours_plain.clone();
+    ours_renamed.insert(view.clone(), renamed.clone());
+    let outcome = merge_text_file(
+        &ours_renamed,
+        &view,
+        b,
+        renamed.as_bytes(),
+        theirs_ok[&view].as_bytes(),
+    )
+    .unwrap();
+    let FileMergeOutcome::Merged(bytes) = outcome else {
+        panic!("받아야 함: {outcome:?}");
+    };
+    assert!(String::from_utf8(bytes).unwrap().contains("Renamed"));
+}
+
+/// 같은 token의 이름과 값을 두 쪽이 나눠 바꾸면 의미 병합은 conflict입니다(ADR-0153 결정 3). 줄 병합 빠른 길도 token
+/// 항목을 통째 한 값으로 보므로 두 줄을 섞은 결과를 받지 않습니다(개정 2).
+#[test]
+fn one_token_changed_on_different_lines_by_both_sides_is_not_line_merged() {
+    let base = token_files(vec![token_set("Brand", vec![token(710, "space/4", 4.0)])]);
+    let ours = token_files(vec![token_set("Brand", vec![token(710, "space/four", 4.0)])]);
+    let theirs = token_files(vec![token_set("Brand", vec![token(710, "space/4", 6.0)])]);
+    let path = token_path(&base);
+    let (b, o, t) = (
+        base[&path].as_bytes(),
+        ours[&path].as_bytes(),
+        theirs[&path].as_bytes(),
+    );
+    assert_eq!(checked_line_merge(b, o, t), None);
+    assert_eq!(
+        merge_text_file(&ours, &path, b, o, t),
+        Err(TextMergeError::Library { unit: "token" })
+    );
+}

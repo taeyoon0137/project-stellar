@@ -770,6 +770,8 @@ struct BindingOrigin {
 
 struct Reader<'a> {
     files: &'a BTreeMap<String, String>,
+    /// [`decode_lenient`]: 집합에 없는 참조 대상(View·하위 파일)은 건너뛰고, 참조하지 않은 파일은 거부하지 않습니다.
+    lenient: bool,
     used: BTreeSet<String>,
     records: DocumentRecords,
     /// 읽은 View·Frame·묶음 파일(`origins`·`binding_origins`의 파일 번호).
@@ -939,6 +941,9 @@ impl Reader<'_> {
             _ => None,
         };
         for (target, index) in refs {
+            if self.lenient && !files.contains_key(&target) {
+                continue;
+            }
             let value = self
                 .load(&target)
                 .map_err(|e| item_error(files, path, index, &items[index], e))?;
@@ -1205,6 +1210,14 @@ pub(super) fn parse_sub_head(
 pub(super) fn decode_library(
     files: &BTreeMap<String, String>,
 ) -> Result<(ComponentLibrary, Vec<TokenSetSource>), TextSourceError> {
+    decode_library_with(files, false)
+}
+
+/// [`decode_library`]. `lenient`이면 컴포넌트 정의가 집합에 없는 interface 파일은 건너뜁니다([`decode_lenient`]).
+fn decode_library_with(
+    files: &BTreeMap<String, String>,
+    lenient: bool,
+) -> Result<(ComponentLibrary, Vec<TokenSetSource>), TextSourceError> {
     let mut components = ComponentLibrary::new();
     let mut token_sets = Vec::new();
     let mut token_paths = Vec::new();
@@ -1222,6 +1235,9 @@ pub(super) fn decode_library(
     let mut interfaces = false;
     for (path, source) in files {
         if interface::is_interface_path(path) {
+            if lenient && !interface::names_known_component(&components, source) {
+                continue;
+            }
             interface::apply(&mut components, path, source)
                 .map_err(|e| locate_error(files, path, &[], None, e))?;
             interfaces = true;
@@ -1249,10 +1265,21 @@ pub(super) fn decode_library(
 /// 오류에는 파일·줄·열을 붙입니다(ADR-0149 결정 5). 읽지 못한 원본에 Git 병합 충돌 표시가 남아 있으면 다른 원인보다
 /// 그 표시를 먼저 알립니다(결정 6).
 pub fn decode(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourceError> {
-    decode_files(files).map_err(|error| merge_conflict(files).unwrap_or(error))
+    decode_files(files, false).map_err(|error| merge_conflict(files).unwrap_or(error))
 }
 
-fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourceError> {
+/// 파일 집합의 일부만 아는 문맥에서 읽습니다(Git merge driver의 줄 병합 결과 확인, ADR-0153 개정 2). [`decode`]와
+/// 같되 집합에 없는 View·Frame·묶음 참조 대상은 건너뛰고(그 아래 node는 결과에 없음), 어디서도 참조하지 않은 파일과
+/// 컴포넌트 정의가 집합에 없는 interface 파일은 거부하지 않습니다. 나머지(문법, 키, 순서, 부모, 같은 속성 binding
+/// 중복 같은 문서 검증, schema 표기)는 [`decode`]와 같이 거부합니다. 결과는 원본 전체의 의미가 아니므로 확인에만 씁니다.
+pub fn decode_lenient(files: &BTreeMap<String, String>) -> Result<TextProject, TextSourceError> {
+    decode_files(files, true).map_err(|error| merge_conflict(files).unwrap_or(error))
+}
+
+fn decode_files(
+    files: &BTreeMap<String, String>,
+    lenient: bool,
+) -> Result<TextProject, TextSourceError> {
     for path in files.keys() {
         let known = path == DOCUMENT_PATH
             || path == CATALOG_PATH
@@ -1272,6 +1299,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
     }
     let mut reader = Reader {
         files,
+        lenient,
         used: BTreeSet::new(),
         records: DocumentRecords::new(DocumentDefinition::new(StableId::NIL, String::new())),
         origin_files: Vec::new(),
@@ -1298,6 +1326,9 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
                 Step::Index(view_index),
             ];
             let path = parse_view_ref(files, page_index, view_index, view_ref)?;
+            if lenient && !files.contains_key(&path) {
+                continue;
+            }
             let value = reader
                 .load(&path)
                 .map_err(|e| at_document(&ref_at, None, e))?;
@@ -1344,7 +1375,7 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
         }
         definition.text_styles = styles.clone();
     }
-    let (components, token_sets) = decode_library(files)?;
+    let (components, token_sets) = decode_library_with(files, lenient)?;
     for path in files.keys() {
         // 추가 root 문서는 [`documents::decode`]가 읽습니다. 이 문서 하나의 의미에는 들어가지 않습니다.
         if path.starts_with("components/")
@@ -1371,7 +1402,10 @@ fn decode_files(files: &BTreeMap<String, String>) -> Result<TextProject, TextSou
         }
         None => None,
     };
-    if let Some(unused) = files.keys().find(|path| !reader.used.contains(*path)) {
+    if let Some(unused) = files
+        .keys()
+        .find(|path| !lenient && !reader.used.contains(*path))
+    {
         return Err(invalid("어디서도 참조하지 않은 파일입니다").at(unused, None, None));
     }
     let mut records = std::mem::replace(

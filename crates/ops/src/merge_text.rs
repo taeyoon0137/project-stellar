@@ -29,10 +29,16 @@
 //!   작업 트리는 merge 전 ours이므로, 나머지 원본 파일은 작업 트리 것을 세 쪽 공통 문맥으로 씁니다. 결과가 그 경로 밖의
 //!   원본 파일까지 바꿔야 하면 driver로 표현할 수 없어 병합하지 않습니다.
 //! - 그 문맥은 다른 쪽 원본 파일을 모릅니다. 다른 쪽이 새 원본 파일(View 등)을 더했거나 지웠으면 그쪽을 문맥과 함께 읽을
-//!   수 없습니다. 이때 줄 병합이 충돌 없이 끝났고 구조 확인을 통과하면 그 결과를 받습니다. 줄 병합은 Git과 같은 차이
-//!   절차라 그 bytes는 Git이 driver 없이 쓰는 bytes와 같습니다(비교 시험, 예외는 `line_merge` 모듈 문서). 구조 확인을
-//!   통과하지 못하면 Git은 한쪽 변경이 다른 항목에 붙은 결과를 쓸 수 있지만 driver는 병합하지 않습니다. 이처럼 받을 결과가
-//!   없으면 병합하지 않고(Git이 conflict로 남김) conflict 세션이 세 쪽 commit의 원본 전체로 다시 병합합니다.
+//!   수 없습니다. 이때 줄 병합이 충돌 없이 끝났고 구조 확인을 통과했으며, 그 결과가 문맥에 없는 참조 대상만 빼고
+//!   읽히면(`decode_lenient`: 없는 하위 파일·View는 건너뛰고 참조 없는 파일은 거부하지 않음) 그 결과를 받습니다. 결과
+//!   자체의 오류(같은 속성 binding 중복 같은 문서 검증 실패, schema 표기 섞임)가 있으면 받지 않습니다(ADR-0153 개정 2).
+//!   줄 병합은 Git과 같은 차이 절차라 받은 bytes는 Git이 driver 없이 쓰는 bytes와 같습니다(비교 시험, 예외는
+//!   `line_merge` 모듈 문서). 구조 확인을 통과하지 못하면 Git은 한쪽 변경이 다른 항목에 붙은 결과를 쓸 수 있지만 driver는
+//!   병합하지 않습니다. 이처럼 받을 결과가 없으면 병합하지 않고(Git이 conflict로 남김) conflict 세션이 세 쪽 commit의
+//!   원본 전체로 다시 병합합니다.
+//! - 한쪽이 Frame을 64 KiB·묶음 경계 너머로 옮기고 다른 쪽이 그 node를 지운 경우는 이 파일만 보면 깨끗한 줄 병합입니다
+//!   ([`may_move_across_files`]). 이때는 줄 병합 결과를 빠른 길에서도 물러섬에서도 받지 않아 conflict 세션으로 넘깁니다
+//!   (일반 Git은 driver 없이 이 경우 삭제를 잃습니다, ADR-0153 개정 2).
 //!
 //! 이 모듈은 파일을 쓰지 않습니다.
 
@@ -43,7 +49,9 @@ use std::path::Path;
 use stellar_project::document_io::session::{SourceLibrary, STYLE_DEFAULTS_PREFIX};
 use stellar_project::document_io::source_v4::documents::is_documents_path;
 use stellar_project::document_io::source_v4::interface;
-use stellar_project::document_io::source_v4::project::{decode, encode, TextProject};
+use stellar_project::document_io::source_v4::project::{
+    decode, decode_lenient, encode, TextProject,
+};
 use stellar_project::document_io::source_v4::token::{
     self, ComputedTokenSource, TokenSetSource, TokenSource,
 };
@@ -57,7 +65,7 @@ use crate::compare::ConflictEntry;
 use crate::core_types::ids::StableId;
 use crate::diff::DocumentSource;
 use crate::merge_apply::document::{lossless_snapshot, project_documents, DocumentMergeError};
-use crate::merge_lines_check::keeps_changes_in_place;
+use crate::merge_lines_check::{keeps_changes_in_place, may_move_across_files};
 
 /// 텍스트 원본 폴더(프로젝트 기준).
 pub const DESIGN_PREFIX: &str = "design/";
@@ -492,6 +500,11 @@ pub(crate) fn reads_with(context: &Files, relative: &str, bytes: &[u8]) -> bool 
     with_side(context, relative, bytes).is_ok_and(|files| decode(&files).is_ok())
 }
 
+/// 줄 병합 결과를 넣은 원본 집합이 문맥에 없는 참조 대상만 빼고 읽히는지(driver 물러섬의 검증, 모듈 문서).
+pub(crate) fn reads_leniently_with(context: &Files, relative: &str, bytes: &[u8]) -> bool {
+    with_side(context, relative, bytes).is_ok_and(|files| decode_lenient(&files).is_ok())
+}
+
 /// 충돌 없고 두 쪽 변경을 각자 제자리에 담은 줄 병합 결과(모듈 문서). 아니면 `None`입니다.
 pub fn checked_line_merge(base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<Vec<u8>> {
     match merge_lines(base, ours, theirs) {
@@ -507,7 +520,9 @@ pub fn checked_line_merge(base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<Vec
 ///
 /// 줄 병합이 충돌 없이 끝나고 구조 확인([`checked_line_merge`])과 문맥과 함께 읽기를 통과하면 그 결과입니다. 아니면
 /// 의미 병합 결과이고, 의미 병합이 한쪽을 문맥과 함께 읽지 못했거나(`Decode`) 결과가 이 경로 밖 원본도 바꿔야 하면
-/// (`OtherFiles`) 구조 확인을 통과한 줄 병합 결과로 물러섭니다(일반 Git과 같은 bytes).
+/// (`OtherFiles`) 구조 확인을 통과하고 문맥에 없는 참조 대상만 빼고 읽히는 줄 병합 결과로 물러섭니다(일반 Git과 같은
+/// bytes). 한쪽의 파일 경계 이동과 다른 쪽 삭제가 겹쳤을 수 있으면([`may_move_across_files`]) 줄 병합 결과를 받지
+/// 않습니다.
 pub fn merge_text_file(
     context: &Files,
     relative: &str,
@@ -515,15 +530,21 @@ pub fn merge_text_file(
     ours: &[u8],
     theirs: &[u8],
 ) -> Result<FileMergeOutcome, TextMergeError> {
-    let lines = checked_line_merge(base, ours, theirs);
+    let lines = checked_line_merge(base, ours, theirs)
+        .filter(|_| !may_move_across_files(base, ours, theirs));
     if let Some(merged) = &lines {
         if reads_with(context, relative, merged) {
             return Ok(file_outcome(merged));
         }
     }
     match merge_text_file_semantic(context, relative, base, ours, theirs) {
-        Err(TextMergeError::Decode { .. } | TextMergeError::OtherFiles(_)) if lines.is_some() => {
-            Ok(file_outcome(lines.as_deref().unwrap_or_default()))
+        Err(error @ (TextMergeError::Decode { .. } | TextMergeError::OtherFiles(_))) => {
+            match lines {
+                Some(merged) if reads_leniently_with(context, relative, &merged) => {
+                    Ok(file_outcome(&merged))
+                }
+                _ => Err(error),
+            }
         }
         other => other,
     }
