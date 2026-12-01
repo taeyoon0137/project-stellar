@@ -51,12 +51,12 @@ use stellar_document::model::DocumentModel;
 use stellar_storage::generation::current::{read_current_pointer, CurrentPointerError};
 use stellar_storage::generation::lazy::LazyGeneration;
 use stellar_storage::hash::ContentHash;
-use stellar_storage::journal::{self, JournalChange, JournalError};
+use stellar_storage::journal::{self, ChangeKind, JournalChange, JournalError};
 
 use super::component_source::read_project_library;
 use super::source_v4::documents;
 use super::source_v4::project::{
-    decode, encode, from_saved_documents, read_dir, TextProject, DOCUMENT_PATH,
+    check_write, decode, encode, from_saved_documents, read_dir, TextProject, DOCUMENT_PATH,
 };
 use super::source_v4::token::TokenSetSource;
 use super::text_source::TextSourceError;
@@ -391,7 +391,8 @@ pub fn commit(
     commit_files(root, base, &encoded.files)
 }
 
-/// 이미 인코딩한 파일 집합을 [`commit`]과 같은 규칙으로 씁니다.
+/// 이미 인코딩한 파일 집합을 [`commit`]과 같은 규칙으로 씁니다. 쓴 뒤의 `design/`(디스크에 남는 다른 원본 파일
+/// 포함)이 읽기 한도([`check_write`], ADR-0148)를 넘으면 아무것도 쓰지 않고 [`SourceCommitError::Encode`]입니다.
 pub fn commit_files(
     root: &Path,
     base: &SourceBase,
@@ -406,6 +407,15 @@ pub fn commit_files(
             deleted: 0,
         });
     }
+    // 쓴 뒤의 원본도 읽기 한도(전체 크기·파일 수) 안이어야 씁니다. 넘으면 아무것도 쓰지 않습니다(ADR-0148).
+    let design_prefix = format!("{DESIGN_DIR}/");
+    let removed: BTreeSet<String> = changes
+        .iter()
+        .filter(|change| matches!(change.kind(), ChangeKind::Delete))
+        .filter_map(|change| change.path().strip_prefix(&design_prefix))
+        .map(str::to_owned)
+        .collect();
+    check_write(&root.join(DESIGN_DIR), files, &removed).map_err(SourceCommitError::Encode)?;
     let report = match journal::commit(root, &changes, MAX_INPUT_BYTES as u64) {
         Ok(report) => report,
         Err(JournalError::Stale { paths }) => {

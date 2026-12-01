@@ -203,12 +203,14 @@ nodes: [...]               # root 포함, StableId 오름차순, modifiers 없�
 
 ```text
 design/
-  document.stellar.yaml                       문서·페이지·View 목록과 참조
-  pages/<page>/<view>.stellar.yaml            View 하나와 node
-  pages/<page>/<view>/<frame>.stellar.yaml    큰 Frame 하위 파일($ref)
-  components/<이름>-<hash12>.stellar.yaml     컴포넌트 정의 하나
-  tokens/<set>.stellar.yaml                   token set 하나
-  assets/catalog.stellar.yaml                 이미지·글꼴·Text style 표
+  document.stellar.yaml                                          문서·페이지·View 목록과 참조
+  pages/<page>/<view>.stellar.yaml                               View 하나와 node
+  pages/<page>/<view>/<frame>-<hash12>.stellar.yaml              큰 Frame 하위 파일($ref)
+  pages/<page>/<view>/<부모>.part-<hash12>.stellar.yaml           형제 첫 묶음 파일($ref)
+  pages/<page>/<view>/<부모>.part-<hash12>-<hash12>.stellar.yaml  형제 둘째 이후 묶음 파일($ref)
+  components/<이름>-<hash12>.stellar.yaml                        컴포넌트 정의 하나
+  tokens/<set>.stellar.yaml                                      token set 하나
+  assets/catalog.stellar.yaml                                    이미지·글꼴·Text style 표
 ```
 
 ```yaml
@@ -235,23 +237,65 @@ view:
   display_name: Main
   root_frame: "<StableId>"
 nodes:
-  - ...                                # node, StableId 오름차순
+  - ...                                             # node, StableId 오름차순
   -
-    "$ref": main/grid.stellar.yaml     # 하위 파일, 경로 오름차순, node 뒤
+    "$ref": main/grid-1a2b3c4d5e6f.stellar.yaml     # 하위 파일, 경로 오름차순, node 뒤
 ```
 
 ```yaml
-# pages/home/main/grid.stellar.yaml
+# pages/home/main/grid-1a2b3c4d5e6f.stellar.yaml
 format: stellar-frame
 schema_version: "4"
 frame: "<이 파일 root Frame StableId>"
 nodes: [...]
 ```
 
-- 파일 이름(페이지·View·분할 Frame·token set)은 표시 이름의 ASCII slug(소문자·숫자·`-`, 최대 64자)입니다. 비면 종류 이름이고, 같은 폴더에서 겹치면 겹친 항목 모두에 StableId SHA-256 앞 12자리를 붙입니다. 정체성은 파일 안의 StableId입니다.
-- 직계 자식이 2,000개를 넘는 Frame은 하위 파일로 나눕니다. 파일이 1 MiB를 넘으면 그 파일 안에서 하위 tree가 가장 큰 Frame(64 KiB 이상)부터 나눕니다.
-- 파일 안의 node는 부모가 같은 파일에 있어야 합니다. 하위 파일 root의 부모만 참조한 파일에 있습니다.
-- `$ref`는 참조 파일 기준 아래쪽 상대 경로입니다. 참조하지 않은 파일, 두 번 참조한 파일, 모르는 경로, symlink는 거부합니다. 전체 읽기는 64 MiB, 파일 4,096개까지입니다.
+```yaml
+# pages/home/main/grid.part-7f8e9d0c1b2a.stellar.yaml
+format: stellar-part
+schema_version: "4"
+parent: "<부모 node StableId>"
+nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오름차순. 나뉜 Frame·묶음은 node 뒤에 $ref
+```
+
+### 파일 이름
+
+- 페이지·View·token set 파일과 추가 root 문서 폴더의 이름은 표시 이름의 ASCII slug(소문자·숫자·`-`, 최대 64자)입니다. slug가 비면 종류 이름(`page`, `view`, `tokens`, `document`)입니다. 정체성은 파일 안의 StableId이고 reader는 파일 이름을 식별에 쓰지 않습니다.
+- slug가 이름을 다 담지 못하면(slug가 비었거나 이름에 ASCII가 아닌 문자·숫자가 있으면) 처음부터 `-<StableId SHA-256 앞 12자리>`를 붙입니다. 예: View "설정" → `view-<hash12>`, "설정 1" → `1-<hash12>`. 그래서 한국어 이름의 항목은 다른 항목이 생겨도 이름이 바뀌지 않고, 두 브랜치가 각각 더한 항목은 다른 파일입니다(ADR-0147 결정 4).
+- 그 밖의 항목은 같은 폴더에서 slug가 겹칠 때만 겹친 항목 모두에 접미사를 붙입니다. 처음부터 접미사가 붙는 항목은 겹침 수에 넣지 않습니다. 접미사 없는 이름이 다른 항목의 `<slug>-<hash12>`와 글자까지 같으면 그 항목에도 접미사를 붙입니다.
+- 분할 Frame 하위 파일은 항상 `<slug>-<StableId SHA-256 앞 12자리>`입니다(slug가 비면 `frame`).
+- 묶음 파일의 첫 묶음은 `<부모 이름 slug>.part-<부모 hash12>`, 둘째 이후 묶음은 `<부모 이름 slug>.part-<부모 hash12>-<시작 자식 hash12>`입니다(slug가 비면 `node`, hash12는 StableId SHA-256 앞 12자리).
+  - 모든 묶음 이름에 부모 hash12가 있어, 부모와 그 자손이 둘 다 묶음을 가지고 이름 slug가 같아도(한국어 이름은 모두 `node`, 기본 이름 "Group"은 둘 다 `group`) 경로가 겹치지 않습니다. 같은 부모의 묶음끼리는 시작 자식이 달라 겹치지 않습니다.
+  - 첫 묶음 이름은 부모만으로 정해져, 첫 자식을 지우거나 더 작은 StableId의 자식이 들어와도 그대로입니다.
+  - slug에는 `.`이 없어 묶음 이름은 Frame 하위 파일 이름(`<slug>-<hash12>`)과 겹치지 않습니다.
+
+### 분할
+
+[ADR-0147](../adr/ADR-0147-text-source-split-layout-parts-and-stable-names.md)의 규칙입니다. 결과는 모델만의 함수라 같은 모델은 같은 파일 집합·bytes가 됩니다.
+
+- View마다 그 View root 아래 node만 나눕니다. 하위 파일은 그 View의 `pages/<page>/<view>/` 폴더에 둡니다.
+- node 크기는 그 node 하나만 담은 `nodes:` 목록을 canonical writer로 쓴 텍스트의 bytes이고, 하위 tree 크기는 그 node와 모든 자손의 node 크기 합입니다.
+- 하위 tree 크기가 64 KiB(65,536 bytes) 이상인 Frame(View root 제외)은 자기 하위 파일(`stellar-frame`)입니다. 크기 순위가 아니라 Frame마다 자기 크기로 정합니다.
+- 각 node가 들어갈 파일에서 차지할 몫은 자기 node 크기, 나뉜 Frame 자식마다 `$ref` 한 줄(256 bytes로 셈), 나뉘지 않은 자식들의 몫의 합입니다. 아래에서 위로 셉니다. 몫이 파일 한 개에 쓸 수 있는 크기(1 MiB에서 1 KiB를 뺀 값, View root는 View 파일 머리 크기도 뺌)를 넘으면 그 node의 자식 목록 전체를 묶음 파일(`stellar-part`)로 나눕니다. 나뉜 Frame 자식은 `$ref` 한 줄(몫 256 bytes)로 묶음에 들어가므로 그 node의 파일에는 묶음 `$ref`만 남고, 그 node의 몫은 자기 크기와 묶음 `$ref` 줄들이 됩니다. 그래서 나뉜 Frame 자식이 수천 개인 부모도 저장됩니다.
+- 묶음 경계: 나뉘지 않은 자식을 StableId 오름차순으로 늘어놓습니다. 자식 `c`(몫 `b`)는 `SHA-256("stellar/part-boundary/v1\0" ‖ c의 StableId 16 bytes)`의 앞 8 bytes를 big-endian 수 `u`로 읽어 `u × 262,144 < b × 2^64`이면 새 묶음을 시작합니다(평균 묶음 약 256 KiB). 첫 자식은 첫 묶음을 시작합니다. 묶음에 다음 자식을 더하면 파일 한 개 크기를 넘을 때도 그 앞에서 자릅니다.
+- 부모 몫이 이 경계를 넘나드는 편집 하나(경계 바로 아래에서 자식을 더하거나 이름을 길게 바꿈, 또는 그 반대)는 그 부모의 자식 목록 전체를 부모 파일과 묶음 파일 사이에서 한꺼번에 옮깁니다. Git에는 큰 diff로 보입니다. 그 뒤의 편집은 묶음 한두 개만 바꿉니다(ADR-0147 결정 2).
+- node 하나가 파일 한 개보다 크거나, 묶음 `$ref` 줄만으로 넘거나, View 파일 머리가 1 MiB를 넘으면 쓰지 않습니다. 오류에 View 파일, 원인 node의 StableId·이름, 직계 자식 수, 어림 크기를 넣습니다.
+
+### 참조와 읽기
+
+- 파일 안의 node는 부모가 같은 파일에 있어야 합니다. Frame 하위 파일 root의 부모는 그 파일을 참조한 파일에 있거나, 참조한 파일이 묶음 파일이면 그 묶음의 `parent`입니다. 묶음 파일 `parent`는 그 파일을 참조한 파일의 node입니다(같은 부모의 묶음끼리는 서로 참조하지 않음). 묶음 파일에는 `parent`의 자식(node 또는 Frame `$ref`)이 하나 이상 있어야 하고 `parent` 자신은 없어야 합니다. 나뉜 Frame 자식만 든 묶음에는 node 없이 `$ref`만 있습니다.
+- `$ref`는 참조 파일 기준 아래쪽 상대 경로입니다. 대상의 `format`이 `stellar-frame`(`frame` 키)이나 `stellar-part`(`parent` 키)여야 합니다. 참조하지 않은 파일, 두 번 참조한 파일, 모르는 경로, symlink는 거부합니다. View 파일에서 `$ref`를 따라온 횟수가 문서 깊이 상한(64) + 1을 넘으면 거부합니다.
+- reader는 배치 규칙(어느 Frame을 나눴는지, 묶음 경계, 파일 이름)을 검사하지 않습니다. 이전 규칙(직계 자식 2,000개·큰 Frame 우선 분할, 접미사 없는 이름)으로 쓴 원본도 읽고, 다음 저장이 위 규칙으로 다시 씁니다.
+
+### 크기 한도
+
+[ADR-0148](../adr/ADR-0148-text-source-size-limits-for-read-and-write.md)의 한도입니다(보안 명세 §4.1).
+
+- 파일 하나 1 MiB, `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 32,768개, 합계 512 MiB까지 읽습니다. 그 가운데 `components/` 바로 아래 컴포넌트 정의 파일은 4,096개, 합계 64 MiB까지입니다. 컴포넌트 원본만 읽는 경로(병합 적용, HEAD 컴포넌트 라이브러리, 원본 없는 변환)의 한도와 같은 값이라, 전체 원본이 읽히면 그 경로들도 읽힙니다. 읽기는 내용을 읽기 전에 목록과 metadata 크기로 판정하고, 넘으면 어느 한도인지와 실제 값을 알립니다.
+- 쓰기(원본 저장, export)도 쓰기 전에 같은 한도를 검사합니다. 새로 쓸 파일과 디스크에 남는 다른 `.stellar.yaml`을 합쳐 넘으면 아무것도 쓰지 않습니다.
+
+### 그 밖의 규칙
+
 - 문서는 Text style 표를 담지 않고 catalog 항목을 참조합니다. root 문서는 하나입니다.
 - export는 generation의 chunk 전체(문서 chunk, component library, asset metadata)를 소비하고, 다시 읽은 의미가 같을 때만 씁니다. 프로젝트 루트 안으로는 내보내지 않습니다(기본 저장 전환 V.10.7 전 이중 원본 방지).
 

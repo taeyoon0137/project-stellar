@@ -29,7 +29,7 @@ use stellar_document::test_support::semantic_snapshot::model_snapshot_json;
 use stellar_document::text::TextPayload;
 use stellar_document::text_styles::DocumentTextStyles;
 use stellar_project::document_io::source_v4::project::{
-    decode, encode, open_dir, read_dir, write_new, TextProject, SPLIT_CHILD_THRESHOLD,
+    decode, encode, open_dir, read_dir, write_new, TextProject, SPLIT_FILE_BYTES,
 };
 use stellar_project::document_io::source_v4::token::{TokenSetSource, TokenSource};
 use stellar_project::document_io::text_source::TextSourceError;
@@ -203,20 +203,26 @@ fn wide_frame(children: usize) -> DocumentModel {
 }
 
 #[test]
-fn frames_over_the_child_threshold_move_to_ref_files() {
-    let files = assert_round_trip(&project(wide_frame(SPLIT_CHILD_THRESHOLD + 1)));
+fn frames_with_large_subtrees_move_to_ref_files() {
+    // 직계 자식 2,001개인 Frame은 하위 tree가 64 KiB를 넘어 자기 하위 파일이 됩니다(ADR-0147 결정 1). 파일 이름은
+    // slug와 StableId 접미사입니다(결정 4).
+    let files = assert_round_trip(&project(wide_frame(2_001)));
     let view = &files["pages/home/main.stellar.yaml"];
+    let grid = files
+        .keys()
+        .find(|p| p.starts_with("pages/home/main/grid-"))
+        .unwrap_or_else(|| panic!("{:?}", files.keys()));
+    let relative = grid.strip_prefix("pages/home/").unwrap();
     assert!(
-        view.contains("\"$ref\": main/grid.stellar.yaml\n")
-            || view.contains("\"$ref\": \"main/grid.stellar.yaml\"\n"),
+        view.contains(&format!("\"$ref\": {relative}\n"))
+            || view.contains(&format!("\"$ref\": \"{relative}\"\n")),
         "{view}"
     );
-    let grid = &files["pages/home/main/grid.stellar.yaml"];
-    assert!(grid.starts_with("format: stellar-frame\n"));
+    assert!(files[grid].starts_with("format: stellar-frame\n"));
     for text in files.values() {
-        assert!(text.len() <= stellar_project::document_io::source_v4::project::SPLIT_FILE_BYTES);
+        assert!(text.len() <= SPLIT_FILE_BYTES);
     }
-    // 임계값 이하는 나누지 않습니다.
+    // 작은 Frame은 나누지 않습니다.
     let small = assert_round_trip(&project(wide_frame(10)));
     assert!(!small.keys().any(|p| p.starts_with("pages/home/main/")));
 }
@@ -251,18 +257,32 @@ fn two_grids(children: usize) -> DocumentModel {
 }
 
 #[test]
-fn files_over_one_mebibyte_split_the_largest_frame_first() {
+fn big_frames_split_and_wide_child_lists_use_part_files() {
     let size = |files: &BTreeMap<String, String>| files.values().map(String::len).max().unwrap();
-    // 두 Frame 하위 tree를 합친 View 파일이 1 MiB를 넘으면 큰 쪽(같으면 작은 StableId)부터 나눕니다.
+    // 하위 tree가 64 KiB 이상인 두 Frame은 각자 하위 파일입니다.
     let files = assert_round_trip(&project(two_grids(600)));
-    assert!(
-        files.keys().any(|p| p.starts_with("pages/home/main/")),
+    assert_eq!(
+        files
+            .keys()
+            .filter(|p| p.starts_with("pages/home/main/"))
+            .count(),
+        2,
         "{:?}",
         files.keys()
     );
-    assert!(size(&files) <= stellar_project::document_io::source_v4::project::SPLIT_FILE_BYTES);
-    // 더 나눌 Frame이 없는 1 MiB 초과 파일은 쓰지 않습니다.
-    assert!(encode(&project(wide_frame(8_000))).is_err());
+    assert!(size(&files) <= SPLIT_FILE_BYTES);
+    // 나눌 하위 Frame이 없는 넓은 형제 목록은 묶음 파일로 나눕니다(ADR-0147 결정 2).
+    let files = assert_round_trip(&project(wide_frame(8_000)));
+    assert!(files
+        .values()
+        .any(|text| text.starts_with("format: stellar-part\n")));
+    assert!(size(&files) <= SPLIT_FILE_BYTES);
+    // node 하나가 파일 상한보다 크면 나눌 수 없어 쓰지 않고, 원인 node를 알립니다.
+    let mut records = wide_frame(0).to_records().unwrap();
+    records.nodes[1].display_name = "x".repeat(SPLIT_FILE_BYTES);
+    let model = DocumentModel::from_records(records).unwrap().0;
+    let error = encode(&project(model)).unwrap_err().to_string();
+    assert!(error.contains(&sid(204).to_string()), "{error}");
 }
 
 #[test]
