@@ -54,7 +54,8 @@
 //! # cache setup(XVI.2.6)
 //!
 //! core replay의 cache는 증분 scene build의 node 결과(그리고 그 위의 공간 인덱스·증분 layout)입니다. `warm`은 문서를
-//! 연 뒤 만든 결과와 setup event가 남긴 결과를 그대로 두고 측정합니다. `cold`는 측정 첫 event에서 그 결과를 버리고
+//! 연 뒤 만든 결과와 setup event가 남긴 결과를 그대로 두고 측정합니다. setup event가 없으면 측정 전에 frame 하나를
+//! 그려 그리기 경로도 데웁니다(그 단계 기록은 버림, ADR-0158 개정). `cold`는 측정 첫 event에서 그 결과를 버리고
 //! scene·공간 인덱스·layout을 처음부터 만듭니다. 측정 구간의 scene build마다 hit(`shared`)·miss(`rebuilt`)를 모아
 //! [`check_cache_setup`]으로 선언과 맞는지 판정합니다.
 
@@ -1234,6 +1235,14 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
     };
     let mut ids = InteractionTraceIds::new();
     let mut traces = Vec::with_capacity(file.events.len() - file.measure_from);
+    // warm은 그리기 경로(render graph compiler)도 데운 상태입니다(XVI.2.6, ADR-0158 개정). setup event가 없는 warm
+    // 시나리오는 측정 전에 frame 하나를 그리고 그 단계 기록은 버립니다. 그러지 않으면 첫 compile 비용이 측정 첫 sample에
+    // 들어갔습니다(20만 node에서 그 sample 하나가 10 ms를 넘음).
+    if file.cache == CacheState::Warm && file.measure_from == 0 {
+        pipeline.render()?;
+        pipeline.graph_traces.clear();
+        pipeline.cull_nanos.clear();
+    }
     for (index, event) in file.events.iter().enumerate() {
         if index == file.measure_from {
             pipeline.measuring = true;
