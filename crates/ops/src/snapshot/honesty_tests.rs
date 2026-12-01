@@ -240,7 +240,11 @@ fn assert_user_style_set(snapshot: &ProjectSnapshot, model: &DocumentModel, labe
     let set = model
         .style_set()
         .unwrap_or_else(|e| panic!("{label}: 사용자 세트를 풀지 못함: {e}"));
-    assert_eq!(Some(set), opened.set().ok(), "{label}: 열 때 읽은 세트와 같음");
+    assert_eq!(
+        Some(set),
+        opened.set().ok(),
+        "{label}: 열 때 읽은 세트와 같음"
+    );
 }
 
 #[test]
