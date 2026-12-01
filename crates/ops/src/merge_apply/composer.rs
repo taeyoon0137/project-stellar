@@ -507,14 +507,14 @@ fn write_documents(
         }
     }
     // 원본·cache 저장(ADR-0113 결정 3). Component Context는 병합 결과의 것을 씁니다(ADR-0114).
+    // 활성 기본값 세트 거울은 프로젝트 하나에 하나입니다(ADR-0154 결정 2). 문서마다 대상 모델을 다시 만들지 않습니다.
+    let style_defaults = snapshot.model_style_defaults();
     let mut models = Vec::with_capacity(roots.len());
     for id in &roots {
         let (mut model, _) = DocumentModel::from_records(wanted[id].records.clone())
             .map_err(|e| ComposerApplyError::Save(format!("{e:?}")))?;
         model.replace_context(wanted[id].context.clone());
-        if let Ok(target) = snapshot.document_model(*id) {
-            model.replace_style_defaults(target.style_defaults_state().clone());
-        }
+        model.replace_style_defaults(style_defaults.clone());
         models.push(model);
     }
     let saved = save_documents(&snapshot, roots, models).map_err(|e| match e {
