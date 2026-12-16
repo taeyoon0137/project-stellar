@@ -5,11 +5,27 @@
 - 현재 진행 상황은 아래 WBS 표와 [작업 원장](../planning/task-status.yaml)에서 확인합니다.
 - 원자 작업 수: 1160개
 - 구현 Phase 수: 30개 (`I`\~`XXX`)
-- 초기 릴리스 범위: Phase `I`~`XVII`, G8 통과
-- 로드맵 범위: Phase `XVIII`\~`XXX`
+- 초기 릴리스는 [기존 기술 게이트](#15-단계-완료-게이트 "초기 릴리스의 성능·보안·복구·패키징 조건")와 [에이전트 출시 전환](#agent-release "앱 내 에이전트, 외부 MCP와 스킬의 선행 작업")을 함께 적용합니다.
+- 작업 번호는 역사적 분류입니다. [제품 로드맵](roadmap/README.ko.md#scope "기능별 필수 사용 시점")에서 첫 출시와 후속 작업을 구분합니다.
 - 이 문서는 세부 실행 계획만 포함하며 전체 기술 아키텍처를 중복 수록하지 않음
 
+제품 작업은 [제품 로드맵](roadmap/README.ko.md#first "먼저 확인할 과업과 근거")에서 시작합니다. [구현 계획 대응표](roadmap/implementation.ko.md#coverage "단계별 재사용 범위와 기존 검증의 한계")에서 이 표의 기술 작업을 찾고, [검토와 출시 기준](roadmap/acceptance.ko.md "사용자 과업, 기술 검증과 배포 범위 구분")에서 제품 결과를 확인합니다. 삭제한 화면을 전제하는 과거 작업은 [셸 초기화 결정](adr/ADR-0098-shell-ui-reset.md#decision "남아 있는 코어와 제거한 UI 범위")에 따라 해석합니다.
+
 ---
+
+<a id="agent-release"></a>
+
+## 첫 출시 전 에이전트·MCP·스킬 통합
+
+2026-12-16 결정에 따라 [첫 출시 협업 기준](roadmap/acceptance.ko.md#policy "각 연결 방식의 역할과 승인 범위")을 적용합니다. [기존 이행 계획](adr/ADR-0005-agent-tool-layers.md#migration "브리지 골격과 당시 후속 작업 순서")에서 출시 이후로 미룬 협업 기능은 [개정된 출시 순서](adr/ADR-0005-agent-tool-layers.md#initial-release "앱 내 세션과 외부 호출을 첫 출시에 포함")를 따릅니다. 브리지·패널·스킬을 검증한 뒤 출시를 판정합니다. 내장 터미널 전체의 완료를 기다리지 않습니다.
+
+| 진행 순서 | 기존 근거와 필요한 보완 | 통과 조건 |
+| --- | --- | --- |
+| 공통 도구와 스킬 | [MCP 도구](#xix2-mcp-resources와-tools "리소스·호출·입력 정의")와 [세션 승인](#xxix3-ffi승인스레드채팅-조립 "사용자 선택·제안·승인 경로")을 연결합니다. 주제별 가이드, 외부 진입 스킬과 설치·갱신·제거를 추가합니다. | 같은 설계 과업을 각 연결에서 확인합니다. [기능별 갱신 절차](roadmap/acceptance.ko.md#feature-updates "도구와 스킬을 같은 PR에서 갱신")가 기능 추가부터 적용됩니다. |
+| 앱·외부 연결 병렬 작업 | [앱 내 패널](#xxix4-macos-에이전트-ui "사용자가 시작하는 에이전트 세션")과 [브리지 번들](#xxix5-stellar-mcp-번들-배포 "앱과 MCP helper의 버전 호환성")을 준비합니다. [기존 잠금 검사](task-reports/XIII.3.5.md "에이전트가 꺼진 조건의 과거 검증")와 [진단 검사](task-reports/XVI.8.6.md "진단 정보에서 제외할 항목")는 기능이 켜진 상태의 검증을 추가합니다. | 권한 거절·철회, 잠금 해제, 적용분 추적과 되돌리기, 민감 정보 제외가 [실제 앱과 연결한 검증](#xxix6-e2e불변식 "앱 공존, 출력 격리와 스트리밍 부하")에서 확인됩니다. |
+| 후보 빌드와 판정 | [기존 비노출 검사](task-reports/XVI.11.8.md "이전 초기 빌드의 기능 목록")를 보완해 [빌드 설정](release/initial-release-features.yaml "기존에는 모든 항목이 비활성")·[검사기](../tools/xtask/src/release_inventory.rs "기능과 실행 파일의 현재 허용 조건")·번들을 함께 전환합니다. | 필수 기능 누락과 미허용 기능 노출을 모두 검출합니다. [기술 수용 기준](PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md#41-초기-릴리스-수용-기준 "출시 체크리스트의 입력")과 [근거 연결](release/acceptance-evidence.yaml "항목별 검증 결과와 절차")을 개정하고 [체크리스트](release/initial-release-checklist.md "자동 생성하는 출시 조건 목록")를 재생성한 뒤 실제 후보에서 판정합니다. |
+
+위 표는 전환할 범위입니다. [계획 변경 규칙](#3-계획-변경-규칙 "착수·완료된 기록을 보존하고 별도 작업을 배정하는 방법")에 따라 기존 행을 보존하고, 구현 착수 전에 미배정 범위를 새 작업으로 나눕니다. 이전 검사가 통과해도 위 결과가 없으면 출시할 수 없습니다.
 
 ## 개정 기록
 
@@ -164,7 +180,7 @@ tools/xtask/
 | G5 디자인 모델 | 토큰·Binding·Component·View Variant가 결정론적으로 평가됨 | `CI-MAC`, `CI-WIN` |
 | G6 화면 표시 | Metal·D3D12 결과가 허용 오차 내 동등 | `LAB-WIN`, macOS GPU 장비 |
 | G7 Git MVP | Semantic Diff·부분 Stage·Commit·Push·Conflict 해결 통과 | `CI-MAC`, `CI-WIN`, UI는 `LAB-WIN` |
-| G8 초기 릴리스 | 성능·보안·복구·패키징 수용 기준 전부 통과 | `REF-MAC`, `REF-WIN` 포함 |
+| [G8 초기 릴리스](#agent-release "기존 출시 조건과 에이전트 통합 검증") | 성능·보안·복구·패키징 수용 기준과 앱 내 에이전트·외부 MCP·스킬 검증 전부 통과 | `REF-MAC` 포함. Windows 조건은 [보류 결정](adr/ADR-0006-windows-support-deferred.md#decision "보류 범위와 재개 조건") 적용 |
 
 ---
 
@@ -1870,6 +1886,8 @@ ADR-0025 결정 6에 따라 Component Context 기능(모델, validator, 해석, 
 ## Phase XVII. 실제 착수 순서와 병렬 작업 규칙
 
 ### XVII.1 권장 실행 Wave
+
+아래 표는 최초 기술 구현 순서입니다. 첫 출시 전에는 [에이전트 통합 작업](#agent-release "MCP, 앱 내 세션과 스킬 검증")도 필요합니다. 작업 파일이 겹치면 [병렬 실행 제약](#xvii2-병렬-실행-금지-규칙 "공유 코드와 레지스트리 변경 시의 작업 순서")을 적용합니다.
 
 | Wave | 필수 작업 | 병렬 가능 작업 | 종료 조건 |
 |---|---|---|---|

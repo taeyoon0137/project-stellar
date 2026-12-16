@@ -121,6 +121,8 @@ Start an agent task from the designer's selection. For instance, “Do people ke
 
 The goal is an in-app panel where people can work with a CLI they install and sign in to, or a model they connect with their own API key. Outside tools use the CLI and MCP to work with the same design. Keep in-app session permissions distinct from grants to outside tools. [Architecture §31, MCP and external agents](../PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md#31-mcp-and-external-agent-roadmap "Agent connections and session permissions") currently limits in-app connections to a user-installed CLI. The technical design for API key connections remains open.
 
+At launch, [the in-app agent and external MCP clients](../roadmap/acceptance.md#policy "Two routes to the same design operation") use shared task skills. For example, before changing a cancellation message, locate the branch and uses of the shared definition. [Update tools and skills together](../roadmap/acceptance.md#feature-updates "Keep feature support and verification in sync") as design features evolve.
+
 ## Live updates from saved project files
 
 **People should see the latest saved design and where it changed while the project stays open.** For example, a designer is looking at the return from cancelled verification during sign-up. An external agent edits the cancellation message and saves it. The new text appears in place with a brief indication of what changed, without refreshing, switching windows, committing to Git or connecting an agent session.

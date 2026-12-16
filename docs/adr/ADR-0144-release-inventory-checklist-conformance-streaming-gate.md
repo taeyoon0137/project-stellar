@@ -6,6 +6,8 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 엔진 부분을 다룹니다. 보호 경로(`crates/core-types`·`crates/storage`·`crates/ffi`·`schemas`·`config/performance-budgets.yaml`)는
 바꾸지 않습니다. 기존 ADR 본문은 고치지 않습니다.
 
+2026-12-16 [첫 출시 기능 검증 개정](#agent-release "앱 내 에이전트와 MCP를 필수로 바꾼 판정 기준")이 기존 비노출 기준 중 에이전트와 MCP 항목을 대체합니다.
+
 - 개정(2026-11-30): 결정 5의 manifest 읽기를 crate graph 검사의 제한 TOML 해석기 하나로 합칩니다. release inventory가
   따로 두던 줄 단위 manifest 읽기(`default` feature, `[[bin]]` 이름)는 지웁니다. 결정 8의 자동 증빙(`경로::함수`)을 기본
   시험 실행(macOS arm64, cargo feature 없는 `cargo test`)에서 실제로 도는 시험으로 좁히고, 소스는 xtask 공용 소스
@@ -265,3 +267,11 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 
 - 호환성: 이 개정은 형식·검사를 바꾸지 않습니다. worker를 bundle에 넣기 전까지 지금 `release_build`(package 하나,
   `bundled_executables: []`)와 검사가 그대로 맞습니다.
+
+<a id="agent-release"></a>
+
+## 개정 · 첫 출시의 에이전트 검증
+
+2026-12-16 [앱 내 세션·외부 MCP·스킬을 첫 출시에 포함한 결정](ADR-0005-agent-tool-layers.md#initial-release "제품 범위와 기존 권한 경계")에 따라 [기존 비노출 판정](#release-feature-inventory-xvi118 "기능별 링크 상태와 실행 파일 확인 방식")을 변경합니다. 현재 검사기는 두 기능이 꺼져 있어야 통과하므로 과거 결과로 첫 출시를 승인할 수 없습니다.
+
+[전환 작업](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#agent-release "출시 후보 번들과 증빙의 변경 순서")에서 실제 앱의 패널과 번들된 MCP 브리지, 사용 가능한 작업 스킬을 확인합니다. 앱에 들어갈 필수 기능과 여전히 제외할 기능을 각각 검증해야 합니다. 에이전트 지원을 이유로 별도 터미널·플러그인 등의 노출을 허용하지 않습니다. 사용자 컴퓨터에 외부 스킬이 설치되어 있어야 한다는 조건도 두지 않습니다. 이 개정은 판정 기준을 정하며 검사기와 번들 전환은 아직 미완료입니다.

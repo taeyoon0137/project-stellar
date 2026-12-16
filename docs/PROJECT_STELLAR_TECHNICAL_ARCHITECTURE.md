@@ -78,6 +78,8 @@ Git Working Tree는 마지막 커밋과 현재 저장 상태의 차이를 나타
 
 ## 4. 범위와 비목표
 
+[제품 로드맵](roadmap/README.ko.md#scope "사용자 과업별 개발 순서와 검증 근거")은 Flow를 먼저 정의하고 화면을 연결해 세 모드에서 편집하는 경험을 기준으로 작업 순서를 정합니다. [첫 출시](roadmap/acceptance.ko.md#release "첫 사용자 검토 뒤에 확인할 출시 조건")에는 외부 파일 편집과 Git 협업에 더해 앱 내 에이전트·외부 MCP·작업 스킬이 필요합니다. [제품 완성](roadmap/acceptance.ko.md#product "설계 패키지 두 개를 포함한 통합 검증")에서는 설계 패키지를 연결해 협업을 다시 확인합니다. Windows 관련 조건에는 [지원 보류 결정](adr/ADR-0006-windows-support-deferred.md#decision "보류된 Windows 전용 작업과 검증 범위")을 적용합니다.
+
 ### 4.1 초기 출시의 핵심 범위
 
 - 프로젝트 폴더 생성·열기·Clone
@@ -94,12 +96,13 @@ Git Working Tree는 마지막 커밋과 현재 저장 상태의 차이를 나타
 - Semantic Conflict 해결
 - Git 기반 외부 라이브러리
 - 스키마 마이그레이션
+- 사용자가 설치하고 로그인한 CLI를 연결하는 [앱 내 에이전트](adr/ADR-0005-agent-tool-layers.md#initial-release "첫 출시 시점과 기존 연결 정책의 관계")와 외부 클라이언트를 위한 `stellar-mcp` 브리지
+- 연결별 읽기·제안·적용 권한, 편집 잠금, 변경 근거와 출처, 중단 및 사용자 되돌리기
+- [공통 작업 스킬과 주제별 안내](roadmap/acceptance.ko.md#feature-updates "설계 기능과 함께 갱신할 도구·스킬 및 검증 기준")
 
 ### 4.2 로드맵
 
 - 내장 네이티브 PTY 터미널
-- MCP 서버와 `stellar-mcp` stdio 브리지(해당 Phase가 끝난 뒤 노출, [ADR-0005 §7 배포와 명령줄 설치](adr/ADR-0005-agent-tool-layers.md#7-배포와-명령줄-설치 "배포와 명령줄 설치 결정과 적용 범위 확인하기"))
-- 외부 에이전트의 문서 편집, 잠금, 출처 표시와 사용자 되돌리기
 - PNG·SVG 내보내기
 - HTML/CSS/JavaScript 및 Rust/WASM 플러그인 런타임
 - Web·Apple·Android 코드 생성(CSS 기반 속성·Context·상태 머신·Motion 입력, [ADR-0024 CSS 기반 속성](adr/ADR-0024-css-based-design-properties.md "CSS 기반 속성 결정과 적용 범위 확인하기"), [ADR-0025 프로토타입·Context·코드 생성](adr/ADR-0025-prototyping-context-codegen-direction.md "프로토타입·Context·코드 생성 결정과 적용 범위 확인하기"))
@@ -107,7 +110,6 @@ Git Working Tree는 마지막 커밋과 현재 저장 상태의 차이를 나타
 - 선언형 [Component Context(§14.5)](#145-component-context "Component Context 기준 확인하기")([ADR-0025 프로토타입·Context·코드 생성](adr/ADR-0025-prototyping-context-codegen-direction.md "프로토타입·Context·코드 생성 결정과 적용 범위 확인하기")). 초기 출시에는 저장 번호 예약만 포함
 - 임의의 두 스냅샷을 조합해 제3의 결과를 만드는 Merge Composer
 - Headless `stellar` 명령과 CI 도구(AI와 무관한 [L1 파일 도구](adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령줄 도구 결정과 적용 범위 확인하기")이므로 준비되는 대로 앱에 포함할 수 있음, [ADR-0005 §7 배포와 명령줄 설치](adr/ADR-0005-agent-tool-layers.md#7-배포와-명령줄-설치 "배포와 명령줄 설치 결정과 적용 범위 확인하기"))
-- 사용자 구독 CLI를 연결하는 내장 에이전트 패널([ADR-0005 §4 내장 에이전트](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "내장 에이전트 결정과 적용 범위 확인하기"), 해당 Phase가 끝난 뒤 노출)
 - 세션 간 Undo/Redo 복원
 - 프로젝트 무결성 진단 패널
 - Git의 고급 기능을 위한 전용 UI
@@ -1579,11 +1581,11 @@ DependencyInstanceId + LibraryId + ResolvedCommit + ResourceStableId
 
 ## 31. MCP와 외부 에이전트 로드맵
 
-> [제품 설계의 협업 목표](design/flow.ko.md#설계의-깊이와-협업 "사용자와 에이전트가 협업하는 과정 살펴보기")에는 사용자가 API 키로 연결한 모델도 포함됩니다. 아래는 기존 CLI 연결 기준입니다. API 키 연결에 필요한 기술 경계는 아직 정하지 않았습니다.
+> [첫 출시 연결 기준](roadmap/acceptance.ko.md#policy "공통 작업 스킬과 연결별 권한")은 설치형 CLI와 외부 MCP를 다룹니다. API 키 직접 연결은 별도 검토 대상입니다.
 
 ### 31.1 AI 제품 경계
 
-Stellar는 내장 AI가 없습니다.
+Stellar는 앱 안에서 에이전트와 협업할 수 있도록 세션과 설계 도구를 제공합니다. 모델 호출과 실행 루프는 연결한 CLI가 담당합니다.
 
 - 모델 제공자 API 없음
 - Agent loop 없음
@@ -1593,6 +1595,8 @@ Stellar는 내장 AI가 없습니다.
 Claude Code, Codex 같은 외부 CLI가 Stellar의 내장 터미널 또는 외부 터미널에서 실행될 수 있습니다.
 
 내장 에이전트 패널([§31.7 3계층 도구 구조](#317-3계층-도구-구조 "3계층 도구 구조 기준 확인하기")의 [L3 내장 에이전트](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "내장 에이전트 결정과 적용 범위 확인하기"))은 사용자가 직접 설치하고 직접 로그인한 공급자 공식 CLI를 subprocess로 실행하며, agent loop와 모델 호출은 그 CLI가 수행합니다. 이것은 Stellar가 에이전트 런타임을 소유하는 것이 아니며 [§4.3 코어 제외 범위](#43-영구-비목표-또는-코어-제외 "영구 비목표 또는 코어 제외 기준 확인하기")를 바꾸지 않습니다. 실행 조건은 [§31.8 구독 CLI 실행 조건](#318-구독-cli-실행-조건 "구독 CLI 실행 조건 기준 확인하기"), 세부 경계는 [ADR-0005 §4 내장 에이전트](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "내장 에이전트 결정과 적용 범위 확인하기")가 정의합니다.
+
+앱 내 세션과 외부 MCP는 동일한 설계 작업의 입력·결과·진단과 요구 권한을 공유합니다. 도구 목록은 각 연결에서 가능한 작업에 맞추고, 호출 시 현재 권한과 대상 버전을 다시 확인합니다. 앱의 주제별 안내와 외부 진입 스킬은 같은 정의를 참조합니다. 권한을 부여하는 주체는 Stellar이며 스킬 설명이나 모델 출력은 권한의 근거로 쓰지 않습니다. [기능별 갱신 조건](roadmap/acceptance.ko.md#feature-updates "기능 추가·변경·제거 시 일치시킬 항목")을 적용합니다.
 
 ### 31.2 MCP 역할
 

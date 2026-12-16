@@ -78,6 +78,8 @@ Design the file format and its semantics for eventual publication. Early version
 
 ## 4. Scope and non-goals
 
+The [product roadmap](roadmap/README.md#scope "User journeys, priorities and verification evidence") orders work around defining a Flow, connecting screens and editing in three modes. The [initial release](roadmap/acceptance.md#release "Requirements after the first hands-on review") requires external file edits, Git collaboration, the in-app agent, external MCP access and task skills. [Product acceptance](roadmap/acceptance.md#product "Verify two integrated design packages") repeats collaboration checks with design packages connected. The [Windows deferral](adr/ADR-0006-windows-support-deferred.md#decision "Deferred Windows work and verification") applies to Windows-specific conditions.
+
 ### 4.1 Initial release scope
 
 - Creating, opening and cloning project folders
@@ -94,12 +96,13 @@ Design the file format and its semantics for eventual publication. Early version
 - Semantic conflict resolution
 - Git-based external libraries
 - Schema migration
+- [In-app agent](adr/ADR-0005-agent-tool-layers.md#initial-release "Launch timing and the existing connection policy") connected through a CLI the user installed and signed into, and the `stellar-mcp` bridge for external clients
+- Per-connection permissions for reading, proposing and applying edits, locks, evidence, attribution, interruption and user-controlled undo
+- [Shared task skills and topic guidance](roadmap/acceptance.md#feature-updates "Tool, skill and verification updates for each design feature")
 
 ### 4.2 Roadmap
 
 - A built-in native PTY terminal
-- An MCP server and the `stellar-mcp` stdio bridge, exposed once the corresponding phase is complete ([ADR-0005 §7 distribution and command installation](adr/ADR-0005-agent-tool-layers.md#7-배포와-명령줄-설치 "Read the decision on distribution and command installation"))
-- Document editing by external agents, locking, attribution and user-controlled undo
 - PNG and SVG export
 - Plugin runtimes for HTML/CSS/JavaScript and Rust/WASM
 - Code generation for the web, Apple platforms and Android from CSS-based properties, Context, state machines and motion ([ADR-0024 CSS property semantics](adr/ADR-0024-css-based-design-properties.md "Read the decision on CSS property semantics"), [ADR-0025 prototyping, Context and code generation](adr/ADR-0025-prototyping-context-codegen-direction.md "Read the decision on prototyping, Context and code generation"))
@@ -107,7 +110,6 @@ Design the file format and its semantics for eventual publication. Early version
 - Declarative [Component Context (§14.5)](#145-component-context "Review Component Context declarations") ([ADR-0025 prototyping, Context and code generation](adr/ADR-0025-prototyping-context-codegen-direction.md "Read the decision on prototyping, Context and code generation")). The initial release only reserves storage identifiers.
 - A Merge Composer that combines any two snapshots into a third result
 - The headless `stellar` command and CI tools. As [L1 file tools](adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "Read the decision on the standalone CLI") independent of AI, these can ship with the app as soon as they are ready ([ADR-0005 §7 distribution and command installation](adr/ADR-0005-agent-tool-layers.md#7-배포와-명령줄-설치 "Read the decision on distribution and command installation")).
-- A built-in agent panel that connects to CLIs through the user’s subscriptions, exposed once the corresponding phase is complete ([ADR-0005 §4 built-in agents](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "Read the decision on built-in agents"))
 - Restoring undo and redo history across sessions
 - A project integrity diagnostics panel
 - A dedicated UI for advanced Git features
@@ -1579,11 +1581,11 @@ DependencyInstanceId + LibraryId + ResolvedCommit + ResourceStableId
 
 ## 31. MCP and external agent roadmap
 
-> The [product goals for collaboration](design/flow.md#design-detail-and-collaboration "Review how designers and agents work together") also include models connected with the user's API key. The requirements below describe the existing CLI approach. The technical boundaries for API key connections remain open.
+> [Initial connection requirements](roadmap/acceptance.md#policy "Shared task skills and permissions by connection") cover installed CLI sessions and external MCP clients. Direct API key connections require separate review.
 
 ### 31.1 AI product boundaries
 
-Stellar has no built-in AI.
+Stellar provides sessions and design tools for in-app collaboration. The connected CLI runs the agent loop and calls the model.
 
 - No model provider API
 - No agent loop
@@ -1593,6 +1595,8 @@ Stellar has no built-in AI.
 External CLIs such as Claude Code and Codex can run in Stellar's built-in terminal or an external terminal.
 
 The built-in agent panel ([L3 built-in agents](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "Read the decision on built-in agents") in [§31.7 Three-layer tool architecture](#317-three-layer-tool-architecture "Review three-layer tool architecture")) starts a provider's official CLI as a subprocess. The user installs the CLI and signs in independently. The CLI runs the agent loop and calls the model. The agent runtime remains outside Stellar's scope as defined in [§4.3 scope exclusions](#43-permanent-non-goals-and-features-excluded-from-the-core "Review permanent non-goals and features excluded from the core"). [Section 31.8 on subscription CLIs](#318-conditions-for-launching-subscription-clis "Review conditions for launching subscription CLIs") defines the launch conditions and [ADR-0005 §4 built-in agents](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "Read the decision on built-in agents") details the boundaries.
+
+In-app sessions and external MCP clients share inputs, results, diagnostics and permission requirements for the same design operation. List capabilities for each connection and recheck permissions and the target revision at call time. Session guidance and the external entry skill refer to the same definitions. Stellar grants permissions independently of skill text and model output. Apply the [feature update criteria](roadmap/acceptance.md#feature-updates "What to synchronize when a feature is added, changed or removed").
 
 ### 31.2 MCP's role
 
