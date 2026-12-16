@@ -77,6 +77,7 @@ English is the reference language for public documentation. Both editions are up
 | --- | --- | --- |
 | Project overview | This page | [프로젝트 개요](./README.ko.md "Read the overview in Korean") |
 | Product experience, Flow and packages | [Design model](./docs/design/flow.md "Explore Flow, User Flow and Scenario in English") | [제품 사용자 경험 설계](./docs/design/flow.ko.md "Read the Flow design model in Korean") |
+| Acceptance criteria and priorities | [Product work plan](./docs/design/product-plan.md "Read the product acceptance criteria and work plan in English") | [제품 작업 계획](./docs/design/product-plan.ko.md "Read the product acceptance criteria and work plan in Korean") |
 | Architecture and performance | [Technical architecture](./docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md "Read the English architecture and performance requirements") | [기술 아키텍처](./docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md "Read the Korean architecture and performance requirements") |
 | CLI and MCP | [Command guide](./docs/guides/stellar-cli.md "Read the CLI and MCP guide in English") | [명령 사용 안내](./docs/guides/stellar-cli.ko.md "Read the CLI and MCP guide in Korean") |
 | Generated code and crate map | [Developer guides](./docs/guides/README.md "Browse developer guides in English") | [개발 가이드](./docs/guides/README.ko.md "Browse developer guides in Korean") |
