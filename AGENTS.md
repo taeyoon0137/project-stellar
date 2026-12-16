@@ -12,7 +12,7 @@
 
 ## 저장소 역할
 
-Project Stellar는 폴더와 실제 Git 저장소를 원본으로 사용하는 고성능 UI 디자인 소프트웨어입니다. 플랫폼 중립 Rust 코어와 macOS 네이티브 셸을 개발합니다. Windows 지원 범위는 `docs/adr/ADR-0006-windows-support-deferred.md`에서 정합니다.
+Stellar의 목적은 제품 사용자 경험을 설계하는 것입니다. [제품 설계 기준](docs/design/flow.ko.md)에 따라 사용자 경험을 추상화한 Flow를 먼저 정의하고 필요한 화면을 하나씩 설계합니다. Scenario와 User Flow에서도 같은 원본을 편집합니다. 기술적 결정은 사용자 경험에 미치는 영향만 다룹니다. Git과 에이전트는 협업 수단입니다. 플랫폼 중립 Rust 코어와 macOS 네이티브 셸을 개발합니다. Windows 지원 범위는 `docs/adr/ADR-0006-windows-support-deferred.md`에서 정합니다.
 
 - 구현 상태와 검증 증거는 `planning/task-status.yaml`과 `docs/task-reports/`에서 확인합니다. Rust 코어는 `crates/`, 개발 도구와 CLI·MCP는 `tools/`, macOS 앱은 `apps/macos/`에 있습니다.
 - 기술 기준은 `docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`에 정의되어 있습니다.
