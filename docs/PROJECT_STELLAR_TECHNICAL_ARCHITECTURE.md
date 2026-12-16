@@ -1,5 +1,9 @@
 # Project Stellar 기술 아키텍처 명세
 
+[English](PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md "Read the technical architecture in English") · **한국어**
+
+> 이 기준서에는 향후 요구사항도 포함됩니다. 현재 지원 플랫폼은 [ADR-0006 Windows 지원 보류](adr/ADR-0006-windows-support-deferred.md "Windows 지원 보류 결정과 적용 범위 확인하기")에 따라 macOS로 한정하며, 구현 근거는 [작업 원장](../planning/task-status.yaml "작업별 상태와 검증 기록 확인하기")에서 확인합니다. 파일 포맷의 안정 버전 공개는 [35절 파일 포맷 공개 로드맵](#35-파일-포맷-공개-로드맵 "파일 포맷 공개 로드맵 기준 확인하기")에서 별도로 다룹니다.
+
 - 문서 상태: Architecture Baseline Draft
 - 기준일: 2026-06-23
 - 대상 제품: Stellar 데스크톱 애플리케이션
@@ -19,16 +23,28 @@
 
 ## 2. 제품 정의
 
-Stellar는 폴더와 실제 Git 저장소를 원본으로 사용하는 고성능 UI 디자인 소프트웨어입니다. 핵심 목표는 다음과 같습니다.
+Stellar의 목적은 **제품 사용자 경험의 설계**입니다. 사용자가 어떤 목적을 가지고 무엇을 보고 선택하는지, 제품이 어떻게 응답하며 사용자가 다음에 무엇을 할 수 있는지를 설계합니다. 성공뿐 아니라 실패와 취소, 이전 단계로 돌아가거나 다시 시도하는 경우도 다룹니다.
+
+[Flow 기반 제품 설계](design/flow.ko.md "Flow에서 필요한 화면을 설계하는 과정 살펴보기")에서 **Flow는 사용자 경험을 하나의 목적에 따라 추상화한 단위**입니다. 기본 작업 순서는 먼저 Flow를 정의하고, 그 경험에 필요한 화면을 하나씩 설계하는 것입니다.
+
+설계자는 세 가지 모드를 오가며 같은 설계를 편집하고 검토합니다. Scenario에서는 과업의 한 경로를, User Flow에서는 여러 경로와 분기를, Flow에서는 동작과 호출 관계를 살펴봅니다. 어느 모드에서 편집해도 같은 Flow와 그 안에서 참조하는 설계 요소에 반영합니다.
+
+설계 대상은 상황에 따라 사용자가 겪는 차이입니다. 예를 들어 본인인증이 만료되면 어떤 안내가 보이고 어떤 입력이 남으며 다시 시도할 방법을 어떻게 보여 줄지 정합니다. API 명세, 데이터 모델, 비즈니스 규칙 자체를 정의하는 일은 범위에서 제외합니다. 시각 작품의 제작이나 제품 코드의 완성 자체를 목표로 삼지 않습니다.
+
+각 프로젝트는 다른 프로젝트가 재사용할 수 있는 설계 패키지가 될 수 있어야 합니다. 예를 들어 본인인증 절차는 Flow로 호출하고, 디자인 시스템의 컴포넌트는 화면에 배치합니다. 화면·컴포넌트·엘리먼트의 역할은 배치를 담당하는 Frame과 구분합니다.
+
+Git과 에이전트는 같은 설계를 함께 작성하고 검토하기 위한 협업 수단입니다. 빠른 응답은 설계자가 대안을 바꾸고 그 영향을 곧바로 확인하기 위한 품질 기준입니다.
+
+이를 뒷받침하는 기술 요구사항은 다음과 같습니다.
 
 1. 입력 수신부터 변경 프레임의 GPU 제출 및 Present 예약까지 5~10ms 안에 완료합니다.
 2. macOS와 Windows에서 공통 코어를 사용하되 각 운영체제의 네이티브 애플리케이션 셸을 제공합니다.
-3. 디자인 데이터는 실제 프로젝트 폴더와 실제 Git으로 관리합니다.
+3. 제품 설계 데이터는 실제 프로젝트 폴더와 실제 Git으로 관리합니다.
 4. 디자인 객체·속성 단위 Staging과 의미 기반 Diff·Conflict 해결을 제공합니다.
 5. 플랫폼별 UI 요소와 디자인 토큰, 조건식, 컴포넌트 바인딩을 결정론적으로 처리합니다.
 6. 향후 외부 AI 에이전트, MCP, 플러그인, 코드 생성으로 확장할 수 있는 경계를 제공합니다.
 
-Stellar는 Figma·Sketch 형식의 클라우드 문서 서비스나 실시간 공동 편집기를 목표로 하지 않습니다. 공식 협업 모델은 Git 기반 비동기 협업입니다.
+공식 협업 모델은 Git 기반 비동기 협업입니다. 열어 둔 작업 트리에서 외부 도구가 저장한 설계는 변경 위치와 함께 자동으로 보여 줍니다([§22.5 외부 파일 변경](#225-외부-파일-변경 "외부 파일 변경 기준 확인하기")). 클라우드 문서 서비스와 실시간 공동 편집은 범위에서 제외합니다.
 
 ---
 
@@ -82,16 +98,16 @@ Git Working Tree는 마지막 커밋과 현재 저장 상태의 차이를 나타
 ### 4.2 로드맵
 
 - 내장 네이티브 PTY 터미널
-- MCP 서버와 `stellar-mcp` stdio 브리지(해당 Phase가 끝난 뒤 노출, ADR-0005 §7)
+- MCP 서버와 `stellar-mcp` stdio 브리지(해당 Phase가 끝난 뒤 노출, [ADR-0005 §7 배포와 명령줄 설치](adr/ADR-0005-agent-tool-layers.md#7-배포와-명령줄-설치 "배포와 명령줄 설치 결정과 적용 범위 확인하기"))
 - 외부 에이전트의 문서 편집, 잠금, 출처 표시와 사용자 되돌리기
 - PNG·SVG 내보내기
 - HTML/CSS/JavaScript 및 Rust/WASM 플러그인 런타임
-- Web·Apple·Android 코드 생성(CSS 기반 속성·Context·상태 머신·Motion 입력, ADR-0024, ADR-0025)
-- CSS 기반 속성과 상태 머신 위의 노드 기반 프로토타이핑 편집기(ADR-0025)
-- 선언형 Component Context(14.5, ADR-0025). 초기 출시에는 저장 번호 예약만 포함
+- Web·Apple·Android 코드 생성(CSS 기반 속성·Context·상태 머신·Motion 입력, [ADR-0024 CSS 기반 속성](adr/ADR-0024-css-based-design-properties.md "CSS 기반 속성 결정과 적용 범위 확인하기"), [ADR-0025 프로토타입·Context·코드 생성](adr/ADR-0025-prototyping-context-codegen-direction.md "프로토타입·Context·코드 생성 결정과 적용 범위 확인하기"))
+- CSS 기반 속성과 상태 머신 위의 노드 기반 프로토타이핑 편집기([ADR-0025 프로토타입·Context·코드 생성](adr/ADR-0025-prototyping-context-codegen-direction.md "프로토타입·Context·코드 생성 결정과 적용 범위 확인하기"))
+- 선언형 [Component Context(§14.5)](#145-component-context "Component Context 기준 확인하기")([ADR-0025 프로토타입·Context·코드 생성](adr/ADR-0025-prototyping-context-codegen-direction.md "프로토타입·Context·코드 생성 결정과 적용 범위 확인하기")). 초기 출시에는 저장 번호 예약만 포함
 - 임의의 두 스냅샷을 조합해 제3의 결과를 만드는 Merge Composer
-- Headless `stellar` 명령과 CI 도구(AI와 무관한 L1이므로 준비되는 대로 앱에 포함할 수 있음, ADR-0005 §7)
-- 사용자 구독 CLI를 연결하는 내장 에이전트 패널(ADR-0005, 해당 Phase가 끝난 뒤 노출)
+- Headless `stellar` 명령과 CI 도구(AI와 무관한 [L1 파일 도구](adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령줄 도구 결정과 적용 범위 확인하기")이므로 준비되는 대로 앱에 포함할 수 있음, [ADR-0005 §7 배포와 명령줄 설치](adr/ADR-0005-agent-tool-layers.md#7-배포와-명령줄-설치 "배포와 명령줄 설치 결정과 적용 범위 확인하기"))
+- 사용자 구독 CLI를 연결하는 내장 에이전트 패널([ADR-0005 §4 내장 에이전트](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "내장 에이전트 결정과 적용 범위 확인하기"), 해당 Phase가 끝난 뒤 노출)
 - 세션 간 Undo/Redo 복원
 - 프로젝트 무결성 진단 패널
 - Git의 고급 기능을 위한 전용 UI
@@ -117,13 +133,13 @@ Git Working Tree는 마지막 커밋과 현재 저장 상태의 차이를 나타
 | 플랫폼 | 최소 운영체제 | CPU 아키텍처 | 초기 지원 |
 |---|---|---|---|
 | macOS | macOS 26.0 | Apple silicon `arm64` | 지원 |
-| Windows | Windows 11 | `x64` | 보류(ADR-0006) |
+| Windows | Windows 11 | `x64` | 보류([ADR-0006 Windows 지원 보류](adr/ADR-0006-windows-support-deferred.md "Windows 지원 보류 결정과 적용 범위 확인하기")) |
 | Windows | Windows 11 | `ARM64` | 로드맵 |
 | macOS | macOS 26.0 | Intel `x86_64` | 미지원 |
 
 구형 운영체제용 호환 계층은 제공하지 않습니다.
 
-2026-11-14 결정(ADR-0006)으로 Windows 지원은 보류합니다. 당분간 macOS만 지원하며, 코어는 플랫폼 중립을 유지해 재개할 수 있게 둡니다.
+2026-11-14 결정([ADR-0006 Windows 지원 보류](adr/ADR-0006-windows-support-deferred.md "Windows 지원 보류 결정과 적용 범위 확인하기"))으로 Windows 지원은 보류합니다. 당분간 macOS만 지원하며, 코어는 플랫폼 중립을 유지해 재개할 수 있게 둡니다.
 
 ### 5.2 성능 기준 하드웨어
 
@@ -520,6 +536,8 @@ Scene Nodes
 
 `ViewDefinition`은 Root Frame을 소유합니다.
 
+제품 설계에서는 사용자가 만나는 화면, 여러 곳에서 재사용하는 컴포넌트, 표시나 입력을 담당하는 엘리먼트를 [역할별로 구분합니다](design/flow.ko.md#화면과-구성-요소 "화면·컴포넌트·엘리먼트와 Frame의 역할 비교하기"). 위 목록은 현재 문서 구조를 설명합니다. Root Frame을 소유한다는 사실만으로는 화면과 컴포넌트를 구별할 수 없습니다.
+
 ### 12.3 Frame
 
 Frame은 다음 Capability를 조합할 수 있는 기본 컨테이너입니다.
@@ -637,7 +655,7 @@ Stellar는 운영체제의 실제 CSS, Auto Layout, SwiftUI, Compose 엔진을 �
 
 Target Profile Adapter는 공통 결과가 Web·Apple·Android에서 표현 가능한지 검사합니다. 표현할 수 없는 설정을 조용히 왜곡하지 않고 `unsupported`, `approximated`, `fallback` 등의 진단 상태를 제공합니다.
 
-디자인 속성의 이름, 값 문법, 단위, 상자·레이아웃 의미는 CSS longhand를 정본 어휘로 삼습니다(ADR-0024). 이는 어휘 결정이며 저장 형식은 바이너리 청크(§21)와 숫자 속성 키를 그대로 쓰고, 계산은 위 공통 결정론적 엔진이 합니다. longhand 하나가 속성 키 하나이며, 속성 단위 병합(§27.1)과 값 연결의 단위도 이 키입니다. Stellar가 받아들인 선언은 같은 CSS 선언과 같은 결과를 내야 하며, 허용하는 예외와 세부 대응은 `docs/design/property_model.md`에 둡니다.
+디자인 속성의 이름, 값 문법, 단위, 상자·레이아웃 의미는 CSS longhand를 정본 어휘로 삼습니다([ADR-0024 CSS 기반 속성](adr/ADR-0024-css-based-design-properties.md "CSS 기반 속성 결정과 적용 범위 확인하기")). Git 원본에는 사람이 읽을 수 있는 속성을 기록하고([§19 프로젝트 폴더와 파일 구조](#19-프로젝트-폴더와-파일-구조 "프로젝트 폴더와 파일 구조 기준 확인하기")), 공통 엔진은 내부 속성 키를 사용해 결정론적으로 계산합니다. longhand 하나가 속성 키 하나이며, 속성 단위 병합([§27.1 속성 단위 3-way Merge](#271-속성-단위-3-way-merge "속성 단위 3-way Merge 기준 확인하기"))과 값 연결의 단위도 이 키입니다. Stellar가 받아들인 선언은 같은 CSS 선언과 같은 결과를 내야 하며, 허용하는 예외와 세부 대응은 [디자인 속성 모델](design/property_model.md "CSS 속성 대응 및 예외 확인하기")에 둡니다.
 
 ---
 
@@ -734,7 +752,7 @@ Property Drilling 경계는 일반 레이어가 아니라 `ComponentDefinition` 
 - 상위 ComponentDefinition에 Property를 만들고 하위 Property에 명시적으로 Binding
 - Property 값이 여러 경계를 통과하면 모든 경계에 Property가 존재해야 함
 - 일반 Frame·Fragment는 Drilling 경계가 아님
-- 예외: 14.5의 Component Context는 경계마다 Property를 두지 않고, 읽는 컴포넌트가 공개 인터페이스에 선언한 `ContextRequirement`로만 경계를 넘음(ADR-0025)
+- 예외: [14.5의 Component Context](#145-component-context "Component Context 기준 확인하기")는 경계마다 Property를 두지 않고, 읽는 컴포넌트가 공개 인터페이스에 선언한 `ContextRequirement`로만 경계를 넘음([ADR-0025 프로토타입·Context·코드 생성](adr/ADR-0025-prototyping-context-codegen-direction.md "프로토타입·Context·코드 생성 결정과 적용 범위 확인하기"))
 
 UI는 필요한 Property와 Binding 체인의 생성을 자동화할 수 있으나, 내부 모델에는 명시적 인터페이스로 저장합니다.
 
@@ -761,7 +779,7 @@ Property 삭제 또는 타입 변경으로 연결이 깨지면 자동 삭제하�
 
 ### 14.5 Component Context
 
-Context는 하위 트리로 값을 공급·소비하는 **선언된 인터페이스**입니다. 14.3의 "경계마다 Property" 규칙은 Property 값에 적용되고, Context는 이 절의 `ContextRequirement` 선언으로만 경계를 넘습니다(14.3의 예외). 15.1의 암묵적 참조 금지는 유지되며, 선언된 Context 소비는 암묵적 참조가 아닙니다(ADR-0025). 로드맵 기능이며 초기 출시에는 저장 번호 예약만 포함합니다(4.2).
+Context는 하위 트리로 값을 공급·소비하는 **선언된 인터페이스**입니다. [14.3의 "경계마다 Property" 규칙](#143-컴포넌트-경계와-property-drilling "컴포넌트 경계와 Property Drilling 기준 확인하기")은 Property 값에 적용되고, Context는 이 절의 `ContextRequirement` 선언으로만 경계를 넘습니다([§14.3 컴포넌트 경계](#143-컴포넌트-경계와-property-drilling "컴포넌트 경계와 Property Drilling 기준 확인하기")의 예외). [15.1의 암묵적 참조 금지](#151-인스턴스-편집 "인스턴스 편집 기준 확인하기")는 유지되며, 선언된 Context 소비는 암묵적 참조가 아닙니다([ADR-0025 프로토타입·Context·코드 생성](adr/ADR-0025-prototyping-context-codegen-direction.md "프로토타입·Context·코드 생성 결정과 적용 범위 확인하기")). 로드맵 기능이며 초기 출시에는 저장 번호 예약만 포함합니다([§4.2 로드맵](#42-로드맵 "로드맵 기준 확인하기")).
 
 - `ContextKey`: StableId, 이름, 타입, 필수 기본값을 가진 resource. 토큰과 같은 scope(프로젝트·라이브러리·문서)
 - 제공: node에 붙는 `ContextProvision`이 key 하나에 값 하나를 연결하고, 펼친 instance 트리 기준 하위 트리에 적용
@@ -772,7 +790,7 @@ Context는 하위 트리로 값을 공급·소비하는 **선언된 인터페이
 - cycle은 Binding cycle 검사로 저장 전 거부
 - 출처 경로에 provision node를 기록하고 UI는 제공한 조상으로 이동할 수 있어야 함
 
-특정 컴포넌트의 파라미터는 14.3의 Property Drilling을 쓰고, 테마·밀도처럼 하위 트리 범위의 개념에만 Context를 씁니다.
+특정 컴포넌트의 파라미터는 [14.3의 Property Drilling](#143-컴포넌트-경계와-property-drilling "컴포넌트 경계와 Property Drilling 기준 확인하기")을 쓰고, 테마·밀도처럼 하위 트리 범위의 개념에만 Context를 씁니다.
 
 ---
 
@@ -911,7 +929,7 @@ Base View
 - 생성 코드의 역수입과 자동 동기화는 하지 않음
 - 동일 입력에서 결정론적 생성
 - 변환 불가·근사 변환 진단
-- 입력은 CSS 기반 속성, Context, 상태 머신, Motion 정의이며 속성별 매핑은 Capability registry가 관리. CSS 속성 어휘·의미와 Web 매핑은 ADR-0024, 코드 생성 입력과 Context·Motion 매핑은 ADR-0025를 따름
+- 입력은 CSS 기반 속성, Context, 상태 머신, Motion 정의이며 속성별 매핑은 Capability registry가 관리. CSS 속성 어휘·의미와 Web 매핑은 [ADR-0024 CSS 기반 속성](adr/ADR-0024-css-based-design-properties.md "CSS 기반 속성 결정과 적용 범위 확인하기"), 코드 생성 입력과 Context·Motion 매핑은 [ADR-0025 프로토타입·Context·코드 생성](adr/ADR-0025-prototyping-context-codegen-direction.md "프로토타입·Context·코드 생성 결정과 적용 범위 확인하기")을 따름
 
 ---
 
@@ -947,7 +965,9 @@ Stellar 애플리케이션 자체 UI는 각 운영체제의 네이티브 접근�
 
 Stellar는 단일 패키지 파일이 아니라 프로젝트 폴더 자체를 엽니다.
 
-[ADR-0059](adr/ADR-0059-text-source-files-with-chunk-cache.md)에 따라 목표 Git 원본은 의미 단위 텍스트 파일이고 chunk는 `.stellar/cache/`의 파생 데이터입니다. 현재 macOS 앱에서 만든 [컴포넌트 정의](spec/component-source-v1.md)는 `design/components/`에 하나씩 저장하며, 앱·CLI·MCP가 같은 파일을 읽습니다. 일반 캔버스 문서는 아래 generation 형식으로 저장됩니다. [단일 View 텍스트 원본](spec/text-view-source-v1.md)은 명시적으로 내보내고 읽기 전용으로 검사할 수 있습니다. 프로젝트 전체의 기본 저장 전환은 의미 왕복·저장 복구·외부 변경 검증(V.10.4~V.10.7)을 거칩니다.
+[텍스트 원본](spec/text-source-v4.md "프로젝트의 YAML 파일 배치와 참조 규칙 확인하기")을 쓰는 프로젝트에서 앱·CLI·MCP는 같은 `design/**/*.stellar.yaml`을 읽습니다. Git은 View, [컴포넌트 정의](spec/component-source-v1.md "컴포넌트 정의 파일의 구조 확인하기"), 토큰 세트 등 의미 단위로 나뉜 원본과 프로젝트에 반입한 에셋을 추적합니다. 컴포넌트 정의는 하나당 파일 하나입니다. 이름이나 경로가 바뀌어도 파일 안의 StableId로 같은 대상을 식별합니다.
+
+아래는 대표적인 배치입니다. 큰 View에는 하위 파일이, 추가 문서가 있으면 `design/documents.stellar.yaml`과 `design/documents/<slug>/`가 생길 수 있습니다. 예전 `design/current`, `design/generations/`, `design/objects/`의 이전 규칙은 [ADR-0122 청크 캐시 이전](adr/ADR-0122-chunk-cache-out-of-git.md "청크 캐시 이전 결정과 적용 범위 확인하기")을 따릅니다.
 
 ```text
 ProjectName/
@@ -958,17 +978,22 @@ ProjectName/
 ├── .gitignore
 ├── .gitattributes
 ├── design/
-│   ├── components/            # 독립 컴포넌트 정의를 만든 경우
-│   │   └── <name>-<id-suffix>.stellar.yaml
-│   ├── current
-│   ├── generations/
-│   │   └── sha256-<manifest-hash>.starmanifest
-│   └── objects/
-│       └── <prefix>/sha256-<content-hash>.starchunk
+│   ├── document.stellar.yaml
+│   ├── pages/<page>/<view>.stellar.yaml
+│   ├── components/<name>-<hash12>.stellar.yaml
+│   ├── interfaces/<name>-<hash12>.stellar.yaml  # 선택 사항
+│   ├── tokens/<set>.stellar.yaml
+│   ├── assets/catalog.stellar.yaml
+│   └── context.stellar.yaml                     # 선택 사항
 ├── assets/
 │   └── <prefix>/sha256-<content-hash>.<ext>
 └── .stellar/
-    └── cache/                 # Git 제외
+    └── cache/                                  # Git 제외
+        ├── text-source.stamp
+        └── chunks/
+            ├── current
+            ├── generations/
+            └── objects/
 ```
 
 복구 스냅샷은 프로젝트 폴더가 아니라 운영체제별 Application Support 또는 App Data 영역에 저장합니다.
@@ -990,7 +1015,7 @@ ProjectName/
 - Unicode NFC 정규화
 - 내부 경로 구분자는 `/`
 - 사용자 레이어 이름은 제한하지 않음
-- 실제 저장 경로는 StableId 또는 ContentHash 기반
+- 텍스트 원본은 형식별 이름 규칙을 따르고 에셋 파일은 ContentHash로 구분
 
 ### 19.3 심볼릭 링크
 
@@ -1070,7 +1095,7 @@ resolved:
 
 ### 21.1 선택한 모델
 
-ADR-0059 이후 Git 원본은 읽을 수 있는 속성과 StableId를 가진 결정론적 텍스트입니다. 아래 chunk 모델과 §21.2의 generation 원자성은 현재 기존 프로젝트 호환 경로에 적용되며, 전환 후 chunk는 텍스트에서 다시 만들 수 있는 로컬 cache 역할을 합니다. 다중 텍스트 파일의 원자성은 V.10.5의 저장 journal로 검증합니다. V.10.1~V.10.3의 단일 View 파일은 한 파일의 temp/fsync/rename으로 저장하고 미지원 의미를 거부합니다.
+[저장 경로](../crates/project/src/document_io/session.rs "원본 저장과 캐시 갱신 순서 확인하기")는 바뀐 원본 파일의 기준 해시를 확인하고 저장 저널을 사용해 한 거래로 기록합니다. 그 뒤 로컬 청크 캐시를 갱신하고 원본과 캐시의 대응 관계를 `.stellar/cache/text-source.stamp`에 기록합니다. 외부에서 원본이 바뀌면 새 원본을 기준으로 캐시를 다시 만들 수 있습니다. 아래 세대 교체와 정리는 로컬 캐시에 적용합니다.
 
 논리 식별과 물리 저장을 분리합니다.
 
@@ -1096,20 +1121,14 @@ Manifest mapping: ChunkId → ContentHash
 2. 각 청크 해시와 스키마 검증
 3. ChunkId → ContentHash를 담은 새 generation manifest 기록
 4. generation manifest 검증
-5. current.stellarref를 원자적으로 교체
+5. 캐시의 current 포인터를 원자적으로 교체
 ```
 
-앱은 완성된 하나의 generation만 읽습니다. 저장 중 종료되면 이전 `current.stellarref`가 계속 유효합니다.
+캐시는 완성된 세대 단위로 읽습니다. 원본 저장 후 캐시 갱신이 중단돼도 저장한 원본을 보존합니다.
 
 ### 21.3 정리
 
-참조되지 않는 청크는 보수적 mark-and-sweep으로 정리합니다. 다음에서 참조되는 객체는 제거하지 않습니다.
-
-- 현재 Working Tree generation
-- Git index에 준비된 generation
-- HEAD가 가리키는 프로젝트 상태
-- 복구 스냅샷
-- 현재 열려 있는 문서 Snapshot
+[캐시 정리](../crates/project/src/cache.rs "세대 보존과 캐시 정리 구현 확인하기")는 현재 세대, 최근 정상 세대와 stamp가 가리키는 세대를 보존하고 유예 기간이 지난 미참조 객체만 지웁니다. Git의 HEAD와 index는 각자 담고 있는 원본에서 해석합니다. 캐시 정리로 Git 원본이나 복구 스냅샷을 지우지 않습니다.
 
 ### 21.4 대안 비교와 선택 이유
 
@@ -1129,7 +1148,7 @@ Manifest mapping: ChunkId → ContentHash
 ### 22.1 지연 자동 저장
 
 - 완료된 편집은 즉시 인메모리 모델에 반영
-- 마지막 입력 뒤 짧은 debounce 후 변경 청크만 비동기 저장
+- 마지막 입력 뒤 짧은 대기 시간을 두고 바뀐 원본 파일만 비동기로 저장한 뒤 캐시 갱신
 - 연속 Drag·Scrub 중 디스크 쓰기 반복 금지
 - `Save Now`, 창 종료, 앱 비활성화 시 flush
 - 선택 변경은 파일에 저장하지 않음
@@ -1185,26 +1204,17 @@ Stellar가 임시 복구 스냅샷을 관리하고 운영체제의 복구·재�
 
 ### 22.5 외부 파일 변경
 
-Stellar는 프로젝트 폴더, 에셋과 허용된 심볼릭 링크 대상을 파일 감시기로 관찰합니다. 외부 에디터, 시스템 Git, 스크립트 또는 CLI 에이전트의 직접 수정은 같은 경로로 처리합니다.
+열린 작업 트리에 저장된 **가장 최근의 유효한 프로젝트 상태**를 자동 반영합니다. 외부 편집기, Git, 스크립트, CLI 에이전트가 파일을 직접 고칠 때 같은 기준을 적용합니다. 작성자 간 동시 편집을 중재하거나 사라진 중간 저장본을 복원하는 기능은 범위에 두지 않습니다. [사용자가 확인할 결과](design/flow.ko.md#외부에서-저장한-설계의-실시간-반영 "외부에서 저장한 설계가 화면에 반영되는 기준 확인하기")는 제품 설계 기준에 따릅니다.
 
-```text
-External bytes changed
-→ generation·hash 확인
-→ parse and schema validation
-→ External Snapshot 구성
-→ Semantic Diff
-→ current window state와 reconciliation
-```
+1. **감지** — 프로젝트 원본, 에셋과 허용된 심볼릭 링크 대상의 변화를 모읍니다. 파일 알림은 다시 읽을 계기입니다. 잠시 알림이 없다는 사실만으로 여러 파일 저장이나 외부 작업이 끝났다고 판단할 수 없습니다.
+2. **검증** — 파일 집합과 내용 해시, 스키마, 참조와 에셋 무결성을 확인합니다. 읽는 도중 원본이 바뀌면 최신 상태를 다시 읽습니다. 불완전한 저장이나 Git 충돌이 남아 있으면 마지막 정상 화면을 유지하고 문제 위치를 알립니다. 수정 후에는 자동으로 다시 시도합니다.
+3. **반영** — 변경을 묶거나 처리 대기열이 가득 차도 마지막 저장을 놓치지 않도록 다음 파일 알림 없이 재시도합니다. 늦게 끝난 이전 읽기가 새 상태를 덮어쓸 수 없습니다. 연속 저장이나 브랜치 전환 중 유효한 중간 상태가 보일 수 있습니다. 모든 중간 상태의 표시를 보장하지는 않습니다.
+4. **편집 보호** — 진행 중인 조작이 끝나면 다시 비교합니다. 미저장 편집이 없으면 완전한 스냅샷을 불러오거나 하나의 합성 명령으로 적용합니다. 합성 명령은 세션에서 되돌릴 수 있어야 합니다. 미저장 편집이 있으면 `LoadedBase / CurrentMemory / ExternalDisk`를 비교합니다. 겹치지 않는 편집은 보존하고, 충돌 시 자동 저장을 보류해 양쪽 변경을 검토할 수 있게 합니다.
+5. **표시** — 이전 상태와 의미상 달라진 부분과 공유 정의의 영향 범위를 구해 관련 화면을 갱신합니다. 자체 저장 알림, 캐시 재생성, 의미가 같은 변경에는 표시를 반복하지 않습니다. 표시 자체는 프로젝트에 저장하지 않습니다.
 
-- 유효하지 않은 외부 데이터는 현재 인메모리 모델에 부분 적용하지 않음
-- 로컬 변경이 없으면 외부 Snapshot을 다시 불러오거나 하나의 Synthetic Command로 적용
-- Synthetic Command로 적용한 유효 변경은 현재 세션에서 Undo 가능
-- 로컬 변경이 있으면 `LoadedBase / CurrentMemory / ExternalDisk`를 비교
-- 겹치지 않는 변경은 자동 재적용 가능
-- 의미 충돌은 Semantic Conflict 경로로 전환
-- Git checkout처럼 대규모 경로가 교체돼도 완성된 Snapshot 단위로 전환
+다른 Stellar 창의 저장으로 확인되면 [§22.2 다중 창 정책](#222-동일-프로젝트의-여러-창 "동일 프로젝트의 여러 창 기준 확인하기")을 우선 적용합니다. 헤드리스 `stellar` 저장은 이 절을 따릅니다([ADR-0005 §2 명령줄 도구](adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령줄 도구 결정과 적용 범위 확인하기")). 직접 파일 수정의 작성자가 확인되지 않으면 외부 변경으로만 표시합니다([§31.6 직접 파일 편집](#316-직접-파일-편집 "직접 파일 편집 기준 확인하기")). 앱 내 에이전트의 권한과 잠금 규칙은 [§31 에이전트 정책](#31-mcp와-외부-에이전트-로드맵 "MCP와 외부 에이전트 로드맵 기준 확인하기")을 따릅니다.
 
-다른 Stellar 창이 저장한 generation은 writer session metadata로 식별할 수 있습니다. 이 경우에는 22.2의 단순 두 선택지 정책을 우선 적용합니다. headless `stellar` 명령이 쓴 generation은 writer 종류로 구분해 이 절의 reconciliation 경로로 처리합니다(ADR-0005).
+검증 시 마지막 저장부터 실제 변경이 표시될 때까지의 시간과 누락 횟수를 기록합니다. 같은 작업 중 편집 입력에 대한 응답은 [§6의 성능 계약](#6-인터랙션-성능-계약 "인터랙션 성능 계약 기준 확인하기")으로 별도 측정합니다.
 
 ---
 
@@ -1232,7 +1242,7 @@ External bytes changed
 - 키보드 이동·크기 조절: 짧은 연속 입력 병합
 - Slider·Scrub: 조작 시작부터 종료까지 하나
 - 취소된 조작과 Hover: 기록하지 않음
-- 향후 에이전트 작업: 정상 완료 또는 세션 종료 시 적용분 전체를 하나('중단됨' 표시 포함), 사용자 되돌리기는 별도 하나(31.5)
+- 향후 에이전트 작업: 정상 완료 또는 세션 종료 시 적용분 전체를 하나('중단됨' 표시 포함), 사용자 되돌리기는 별도 하나([§31.5 세션과 되돌리기](#315-완료-중단과-사용자-되돌리기 "완료, 중단과 사용자 되돌리기 기준 확인하기"))
 
 공통 `HistoryGroupingPolicy`만을 통해 도구별 예외를 정의합니다.
 
@@ -1322,7 +1332,7 @@ Stellar가 수행합니다.
 1. 새 디렉터리 생성
 2. git init -b main
 3. stellar.yaml, stellar.lock.yaml, .gitignore, .gitattributes 생성
-4. 기본 프로젝트 generation 생성
+4. 기본 프로젝트 원본 생성
 5. 기본 파일 Stage
 6. 최초 Commit
 ```
@@ -1397,7 +1407,7 @@ Diff 예:
 1. 현재 Git index에서 Index Snapshot 구성
 2. 선택된 Semantic Change를 Index Snapshot에 적용
 3. 참조·스키마·컴포넌트·토큰 무결성 검증
-4. 결정론적으로 관련 파일·청크 직렬화
+4. 관련 원본 파일만 결정론적으로 직렬화
 5. 시스템 Git으로 blob 기록
 6. 임시 index 또는 공식 update-index 명령으로 경로 반영
 7. 성공 시 실제 index 갱신
@@ -1505,8 +1515,8 @@ Ignored 파일은 명시적 allowlist로만 포함하며 `.env`, 개인 키, 인
 - `assets/`에 ContentHash 기반 저장
 - 같은 콘텐츠 중복 저장 방지
 - 외부 원본 경로는 선택적 출처 정보
-- 외부 파일 변경 자동 반영 금지
-- `Update from Source` 명시 실행
+- 반입 전의 프로젝트 밖 원본이 바뀌면 `Update from Source`를 명시적으로 실행해 갱신
+- 프로젝트에 저장한 카탈로그와 에셋 참조의 변경은 [§22.5 외부 파일 변경](#225-외부-파일-변경 "외부 파일 변경 기준 확인하기")에 따라 자동 반영
 - clone·worktree·프로젝트 이동에서 재현 가능
 
 ### 29.2 Git LFS
@@ -1524,6 +1534,8 @@ Ignored 파일은 명시적 allowlist로만 포함하며 `.env`, 개인 키, 인
 ---
 
 ## 30. Git 기반 외부 라이브러리
+
+제품 요구사항은 [프로젝트 간 설계 재사용](design/flow.ko.md#프로젝트-간-설계-재사용 "인증 Flow와 디자인 시스템의 재사용 사례 살펴보기")입니다. 아래는 컴포넌트와 토큰에 대한 기술 기준입니다. Flow의 호출 계약, 화면과 에셋을 패키지에서 참조하는 방법은 후속 설계 대상입니다.
 
 ### 30.1 구조
 
@@ -1567,6 +1579,8 @@ DependencyInstanceId + LibraryId + ResolvedCommit + ResourceStableId
 
 ## 31. MCP와 외부 에이전트 로드맵
 
+> [제품 설계의 협업 목표](design/flow.ko.md#설계의-깊이와-협업 "사용자와 에이전트가 협업하는 과정 살펴보기")에는 사용자가 API 키로 연결한 모델도 포함됩니다. 아래는 기존 CLI 연결 기준입니다. API 키 연결에 필요한 기술 경계는 아직 정하지 않았습니다.
+
 ### 31.1 AI 제품 경계
 
 Stellar는 내장 AI가 없습니다.
@@ -1578,7 +1592,7 @@ Stellar는 내장 AI가 없습니다.
 
 Claude Code, Codex 같은 외부 CLI가 Stellar의 내장 터미널 또는 외부 터미널에서 실행될 수 있습니다.
 
-내장 에이전트 패널(31.7의 L3)은 사용자가 직접 설치하고 직접 로그인한 공급자 공식 CLI를 subprocess로 실행하며, agent loop와 모델 호출은 그 CLI가 수행합니다. 이것은 Stellar가 에이전트 런타임을 소유하는 것이 아니며 4.3을 바꾸지 않습니다. 실행 조건은 31.8, 세부 경계는 ADR-0005가 정의합니다.
+내장 에이전트 패널([§31.7 3계층 도구 구조](#317-3계층-도구-구조 "3계층 도구 구조 기준 확인하기")의 [L3 내장 에이전트](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "내장 에이전트 결정과 적용 범위 확인하기"))은 사용자가 직접 설치하고 직접 로그인한 공급자 공식 CLI를 subprocess로 실행하며, agent loop와 모델 호출은 그 CLI가 수행합니다. 이것은 Stellar가 에이전트 런타임을 소유하는 것이 아니며 [§4.3 코어 제외 범위](#43-영구-비목표-또는-코어-제외 "영구 비목표 또는 코어 제외 기준 확인하기")를 바꾸지 않습니다. 실행 조건은 [§31.8 구독 CLI 실행 조건](#318-구독-cli-실행-조건 "구독 CLI 실행 조건 기준 확인하기"), 세부 경계는 [ADR-0005 §4 내장 에이전트](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "내장 에이전트 결정과 적용 범위 확인하기")가 정의합니다.
 
 ### 31.2 MCP 역할
 
@@ -1619,7 +1633,7 @@ stellar-mcp
 - backend는 세션 시작 시 고정
 - headless 읽기 backend는 실행 인자로 고정한 신뢰된 프로젝트 하나에 대해 읽기·검증·dry-run만 제공하고 쓰기 tool은 목록에 없음(2026-11-14 제품 소유자 결정)
 - 쓰기는 attached backend로만 하며 앱의 잠금·승인·Document Thread를 거침
-- 외부 클라이언트 세션은 브리지 종료 시 세션 권한과 잠금을 해제하고, 앱이 시작한 세션은 31.5의 수명 규칙을 따름
+- 외부 클라이언트 세션은 브리지 종료 시 세션 권한과 잠금을 해제하고, 앱이 시작한 세션은 [31.5의 수명 규칙](#315-완료-중단과-사용자-되돌리기 "완료, 중단과 사용자 되돌리기 기준 확인하기")을 따름
 
 ### 31.3 MCP 권한
 
@@ -1637,7 +1651,7 @@ stellar-mcp
 
 - 앱에 붙는 연결은 신뢰된 프로젝트라도 첫 연결 승인 전에는 읽기도 허용하지 않습니다. 앱이 시작한 내장 세션은 세션 시작 확인을 첫 연결 승인으로 기록합니다.
 - 예외: 앱 없이 실행한 headless 읽기 backend는 실행 인자로 고정한 신뢰된 프로젝트 하나에 한해 읽기·검증·dry-run을 승인 없이 허용합니다. 신뢰되지 않은 프로젝트에서는 모든 tool을 거부합니다.
-- 에이전트 모드는 위 권한 중 읽기·변경 제안·변경 적용의 조합에 대한 상한이며, 정의는 ADR-0005가 소유합니다.
+- 에이전트 모드는 위 권한 중 읽기·변경 제안·변경 적용의 조합에 대한 상한이며, 정의는 [ADR-0005 §4.5 패널과 승인 정책](adr/ADR-0005-agent-tool-layers.md#45-패널과-승인의-정책-경계 "패널과 승인 정책 결정과 적용 범위 확인하기")에서 정합니다.
 - 내장 세션 카탈로그에는 터미널 실행과 파일 삭제가 없고, Git commit·push는 개별 확인으로만 허용합니다.
 
 ### 31.4 일반 편집과 동일한 Agent Command
@@ -1673,7 +1687,7 @@ Agent declares target nodes
 
 세션 종료(사용자 중지, MCP 연결 종료(외부 클라이언트), CLI 프로세스 종료, 재연결 유예 초과, 에이전트 비정상 종료, 신뢰 철회, 잠금 범위와 겹치는 외부 변경, 사용자의 잠금 해제):
 
-- 앱이 시작한 세션은 bridge 연결이 끊겨도 재연결 유예 동안 유지하고, 유예를 넘기면 종료(ADR-0005 §4.2)
+- 앱이 시작한 세션은 bridge 연결이 끊겨도 재연결 유예 동안 유지하고, 유예를 넘기면 종료([ADR-0005 §4.2 세션 수명과 종료](adr/ADR-0005-agent-tool-layers.md#42-세션-수명-종료와-사용자-되돌리기 "세션 수명과 종료 결정과 적용 범위 확인하기"))
 - 자동 롤백하지 않음
 - 적용 중인 트랜잭션은 전부 적용 또는 전부 미적용으로 끝냄
 - 이미 적용된 변경은 유지하고 '중단됨' Undo 항목 하나로 확정
@@ -1702,7 +1716,7 @@ Agent declares target nodes
 
 1. 에이전트 세션을 위 종료 절차로 끝냄
 2. 적용된 에이전트 변경은 출처 표시를 유지한 로컬 변경으로 취급
-3. 외부 변경은 22.5 reconciliation으로 반영하고 의미 충돌은 Semantic Conflict 경로로 전환
+3. 외부 변경은 [§22.5 외부 파일 변경](#225-외부-파일-변경 "외부 파일 변경 기준 확인하기") 절차로 반영하고 의미 충돌은 Semantic Conflict 경로로 전환
 
 여러 에이전트는 부모·자식 관계가 없는 하위 트리만 동시에 편집할 수 있습니다.
 
@@ -1710,36 +1724,36 @@ Agent declares target nodes
 
 CLI 에이전트가 MCP를 사용하지 않고 파일을 직접 수정하면 에이전트 전용 기능으로 취급하지 않습니다. 해당 worktree의 일반 외부 파일 변경으로 처리합니다.
 
-앱이 호스팅한 내장 세션에서는 문서 변경이 Stellar MCP tool로만 일어나고 세션이 working tree에 흔적을 남기지 않으므로(ADR-0005) 이 우회 경로가 없습니다. 사용자가 터미널에서 직접 실행한 CLI와 사람이 의도해 실행한 `stellar` 쓰기는 출처 표시와 승인 보호 밖의 외부 쓰기 경로이며 22.5를 따릅니다.
+앱이 호스팅한 내장 세션에서는 문서 변경이 Stellar MCP tool로만 일어나고 세션이 working tree에 흔적을 남기지 않으므로([ADR-0005 §4.3 구독 CLI 실행 요건](adr/ADR-0005-agent-tool-layers.md#43-구독-cli-실행-요구사항 "구독 CLI 실행 요건 결정과 적용 범위 확인하기")) 이 우회 경로가 없습니다. 사용자가 터미널에서 직접 실행한 CLI와 사람이 의도해 실행한 `stellar` 쓰기는 출처 표시와 승인 보호 밖의 외부 쓰기 경로이며 [§22.5 외부 파일 변경](#225-외부-파일-변경 "외부 파일 변경 기준 확인하기")을 따릅니다.
 
 ### 31.7 3계층 도구 구조
 
 | 계층 | 구성 요소 | 역할 | 실행 중 앱 |
 |---|---|---|---|
-| L1 | `stellar` 명령(package `stellar-cli`), `stellar-ops` | AI와 무관한 headless 파일 도구. core crate로 프로젝트를 조회·검증·편집 | 필요 없음 |
-| L2 | `stellar-mcp`, `stellar-agent-protocol` | L1 library를 MCP tool·resource로 노출하는 어댑터 | 읽기는 없어도 됨, 쓰기는 필요 |
-| L3 | 내장 에이전트 패널, `stellar-agent-host` | 사용자 구독 CLI를 호스팅하고 L2와 연결 | 앱 자체 |
+| [L1 파일 도구](adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령줄 도구 결정과 적용 범위 확인하기") | `stellar` 명령(package `stellar-cli`), `stellar-ops` | AI와 무관한 headless 파일 도구. core crate로 프로젝트를 조회·검증·편집 | 필요 없음 |
+| [L2 MCP 브리지](adr/ADR-0005-agent-tool-layers.md#3-l2-stellar-mcp "MCP 브리지 결정과 적용 범위 확인하기") | `stellar-mcp`, `stellar-agent-protocol` | [L1 파일 도구](adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령줄 도구 결정과 적용 범위 확인하기") library를 MCP tool·resource로 노출하는 어댑터 | 읽기는 없어도 됨, 쓰기는 필요 |
+| [L3 내장 에이전트](adr/ADR-0005-agent-tool-layers.md#4-l3-내장-에이전트 "내장 에이전트 결정과 적용 범위 확인하기") | 내장 에이전트 패널, `stellar-agent-host` | 사용자 구독 CLI를 호스팅하고 [L2 MCP 브리지](adr/ADR-0005-agent-tool-layers.md#3-l2-stellar-mcp "MCP 브리지 결정과 적용 범위 확인하기")와 연결 | 앱 자체 |
 
 - 아래 계층은 위 계층에 의존하지 않으며 crate 의존 그래프의 직접 의존과 전이 도달 검사로 강제합니다.
-- L1에는 AI·MCP·모델·에이전트 명령과 의존이 없습니다.
-- L2 로직은 `stellar-mcp-core` library(`crates/mcp-core`)에 두고, `tools/stellar-mcp` 실행 파일(실행 이름 `stellar-mcp`)은 진입점만 갖습니다(ADR-0005 §3).
-- 사용자가 부르는 명령 이름은 `stellar`입니다. 설치 위치(사용자 셸 PATH 안)에 Stellar 자기 링크가 아닌 다른 프로그램의 `stellar`가 이미 있을 때만 그 파일을 덮어쓰지 않고 `stellar-cli`로 설치합니다(ADR-0005 §2). macOS 앱은 첫 실행 때 이 명령을 사용자 셸 PATH에 설치하는 화면을 제공하고, 사용자가 동의할 때만 설치합니다(2026-11-14 제품 소유자 결정). 설치 위치와 안전 조건은 §37에 따라 XXIV.5에서 정합니다.
+- [L1 파일 도구](adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령줄 도구 결정과 적용 범위 확인하기")에는 AI·MCP·모델·에이전트 명령과 의존이 없습니다.
+- [L2 MCP 브리지](adr/ADR-0005-agent-tool-layers.md#3-l2-stellar-mcp "MCP 브리지 결정과 적용 범위 확인하기") 로직은 `stellar-mcp-core` library(`crates/mcp-core`)에 두고, `tools/stellar-mcp` 실행 파일(실행 이름 `stellar-mcp`)은 진입점만 갖습니다([ADR-0005 §3 MCP 브리지](adr/ADR-0005-agent-tool-layers.md#3-l2-stellar-mcp "MCP 브리지 결정과 적용 범위 확인하기")).
+- 사용자가 부르는 명령 이름은 `stellar`입니다. 설치 위치(사용자 셸 PATH 안)에 Stellar 자기 링크가 아닌 다른 프로그램의 `stellar`가 이미 있을 때만 그 파일을 덮어쓰지 않고 `stellar-cli`로 설치합니다([ADR-0005 §2 명령줄 도구](adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령줄 도구 결정과 적용 범위 확인하기")). macOS 앱은 첫 실행 때 이 명령을 사용자 셸 PATH에 설치하는 화면을 제공하고, 사용자가 동의할 때만 설치합니다(2026-11-14 제품 소유자 결정). 설치 위치와 안전 조건은 [§37 보안 경계](#37-보안-경계 "보안 경계 기준 확인하기")에 따라 [XXIV.5 명령 설치 작업](PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxiv5-macos-번들-배포와-stellar-명령-설치 "macOS 번들 배포와 명령 설치 작업 확인하기")에서 정합니다.
 
 ### 31.8 구독 CLI 실행 조건
 
 - 실행 대상은 사용자가 직접 설치하고 직접 로그인한, 수정하지 않은 공급자 공식 CLI뿐이며, 각 CLI 공식 문서가 비대화형·프로그램 실행용으로 문서화한 인터페이스로만 실행합니다.
-- 인증·자격 증명·모델 호출·사용량은 전적으로 CLI와 공급자 사이의 일이며 Stellar는 관여하지 않습니다(37.3, 2026-11-14 제품 소유자 결정).
+- 인증·자격 증명·모델 호출·사용량은 전적으로 CLI와 공급자 사이의 일이며 Stellar는 관여하지 않습니다([§37.3 자격 증명](#373-자격-증명 "자격 증명 기준 확인하기"), 2026-11-14 제품 소유자 결정).
 - 세션은 사용자가 명시적으로 시작할 때만 실행합니다.
 - 공식 문서와 약관상 이 실행 방식이 명확히 허용되지 않은 CLI는 내장 에이전트로 활성화하지 않고, 내장 터미널 경로만 남깁니다.
 
 ### 31.9 출력 표시
 
 - 내장 세션 출력은 채팅 보기와 원문 보기로 제공하고 기본은 채팅 보기입니다(2026-11-14 제품 소유자 결정).
-- 채팅 보기는 문서 상태나 승인 결과의 근거가 아니며, 문서 효과 표시는 31.3~31.5의 Stellar 승인·출처 기록과 일치해야 합니다.
+- 채팅 보기는 문서 상태나 승인 결과의 근거가 아니며, 문서 효과 표시는 [§31.3 MCP 권한](#313-mcp-권한 "MCP 권한 기준 확인하기")·[§31.4 편집 명령](#314-일반-편집과-동일한-agent-command "일반 편집과 동일한 Agent Command 기준 확인하기")·[§31.5 세션과 되돌리기](#315-완료-중단과-사용자-되돌리기 "완료, 중단과 사용자 되돌리기 기준 확인하기")의 Stellar 승인·출처 기록과 일치해야 합니다.
 - 원문 보기는 CLI 출력을 가공 없이 읽기 전용으로 보여 주며 제어 문자를 해석하지 않습니다(terminal emulation 없음).
 - 공급자 출력 디코드는 표시 전용이며 `stellar-agent-host` 계층 안에 격리합니다. 디코드 결과에서 Command, 문서 변경, 승인 응답으로 가는 경로는 없습니다(2026-11-14 제품 소유자 결정).
-- 디코드는 실패하면 닫힙니다(2026-11-14 제품 소유자 결정). 세부는 ADR-0005와 구현 작업 보고서가 정합니다.
-- 터미널 경로(32)에는 공급자별 출력 parser를 두지 않습니다.
+- 디코드는 실패하면 닫힙니다(2026-11-14 제품 소유자 결정). 세부는 [ADR-0005 §4.4 출력 표시](adr/ADR-0005-agent-tool-layers.md#44-출력-표시 "출력 표시 결정과 적용 범위 확인하기")와 구현 작업 보고서가 정합니다.
+- 터미널 경로([§32 내장 터미널](#32-내장-터미널-로드맵 "내장 터미널 로드맵 기준 확인하기"))에는 공급자별 출력 parser를 두지 않습니다.
 - transcript와 원문은 세션 메모리에만 두고 진단·텔레메트리·복구 스냅샷에 넣지 않습니다.
 
 ---
@@ -2118,8 +2132,9 @@ AppKit + SwiftUI              WinUI 3 + C++/WinRT
 Project Folder = Git Worktree Root
 ├─ stellar.yaml
 ├─ stellar.lock.yaml
-├─ deterministic binary chunks
+├─ design/**/*.stellar.yaml
 ├─ content-addressed assets
+├─ .stellar/cache/chunks/ (local, Git-ignored)
 └─ real .git directory or gitfile
 ```
 

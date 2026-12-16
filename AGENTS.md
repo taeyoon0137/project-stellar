@@ -4,25 +4,26 @@
 
 ## 기본 응답 원칙
 
-- 응답 언어는 한국어를 기본으로 합니다.
+- 사용자와의 대화, 진행 상황과 결과 보고는 한국어 존댓말로 작성합니다. 공개 문서의 언어와 구분합니다.
 - 결론을 먼저 말하고, 확인하지 못한 내용은 명확히 분리합니다.
 - 불필요한 칭찬이나 장식적 표현을 쓰지 않습니다.
 - 검증하지 않은 내용을 확신하듯 말하지 않습니다.
 - 명령, 테스트, 빌드, 파일 상태는 실제로 실행하거나 확인한 경우에만 성공했다고 보고합니다.
+- 문서와 보고에서 항목 번호를 언급할 때는 이름과 정확한 위치로 가는 링크를 함께 적습니다. 링크 문구만으로도 목적을 알 수 있게 하고 제목 설명을 넣습니다. 이미지에는 대체 텍스트, 도표에는 제목과 대체 설명을 제공합니다.
 
 ## 저장소 역할
 
-Project Stellar는 폴더와 실제 Git 저장소를 원본으로 사용하는 고성능 UI 디자인 소프트웨어입니다. 플랫폼 중립 Rust 코어와 macOS 네이티브 셸을 개발합니다. Windows 지원 범위는 `docs/adr/ADR-0006-windows-support-deferred.md`에서 정합니다.
+Stellar의 목적은 제품 사용자 경험을 설계하는 것입니다. [제품 설계 기준](docs/design/flow.ko.md)에 따라 사용자 경험을 추상화한 Flow를 먼저 정의하고 필요한 화면을 하나씩 설계합니다. Scenario와 User Flow에서도 같은 원본을 편집합니다. 기술적 결정은 사용자 경험에 미치는 영향만 다룹니다. Git과 에이전트는 협업 수단입니다. 플랫폼 중립 Rust 코어와 macOS 네이티브 셸을 개발합니다. Windows 지원 범위는 `docs/adr/ADR-0006-windows-support-deferred.md`에서 정합니다.
 
 - 구현 상태와 검증 증거는 `planning/task-status.yaml`과 `docs/task-reports/`에서 확인합니다. Rust 코어는 `crates/`, 개발 도구와 CLI·MCP는 `tools/`, macOS 앱은 `apps/macos/`에 있습니다.
-- 기술 기준은 `docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`에 정의되어 있습니다.
+- 기술 기준은 [영문 기술 아키텍처](docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md)와 [국문판](docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md)에 정의되어 있습니다.
 - 구현 범위, 모듈 경계, 성능 계약, 파일 포맷, Git 동작에 대한 판단은 위 문서를 우선 기준으로 사용합니다.
 
 ## 지침 우선순위
 
 1. 최신 사용자 지시
 2. 이 `AGENTS.md`
-3. `docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`의 기술 기준
+3. 기술 아키텍처의 기술 기준
 4. 편집 대상 파일의 기존 관례
 
 상위 항목이 하위 항목과 충돌하면 상위를 따릅니다. 충돌이 모호하면 임의로 판단하지 말고 사용자에게 확인합니다.
@@ -31,20 +32,26 @@ Project Stellar는 폴더와 실제 Git 저장소를 원본으로 사용하는 �
 
 - `git status --short`로 현재 변경 상태를 확인합니다.
 - 수정할 파일과 관련 문서를 먼저 읽습니다.
-- 아키텍처 관련 결정이 필요하면 `docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`의 해당 절을 확인합니다.
+- 아키텍처 관련 결정이 필요하면 기술 아키텍처의 해당 절을 확인합니다.
 - 단순하지 않은 작업은 먼저 변경 가능 파일, 기대 동작, 검증 방법을 담은 짧은 계획을 세웁니다.
 - 요청이 모호하면 안전한 최소 해석을 선택하고, 선택한 해석을 명시합니다.
 
 ## 주요 참고 문서
 
-- `docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`: 제품 정의, 아키텍처 원칙, 성능 계약, 문서 모델, 파일 포맷, Git 동작, 로드맵을 담은 기술 기준 문서입니다. 구현 판단의 1차 기준입니다.
+- 구현 판단의 1차 기준인 기술 아키텍처는 제품 정의, 아키텍처 원칙, 성능 계약, 문서 모델, 파일 포맷, Git 동작과 로드맵을 담고 있습니다.
 
 세부 문서에 이미 있는 내용을 이 문서에 그대로 복제하지 않습니다. 어떤 작업에서 어느 문서를 먼저 읽어야 하는지를 기준으로 관리합니다.
 
+## 공개 문서의 언어
+
+- 공개 문서의 기준은 영문입니다. 영문과 국문을 같은 변경에서 작성·갱신하고, 두 판 상단에 서로 연결되는 언어 링크를 둡니다. 원칙적으로 기본 파일은 영문, 같은 이름의 `.ko.md`는 국문입니다.
+- 기술 아키텍처는 기존 도구가 국문 6절과 41절을 읽으므로 국문 경로를 유지하고 영문판에 `.en.md`를 씁니다. 절 번호, 수치, 계약, 명령, 코드 예시와 구현 상태는 일치시킵니다. 각 판에서는 가능한 한 같은 언어의 문서로 연결합니다.
+- 공개 문서의 언어 정책은 내부 작업 원장, WBS, 결정 기록, 과거 작업 보고서의 형식이나 커밋 제목 규칙을 바꾸지 않습니다.
+
 ## 파일 구조와 source of truth
 
-- `README.md`는 생성 결과물입니다. 직접 수정으로 끝내지 않습니다.
-- README 원본(source of truth)은 `assets/docs/README.preset.md`입니다.
+- `README.md`와 `README.ko.md`는 생성 결과물입니다. 직접 수정으로 끝내지 않습니다.
+- README 원본은 영문 `assets/docs/README.preset.md`와 국문 `assets/docs/README.ko.preset.md`입니다.
 - README 히어로 wrapper 원본은 `assets/docs/readme-hero.preset.svg`이며, `assets/docs/readme-hero.svg`는 생성 결과물입니다.
 - 앱 아이콘과 로고 원본은 `assets/icons/`에 둡니다. macOS 앱 아이콘은 `assets/icons/AppIcon.icon`(Icon Composer 형식)이며 Xcode 프로젝트가 직접 참조합니다.
 - `CLAUDE.md`는 `AGENTS.md`를 가리키는 심볼릭 링크입니다. 별도 사본으로 분리하지 않습니다.
@@ -63,9 +70,8 @@ Project Stellar는 폴더와 실제 Git 저장소를 원본으로 사용하는 �
 
 ## README 유지보수
 
-- README 내용을 바꿀 때는 `README.md`가 아니라 `assets/docs/README.preset.md`를 수정합니다.
-- `assets/docs/README.preset.md` 또는 `assets/docs/readme-hero.preset.svg`를 수정한 뒤 `./scripts/readme_update.sh`를 실행해 `README.md`와 `assets/docs/readme-hero.svg`를 재생성합니다.
-- README H1 제목, 한 줄 설명, 히어로 `alt` 텍스트는 `assets/docs/README.preset.md`에 최종 문구로 직접 작성합니다. placeholder를 남기거나 스크립트가 생성·덮어쓰게 하지 않습니다.
+- 영문·국문 README 원본 또는 `assets/docs/readme-hero.preset.svg`를 수정한 뒤 `./scripts/readme_update.sh`를 실행해 `README.md`, `README.ko.md`와 `assets/docs/readme-hero.svg`를 재생성합니다.
+- README H1 제목, 한 줄 설명, 히어로 `alt` 텍스트는 각 원본에 최종 문구로 직접 작성합니다. placeholder를 남기거나 스크립트가 생성·덮어쓰게 하지 않습니다.
 - 저장소 구성 섹션은 표가 아니라 `plaintext` 코드블록 tree로 작성하고, 실제로 존재하는 항목만 남깁니다.
 - 목차가 있으면 H2 섹션의 추가·삭제·이름 변경에 맞춰 함께 갱신합니다.
 - badge는 확인된 핵심 기술과 상태에만 추가하고, 추가·제거 시 README 원본과 생성 결과물을 함께 갱신합니다.
