@@ -51,6 +51,8 @@ Stellar는 **제품의 사용자 경험을 설계하는 도구**입니다. 회�
 - 화면, 컴포넌트, 엘리먼트의 역할을 구분합니다. 타입이 있는 CSS 속성으로 배치와 모양을 정합니다. 어떤 규칙이 경험에 영향을 주면 사용자가 무엇을 보고 선택할 수 있는지, 막혔을 때 어떻게 다시 진행할지를 설계합니다.
 - Git과 에이전트로 협업합니다. 객체·속성별 변경이 사용자 과업에 미치는 영향을 검토합니다. CLI와 MCP로 같은 설계를 다루고, JSON 또는 YAML로 인계할 때도 설계 요소 사이의 관계와 미정 사항을 보존합니다.
 
+[첫 출시 목표](../../docs/roadmap/acceptance.ko.md#policy "앱 내 에이전트, 외부 MCP와 공통 스킬")에 앱 내 에이전트와 외부 MCP 연결을 포함합니다. 두 경로는 작업 스킬을 공유하고 권한은 별도로 받습니다. 기능이 바뀌면 [도구와 스킬도 함께 갱신](../../docs/roadmap/acceptance.ko.md#feature-updates "기능 추가·변경·제거 시 지원 범위 검토")합니다.
+
 입력 수신부터 변경 프레임의 GPU 제출과 화면 표시 예약까지 5–10ms를 목표로 합니다. 측정 범위는 [성능 계약](../../docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md#6-인터랙션-성능-계약 "입력 응답 시간 측정 방법 확인하기")에서 정합니다.
 
 공식 협업 방식은 Git 기반 비동기 협업입니다. 클라우드 문서 서비스, 실시간 공동 편집 서버, 자체 AI 모델은 제품 범위에서 제외합니다.
@@ -80,6 +82,8 @@ git config core.hooksPath .githooks
 
 ## 🌿 Stellar 개발 흐름
 
+[제품 로드맵](../../docs/roadmap/README.ko.md#first "지금 시작할 일과 검토 근거")에서 작업을 고릅니다. 이어받을 때는 [선행 조건](../../docs/roadmap/README.ko.md#dependencies "세부 작업과 필요한 결과")과 [인수인계](../../docs/roadmap/README.ko.md#resume "마지막으로 확인한 결과에서 이어가기")를 먼저 확인합니다.
+
 이 규칙은 Stellar 자체를 개발하는 저장소에 적용합니다. Stellar에서 새로 만드는 설계 프로젝트는 계속 `main`에서 시작합니다.
 
 **기존 저장소를 전환할 때** 두 브랜치가 갈라졌으면 중단합니다. `origin/develop`이 `origin/main`의 조상이면 현재 출시 커밋까지 로컬 `develop`을 fast-forward해 작업을 준비합니다. 첫 PR 전에 원격 동기화 승인을 따로 받습니다. [푸시 훅](../../.githooks/pre-push "공용 브랜치 보호와 최초 동기화 조건")은 승인된 최초 정렬에 한해 `STELLAR_BOOTSTRAP_DEVELOP=1`로 원격 `main`과 정확히 일치하는 커밋을 허용합니다.
@@ -87,10 +91,10 @@ git config core.hooksPath .githooks
 | 단계 | 규칙 |
 | --- | --- |
 | 브랜치 | 최신 `develop`에서 분기합니다. `develop` 직접 커밋은 초기 설정에만 허용합니다. `feat/`, `fix/`, `refactor/`, `test/`, `docs/`, `chore/` 중 하나에 소문자와 하이픈으로 된 이름을 붙입니다. 병합 커밋을 만들지 않습니다. |
-| 승인 | 변경 사항을 검토합니다. 커밋, 이력 재작성, 푸시는 각각 소유자가 명시적으로 승인한 범위에서만 진행합니다. |
+| 승인 | 명시적으로 승인된 범위에서만 커밋합니다. [변경 내역과 검증 결과](../../docs/roadmap/README.ko.md#review "PR별 검토 자료와 승인 범위")를 검토한 소유자가 승인하면 해당 변경을 푸시하고 PR을 열어 `develop`에 병합합니다. 승인 범위에 제한이 있으면 따릅니다. 이력 재작성은 별도 승인 대상입니다. |
 | 커밋 | 코드·커밋·PR은 영어로 작성합니다. `Docs: Clarify the editing workflow`처럼 유형과 제목 요약의 첫 단어를 대문자로 시작합니다. |
-| PR | 변경 범위와 로컬 검증 결과를 공유하고 PR마다 승인을 받습니다. `develop`을 대상으로 하거나 의존하는 PR을 스택으로 연결합니다. 제목 유형을 브랜치에 맞추고 하나의 결정을 **Decision**, **Why**, **Verification**에 나눠 적습니다. |
-| 병합 | 미커밋 변경이 없는 상태에서 대상과 작업 브랜치의 SHA를 다시 확인합니다. PR마다 병합 승인을 별도로 받은 뒤 검증한 커밋을 PR 제목과 본문으로 `develop`에 squash 병합합니다. 스택은 아래부터 순서대로 병합합니다. |
+| PR | 구현 PR 하나에 [작업표 한 행](../../docs/roadmap/weights.ko.md#selection "구현 범위와 완료 조건 선정")을 배정합니다. 보완 커밋은 같은 PR에 둡니다. 문서와 도구에는 별도 지원 ID를 씁니다. 제목 유형을 브랜치에 맞춥니다. **Decision** 첫 줄에 `Roadmap: <ID>`를 쓰고 한 줄을 비운 뒤 변경을 설명합니다. **Why**와 **Verification**은 [보고 기준](../../docs/roadmap/coverage.ko.md#report "검증 근거와 실제 진척 반영분")을 따릅니다. |
+| 병합 | 미커밋 변경이 없는 상태에서 대상과 작업 브랜치의 SHA 및 차이를 확인합니다. 승인한 선행 항목부터 PR 제목과 본문으로 `develop`에 squash 병합합니다. 검토한 내용이 달라지면 변경분을 다시 검토합니다. |
 | 배포 | 명시적인 배포 요청이 있을 때만 `main`을 `origin/develop`과 같은 커밋으로 fast-forward합니다. `main`에 별도 배포 커밋을 만들지 않습니다. |
 
 [PR 양식](../../.github/pull_request_template.md "결정과 근거, 검증 결과를 기록하는 순서")을 사용합니다. WBS 작업은 커밋 본문과 PR의 Verification에 `WBS: <ID>` 한 줄을 적고 PR에 검증 환경과 해당 보고서 링크를 함께 남깁니다. 최종 결정은 `git log origin/develop`에서 확인합니다.
@@ -107,6 +111,7 @@ git config core.hooksPath .githooks
 | --- | --- | --- |
 | 프로젝트 개요 | [Project overview](../../README.md "영문판 프로젝트 개요 읽기") | 현재 페이지 |
 | 사용자 경험·Flow·패키지 | [Design model](../../docs/design/flow.md "영문 Flow·User Flow·Scenario 설계 기준 읽기") | [제품 사용자 경험 설계](../../docs/design/flow.ko.md "Flow·User Flow·Scenario 설계 기준 살펴보기") |
+| 우선순위·진행 상태·출시 범위 | [Product roadmap](../../docs/roadmap/README.md "영문 작업별 상태와 검증 근거 확인하기") | [제품 로드맵](../../docs/roadmap/README.ko.md "국문 작업별 상태와 검증 근거 확인하기") |
 | 완성 기준·작업 순서 | [Product work plan](../../docs/design/product-plan.md "영문 제품 완성 기준과 작업 계획 읽기") | [제품 작업 계획](../../docs/design/product-plan.ko.md "국문 제품 완성 기준과 작업 계획 읽기") |
 | 아키텍처와 성능 | [Technical architecture](../../docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md "영문 기술 아키텍처와 성능 기준 읽기") | [기술 아키텍처](../../docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md "국문 기술 아키텍처와 성능 기준 읽기") |
 | CLI·MCP | [Command guide](../../docs/guides/stellar-cli.md "영문 CLI·MCP 사용법 읽기") | [명령 사용 안내](../../docs/guides/stellar-cli.ko.md "국문 CLI·MCP 사용법 읽기") |

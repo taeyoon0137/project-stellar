@@ -776,6 +776,8 @@ Git merge driver 모드에서는 0이 아닌 코드를 모두 충돌로 취급�
 
 ### 배포와 설치
 
+macOS 앱의 [첫 출시 조건](../roadmap/acceptance.ko.md#policy "앱에서 사용하는 에이전트와 외부 호출")에는 `stellar-mcp` 브리지, 앱 내 세션과 작업 스킬도 포함됩니다. [후보 빌드에서의 확인](../roadmap/acceptance.ko.md#release-gap "이전 비노출 검사를 전환해야 하는 이유")은 남아 있습니다. 아래의 단독 CLI 배포는 별도 대상입니다.
+
 - macOS 앱 번들에 `stellar`를 helper로 넣고, helper와 앱을 Apple 공식 코드 서명·공증 문서에 따라
   서명·공증합니다. helper에는 앱 entitlement를 주지 않습니다([XXIV.5.1 앱 번들](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxiv5-macos-번들-배포와-stellar-명령-설치 "macOS 앱에 포함할 CLI의 서명과 공증")).
 - 앱이 없는 macOS headless·CI 머신용으로 `stellar` 단독 서명·공증 배포물을 만듭니다. `stellar-mcp`는

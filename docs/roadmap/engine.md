@@ -1,0 +1,172 @@
+# Design specification and shared engine
+
+**English** · [한국어](engine.ko.md "설계 규격과 공통 엔진 국문판") · [Roadmap](README.md#first "Which reviews can start now")
+
+**Start with a question.** Where does someone go after cancelling identity verification during sign-up, and what happens to their entries? Ask again for account recovery. A single verification Flow should support both answers. Use the [shared design example](../design/product-plan.md#acceptance "Expected outcomes for sign-up and recovery") throughout.
+
+The starting points below come from source and records at [develop · 94b7dce5](https://github.com/taeyoon0137/project-stellar/commit/94b7dce505b5859e0f3fb437467ee121daf576f5 "Revision reviewed before starting the engine work"). All checks remain open. Use synthetic data in disposable projects. Keep the expected path separate from the output being assessed.
+
+Each row maps to one PR, and only rows with [workload and difficulty estimates](weights.md#scale "How to calculate points for implementation work") count toward product progress.
+
+<a id="evidence"></a>
+
+**Design each operation with its tools.** Define [in-app and external support](acceptance.md#feature-updates "Keep calls, permissions and skills current") alongside example inputs, outcomes and unsupported cases. For example, both routes must cite the same evidence for a caller’s return point given the same call ID and revision. Until an app connection exists, record only what the saved source can establish.
+
+**Where to record results** · Under the relevant heading in both editions, link the [task report](../task-reports/ "Reports for assigned implementation tasks") for the assigned work or the reviewed change if no task has been assigned. Include revision, input, conditions, expected and observed results, and the next unresolved case. The reports linked below provide historical context. Preserve their original findings.
+
+## Reviews that can run in parallel
+
+<a id="task-1a"></a>
+
+### [1A · Describe a journey before drawing screens](../design/product-plan.md#task-1a "Scope of the design specification")
+
+Start with the [Flow definitions](../design/flow.md#definitions-from-flow "Calls, outcomes and execution lifetime"). The [existing format examples](../task-reports/XXVIII.2.1.md "Scope of the synthetic file examples") cover file validity. The caller's experience needs its own expected results.
+
+- [ ] Write a small, human-readable project example with a shared verification Flow. For each caller, list the entry, actions, outcome, destination and retained input. Include a step without a screen. Mark the expiry message as undecided and separately break a reference.
+- [ ] Trace a return after Completion and a second Completion in the same execution. Compare an unhandled nested Failure that propagates with a chained Failure that stops at the shared parent. Check who can receive each outcome.
+
+**Decision** · Save the expected paths and counterexamples for [2A · Flow sources](#task-2a "Preserve the design through a save"). Keep the task open if the caller is ambiguous, Completion always ends the execution, or an undecided message looks like a broken reference.
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-s-flow-examples"></a>[S-flow-examples · Caller examples](#task-1a "Scope and verification · Caller examples") | Describe valid paths, open decisions and broken references for both callers. Identify who receives each outcome. | — | — | Specification examples | Trace a second Completion and both failure paths. Distinguish an undecided message from a missing target. |
+
+<a id="task-1b"></a>
+
+### [1B · Review unmerged changes before adopting them](../design/product-plan.md#task-1b "Decide what to keep, revise or exclude")
+
+The [local integration history](../design/product-plan.md#branches "Integration branch and four outstanding branches") includes six of the ten earlier branches. Compare each candidate with its common ancestor and the integration version. [Text source conversion](../task-reports/V.10.4.md "Scope of the existing multi-file source work") provides the earlier round-trip criteria. File overlap identifies where to look.
+
+- [ ] For `lane/source-io-merge` and `lane/cache-fromtext`, review the shared [save path](../../crates/project/src/document_io/session.rs "Which source files are committed together"). Compare a split View and its component interface after incremental save, merge, interrupted save and reopening with no cache. Check external edits made since opening.
+- [ ] Review `lane/edit-inputs` and `lane/final-values` with the cache changes at the [operations boundary](../../crates/ops/src/lib.rs "Shared entry points for queries and edits"). Compare the same binding through normal commands, CLI and MCP. Check that a normal edit cannot invoke external reconciliation. Compare resolved values in queries, layout and drawing.
+
+**Decision** · Record each candidate revision, affected files, observed differences and a reason to keep, revise or exclude it. Withhold changes that lose source data, accept an invalid write or silently change a result. Pass the findings to [2A · Flow sources](#task-2a "Set the storage boundary") and [2C · Screen results](#task-2c "Review resolved values"). This review does not merge branches.
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-s-storage-review"></a>[S-storage-review · Branch comparison](#task-1b "Scope and verification · Branch comparison") | Record the evidence for keeping, revising or excluding each candidate. Mark missing comparisons explicitly. | — | — | Review of unmerged work | Compare saves, recovery, writes and queries against the same base. Flag data loss or unauthorized writes before adoption. |
+
+<a id="task-1c"></a>
+
+### [1C · Read the same component in every tool](../design/product-plan.md#task-1c "Establish reader compatibility")
+
+The [component reader](../../crates/project/src/document_io/component_source.rs "Frame root and supported children") admits mixed children, while the [detail query](../../crates/ops/src/component_source.rs "Frame restriction during payload decoding") requires Frames throughout. Use the [component format report](../task-reports/V.10.8.md "Coverage of the component and View codecs") to distinguish file support from query support.
+
+- [ ] Start with a Frame-only component. Add Text, Image, a nested instance and a public property one at a time. Include a consuming View, token and asset. Keep the same source revision for each comparison.
+- [ ] Compare the project reader with [CLI and headless MCP component queries](../guides/stellar-cli.md#query-project-components "List components, then fetch a definition by ID"). Fetch every detail page. Compare IDs, kinds, parents, order and values. Repeat with two definitions sharing a name.
+
+**Decision** · Record the first input each tool rejects, drops or interprets differently, including the source location and diagnostic. A matching list alone leaves detail support open. Pass this table to [2D · Handoff](#task-2d "Repeat the comparisons after editing"). A reproduced mismatch still needs a fix and a repeat comparison.
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-s-reader-audit"></a>[S-reader-audit · Reader comparison](#task-1c "Scope and verification · Reader comparison") | Record the first mismatch or evidence of agreement for each reader on the same revision. | — | — | Compatibility review | Add one child type at a time. Compare all pages by ID and locate the first missing or changed child. |
+
+<a id="task-1d"></a>
+
+### [1D · Make performance measurements comparable](../design/product-plan.md#task-1d "Choose the conditions for repeating the measurements")
+
+The [core replay runner](../../tools/xtask/src/replay/runner.rs "The final timestamp repeats the scene and graph timestamp") has no GPU submission. Keep [core replay evidence](../task-reports/XVI.2.2.md "What a headless replay measured") separate from the [app measurement interval](../PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md#61-measurement-interval "Receive input through scheduling presentation").
+
+- [ ] For large-container edits, Variant switches and pan, fix the document, active and visible node counts, viewport and input sequence. Record the revision, build, machine, OS, cache state, repetitions and sample count. Define separate intervals for cold opens, first and repeated saves, merges and external saves. For an external save, define the end point now and measure time to the first visible update during the [editor review](editor.md#task-3d "Observe the first visible change after an external save").
+- [ ] Compare the full and incremental results for each input before comparing timings. Retain raw samples, percentiles, maxima, excluded samples with reasons and missed updates. Keep render graph time separate from total pan time.
+
+**Decision** · Record which [prior results](../design/product-plan.md#stage-5 "Earlier measurements and final hardware requirements") can be compared and which must be repeated. A changed result invalidates the speed comparison. Use these conditions for [2C · Screen results](#task-2c "Compare equivalent rendering paths"). Headless runs cannot establish app latency.
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-s-measurement"></a>[S-measurement · Measurement plan](#task-1d "Scope and verification · Measurement plan") | Specify repeatable inputs, timing boundaries and exclusions for each scenario. Separate core replay from app timings. | — | — | Measurement design | Check the build, cache and results for each comparison. Exclude mismatched results and list runs to repeat. |
+
+## Shared engine work
+
+<a id="task-2a"></a>
+
+### [2A · Reopen a Flow without a screen](../design/product-plan.md#task-2a "Flow storage and version compatibility")
+
+Use the [expected paths](#task-1a "Shared verification and separate callers"), [branch decisions](#task-1b "Which changes are safe to adopt") and [reader comparison](#task-1c "Supported inputs by reader"). The [project decoder](../../crates/project/src/document_io/source_v4/project.rs "Known project paths in decode_files") rejects unknown source paths. A new Flow file needs reader support.
+
+- [ ] Evaluate one readable YAML file per Flow. Save, move and rename a definition, then reopen without a cache. Compare IDs, callers, outcomes and open decisions. Switching views alone must produce no source changes.
+- [ ] Extend the [compatibility matrix](../task-reports/XXVIII.2.4.md "Existing version and migration policy") with read, write and migration cases. Open an older project with no Flow and a project with unsupported required data. Compare source hashes before and after a refused write.
+
+**Decision** · Record the file changes and resolved calls. Reject lost references, a forced Flow in an older design or any overwrite of unknown required data. Supply the reopened project to [2B · Visits](#task-2b "Choose the intended visit") and [2E · Recovery](#task-2e "Recover a change across multiple files").
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-2a-1"></a>[2A.1 · Screenless Flow](#task-2a "Scope and verification · Screenless Flow") | A readable source preserves a Flow, its calls, outcomes and undecided values before any screen exists. | 3 | 2 | Document model and source I/O | Save and reopen without a cache. Compare both callers and verify that an undecided expiry message survives. |
+| <a id="unit-2a-2"></a>[2A.2 · Stable references](#task-2a "Scope and verification · Stable references") | Calls resolve to the same definition after a move or rename. A missing target produces a diagnostic at the call site. | 3 | 2 | Source paths and reference lookup | Move and rename the shared Flow, then break one reference. Only the broken call should lose its target. |
+| <a id="unit-2a-3"></a>[2A.3 · Version compatibility](#task-2a "Scope and verification · Version compatibility") | Older projects open without generating a Flow. Unsupported required data blocks destructive writes and conversions. | 3 | 2 | Reader, writer and version rules | Try reading, saving and converting both versions. Compare hashes after rejection and check for unwanted new files. |
+
+<a id="task-2b"></a>
+
+### [2B · Edit only the intended return visit](../design/product-plan.md#task-2b "Resolve an edit to the owning branch")
+
+Start from the [reopened Flow](#task-2a "Known caller and destination"). The [single-View preview](../../crates/prototype/src/presentation.rs "Fixed assignment for one presentation") supports [independent presentation state](../task-reports/XXX.4.3.md "Earlier preview evidence"). A placement alone cannot identify which call produced a visit.
+
+- [ ] Return to the same form through cancellation and expiry. For each visit, identify the definition, call site, branch and owning field. Follow only the selected route and record which branches were evaluated.
+- [ ] Change the cancellation message on the second visit. Compare the initial visit, expiry and account recovery before and after undo, redo and reopening. Try an edit with both a shared and a local target. Leave the source unchanged until the scope is chosen.
+
+**Decision** · Record the selected visit and source diff. A change to any unintended path fails. Reuse the trace for [2D · Handoff](#task-2d "Explain a branch from saved sources") and [2E · Recovery](#task-2e "Recover the same branch and screen").
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-2b-1"></a>[2B.1 · Outcome routing](#task-2b "Scope and verification · Outcome routing") | The engine distinguishes Completion from termination and routes nested and chained failures to the intended recipients. | 2 | 2 | Outcome rules in the path evaluator | Complete twice in one execution. An unhandled nested failure propagates and a chained failure stops at the shared parent. |
+| <a id="unit-2b-2"></a>[2B.2 · Visit resolution](#task-2b "Scope and verification · Visit resolution") | Each visit resolves to its call, branch and source field. Only the selected route is evaluated. | 3 | 2 | Visit trace and source lookup | Return to one form through cancellation and expiry. Compare the two owning fields and the branches actually evaluated. |
+| <a id="unit-2b-3"></a>[2B.3 · Scoped edits](#task-2b "Scope and verification · Scoped edits") | An ambiguous edit waits for the choice of shared or local scope. Undo and redo affect only the chosen target. | 3 | 2 | Edit commands and history | Edit the second visit’s cancellation message. Undo, redo and reopen. The first visit, expiry and recovery paths stay intact. |
+
+<a id="task-2c"></a>
+
+### [2C · Match what people see, select and inspect](../design/product-plan.md#task-2c "Resolve final screen values consistently")
+
+Use the [reviewed changes](#task-1b "Boundaries between edit and render paths"), [mixed component](#task-1c "One design across readers") and [measurement conditions](#task-1d "Comparable inputs and cache state"). [Variant precedence](../task-reports/IX.7.6.md "Which override wins") does not guarantee that the [scene converter](../../crates/scene/src/document.rs "Visibility handling and unapplied patches") applies every patch.
+
+- [ ] Change a token, binding, nested instance override and slot order separately. Switch Variant. Record which definition or override determined each value and which uses changed.
+- [ ] Compare text, bounds, spacing, visibility and child order across full and incremental layout, drawing, hit testing, preview, queries and supported exports. Run engine hit tests at the same coordinates before and after hiding an item. The hidden item must drop out of the results. Repeat with actual clicks during [basic editing](editor.md#task-3a "Compare native canvas clicks with engine hit tests"). Locate each unsupported patch in the source.
+
+**Decision** · Keep the value and origin comparison for [2D · Handoff](#task-2d "Show the reason for a value"). A stale hit target, silent omission or unexplained difference blocks acceptance. Identify any unavailable consumer explicitly.
+
+Remeasure the slow stages from [prior runs](../design/product-plan.md#stage-5 "Large container edits, Variant switching and Pan") under matching conditions and compare them with the [stage limits](../../config/performance-budgets.yaml "Budgets for individual interaction stages"). Correctness is a prerequisite for all timings. Check [app performance](acceptance.md#performance "Measure the full input path on reference hardware") separately.
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-2c-1"></a>[2C.1 · Value origins](#task-2c "Scope and verification · Value origins") | Resolve each property to its final value and the token, binding, definition or override that set it. Locate unsupported changes. | 3 | 2 | Property resolution and source diagnostics | Change a nested override and switch Variant. Check which source applies, then trace an unsupported change to its location. |
+| <a id="unit-2c-2"></a>[2C.2 · Incremental layout](#task-2c "Scope and verification · Incremental layout") | Full and incremental layout agree on text, bounds, spacing, visibility and child order for every affected use. | 3 | 2 | Dependency tracking and layout | Reorder slots and change a bound value. Rebuild from scratch and compare every affected use with the incremental result. |
+| <a id="unit-2c-3"></a>[2C.3 · Drawing and selection](#task-2c "Scope and verification · Drawing and selection") | The engine draws and selects elements at their current bounds and excludes hidden elements. | 3 | 2 | Scene updates and hit testing | Move and hide an element. Check the old and new coordinates against the drawn result after each change. |
+| <a id="unit-2c-4"></a>[2C.4 · Preview and inspection](#task-2c "Scope and verification · Preview and inspection") | Preview, queries and supported exports reflect the same resolved screen. Each unsupported operation is identified. | 3 | 2 | Consumers of resolved properties | Switch Variant and compare text, spacing and order in each output. Record unavailable paths and reject silent omissions. |
+| <a id="unit-2c-5"></a>[2C.5 · Large container edits](#task-2c "Scope and verification · Large container edits") | A single property edit keeps scene updates within the stage limit while correctly updating child positions. | 3 | 2 | Scene reconstruction and spatial index | Move the largest container and undo. Compare child positions against a full rebuild and time scene updates separately. |
+| <a id="unit-2c-6"></a>[2C.6 · Variant switching](#task-2c "Scope and verification · Variant switching") | Switching Variant limits reevaluation to affected uses. Binding, layout and scene updates each stay within their budget. | 3 | 2 | Dependencies and incremental layout | Switch back and forth with a warm cache. Compare each result to a full evaluation and record timings by stage. |
+| <a id="unit-2c-7"></a>[2C.7 · Pan render graph](#task-2c "Scope and verification · Pan render graph") | Pan keeps render graph work and command encoding within their combined limit without dropping newly visible elements. | 3 | 2 | Visible candidates and graph updates | Pan across a viewport boundary and back. Compare visible IDs to a full rebuild and isolate graph cost from total Pan time. |
+
+<a id="task-2d"></a>
+
+### [2D · Explain a design from the saved project](../design/product-plan.md#task-2d "Trace uses and decisions without the editing session")
+
+Begin with [reader discrepancies](#task-1c "Reproduce the first mismatch"). Reuse [revision-aware queries](../task-reports/XXIV.4.3.md "Project and component query coverage") and [source locations](../task-reports/V.10.10.md "Existing lookup from node to file and lines"). The [headless MCP reader](../../crates/mcp-core/src/headless/components.rs "Component resource paging and queries") reads saved data.
+
+- [ ] Change one public property, reopen and repeat all three reads. Match IDs, values, definitions, uses and diagnostic locations. Check that unrelated files retain their hashes.
+- [ ] In a fresh working tree, answer the opening question for both callers from source alone. The source itself can serve as the handoff. If a separate JSON or YAML handoff is provided, check that it yields the same answers on its own. Compare against the [stored calls](#task-2a "Stable references"), [visit trace](#task-2b "Branch that owns the return") and [resolved values](#task-2c "Why each value applies").
+
+**Decision** · Record each answer with the caller, destination, retained input, referenced package version if any, open decisions and supporting references. Missing evidence must remain visible. A guessed answer or reliance on prior chat or cache blocks [editor review](editor.md#task-3b "Navigate the same design across editing modes").
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-2d-1"></a>[2D.1 · Component details](#task-2d "Scope and verification · Component details") | The project reader, CLI and headless MCP return all supported children in order, with matching IDs, parents, kinds and values. | 5 | 2 | Comparison across tool processes | Fetch every page of two same-name components by ID. Each result must include its own Text, Image and nested instance. |
+| <a id="unit-2d-2"></a>[2D.2 · Definitions and uses](#task-2d "Scope and verification · Definitions and uses") | A public property edit preserves the link between its definition, uses and diagnostics at the saved revision. | 3 | 2 | Property edits and reference index | Reopen after an edit. Follow the ID both ways, check the saved value and compare unrelated file hashes. |
+| <a id="unit-2d-3"></a>[2D.3 · Source handoff](#task-2d "Scope and verification · Source handoff") | Saved definitions show each caller’s return, retained input, cited sources, unresolved choices and any referenced package version. | 3 | 2 | Call traces and source references | Use a fresh checkout to explain both cancellations. Leave missing facts open. Compare a separate handoff if one exists. |
+
+<a id="task-2e"></a>
+
+### [2E · Recover one edit across files](../design/product-plan.md#task-2e "Protect design consistency through interruptions")
+
+Start with the [stored project](#task-2a "Project with stable references") and check the [same visit](#task-2b "Branch and screen to recover"). The [save journal](../task-reports/V.10.5.md "Existing recovery work and limitations") covers multi-file saves. The [semantic snapshot](../../crates/semantic-diff/src/snapshot.rs "Object kinds represented in a change") has no dedicated Flow or call kind.
+
+- [ ] Change a return path and the linked screen message together. Keep before and after hashes. On separate disposable copies, interrupt the save between writes, simulate a disk error and remove only the derived cache.
+- [ ] Reopen each copy and inspect both files, resolved references and the restored visit. Repeat with an external edit since opening. Record which unsaved changes can be recovered and which require a decision.
+
+**Decision** · Retain the interruption point, recovered revision and diagnostics. Accept only a coherent prior or new state. A mixed revision, overwritten external edit or silent loss of unsaved work blocks [basic editing](editor.md#task-3a "Open, edit, undo and save a project").
+
+Repeat the [large document measurement](../design/product-plan.md#stage-5 "Baseline for initial and subsequent saves") under matching conditions. Apply [source I/O limits](../../config/performance-budgets.yaml "First and edited save limits by document size") only to the sizes they cover.
+
+| PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
+| --- | --- | --- | --- | --- | --- |
+| <a id="unit-2e-1"></a>[2E.1 · Consistent recovery](#task-2e "Scope and verification · Consistent recovery") | A Flow and its linked screen save as one edit. Recovery returns both, including the visit, to one consistent revision. | 5 | 3 | File system failures and process interruption | Interrupt between writes, simulate a disk error and remove the cache separately. Reopen and match both hashes to the same revision. |
+| <a id="unit-2e-2"></a>[2E.2 · External edits during recovery](#task-2e "Scope and verification · External edits during recovery") | Preserve external saves and identify unsaved work that can be restored or needs a decision before writing. | 5 | 3 | Concurrent writes and recovery across processes | Save externally after opening, then interrupt the local save. Reopen and check the external edit and the reported status of local work. |
+| <a id="unit-2e-3"></a>[2E.3 · Save latency](#task-2e "Scope and verification · Save latency") | Reduce first-save time on the large document, meet first and repeated save budgets where defined and keep editing independent of disk writes. | 5 | 3 | Background encoding, disk writes and concurrent editing | At each budgeted size, compare the single first save and the median of repeated saves after edits against their respective limits. Repeat on the large document and verify the saved revision after another edit. |

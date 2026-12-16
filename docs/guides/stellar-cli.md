@@ -789,6 +789,8 @@ Codes 128 and above are reserved for signals.
 
 ### Distribution and installation
 
+The [initial macOS app requirements](../roadmap/acceptance.md#policy "In-app sessions and external calls") also include the `stellar-mcp` bridge, in-app agent sessions and task skills. [Candidate build verification](../roadmap/acceptance.md#release-gap "Why the earlier exclusion check needs to change") is pending. The standalone CLI distribution below has separate requirements.
+
 - Bundle `stellar` as a helper in the macOS app. Sign and notarize the helper and app according to Apple's
   official code signing and notarization documentation. Give the helper none of the app's entitlements ([XXIV.5.1 App bundle](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxiv5-macos-번들-배포와-stellar-명령-설치 "Signing and notarizing the bundled CLI")).
 - Provide a standalone signed and notarized `stellar` distribution for headless macOS and CI machines

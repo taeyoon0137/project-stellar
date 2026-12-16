@@ -43,6 +43,8 @@ The [Flow design model](../../docs/design/flow.md "Explore Flow, User Flow and S
 - Screens, components and individual UI elements have distinct roles. Typed CSS properties describe layout and appearance. When an underlying rule affects the experience, design what people see, what they can do and how they can recover.
 - Git and agents support collaboration. The goal is to review the effect of a change on a task, down to individual objects and properties. The CLI and MCP let tools work with the same design. A JSON or YAML handoff should preserve the connections and identify open decisions.
 
+The [initial release goals](../../docs/roadmap/acceptance.md#policy "In-app agents, external MCP and shared skills") include an in-app agent and external MCP access. They share task skills and require separate permissions. [Update tools and skills together](../../docs/roadmap/acceptance.md#feature-updates "Review coverage when adding, changing or removing a feature") as features evolve.
+
 Stellar targets 5–10 ms from an input event to GPU submission and scheduling presentation of the updated frame. This is an engineering target. The [performance contract](../../docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md#6-interaction-performance-contract "See how Stellar measures input response time") defines what to measure.
 
 The collaboration model is asynchronous and uses Git. Hosted documents, a real-time coediting service and a first-party AI model are outside the scope of Stellar.
@@ -72,6 +74,8 @@ git config core.hooksPath .githooks
 
 ## 🌿 Developing Stellar
 
+Start with the [product roadmap](../../docs/roadmap/README.md#first "Choose a starting task and review its evidence"). Check [dependencies](../../docs/roadmap/README.md#dependencies "Find the prerequisites for the next change") and the [handoff](../../docs/roadmap/README.md#resume "Resume from the last verified result") before taking over a feature.
+
 This workflow applies to the Stellar source repository. New design projects created in Stellar still start on `main`.
 
 **When adopting this workflow**, stop if the two branches have diverged. If `origin/develop` is an ancestor of `origin/main`, fast-forward local `develop` to the release revision to prepare work. Obtain separate approval for the remote alignment before the first PR. For that initial alignment, the [push hook](../../.githooks/pre-push "Shared branch protection and initial alignment") accepts `STELLAR_BOOTSTRAP_DEVELOP=1` only for the exact remote `main` revision.
@@ -79,10 +83,10 @@ This workflow applies to the Stellar source repository. New design projects crea
 | Step | Rule |
 | --- | --- |
 | Branch | Branch from the latest `develop`. Direct commits to `develop` are reserved for initial setup. Use `feat/`, `fix/`, `refactor/`, `test/`, `docs/` or `chore/` with a lowercase hyphenated name. Keep history linear. |
-| Approval | Review pending changes. Get explicit owner approval for each commit, history rewrite and push. |
+| Approval | Commit only within the explicitly approved scope. Owner approval of a [reviewed change](../../docs/roadmap/README.md#review "Review material and actions covered by approval") covers pushing it, opening its PR and merging into `develop`. Honor narrower instructions. History rewrites require separate approval. |
 | Commit | Write code, commits and PRs in English. Capitalize the type and first word of the summary, as in `Docs: Clarify the editing workflow`. |
-| Pull request | Share the scope and local results, then get approval for each PR. Target `develop` directly or stack dependent PRs. Match the title type to the branch and explain one decision under **Decision**, **Why** and **Verification**. |
-| Merge | Recheck the base and head SHAs from a clean working tree. With separate merge approval for each PR, squash the verified revision into `develop` using its PR title and body. Merge stacked changes from the base up. |
+| Pull request | Choose [one work table row](../../docs/roadmap/weights.md#selection "Scope and acceptance of an implementation PR") per implementation PR. Keep follow-up commits in the same PR. Use a separate support ID for documentation or tooling. Match the title type to the branch. Start **Decision** with `Roadmap: <ID>`, leave a blank line and explain the change. Add **Why** and **Verification** using the [review guide](../../docs/roadmap/coverage.md#report "Scope, evidence and credited progress"). |
+| Merge | Recheck the base and head SHAs and the diff from a clean working tree. Squash approved prerequisites first, preserving the PR title and body in `develop`. Present any change to the reviewed content for review again. |
 | Release | Only on an explicit release request, fast-forward `main` to the exact commit on `origin/develop`. Do not create a separate release commit on `main`. |
 
 Use the [PR template](../../.github/pull_request_template.md "Record the decision, rationale and verification"). For WBS work, add a separate `WBS: <ID>` line to the commit body and the PR Verification section. Include the verification environment and a link to the matching report in the PR. Review final decisions with `git log origin/develop`.
@@ -99,6 +103,7 @@ English is the reference language for public documentation. Both editions are up
 | --- | --- | --- |
 | Project overview | This page | [프로젝트 개요](../../README.ko.md "Read the overview in Korean") |
 | Product experience, Flow and packages | [Design model](../../docs/design/flow.md "Explore Flow, User Flow and Scenario in English") | [제품 사용자 경험 설계](../../docs/design/flow.ko.md "Read the Flow design model in Korean") |
+| Priorities, progress and release scope | [Product roadmap](../../docs/roadmap/README.md "Review tasks, evidence and release criteria in English") | [제품 로드맵](../../docs/roadmap/README.ko.md "Review tasks, evidence and release criteria in Korean") |
 | Acceptance criteria and priorities | [Product work plan](../../docs/design/product-plan.md "Read the product acceptance criteria and work plan in English") | [제품 작업 계획](../../docs/design/product-plan.ko.md "Read the product acceptance criteria and work plan in Korean") |
 | Architecture and performance | [Technical architecture](../../docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md "Read the English architecture and performance requirements") | [기술 아키텍처](../../docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md "Read the Korean architecture and performance requirements") |
 | CLI and MCP | [Command guide](../../docs/guides/stellar-cli.md "Read the CLI and MCP guide in English") | [명령 사용 안내](../../docs/guides/stellar-cli.ko.md "Read the CLI and MCP guide in Korean") |
