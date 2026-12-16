@@ -33,6 +33,7 @@
 
 - [🧭 목적](#role "Stellar의 제품 사용자 경험 설계 방향 살펴보기")
 - [🚀 시작하기](#getting-started "개발 환경과 로컬 명령 확인하기")
+- [🌿 Stellar 개발 흐름](#workflow "브랜치·승인·병합·배포 규칙 확인하기")
 - [📚 문서](#docs "영문·국문 문서 찾아보기")
 - [🛠️ 스크립트](#scripts "문서 생성·검증·빌드 명령 찾기")
 - [🗂️ 저장소 구성](#repository-structure "코드·설계 문서·개발 도구 위치 찾기")
@@ -74,6 +75,27 @@ cargo xtask check-core
 ```bash
 git config core.hooksPath .githooks
 ```
+
+<a id="workflow"></a>
+
+## 🌿 Stellar 개발 흐름
+
+이 규칙은 Stellar 자체를 개발하는 저장소에 적용합니다. Stellar에서 새로 만드는 설계 프로젝트는 계속 `main`에서 시작합니다.
+
+**기존 저장소를 전환할 때** 두 브랜치가 갈라졌으면 중단합니다. `origin/develop`이 `origin/main`의 조상이면 현재 출시 커밋까지 로컬 `develop`을 fast-forward해 작업을 준비합니다. 첫 PR 전에 원격 동기화 승인을 따로 받습니다. [푸시 훅](../../.githooks/pre-push "공용 브랜치 보호와 최초 동기화 조건")은 승인된 최초 정렬에 한해 `STELLAR_BOOTSTRAP_DEVELOP=1`로 원격 `main`과 정확히 일치하는 커밋을 허용합니다.
+
+| 단계 | 규칙 |
+| --- | --- |
+| 브랜치 | 최신 `develop`에서 분기합니다. `develop` 직접 커밋은 초기 설정에만 허용합니다. `feat/`, `fix/`, `refactor/`, `test/`, `docs/`, `chore/` 중 하나에 소문자와 하이픈으로 된 이름을 붙입니다. 병합 커밋을 만들지 않습니다. |
+| 승인 | 변경 사항을 검토합니다. 커밋, 이력 재작성, 푸시는 각각 소유자가 명시적으로 승인한 범위에서만 진행합니다. |
+| 커밋 | 코드·커밋·PR은 영어로 작성합니다. `Docs: Clarify the editing workflow`처럼 유형과 제목 요약의 첫 단어를 대문자로 시작합니다. |
+| PR | 변경 범위와 로컬 검증 결과를 공유하고 PR마다 승인을 받습니다. `develop`을 대상으로 하거나 의존하는 PR을 스택으로 연결합니다. 제목 유형을 브랜치에 맞추고 하나의 결정을 **Decision**, **Why**, **Verification**에 나눠 적습니다. |
+| 병합 | 미커밋 변경이 없는 상태에서 대상과 작업 브랜치의 SHA를 다시 확인합니다. PR마다 병합 승인을 별도로 받은 뒤 검증한 커밋을 PR 제목과 본문으로 `develop`에 squash 병합합니다. 스택은 아래부터 순서대로 병합합니다. |
+| 배포 | 명시적인 배포 요청이 있을 때만 `main`을 `origin/develop`과 같은 커밋으로 fast-forward합니다. `main`에 별도 배포 커밋을 만들지 않습니다. |
+
+[PR 양식](../../.github/pull_request_template.md "결정과 근거, 검증 결과를 기록하는 순서")을 사용합니다. WBS 작업은 커밋 본문과 PR의 Verification에 `WBS: <ID>` 한 줄을 적고 PR에 검증 환경과 해당 보고서 링크를 함께 남깁니다. 최종 결정은 `git log origin/develop`에서 확인합니다.
+
+변경 위험에 맞는 검사만 로컬에서 실행합니다. 입력과 환경이 같으면 통과한 결과를 재사용합니다. [부트스트랩 워크플로](../../.github/workflows/bootstrap.yml "수동 실행 조건과 검사 항목 확인하기")는 수동 요청으로만 실행됩니다. 소유자가 요청하기 전까지 GitHub Actions 자동 실행은 꺼 둡니다. 건너뛴 검사는 검증 근거에 포함하지 않습니다.
 
 <a id="docs"></a>
 

@@ -1,21 +1,28 @@
-//! Commit subject validator (I.2.17).
-//!
-//! `AGENTS.md`의 커밋 원칙과 `.githooks/commit-msg` 훅에 맞춘 두 형식만 허용합니다.
-//!
-//! - 구현 작업: `Task(<WBS-ID>): <비어 있지 않은 제목>` — WBS-ID는 로마 숫자 Phase와
-//!   두 단계 번호(`I.1.1`)입니다.
-//! - 유지보수 작업: `<Prefix>: <비어 있지 않은 제목>` — Prefix는 `Feat`, `Docs`, `Refactor`,
-//!   `Fix`, `Chore`, `Test` 중 하나입니다.
-//!
-//! Git이 만드는 `Revert "..."` 제목도 허용합니다. 소문자 `task(...)`, 그 밖의 prefix,
-//! `fixup!`·`squash!` 임시 커밋은 거부합니다. merge commit은 CI가 `--no-merges`로 제외합니다.
+//! Subject checks for new work and historical WBS records.
 
 use crate::task_status::wbs_id::WbsId;
 
-/// 유지보수 작업에 허용하는 prefix(`AGENTS.md` 커밋 원칙).
+/// Work types shared with the Git hooks.
 pub const MAINTENANCE_PREFIXES: [&str; 6] = ["Feat", "Docs", "Refactor", "Fix", "Chore", "Test"];
 
-/// commit subject를 검증합니다. 통과 시 `None`, 위반 시 오류 코드를 반환합니다.
+/// Work branches use an English, capitalized summary with printable ASCII characters.
+pub fn validate_work_subject(subject: &str) -> Option<&'static str> {
+    let Some((prefix, summary)) = subject.split_once(": ") else {
+        return Some("bad-separator");
+    };
+    if !MAINTENANCE_PREFIXES.contains(&prefix) {
+        return Some("unknown-prefix");
+    }
+    if !summary.starts_with(|c: char| c.is_ascii_uppercase())
+        || !summary.bytes().all(|b| (b' '..=b'~').contains(&b))
+        || summary.ends_with(' ')
+    {
+        return Some("invalid-work-title");
+    }
+    None
+}
+
+/// Accept the older subject formats when reading historical records.
 pub fn validate_commit_subject(subject: &str) -> Option<&'static str> {
     if subject.starts_with("Revert \"") && subject.ends_with('"') {
         return None;

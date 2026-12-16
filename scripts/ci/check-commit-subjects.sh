@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 #
 # check-commit-subjects.sh (I.4.4)
-#   기준 commit 이후 모든 non-merge commit subject를 `cargo xtask validate-commit-message`로
-#   검사합니다. 허용 형식은 AGENTS.md 커밋 원칙과 같습니다:
-#   Task(<WBS-ID>): <제목> 또는 <Feat|Docs|Refactor|Fix|Chore|Test>: <제목>.
+#   Check new work subjects and reject merges in the work range.
 #
 #   범위 결정:
 #     - PR: origin/<base>..HEAD
@@ -21,14 +19,19 @@ else
   range="HEAD~1..HEAD"
 fi
 
+if [ -n "$(git rev-list --merges --max-count=1 "$range")" ]; then
+  echo "Work branches must have linear history." >&2
+  exit 1
+fi
+subjects=$(git log --format='%s' "$range")
 rc=0
 while IFS= read -r subject; do
   [ -n "$subject" ] || continue
-  if ! cargo xtask validate-commit-message "$subject" >/dev/null 2>&1; then
+  if ! cargo xtask validate-commit-message --work "$subject" >/dev/null 2>&1; then
     echo "✖ 잘못된 commit subject: $subject" >&2
     rc=1
   fi
-done < <(git log --no-merges --format='%s' "$range")
+done <<< "$subjects"
 
 if [ "$rc" -eq 0 ]; then
   echo "✓ commit subject 검사 통과 ($range)"
