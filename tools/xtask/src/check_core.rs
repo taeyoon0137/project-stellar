@@ -5,9 +5,9 @@
 //! 저장합니다. Phase I의 xtask-only 부트스트랩 검사와 이름·동작을 혼합하지 않습니다. CI에는 넣지 않습니다(제품
 //! 검사는 로컬).
 //!
-//! 기준 커밋은 `STELLAR_CHECK_BASE`(커밋 표현)가 있으면 그 값, 없으면 현재 branch의 upstream, 그것도 없으면
-//! `origin/main`과 HEAD의 merge-base입니다. 그 뒤 작업 트리(미커밋·추적 안 된 파일 포함)에서 바뀐 경로에
-//! `validate-adr`와 같은 규칙을, merge가 아닌 각 커밋 제목에 `validate-commit-message`와 같은 규칙을 적용합니다.
+//! Use the merge base of HEAD and `STELLAR_CHECK_BASE` when set. Otherwise try `origin/develop`,
+//! `origin/main`, then the current branch's upstream. Apply the `validate-adr` rules to changed paths
+//! (including uncommitted and untracked files) and the `validate-commit-message --work` rules to new commits.
 //!
 //! 시험 단계(`test`·`doc-test`)는 전·후로 사용자 실제 데이터의 Stellar 폴더(잠금·lease·복구본·신뢰 목록)의 항목 수와
 //! 최신 수정 시각을 비교해, 바뀌었으면 실패합니다(ADR-0028 개정 2026-11-30). 시험은 cargo 설정이 준 시험 전용 위치
@@ -21,7 +21,7 @@ use stellar_ops::lock::APP_DATA_DIR;
 use stellar_project::trust_store::{user_data_base_from, USER_DATA_DIR_ENV};
 
 use crate::adr_policy::check_adr_policy;
-use crate::commit_message::validate_commit_subject;
+use crate::commit_message::{validate_commit_subject, validate_work_subject};
 
 /// check-core 단계 정의.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,12 +158,20 @@ where
 
 /// 기준 커밋 대비 정책 위반 목록(순수 로직, 테스트용). 빈 Vec이면 통과입니다.
 pub fn policy_problems(changed_paths: &[&str], subjects: &[&str]) -> Vec<String> {
+    policy_problems_with(changed_paths, subjects, validate_commit_subject)
+}
+
+fn policy_problems_with(
+    changed_paths: &[&str],
+    subjects: &[&str],
+    validate: fn(&str) -> Option<&'static str>,
+) -> Vec<String> {
     let mut problems: Vec<String> = check_adr_policy(changed_paths)
         .into_iter()
         .map(|error| format!("{}: {}", error.code, error.message))
         .collect();
     for subject in subjects {
-        if let Some(code) = validate_commit_subject(subject) {
+        if let Some(code) = validate(subject) {
             problems.push(format!("커밋 제목 {code}: {subject}"));
         }
     }
@@ -185,10 +193,33 @@ fn git(repo_root: &Path, args: &[&str]) -> Option<String> {
 /// 기준 커밋(merge-base)을 정합니다(모듈 문서).
 fn base_commit(repo_root: &Path) -> Result<String, CheckCoreError> {
     let requested = std::env::var("STELLAR_CHECK_BASE").ok();
-    let candidates = requested
-        .iter()
-        .map(String::as_str)
-        .chain(["@{upstream}", "origin/main"]);
+    // During adoption, released commits can predate the new work policy and be ahead of develop.
+    if requested.is_none()
+        && git(
+            repo_root,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                "origin/develop",
+                "origin/main",
+            ],
+        )
+        .is_some()
+        && git(
+            repo_root,
+            &["merge-base", "--is-ancestor", "origin/main", "HEAD"],
+        )
+        .is_some()
+    {
+        if let Some(release) = git(repo_root, &["rev-parse", "origin/main"]) {
+            return Ok(release.trim().to_owned());
+        }
+    }
+    let candidates = requested.iter().map(String::as_str).chain([
+        "origin/develop",
+        "origin/main",
+        "@{upstream}",
+    ]);
     for candidate in candidates {
         if let Some(base) = git(repo_root, &["merge-base", "HEAD", candidate]) {
             return Ok(base.trim().to_owned());
@@ -204,7 +235,9 @@ fn base_commit(repo_root: &Path) -> Result<String, CheckCoreError> {
     }
     Err(CheckCoreError {
         code: 70,
-        message: "기준 커밋을 정하지 못했습니다(upstream·origin/main 없음). STELLAR_CHECK_BASE로 지정하세요".into(),
+        message:
+            "No merge base with origin/develop, origin/main or upstream. Set STELLAR_CHECK_BASE."
+                .into(),
     })
 }
 
@@ -218,19 +251,24 @@ pub fn run_policy_checks(repo_root: &Path) -> Result<(), CheckCoreError> {
     let diff = git(repo_root, &["diff", "--name-only", &base]).ok_or_else(|| internal("diff"))?;
     let untracked = git(repo_root, &["ls-files", "--others", "--exclude-standard"])
         .ok_or_else(|| internal("ls-files"))?;
-    let log = git(
+    let log = git(repo_root, &["log", "--format=%s", &format!("{base}..HEAD")])
+        .ok_or_else(|| internal("log"))?;
+    let changed: Vec<&str> = diff.lines().chain(untracked.lines()).collect();
+    let subjects: Vec<&str> = log.lines().collect();
+    let mut problems = policy_problems_with(&changed, &subjects, validate_work_subject);
+    let merges = git(
         repo_root,
         &[
-            "log",
-            "--no-merges",
-            "--format=%s",
+            "rev-list",
+            "--merges",
+            "--max-count=1",
             &format!("{base}..HEAD"),
         ],
     )
-    .ok_or_else(|| internal("log"))?;
-    let changed: Vec<&str> = diff.lines().chain(untracked.lines()).collect();
-    let subjects: Vec<&str> = log.lines().collect();
-    let problems = policy_problems(&changed, &subjects);
+    .ok_or_else(|| internal("rev-list"))?;
+    if !merges.trim().is_empty() {
+        problems.push("Work branches must have linear history.".into());
+    }
     if problems.is_empty() {
         return Ok(());
     }

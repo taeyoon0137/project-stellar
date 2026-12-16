@@ -100,23 +100,18 @@ Stellar의 목적은 제품 사용자 경험을 설계하는 것입니다. [제�
   - "Generated with ...", "Made by AI" 등 생성 도구 표기
   - 작업과 무관한 광고, 홍보, 외부 링크
 
-## 커밋 원칙
+## 저장소 작업 절차
 
-- 사용자가 명시적으로 요청할 때만 커밋합니다.
-- 커밋 메시지 제목은 아래 두 형식 중 하나를 사용합니다. **`Task`와 Prefix는 영문, 제목은 한국어**로 작성합니다.
-  - 구현 작업: `Task(<WBS-ID>): <제목>` — 구현 계획(`docs/PROJECT_STELLAR_IMPLEMENTATION_PLAN.md`)의 WBS 작업 단위 커밋입니다. WBS-ID는 로마 숫자 Phase 번호와 점으로 구분한 번호입니다(예: `I.1.1`).
-    - 예: `Task(I.1.1): 저장소 기준선 검증`
-  - 유지보수 작업: `<Prefix>: <제목>` — WBS에 속하지 않는 변경입니다.
-    - 기능 추가: `Feat: ...`
-    - 문서 변경: `Docs: ...`
-    - 이름·구조 정리: `Refactor: ...`
-    - 버그 수정: `Fix: ...`
-    - 설정 변경: `Chore: ...`
-    - 테스트 추가·수정: `Test: ...`
-    - 예: `Docs: 기술 아키텍처 정의서 추가`
-- 이 형식은 `.githooks/commit-msg` 훅으로 강제합니다. 저장소를 새로 clone한 뒤에는 한 번 `git config core.hooksPath .githooks`를 실행해 훅을 활성화합니다.
-- 한 커밋에는 하나의 목적만 담습니다. WBS 작업은 한 작업당 한 커밋을 원칙으로 합니다.
-- 관련 없는 변경은 stage하지 않습니다. 같은 파일에 사용자 변경과 작업 변경이 섞여 있으면 필요한 hunk만 stage합니다.
+- [Stellar 개발 흐름](README.ko.md#workflow "작업 브랜치와 승인, 병합 및 배포 규칙")을 따릅니다. 브랜치와 기존 변경을 확인하고 최신 `develop`에서 작업 브랜치를 만듭니다. Stellar가 생성하는 사용자 프로젝트의 기본 브랜치는 `main`입니다.
+- 저장소를 복제한 뒤 한 번 `git config core.hooksPath .githooks`로 [커밋 훅](.githooks/commit-msg "작업 브랜치와 제목 확인")과 [푸시 훅](.githooks/pre-push "공용 브랜치 보호와 작업 이력 확인")을 활성화합니다.
+- 브랜치 이름은 `feat/`, `fix/`, `refactor/`, `test/`, `docs/`, `chore/` 뒤에 소문자·숫자와 하이픈으로 작성합니다. 병합 커밋을 만들지 않습니다.
+- 커밋, 푸시, 이력 재작성은 소유자가 각 작업에 명시적으로 동의한 범위에서만 합니다. 변경 내역을 검토하고 한 커밋에는 한 목적만 담습니다. 관련 없는 파일과 사용자 변경은 스테이징하지 않습니다.
+- 코드·커밋·PR은 영어로 씁니다. 제목은 `Docs: Explain the design workflow`처럼 유형과 요약의 첫 글자를 대문자로 씁니다. 유형은 `Feat`, `Fix`, `Refactor`, `Test`, `Docs`, `Chore` 중 하나입니다. PR 제목의 유형은 브랜치와 맞춥니다.
+- [WBS 작업](docs/PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#12-원자적-작업-패키지-규칙 "작업 단위와 검증 기록")은 커밋 본문과 PR의 Verification에 `WBS: <ID>` 한 줄을 별도로 적습니다. PR에는 검증 환경과 일치하는 작업 보고서 링크를 포함합니다. 기존 `Task(...)` 이력은 유지합니다.
+- 검증은 변경 위험에 맞춰 로컬에서 최소 범위로 수행하고, 조건이 같으면 결과를 재사용합니다. 자동 Actions 실행은 별도 요청이 있을 때만 켭니다.
+- PR마다 범위와 결과를 먼저 공유하고 명시적 승인을 받습니다. [PR 양식](.github/pull_request_template.md "Decision, Why, Verification 작성 기준")에 따라 한 가지 결정, 이유, 검증과 한계를 기록합니다. 기본 대상은 `develop`이며 의존 PR은 스택으로 연결할 수 있습니다.
+- 병합도 별도로 승인받습니다. 작업 트리와 대상·작업 커밋을 다시 확인하고, PR 제목과 본문으로 검증한 커밋을 `develop`에 squash 병합합니다. 최종 결정은 커밋 이력에 보존합니다.
+- 명시적 배포 요청에만 원격 `develop`의 정확한 커밋까지 `main`을 fast-forward합니다.
 
 ## 최종 응답 형식
 

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
+use crate::commit_message::validate_work_subject;
 use crate::plan::markdown_wbs::extract_wbs;
 use crate::task_status::decode::decode_collection;
 use crate::task_status::model::{
@@ -140,12 +141,12 @@ pub fn validate_all(records: &[TaskStatusRecord]) -> Vec<String> {
     problems
 }
 
-/// `git log`에서 `Task(<ID>): ...` 커밋의 SHA와 커밋 시각을 수집합니다.
+/// Index legacy `Task(<ID>): ...` subjects and work or squash commits with a `WBS: <ID>` line.
 pub fn collect_commits(repo_root: &Path) -> Result<CommitIndex, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_root)
-        .args(["log", "--no-merges", "--format=%H%x09%cI%x09%s"])
+        .args(["log", "--no-merges", "-z", "--format=%H%x09%cI%x09%s%n%b"])
         .output()
         .map_err(|e| format!("git log 실행 실패: {e}"))?;
     if !output.status.success() {
@@ -153,14 +154,16 @@ pub fn collect_commits(repo_root: &Path) -> Result<CommitIndex, String> {
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let mut index = CommitIndex::new();
-    for line in text.lines() {
-        let mut parts = line.splitn(3, '\t');
+    // NUL separates commits so a multiline body cannot produce a second header.
+    for record in text.split_terminator('\0') {
+        let (header, body) = record.split_once('\n').unwrap_or((record, ""));
+        let mut parts = header.splitn(3, '\t');
         let (Some(sha), Some(date), Some(subject)) = (parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        if let Some(id) = parse_task_subject(subject) {
-            // git log는 최신순. 같은 ID가 여러 번이면 첫(최신) 항목 유지.
+        if let Some(id) = parse_task_subject(subject).or_else(|| parse_work_task(subject, body)) {
+            // Keep the newest commit for each ID across both formats.
             index.entry(id).or_insert(CommitInfo {
                 sha: sha.to_string(),
                 committed_at: date.to_string(),
@@ -168,6 +171,17 @@ pub fn collect_commits(repo_root: &Path) -> Result<CommitIndex, String> {
         }
     }
     Ok(index)
+}
+
+fn parse_work_task(subject: &str, body: &str) -> Option<String> {
+    if validate_work_subject(subject).is_some() {
+        return None;
+    }
+    let mut markers = body.lines().filter_map(|line| line.strip_prefix("WBS: "));
+    let id = markers.next()?;
+    WbsId::parse(id)?;
+    // A commit can identify only one task.
+    markers.next().is_none().then(|| id.to_owned())
 }
 
 /// `Task(<ID>): ...` 제목에서 WBS ID를 추출합니다.
