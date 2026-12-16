@@ -25,6 +25,7 @@
 
 - [🧭 Purpose](#role "Explore the product experience design model")
 - [🚀 Getting started](#getting-started "Check prerequisites and local development commands")
+- [🌿 Developing Stellar](#workflow "Review branch, approval, merge and release rules")
 - [📚 Documentation](#docs "Browse English and Korean documentation")
 - [🛠️ Scripts](#scripts "Find commands for documentation, checks and builds")
 - [🗂️ Repository structure](#repository-structure "Locate code, design documents and tooling")
@@ -66,6 +67,27 @@ Enable the repository’s local Git hooks once per clone.
 ```bash
 git config core.hooksPath .githooks
 ```
+
+<a id="workflow"></a>
+
+## 🌿 Developing Stellar
+
+This workflow applies to the Stellar source repository. New design projects created in Stellar still start on `main`.
+
+**When adopting this workflow**, stop if the two branches have diverged. If `origin/develop` is an ancestor of `origin/main`, fast-forward local `develop` to the release revision to prepare work. Obtain separate approval for the remote alignment before the first PR. For that initial alignment, the [push hook](./.githooks/pre-push "Shared branch protection and initial alignment") accepts `STELLAR_BOOTSTRAP_DEVELOP=1` only for the exact remote `main` revision.
+
+| Step | Rule |
+| --- | --- |
+| Branch | Branch from the latest `develop`. Direct commits to `develop` are reserved for initial setup. Use `feat/`, `fix/`, `refactor/`, `test/`, `docs/` or `chore/` with a lowercase hyphenated name. Keep history linear. |
+| Approval | Review pending changes. Get explicit owner approval for each commit, history rewrite and push. |
+| Commit | Write code, commits and PRs in English. Capitalize the type and first word of the summary, as in `Docs: Clarify the editing workflow`. |
+| Pull request | Share the scope and local results, then get approval for each PR. Target `develop` directly or stack dependent PRs. Match the title type to the branch and explain one decision under **Decision**, **Why** and **Verification**. |
+| Merge | Recheck the base and head SHAs from a clean working tree. With separate merge approval for each PR, squash the verified revision into `develop` using its PR title and body. Merge stacked changes from the base up. |
+| Release | Only on an explicit release request, fast-forward `main` to the exact commit on `origin/develop`. Do not create a separate release commit on `main`. |
+
+Use the [PR template](./.github/pull_request_template.md "Record the decision, rationale and verification"). For WBS work, add a separate `WBS: <ID>` line to the commit body and the PR Verification section. Include the verification environment and a link to the matching report in the PR. Review final decisions with `git log origin/develop`.
+
+Choose local checks for the risks in the change. Reuse passing results while inputs and environment stay the same. The [bootstrap workflow](./.github/workflows/bootstrap.yml "Review manual workflow triggers and checks") runs only on manual request. Leave automatic GitHub Actions runs off unless the owner requests them. Skipped checks provide no evidence.
 
 <a id="docs"></a>
 

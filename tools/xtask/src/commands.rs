@@ -8,7 +8,7 @@ use std::process::Command;
 
 use crate::adr_policy::check_adr_policy;
 use crate::check_core::run_check_core;
-use crate::commit_message::validate_commit_subject;
+use crate::commit_message::{validate_commit_subject, validate_work_subject};
 use crate::crate_graph::check_workspace_graph;
 use crate::crate_graph::manifest::scan_workspace;
 use crate::dependencies::{
@@ -254,11 +254,20 @@ fn cmd_validate_pr_body(repo_root: &Path, rest: &[String]) -> Result<(), i32> {
 }
 
 fn cmd_validate_commit_message(rest: &[String]) -> Result<(), i32> {
+    let work = rest.first().is_some_and(|arg| arg == "--work");
+    let rest = if work { &rest[1..] } else { rest };
     if rest.is_empty() {
-        return Err(usage_err("사용법: validate-commit-message <subject>"));
+        return Err(usage_err(
+            "Usage: validate-commit-message [--work] <subject>",
+        ));
     }
     let subject = rest.join(" ");
-    match validate_commit_subject(&subject) {
+    let validate = if work {
+        validate_work_subject
+    } else {
+        validate_commit_subject
+    };
+    match validate(&subject) {
         None => Ok(()),
         Some(code) => Err(policy_err(&[code.to_string()])),
     }

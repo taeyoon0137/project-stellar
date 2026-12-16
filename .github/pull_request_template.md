@@ -1,25 +1,13 @@
-<!-- 이 PR 본문은 cargo xtask validate-pr-body 검사를 통과해야 합니다. -->
+## Decision
 
-## WBS
+<!-- Describe one change and its scope. -->
 
-- WBS: <WBS-ID>
+## Why
 
-## 변경 경로
+<!-- Explain the constraint, alternatives and reasons for this approach. -->
 
-- <변경한 경로 목록>
+## Verification
 
-## 명령과 환경 증거
-
-- 실행 명령:
-- 검증 환경: <DEV-MAC | CI-MAC | CI-WIN | LAB-WIN | REF-MAC | REF-WIN>
-- 증거(CI check URL / runner ID / artifact):
-
-## 영향
-
-- 파일 포맷 영향:
-- 성능 영향:
-- 보안 영향:
-
-## 보고서
-
-- docs/task-reports/<WBS-ID>.md
+<!-- Describe the local checks, observed results and remaining risks. Explain any skipped checks. -->
+<!-- For WBS work, include the task ID on its own line (WBS: I.1.1),
+     the verification environment (e.g. DEV-MAC) and the matching docs/task-reports/I.1.1.md report. -->
