@@ -637,7 +637,7 @@ Stellar는 운영체제의 실제 CSS, Auto Layout, SwiftUI, Compose 엔진을 �
 
 Target Profile Adapter는 공통 결과가 Web·Apple·Android에서 표현 가능한지 검사합니다. 표현할 수 없는 설정을 조용히 왜곡하지 않고 `unsupported`, `approximated`, `fallback` 등의 진단 상태를 제공합니다.
 
-디자인 속성의 이름, 값 문법, 단위, 상자·레이아웃 의미는 CSS longhand를 정본 어휘로 삼습니다(ADR-0024). 이는 어휘 결정이며 저장 형식은 바이너리 청크(§21)와 숫자 속성 키를 그대로 쓰고, 계산은 위 공통 결정론적 엔진이 합니다. longhand 하나가 속성 키 하나이며, 속성 단위 병합(§27.1)과 값 연결의 단위도 이 키입니다. Stellar가 받아들인 선언은 같은 CSS 선언과 같은 결과를 내야 하며, 허용하는 예외와 세부 대응은 `docs/design/property_model.md`에 둡니다.
+디자인 속성의 이름, 값 문법, 단위, 상자·레이아웃 의미는 CSS longhand를 정본 어휘로 삼습니다([ADR-0024 CSS 기반 속성](adr/ADR-0024-css-based-design-properties.md "CSS 기반 속성 결정과 적용 범위 확인하기")). Git 원본에는 사람이 읽을 수 있는 속성을 기록하고([§19 프로젝트 폴더와 파일 구조](#19-프로젝트-폴더와-파일-구조 "프로젝트 폴더와 파일 구조 기준 확인하기")), 공통 엔진은 내부 속성 키를 사용해 결정론적으로 계산합니다. longhand 하나가 속성 키 하나이며, 속성 단위 병합([§27.1 속성 단위 3-way Merge](#271-속성-단위-3-way-merge "속성 단위 3-way Merge 기준 확인하기"))과 값 연결의 단위도 이 키입니다. Stellar가 받아들인 선언은 같은 CSS 선언과 같은 결과를 내야 하며, 허용하는 예외와 세부 대응은 [디자인 속성 모델](design/property_model.md "CSS 속성 대응 및 예외 확인하기")에 둡니다.
 
 ---
 
@@ -947,7 +947,9 @@ Stellar 애플리케이션 자체 UI는 각 운영체제의 네이티브 접근�
 
 Stellar는 단일 패키지 파일이 아니라 프로젝트 폴더 자체를 엽니다.
 
-[ADR-0059](adr/ADR-0059-text-source-files-with-chunk-cache.md)에 따라 목표 Git 원본은 의미 단위 텍스트 파일이고 chunk는 `.stellar/cache/`의 파생 데이터입니다. 현재 macOS 앱에서 만든 [컴포넌트 정의](spec/component-source-v1.md)는 `design/components/`에 하나씩 저장하며, 앱·CLI·MCP가 같은 파일을 읽습니다. 일반 캔버스 문서는 아래 generation 형식으로 저장됩니다. [단일 View 텍스트 원본](spec/text-view-source-v1.md)은 명시적으로 내보내고 읽기 전용으로 검사할 수 있습니다. 프로젝트 전체의 기본 저장 전환은 의미 왕복·저장 복구·외부 변경 검증(V.10.4~V.10.7)을 거칩니다.
+[텍스트 원본](spec/text-source-v4.md "프로젝트의 YAML 파일 배치와 참조 규칙 확인하기")을 쓰는 프로젝트에서 앱·CLI·MCP는 같은 `design/**/*.stellar.yaml`을 읽습니다. Git은 View, [컴포넌트 정의](spec/component-source-v1.md "컴포넌트 정의 파일의 구조 확인하기"), 토큰 세트 등 의미 단위로 나뉜 원본과 프로젝트에 반입한 에셋을 추적합니다. 컴포넌트 정의는 하나당 파일 하나입니다. 이름이나 경로가 바뀌어도 파일 안의 StableId로 같은 대상을 식별합니다.
+
+아래는 대표적인 배치입니다. 큰 View에는 하위 파일이, 추가 문서가 있으면 `design/documents.stellar.yaml`과 `design/documents/<slug>/`가 생길 수 있습니다. 예전 `design/current`, `design/generations/`, `design/objects/`의 이전 규칙은 [ADR-0122 청크 캐시 이전](adr/ADR-0122-chunk-cache-out-of-git.md "청크 캐시 이전 결정과 적용 범위 확인하기")을 따릅니다.
 
 ```text
 ProjectName/
@@ -958,17 +960,22 @@ ProjectName/
 ├── .gitignore
 ├── .gitattributes
 ├── design/
-│   ├── components/            # 독립 컴포넌트 정의를 만든 경우
-│   │   └── <name>-<id-suffix>.stellar.yaml
-│   ├── current
-│   ├── generations/
-│   │   └── sha256-<manifest-hash>.starmanifest
-│   └── objects/
-│       └── <prefix>/sha256-<content-hash>.starchunk
+│   ├── document.stellar.yaml
+│   ├── pages/<page>/<view>.stellar.yaml
+│   ├── components/<name>-<hash12>.stellar.yaml
+│   ├── interfaces/<name>-<hash12>.stellar.yaml  # 선택 사항
+│   ├── tokens/<set>.stellar.yaml
+│   ├── assets/catalog.stellar.yaml
+│   └── context.stellar.yaml                     # 선택 사항
 ├── assets/
 │   └── <prefix>/sha256-<content-hash>.<ext>
 └── .stellar/
-    └── cache/                 # Git 제외
+    └── cache/                                  # Git 제외
+        ├── text-source.stamp
+        └── chunks/
+            ├── current
+            ├── generations/
+            └── objects/
 ```
 
 복구 스냅샷은 프로젝트 폴더가 아니라 운영체제별 Application Support 또는 App Data 영역에 저장합니다.
@@ -990,7 +997,7 @@ ProjectName/
 - Unicode NFC 정규화
 - 내부 경로 구분자는 `/`
 - 사용자 레이어 이름은 제한하지 않음
-- 실제 저장 경로는 StableId 또는 ContentHash 기반
+- 텍스트 원본은 형식별 이름 규칙을 따르고 에셋 파일은 ContentHash로 구분
 
 ### 19.3 심볼릭 링크
 
@@ -1070,7 +1077,7 @@ resolved:
 
 ### 21.1 선택한 모델
 
-ADR-0059 이후 Git 원본은 읽을 수 있는 속성과 StableId를 가진 결정론적 텍스트입니다. 아래 chunk 모델과 §21.2의 generation 원자성은 현재 기존 프로젝트 호환 경로에 적용되며, 전환 후 chunk는 텍스트에서 다시 만들 수 있는 로컬 cache 역할을 합니다. 다중 텍스트 파일의 원자성은 V.10.5의 저장 journal로 검증합니다. V.10.1~V.10.3의 단일 View 파일은 한 파일의 temp/fsync/rename으로 저장하고 미지원 의미를 거부합니다.
+[저장 경로](../crates/project/src/document_io/session.rs "원본 저장과 캐시 갱신 순서 확인하기")는 바뀐 원본 파일의 기준 해시를 확인하고 저장 저널을 사용해 한 거래로 기록합니다. 그 뒤 로컬 청크 캐시를 갱신하고 원본과 캐시의 대응 관계를 `.stellar/cache/text-source.stamp`에 기록합니다. 외부에서 원본이 바뀌면 새 원본을 기준으로 캐시를 다시 만들 수 있습니다. 아래 세대 교체와 정리는 로컬 캐시에 적용합니다.
 
 논리 식별과 물리 저장을 분리합니다.
 
@@ -1096,20 +1103,14 @@ Manifest mapping: ChunkId → ContentHash
 2. 각 청크 해시와 스키마 검증
 3. ChunkId → ContentHash를 담은 새 generation manifest 기록
 4. generation manifest 검증
-5. current.stellarref를 원자적으로 교체
+5. 캐시의 current 포인터를 원자적으로 교체
 ```
 
-앱은 완성된 하나의 generation만 읽습니다. 저장 중 종료되면 이전 `current.stellarref`가 계속 유효합니다.
+캐시는 완성된 세대 단위로 읽습니다. 원본 저장 후 캐시 갱신이 중단돼도 저장한 원본을 보존합니다.
 
 ### 21.3 정리
 
-참조되지 않는 청크는 보수적 mark-and-sweep으로 정리합니다. 다음에서 참조되는 객체는 제거하지 않습니다.
-
-- 현재 Working Tree generation
-- Git index에 준비된 generation
-- HEAD가 가리키는 프로젝트 상태
-- 복구 스냅샷
-- 현재 열려 있는 문서 Snapshot
+[캐시 정리](../crates/project/src/cache.rs "세대 보존과 캐시 정리 구현 확인하기")는 현재 세대, 최근 정상 세대와 stamp가 가리키는 세대를 보존하고 유예 기간이 지난 미참조 객체만 지웁니다. Git의 HEAD와 index는 각자 담고 있는 원본에서 해석합니다. 캐시 정리로 Git 원본이나 복구 스냅샷을 지우지 않습니다.
 
 ### 21.4 대안 비교와 선택 이유
 
@@ -1129,7 +1130,7 @@ Manifest mapping: ChunkId → ContentHash
 ### 22.1 지연 자동 저장
 
 - 완료된 편집은 즉시 인메모리 모델에 반영
-- 마지막 입력 뒤 짧은 debounce 후 변경 청크만 비동기 저장
+- 마지막 입력 뒤 짧은 대기 시간을 두고 바뀐 원본 파일만 비동기로 저장한 뒤 캐시 갱신
 - 연속 Drag·Scrub 중 디스크 쓰기 반복 금지
 - `Save Now`, 창 종료, 앱 비활성화 시 flush
 - 선택 변경은 파일에 저장하지 않음
@@ -1322,7 +1323,7 @@ Stellar가 수행합니다.
 1. 새 디렉터리 생성
 2. git init -b main
 3. stellar.yaml, stellar.lock.yaml, .gitignore, .gitattributes 생성
-4. 기본 프로젝트 generation 생성
+4. 기본 프로젝트 원본 생성
 5. 기본 파일 Stage
 6. 최초 Commit
 ```
@@ -1397,7 +1398,7 @@ Diff 예:
 1. 현재 Git index에서 Index Snapshot 구성
 2. 선택된 Semantic Change를 Index Snapshot에 적용
 3. 참조·스키마·컴포넌트·토큰 무결성 검증
-4. 결정론적으로 관련 파일·청크 직렬화
+4. 관련 원본 파일만 결정론적으로 직렬화
 5. 시스템 Git으로 blob 기록
 6. 임시 index 또는 공식 update-index 명령으로 경로 반영
 7. 성공 시 실제 index 갱신
@@ -2118,8 +2119,9 @@ AppKit + SwiftUI              WinUI 3 + C++/WinRT
 Project Folder = Git Worktree Root
 ├─ stellar.yaml
 ├─ stellar.lock.yaml
-├─ deterministic binary chunks
+├─ design/**/*.stellar.yaml
 ├─ content-addressed assets
+├─ .stellar/cache/chunks/ (local, Git-ignored)
 └─ real .git directory or gitfile
 ```
 
