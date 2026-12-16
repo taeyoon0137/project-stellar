@@ -5,15 +5,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-README_FILE="$ROOT_DIR/README.md"
-PRESET_README_FILE="$ROOT_DIR/assets/docs/README.preset.md"
+README_NAMES=(README README.ko)
 PRESET_HERO_FILE="$ROOT_DIR/assets/docs/readme-hero.preset.svg"
 HERO_FILE="$ROOT_DIR/assets/docs/readme-hero.svg"
 
-if [ ! -f "$PRESET_README_FILE" ]; then
-  echo "Error: README.preset.md file not found at $PRESET_README_FILE"
-  exit 1
-fi
+for name in "${README_NAMES[@]}"; do
+  if [ ! -f "$ROOT_DIR/assets/docs/$name.preset.md" ]; then
+    echo "Error: missing assets/docs/$name.preset.md" >&2
+    exit 1
+  fi
+done
 
 if [ ! -f "$PRESET_HERO_FILE" ]; then
   echo "Error: readme-hero.preset.svg file not found at $PRESET_HERO_FILE"
@@ -81,17 +82,19 @@ perl -MMIME::Base64=encode_base64 -0pe '
   s|<image\b(?=[^>]*\bhref="\./([^"]+)")[^>]*/>|embed_image($&, $1)|ge;
 ' "$ROOT_DIR" "$PROJECT_NAME" "$PRESET_HERO_FILE" > "$HERO_FILE"
 
-# Generate README.md:
+# Generate the English and Korean READMEs:
 # - substitute the repository URL
 # - rewrite ../../<path> source paths (relative to assets/docs/) to ./<path> for the root-level README
-perl -0pe '
-  BEGIN {
-    ($repository_url) = @ARGV;
-    @ARGV = @ARGV[1..$#ARGV];
-  }
+for name in "${README_NAMES[@]}"; do
+  perl -0pe '
+    BEGIN {
+      ($repository_url) = @ARGV;
+      @ARGV = @ARGV[1..$#ARGV];
+    }
 
-  s/\$\{repositoryUrl\}/$repository_url/g;
-  s|\.\./\.\./|./|g;
-' "$REPOSITORY_URL" "$PRESET_README_FILE" > "$README_FILE"
+    s/\$\{repositoryUrl\}/$repository_url/g;
+    s|\.\./\.\./|./|g;
+  ' "$REPOSITORY_URL" "$ROOT_DIR/assets/docs/$name.preset.md" > "$ROOT_DIR/$name.md"
+done
 
-echo "README.md and readme-hero.svg updated successfully"
+echo "README.md, README.ko.md and readme-hero.svg updated successfully"

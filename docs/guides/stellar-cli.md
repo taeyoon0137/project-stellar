@@ -1,226 +1,222 @@
-# `stellar` 명령 사용 안내
+# Guide to the `stellar` command
 
-이 문서는 headless 명령 `stellar`(package `stellar-cli`, `tools/stellar-cli`)의 현재 동작과 계획을
-설명합니다. 기존 `inspect` 실행 예시는 커밋 `993d7d0` 기준이며, 현재 명령 목록과
-고정 Frame HTML+CSS 경로는 코드·CLI 통합 테스트 기준입니다. 계획은
-[ADR-0005](../adr/ADR-0005-agent-tool-layers.md)와 구현 계획서 Phase XXIV에서 옮긴 내용입니다.
-두 부분을 섞지 않았습니다. 문서와 코드가 다르면 코드가 기준입니다.
+**English** · [한국어](stellar-cli.ko.md "Korean edition of the Stellar CLI guide")
 
-## 목차
+This guide describes the current behavior of the headless `stellar` command (package `stellar-cli` in `tools/stellar-cli`) and the plans for it.
+The original `inspect` examples use [commit `993d7d0`](https://github.com/taeyoon0137/project-stellar/commit/993d7d0603b6ce857fec9d0032295dfe247bf95a "Revision used for the inspect examples"). The current command list and the fixed Frame HTML+CSS export path follow the code and CLI integration tests.
+The plans appear separately and draw on [ADR-0005 on tool layers](../adr/ADR-0005-agent-tool-layers.md "Responsibilities of the CLI, MCP and in-app agents") and [Phase XXIV of the implementation plan](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xxiv-로드맵--headless-cli와-git-driver "Implementation tasks for the headless CLI and Git driver").
+If the documentation and the code disagree, the code takes precedence.
 
-- [요약](#요약)
-- [빌드와 실행](#빌드와-실행)
-- [명령](#명령)
-- [신뢰된 프로젝트를 MCP로 읽기](#신뢰된-프로젝트를-mcp로-읽기)
-- [지정 View의 고정 Frame HTML+CSS](#지정-view의-고정-frame-htmlcss)
-- [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령)
-- [출력 계약](#출력-계약)
-- [종료 코드](#종료-코드)
-- [inspect 오류 분류](#inspect-오류-분류)
-- [실행 예시](#실행-예시)
-- [스크립트에서 쓰는 법](#스크립트에서-쓰는-법)
-- [계획: ADR-0005 L1](#계획-adr-0005-l1)
-- [관련 코드와 문서](#관련-코드와-문서)
+## Contents
 
-## 요약
+- [Overview](#overview "How the CLI reads and writes projects without the app")
+- [Build and run](#build-and-run "Build the executable and run a command")
+- [Commands](#commands "Supported commands, arguments and aliases")
+- [Read a trusted project through MCP](#read-a-trusted-project-through-mcp "Query a trusted project through MCP")
+- [Export fixed Frames from a View as HTML and CSS](#export-fixed-frames-from-a-view-as-html-and-css "HTML and CSS export for fixed Frames")
+- [Render images and export files](#render-images-and-export-files "Render PNG or SVG and write generated code")
+- [Output contract](#output-contract "Output streams and the JSON response envelope")
+- [Exit codes](#exit-codes "Command outcomes and their numeric codes")
+- [Inspect errors](#inspect-errors "Causes and codes for project inspection errors")
+- [Examples](#examples "Sample project and command output")
+- [Scripting](#scripting "Read JSON responses in a shell script")
+- [Planned scope of ADR-0005 Layer 1](#planned-scope-of-adr-0005-layer-1 "Responsibilities and planned work for the command line")
+- [Related code and documents](#related-code-and-documents "Source files and design references for the CLI")
 
-- `stellar`는 ADR-0005의 L1 도구입니다. AI와 무관한 headless 파일 도구이고, 실행 중인 앱 없이
-  core crate로 프로젝트 파일을 직접 다룹니다.
-- Cargo package와 library 이름은 `stellar-cli`이고, 실행 파일 이름만 `stellar`입니다
-  (`tools/stellar-cli/Cargo.toml`의 `[[bin]] name = "stellar"`).
-- 현재 명령은 아래 표와 `stellar --help`에서 확인합니다. `export-web`은 지정 View의 고정 Free Frame·
-  Fragment·Rectangle의 HTML+CSS를 읽기 전용으로 만듭니다.
-  `apply`, `migrate`, `text-source`에는 쓰기 동작이 있습니다.
-- 앱 UI, GUI, 네트워크 없이 동작합니다. 내부 직접 의존은 `stellar-ops`이고 외부 crate 직접 의존은 없습니다.
-- 명령이 실행되면 stdout에는 결과 JSON 한 줄(schema `stellar-cli/result` v1)만, stderr에는 사람이
-  읽는 진단만 씁니다. 텍스트 출력은 도움말뿐이고, 사용법 오류는 stderr에만 씁니다.
+## Overview
 
-## 빌드와 실행
+- `stellar` is the Layer 1 (L1) tool in [ADR-0005 on tool layers](../adr/ADR-0005-agent-tool-layers.md#1-3계층-구조와-의존-방향 "Responsibilities of the CLI, MCP and in-app agents"). It works independently of AI and uses core crates to access project files
+  directly without a running app.
+- The Cargo package and library are named `stellar-cli`. The executable is named `stellar`
+  (`[[bin]] name = "stellar"` in `tools/stellar-cli/Cargo.toml`).
+- The table below and `stellar --help` list the current commands. The read-only `export-web` command produces HTML and CSS
+  for fixed Free Frames, Fragments and Rectangles in a specified View.
+  `apply`, `migrate` and `text-source` support write operations.
+- The CLI runs without the app. Its [direct dependencies](../../tools/stellar-cli/Cargo.toml "Build settings and dependencies of the CLI package") are the internal crates `stellar-ops` and `stellar-diagnostics`.
+- Each command writes a single line of JSON to stdout (schema `stellar-cli/result` v1) and human-readable diagnostics to stderr.
+  Only help uses plain text on stdout. Usage errors go exclusively to stderr.
+
+## Build and run
 
 ```sh
-# 실행 파일 target/debug/stellar를 만듭니다.
+# Build the executable at target/debug/stellar.
 cargo build -p stellar-cli
 
-# 빌드와 실행을 한 번에 합니다.
+# Build and run in one step.
 cargo run -q -p stellar-cli -- --help
 ```
 
-- 저장소 밖 디렉터리에서 실행하려면 `cargo run -q --manifest-path <저장소>/Cargo.toml -p stellar-cli -- <명령>`처럼
-  workspace manifest를 지정하거나, 빌드된 `target/debug/stellar`를 직접 실행합니다.
-- 사용자 셸 PATH에 `stellar`를 설치하는 기능은 아직 없습니다. 계획은 [배포와 설치](#배포와-설치)를
-  봅니다.
-- 인자는 UTF-8이어야 합니다. UTF-8이 아닌 인자는 panic 없이 사용법 오류(64)로 끝납니다.
-- 테스트(`tests/headless_help.rs`)는 환경 변수를 모두 지우고(HOME, PATH, DISPLAY, TMPDIR 없음) 빈
-  작업 디렉터리와 닫힌 stdin으로 도움말이 성공하는지 확인합니다.
+- Outside the repository, specify the workspace manifest with `cargo run -q --manifest-path <repo>/Cargo.toml -p stellar-cli -- <command>`
+  or run the built executable at `target/debug/stellar` directly.
+- The macOS shell includes [installer logic](../../apps/macos/Stellar/StellarCommandInstaller.swift "Command installation in the macOS shell"). The examples below assume the command is already on your PATH. See [Distribution and installation](#distribution-and-installation "Plans for macOS distribution and command installation").
+- Arguments must be UTF-8. Invalid UTF-8 produces a usage error (64) without a panic.
+- The test in `tests/headless_help.rs` checks that help succeeds in an empty working directory with stdin closed
+  and all environment variables cleared, including HOME, PATH, DISPLAY and TMPDIR.
 
-## 명령
+## Commands
 
-형식은 `stellar <명령> [인자]`입니다. 첫 인자가 명령이고, 전역 옵션은 없습니다.
-명령별 옵션은 `stellar --help`에 표시합니다.
+Use `stellar <command> [arguments]`. The first argument selects the command. There are no global options.
+Run `stellar --help` to see command-specific options.
 
-| 명령 | 같은 뜻의 인자 | 인자 | 출력 |
+| Command | Aliases | Arguments | Output |
 |---|---|---|---|
-| `help` | `--help`, `-h` | 없음 | stdout에 텍스트 도움말, 종료 코드 0 |
-| `version` | `--version`, `-V` | 없음 | stdout에 결과 JSON |
-| `inspect` | 없음 | `<경로> [--structure]` | 프로젝트 검사, 구조·revision |
-| `query` | 없음 | `<경로> <대상>` | project·tree·node·tokens·components 및 component ID별 정의 조회 |
-| `validate` | 없음 | `<경로>` | 저장 문서 검증 |
-| `semantic-diff` | 없음 | `<base> <target>` | 의미 차이 |
-| `semantic-merge` | 없음 | `<base> <ours> <theirs>` | 메모리 내 merge·conflict |
-| `migrate` | 없음 | `<경로> [--check]` | 스키마 migration 또는 판정 |
-| `diff-summary` | 없음 | `<base> <target> [--output <파일>] [--include-content]` | 요약 artifact |
-| `ci` | 없음 | `<경로>` | lockfile·문서·migration 검사 |
-| `apply` | 없음 | `<경로> <입력 파일 또는 -> [--dry-run]` | transaction 검증·저장 또는 diff |
-| `component-source` | 없음 | `create <폴더> <이름> <id> <root-id>`, `check <폴더>`, `resize <파일> <원본 hash> <너비> <높이>`, `set-fill <파일> <원본 hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이>` | 컴포넌트별 파일 생성·라이브러리 재조립·root Frame 크기 수정·root Frame 채우기 수정·중첩 Free Frame 추가. [컴포넌트 원본 형식](../spec/component-source-v1.md) |
-| `text-source` | 없음 | `export <프로젝트> <새 파일>`, `check <파일>` | 단일 View 텍스트 원본 생성·읽기 전용 검사. [문법과 지원 범위](../spec/text-view-source-v1.md) |
-| `export-web` | `export web` | `<경로> <문서 id> <View id> [--frame <Frame id>]` | 고정 Free Frame·Rectangle HTML+CSS·revision·진단. `--frame`은 View 안 Frame 하나의 subtree만 투영 |
-| `render` | `export png`, `export svg` | `<경로> <문서 id> <View id> --output <파일> [--format png\|svg] [옵션]` | 저장 View를 PNG·SVG 파일로 저장. [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령) |
-| `export` | 없음 | `png\|svg\|web\|styles\|swiftui\|appkit\|compose <경로> <문서 id> <View id> [옵션]` | 내보내기 명령 체계. `--out-dir`로 생성 코드 파일 쓰기 |
+| `help` | `--help`, `-h` | None | Plain-text help on stdout, exit code 0 |
+| `version` | `--version`, `-V` | None | JSON result on stdout |
+| `inspect` | None | `<path> [--structure]` | Project inspection, structure and revision |
+| `query` | None | `<path> <target>` | Queries for project, tree, node, tokens, components and individual definitions by component ID |
+| `validate` | None | `<path>` | Validation of saved documents |
+| `semantic-diff` | None | `<base> <target>` | Semantic differences |
+| `semantic-merge` | None | `<base> <ours> <theirs>` | In-memory merge and conflicts |
+| `migrate` | None | `<path> [--check]` | Schema migration or migration check |
+| `diff-summary` | None | `<base> <target> [--output <file>] [--include-content]` | Summary artifact |
+| `ci` | None | `<path>` | Lockfile, document and migration checks |
+| `apply` | None | `<path> <input-file or -> [--dry-run]` | Transaction validation followed by a save or a diff |
+| `component-source` | None | `create <folder> <name> <id> <root-id>`, `check <folder>`, `resize <file> <source-hash> <width> <height>`, `set-fill <file> <source-hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <file> <source-hash> <parent-id> <new-id> <name> <width> <height>` | Create per-component files, reassemble the library, change root Frame size or fill, or add a nested Free Frame. See [Component source format](../spec/component-source-v1.md "Component file layout and editing rules"). |
+| `text-source` | None | `export <project> <new-file>`, `check <file>` | Create a single-View text source or check it read-only. See [Syntax and coverage](../spec/text-view-source-v1.md "Single-View syntax and limitations"). |
+| `export-web` | `export web` | `<path> <document-id> <View-id> [--frame <Frame-id>]` | HTML and CSS for fixed Free Frames and Rectangles, revision and diagnostics. `--frame` limits the export to one Frame subtree in the View. |
+| `render` | `export png`, `export svg` | `<path> <document-id> <View-id> --output <file> [--format png\|svg] [options]` | Write a saved View to a PNG or SVG file. See [Render images and export files](#render-images-and-export-files "Render formats and output options"). |
+| `export` | None | `png\|svg\|web\|styles\|swiftui\|appkit\|compose <path> <document-id> <View-id> [options]` | Export subcommands. Use `--out-dir` to write generated code to files. |
 
-명령이 없거나(`stellar`만 실행) 알 수 없는 명령이면 사용법 오류(64)입니다.
+Running `stellar` alone or specifying an unknown command produces a usage error (64).
 
-`apply`의 `commands` 배열에는 Frame 크기를 JSON 숫자로 지정하는
-`set-frame-size`(`node`, `width`, `height`)와 local 변환을 지정하는
-`set-frame-transform`(`node`, `a`, `b`, `c`, `d`, `tx`, `ty`)를 넣을 수 있습니다.
-`set-frame-transform`은 Frame 위치와 transform을 분리하는 IX.11.9 이후 위치·`transform` longhand 명령으로 대체합니다.
-한 축만 바꾸려면 `set-frame-width`(`node`, `width`) 또는 `set-frame-height`(`node`, `height`)를 사용합니다.
-숫자는 모델의 `f32`로 변환하며 무한대가 되면 거부하고, `width`·`height`는 비음수여야 합니다. 변환은
-`(x, y)`를 `(a*x + c*y + tx, b*x + d*y + ty)`로 보냅니다. Frame이 아닌 node에 적용하면 transaction 전체를 거부합니다.
-Text 레이어 본문은 `replace-text`(`node`, Unicode scalar 정수 `start`와 `end`, 문자열 `text`)로 교체합니다.
-같은 위치의 `start`·`end`는 삽입, 빈 `text`는 삭제이고, 잘못된 범위나 node 종류는 transaction 전체를 거부합니다.
-프로젝트 컴포넌트는 `insert-component-instance`(`parent`, `component`, `source_hash`, `x`, `y`)로 배치합니다.
-`component`와 `source_hash`는 `stellar query . components`가 보고한 정의 ID와 그 원본 파일의 hash입니다.
-인스턴스는 `parent`의 마지막 자식이 되고, 위치 `(x, y)`는 부모 좌표계의 평행이동으로 저장됩니다.
-적용할 때 정의가 없거나 원본 hash가 다르면 `component-source-changed`(65)로 거부하고 아무것도 쓰지 않습니다.
-registry 속성 하나는 `set-property`(`node`, `property`, `value`)로 CSS 값 그대로 바꿉니다. `property`는 registry 이름
-(`width`, `background-color`, `border-top-left-radius`) 또는 numeric key(`0x010a`)이고, `value`는 CSS 값 텍스트(`12px`,
-`#ff0000`)입니다. `stellar css paste`와 같은 경로로 command가 되며, 받지 못한 값·속성은 이유 코드(`unsupported-unit`,
-`not-applicable` 등)와 함께, 묶음 key(`0x0101` 등)는 `bundle-key-reference`와 함께 거부합니다. numeric key는 그 node의
-속성이어야 합니다. Frame에 Shape의 `0x0301`(`width`)처럼 이름만 같은 다른 범위의 key를 보내면 `not-applicable`입니다.
+The `commands` array in `apply` accepts `set-frame-size` (`node`, `width`, `height`) for Frame dimensions as JSON numbers and
+`set-frame-transform` (`node`, `a`, `b`, `c`, `d`, `tx`, `ty`) for a local transform.
+After [IX.11.9 on Frame position migration](../task-reports/IX.11.9.md "Separating Frame position from its transform") separates Frame position from its transform, position and `transform` longhand commands will replace `set-frame-transform`.
+To change one dimension, use `set-frame-width` (`node`, `width`) or `set-frame-height` (`node`, `height`).
+The CLI converts numbers to the model’s `f32` type and rejects values that become infinite. Both `width` and `height` must be nonnegative.
+The transform maps `(x, y)` to `(a*x + c*y + tx, b*x + d*y + ty)`. Targeting a node other than a Frame rejects the entire transaction.
 
-`query node`의 `properties[].path`와 `semantic-diff`·`apply` 변경 항목의 `path`는 registry 이름(CSS longhand 또는
-Stellar 이름)이고, `key`는 같은 경로의 numeric key(`0x0108`)입니다. registry에 없는 semantic 전용 key(`0xe001` 표시
-여부 등)는 `path`도 numeric입니다.
+Use `replace-text` to change the contents of a Text layer. It takes `node`, integer Unicode scalar offsets `start` and `end`, and a string `text`.
+Equal `start` and `end` offsets insert text. An empty `text` deletes the range. An invalid range or node kind rejects the entire transaction.
 
-잠긴 node는 앱과 같은 D8 잠금 규칙(잠긴 node·잠긴 조상 아래 수정 거부, 해제는 `set-locked`)으로 보호합니다(사용자
-결정 D8). root Frame·흐름 부모·숨긴 조상 처리는 앱과 다를 수 있습니다(아래 마지막 항목). 판정은 요청을 시작할 때의
-문서와 적용 결과를 비교해 합니다.
+Use `insert-component-instance` (`parent`, `component`, `source_hash`, `x`, `y`) to place a project component.
+The `component` and `source_hash` values are the definition ID and source file hash reported by `stellar query . components`.
+The instance becomes the last child of `parent`. Its position `(x, y)` is stored as a translation in the parent’s coordinate system.
+If the definition is missing or its source hash has changed when the transaction is applied, the CLI returns `component-source-changed` (65) and writes nothing.
 
-- 자신이나 조상이 잠긴 node의 값(이름·표시·크기·변환·Text 본문·modifier 등)을 바꾸거나, 지우거나, 다른 부모로
-  옮기는 command를 거부합니다. 잠기지 않은 node를 지워도 그 아래에 잠긴 node가 있으면 거부합니다.
-- 잠긴 node나 잠긴 조상 아래 node를 새 부모로 하는 삽입(`insert-component-instance`, canonical `insert-node`·
-  `duplicate-subtree` 등)과 이동(`move-node`)을 거부합니다.
-- `set-locked`로 `locked`만 바꾸는 것은 조상이 잠기지 않은 node에만 허용합니다. 잠긴 조상 아래 node는 잠그거나 풀
-  수 없습니다.
-- 같은 요청에서 잠금을 풀고 그 node를 함께 바꾸는 것도 거부합니다. 해제(`set-locked`, `locked: false`)를 별도
-  `apply`로 먼저 적용한 뒤 편집합니다.
-- 어느 command가 걸려도 transaction 전체를 `rejected-command`(1)로 거부하고 아무것도 쓰지 않습니다. `--dry-run`도
-  같은 판정을 합니다. 오류 message의 command 번호(`command #n`)는 잠금을 처음 어긴 command입니다.
-- `component-source`의 잠금 거부(`resize`·`set-fill`의 잠긴 root, `add-frame`의 잠긴 부모·조상)는 같은 규칙이지만
-  그 명령의 원본 오류 `text-source-invalid`(65)로 보고합니다. `apply`의 잠금 거부를 다른 command 거부와 같은 1로
-  두는 것은 아래 계획 의미 표(1 = 거부된 command)를 따른 것입니다. 두 명령의 오류 코드를 하나로 맞출지는 종료
-  코드 표를 소유한 XXIV.1.2에서 정합니다.
-- 판정 구현은 아직 네 곳에 따로 있습니다. `apply`는 `stellar_ops::apply`의 결과 비교(`locked_change`), 앱 속성
-  패널은 `stellar_commands::lock::NodeLock`, 캔버스는 runtime `editable_ancestry`, 앱 Layers·삭제·붙여넣기는 runtime
-  검사를 씁니다. 위 D8 규칙은 같지만 root Frame·흐름 부모·숨긴 조상 처리는 서로 다릅니다. 예를 들어 root Frame의
-  `locked` 토글은 `apply`와 속성 패널은 허용하고 Layers는 거부하므로, CLI로 잠근 root는 앱 Layers에서 풀 수
-  없습니다. 캔버스는 숨긴 조상이나 흐름 부모 아래 node의 이동도 거부하지만 `apply`는 거부하지 않습니다.
-  잠긴 자손을 가진 subtree의 복제(`duplicate-subtree`)는 앱의 ⌘D·Option 드래그와 같이 허용합니다(ADR-0070 결정 5).
-  판정을 하나로 모으는 일은 UX WBS UX.3.11이고, user command validator 거부(XIX.4.3)도 그 판정을 씁니다.
+Use `set-property` (`node`, `property`, `value`) to change a single registry property with a CSS value.
+The `property` argument accepts a registry name (`width`, `background-color`, `border-top-left-radius`) or a numeric key (`0x010a`).
+The `value` argument contains CSS text such as `12px` or `#ff0000`.
+The same code path as `stellar css paste` produces the command. Unsupported values and properties return a reason code such as
+`unsupported-unit` or `not-applicable`. Bundle keys such as `0x0101` return `bundle-key-reference`.
+Numeric keys must belong to the target node. Sending the Shape key `0x0301` (`width`) to a Frame returns `not-applicable`, even though both use the same property name.
+
+In `query node`, `properties[].path` holds a registry name (a CSS longhand or Stellar name). The same applies to `path` on changes
+in `semantic-diff` and `apply`. The `key` field gives the numeric key for that path, such as `0x0108`.
+Semantic-only keys outside the registry, such as `0xe001` for visibility, also use a numeric `path`.
+
+The CLI follows the app’s [D8 locking rules](../adr/ADR-0070-inspector-css-property-surface.md#decision "Editing restrictions for locked nodes and descendants"). It rejects edits to locked nodes and their descendants.
+Use `set-locked` to unlock a node. Handling of root Frames, flow layout parents and hidden ancestors can differ from the app, as described in the last item below.
+The check compares the document at the start of the request with the proposed result.
+
+- If a node or any ancestor is locked, commands cannot change its values (name, visibility, size, transform, Text content, modifiers and so on),
+  delete it or move it to a different parent. Deleting an unlocked node also fails if it contains a locked descendant.
+- Insertions (`insert-component-instance`, canonical `insert-node`, `duplicate-subtree` and similar operations) and moves (`move-node`)
+  cannot use a locked node or a node under a locked ancestor as the new parent.
+- `set-locked` may change just the `locked` field when no ancestor is locked. Nodes under a locked ancestor can neither be locked nor unlocked.
+- Unlocking a node and editing it in the same request also fails. First submit a separate `apply` with `set-locked` and `locked: false`, then edit the node.
+- A violation by any command rejects the whole transaction with `rejected-command` (1) and writes nothing. The same check runs under `--dry-run`.
+  The command number (`command #n`) in the error message identifies the first command to violate a lock.
+- The same rules apply to `component-source` when `resize` or `set-fill` targets a locked root or `add-frame` targets a locked parent or ancestor.
+  That command reports its source error `text-source-invalid` (65). The `apply` command uses 1 for all rejected commands, including lock violations,
+  following the planned meanings in the table below. The [XXIV.1.2 exit code task](../task-reports/XXIV.1.2.md "Exit codes and the JSON output contract") defines the table and covers whether these codes should match.
+- The original locking policy described four separate implementations. `apply` compares results through `locked_change` in `stellar_ops::apply`.
+  The app’s properties panel uses `stellar_commands::lock::NodeLock`. The canvas uses the runtime’s `editable_ancestry`.
+  The Layers panel, delete and paste operations use runtime checks. All follow [D8 locking rules](../adr/ADR-0070-inspector-css-property-surface.md#decision "Editing restrictions for locked nodes and descendants") but differ for root Frames, flow layout parents and hidden ancestors.
+  For example, `apply` and the properties panel allow toggling `locked` on a root Frame. Layers rejects this, so Layers cannot unlock a root locked through the CLI.
+  The canvas also rejects moving a node under a hidden ancestor or a flow layout parent, while `apply` allows it.
+  Duplicating a subtree with locked descendants (`duplicate-subtree`) is allowed, as in the app’s ⌘D and Option-drag actions ([ADR-0070, decision 5 on locking](../adr/ADR-0070-inspector-css-property-surface.md#decision "Duplication and deletion with locked descendants")).
+  [UX.3.11 on shared lock checks](../adr/ADR-0070-inspector-css-property-surface.md#개정2026-11-18-ux311 "Amendment on shared edit permissions") records the shared implementation. The user command validator ([XIX.4.3 Lock checks](../task-reports/XIX.4.3.md "Validation of user edits to locked subtrees")) uses the same check for rejections.
 
 ### `help`
 
-- 도움말 텍스트를 stdout에 쓰고 0으로 끝납니다. 내용은 `tools/stellar-cli/tests/fixtures/help.txt`
-  snapshot과 같아야 합니다.
-- 도움말에는 명령 목록, stdout·stderr 역할, 종료 코드 표가 들어 있습니다.
-- 인자를 붙이면(`stellar help extra`) 사용법 오류(64)입니다.
-- stdout 쓰기에 실패하면 74(`ioerr`)로 끝납니다.
+- Writes plain-text help to stdout and exits with 0. The output must match the snapshot in `tools/stellar-cli/tests/fixtures/help.txt`.
+- Help lists commands, the roles of stdout and stderr, and an exit code table.
+- An extra argument (`stellar help extra`) produces a usage error (64).
+- A failure to write to stdout returns 74 (`ioerr`).
 
 ### `version`
 
-인자를 받지 않습니다. 성공하면 `result`는 다음 object입니다.
+This command takes no arguments. On success, `result` contains the following fields.
 
-| key | 값 |
+| Key | Value |
 |---|---|
-| `name` | package 이름. 현재 `"stellar-cli"`(`CARGO_PKG_NAME`) |
-| `version` | package 버전. 현재 `"0.0.0"`(`CARGO_PKG_VERSION`) |
-| `output_schema_version` | 결과 envelope schema 버전. 현재 `1` |
+| `name` | Package name, currently `"stellar-cli"` (`CARGO_PKG_NAME`) |
+| `version` | Package version, currently `"0.0.0"` (`CARGO_PKG_VERSION`) |
+| `output_schema_version` | Result envelope schema version, currently `1` |
 
 ### `inspect`
 
-`stellar inspect <경로>`는 경로의 프로젝트 root와 `stellar.yaml`을 읽기 전용으로 검사합니다.
-`stellar_project::probe::probe_project`(IV.5.1 probe)를 호출하며, 문서 청크(`design/` 등)는
-읽지 않습니다.
+`stellar inspect <path>` performs a read-only check of the project root and `stellar.yaml` at the given path.
+It calls `stellar_project::probe::probe_project` ([IV.5.1 Project probe](../task-reports/IV.5.1.md "Initial checks for the manifest and Git root")) and skips document chunks such as those under `design/`.
 
-**인자 규칙**
+**Arguments**
 
-- 경로가 정확히 하나 있어야 합니다. 없으면 사용법 오류(64)입니다.
-- 인자가 하나이고 `-`로 시작하면 알 수 없는 옵션으로 보고 64로 끝납니다. 단 `-` 한 글자는
-  표준 입력이 아니라 `-`라는 이름의 경로로 다룹니다.
-- 인자가 둘 이상이면 "경로 하나만 받습니다"라는 사용법 오류(64)입니다. 그래서
-  `stellar inspect --json demo-project`는 옵션 오류가 아니라 인자 개수 오류로 보고됩니다.
+- Supply exactly one path. Omitting it produces a usage error (64).
+- If a single argument starts with `-`, the CLI treats it as an unknown option and exits with 64.
+  A lone `-` is a literal path named `-` and does not read stdin.
+- Two or more arguments produce the usage error “경로 하나만 받습니다” (only one path allowed, exit code 64).
+  For example, `stellar inspect --json demo-project` reports an argument count error before checking the option.
 
-**검사 순서**
+**Inspection order**
 
-1. 경로의 metadata를 읽습니다. 실패하면 io 오류 종류로 종료 코드를 정합니다. 경로가 없으면
-   66 `no-input`, 권한이 없으면 77 `no-permission`, 그 밖에는 `io-error`입니다.
-2. 경로가 디렉터리가 아니면 1 `not-a-stellar-project`이고, 진단 코드는 `not-a-directory`입니다.
-3. root를 검증합니다(`stellar_project::root::validate_project_root`).
-   - 같은 경로에 일반 파일 `stellar.yaml`이 없으면 진단 `missing-manifest`입니다.
-   - `stellar.yaml`이 있으면 `.git`을 봅니다. 디렉터리면 `git_link`가 `"directory"`, 파일(gitfile)이면
-     `"gitfile"`입니다. 둘 다 아니면 진단 `missing-git`입니다.
-   - `.git`이 있는지만 확인합니다. `.git`의 내용은 검사하지 않고 Git도 실행하지 않습니다.
-   - 실패하면 종료 코드는 1, `error.code`는 `not-a-stellar-project`입니다.
-4. `stellar.yaml`을 최대 1 MiB(`MAX_INPUT_BYTES` = 1024 × 1024 bytes)까지만 읽습니다.
-   - 파일 크기가 상한을 넘으면 내용을 읽기 전에 거부합니다. 65 `manifest-syntax`, 진단
-     `input-too-large`입니다.
-   - 열기·읽기에 실패하면 `manifest-read`이고, 종료 코드는 io 오류 종류로 정합니다(권한 없음이면 77).
-   - 내용이 UTF-8이 아니면 `manifest-read`이고 종료 코드는 65입니다(io 오류 종류 `InvalidData`).
-5. 제한 YAML loader로 parse합니다. 실패하면 65 `manifest-syntax`입니다. 진단 코드는 loader 오류
-   종류이고, 메시지는 `<행>행 <열>열: <설명>` 형식입니다. 오류 종류는 `anchor`, `alias`,
+1. [Read the path metadata](../../crates/ops/src/snapshot.rs "Handling input paths in inspect"). On failure, the I/O error kind determines the exit code. A missing path produces 66 `no-input`,
+   a permission failure produces 77 `no-permission`, and other errors produce `io-error`.
+2. [If the path is not a directory](../../crates/ops/src/snapshot.rs "Directory checks and failure responses"), return 1 `not-a-stellar-project` with diagnostic code `not-a-directory`.
+3. [Validate the root](../../crates/project/src/root.rs "Checking the project manifest and Git root") with `stellar_project::root::validate_project_root`.
+   - The path must contain a regular file named `stellar.yaml`. Otherwise the diagnostic is `missing-manifest`.
+   - If `stellar.yaml` exists, inspect `.git`. A directory sets `git_link` to `"directory"` and a file (gitfile) sets it to
+     `"gitfile"`. Any other result produces `missing-git`.
+   - Check only for the presence of `.git`. The command neither reads its contents nor runs Git.
+   - On failure, the exit code is 1 and `error.code` is `not-a-stellar-project`.
+4. [Read up to 1 MiB of `stellar.yaml`](../../crates/project/src/probe.rs "Reading the manifest within a size limit") (`MAX_INPUT_BYTES` = 1024 × 1024 bytes).
+   - Reject an oversized file before reading the contents. Return 65 `manifest-syntax` with the diagnostic `input-too-large`.
+   - Failure to open or read the file returns `manifest-read`. The I/O error kind determines the exit code (77 for permission denied).
+   - Non-UTF-8 content returns `manifest-read` with exit code 65 (I/O error kind `InvalidData`).
+5. Parse the manifest with the [restricted YAML loader](../../crates/project/src/yaml/loader.rs "Supported YAML syntax and error types"). Failure returns 65 `manifest-syntax`. The diagnostic code is the loader error kind.
+   The message format is `<행>행 <열>열: <설명>` (line, column and description). Error kinds include `anchor`, `alias`,
    `custom-tag`, `merge-key`, `non-scalar-key`, `duplicate-key`, `multiple-documents`,
    `empty-document`, `parse`, `input-too-large`, `non-printable`, `nesting-too-deep`,
-   `lookahead-too-large`입니다.
-6. 매니페스트 스키마를 검증합니다. 실패하면 65 `manifest-schema`, 진단 코드 `schema`입니다. 필수
-   최상위 필드는 `schema_version`, `project`, `target_profiles`, `dependencies`이고, 알 수 없는 키는
-   거부합니다.
+   and `lookahead-too-large`.
+6. [Validate the manifest schema](../../crates/project/src/manifest.rs "Required fields and manifest schema rules"). Failure returns 65 `manifest-schema` with diagnostic code `schema`. The required top-level fields are
+   `schema_version`, `project`, `target_profiles` and `dependencies`. Unknown keys are rejected.
 
-**성공 결과**
+**Successful result**
 
-| key | 값 |
+| Key | Value |
 |---|---|
-| `manifest_schema_version` | `stellar.yaml`의 `schema_version` |
+| `manifest_schema_version` | The `schema_version` field in `stellar.yaml` |
 | `project` | `{"id", "name"}` |
-| `git_link` | `"directory"` 또는 `"gitfile"` |
-| `target_profiles` | `{"id", "platform", "minimum_os", "baseline"}` 배열. 값이 없는 선택 필드는 `null` |
-| `dependencies` | `{"name", "source", "version"}` 배열 |
+| `git_link` | `"directory"` or `"gitfile"` |
+| `target_profiles` | An array of `{"id", "platform", "minimum_os", "baseline"}` objects. Absent optional fields are `null`. |
+| `dependencies` | An array of `{"name", "source", "version"}` objects |
 
-stdout JSON에는 입력 경로를 넣지 않습니다. 의존성의 `repository` URL과 `library_id`도 출력하지
-않습니다. 입력 경로는 stderr 진단에만 나타납니다.
+The JSON on stdout omits the input path, each dependency’s `repository` URL and its `library_id`.
+The input path appears only in diagnostics on stderr.
 
-## 신뢰된 프로젝트를 MCP로 읽기
+## Read a trusted project through MCP
 
-`stellar-mcp`는 앱이 닫혀 있어도 디스크에 저장된 프로젝트 구조, 문서 노드, 프로젝트 안의 opt-in 컴포넌트 원본을 읽을 수 있습니다.
-대상은 실행 인자로 준 프로젝트 루트(절대 경로) 하나이고, 그 폴더가 현재 OS 사용자의 신뢰 등록에 있어야 합니다.
-같은 프로젝트 ID의 작업 폴더(Git worktree 등)가 여러 개 신뢰돼 있어도 루트마다 따로 고를 수 있습니다.
-절대 경로가 아니면 종료 코드 64, 신뢰 등록이 없거나 매니페스트 ID가 등록과 다르면 77로 끝납니다.
+`stellar-mcp` can read the saved project structure, document nodes and opt-in component sources inside a project even when the app is closed.
+Pass one project root as an absolute path. The current OS user must have registered that folder as trusted.
+If several trusted working folders share the same project ID, such as Git worktrees, you can select each root independently.
+A relative path returns 64. A missing trust record or a manifest ID that differs from the registered ID returns 77.
 
-저장소에서 빌드할 때는 `cargo build -p stellar-cli -p stellar-mcp`로 두 실행 파일을 만듭니다.
-아래 명령에서 파일이 `PATH`에 없으면 `target/debug/stellar-mcp`를 사용합니다.
+When building in the repository, run `cargo build -p stellar-cli -p stellar-mcp` to produce both executables.
+If the executable is outside your `PATH`, use `target/debug/stellar-mcp` in the command below.
 
 ```sh
 stellar-mcp --connection-info --project /path/to/project
 ```
 
-외부 MCP 클라이언트의 stdio 서버 설정에서 `command`는 이 명령이 출력한 실행 경로를 사용합니다.
-출력의 `args`에는 지정한 프로젝트의 절대 경로와 headless 모드 인자가 들어 있습니다.
+For the external MCP client’s stdio server configuration, set `command` to the executable path printed by this command.
+The output’s `args` array includes the absolute project path and headless mode arguments.
 
 ```json
 ["--headless", "--project", "/path/to/project"]
 ```
 
-다음은 클라이언트가 같은 stdio 세션에 보내는 JSON-RPC 메시지입니다. 요청 4의 응답에서
-`result.contents[0].text`를 JSON으로 파싱하고, 원하는 `documents[].id`를 요청 5의 URI에 넣습니다.
+The client sends the following JSON-RPC messages in the same stdio session. Parse `result.contents[0].text` from the response
+to request 4 as JSON. Use the desired `documents[].id` in the URI for request 5.
 
 ```jsonl
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}
@@ -231,29 +227,32 @@ stellar-mcp --connection-info --project /path/to/project
 {"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"stellar://documents/00000000-0001-7000-8000-000000000001?limit=1"}}
 ```
 
-커밋 `bc5b2db2`의 격리된 신뢰 프로젝트에서 받은 응답의 주요 필드입니다.
+These are the key response fields from an isolated trusted project at [commit `bc5b2db2`](https://github.com/taeyoon0137/project-stellar/commit/bc5b2db2a5553f43a8fb7d6812920436a1a29eb8 "Revision used for the MCP response examples").
 
-| 요청 ID | 응답 |
+| Request ID | Response |
 |---|---|
 | 1 | `protocolVersion = "2025-11-25"`, `capabilities = {"resources":{}}` |
 | 2 | `resources[0].uri = "stellar://project/structure"` |
 | 3 | `resourceTemplates[0].uriTemplate = "stellar://documents/{document}{?cursor,limit}"` |
-| 4 | 본문의 `documents[0].id = "00000000-0001-7000-8000-000000000001"`, `revision.generation = 1` |
-| 5 | 본문의 `offset = 0`, `items` 1개, `revision.generation = 1`, 다음 페이지용 `next_cursor` 문자열 |
+| 4 | Body containing `documents[0].id = "00000000-0001-7000-8000-000000000001"` and `revision.generation = 1` |
+| 5 | Body containing `offset = 0`, one entry in `items`, `revision.generation = 1` and a `next_cursor` string for the next page |
 
-다음 페이지가 필요하면 같은 문서 URI의 `cursor`에 반환된 `next_cursor`를 넣습니다.
-`next_cursor`가 `null`이면 마지막 페이지입니다. 이 모드는 저장된 데이터만 읽으며
-에디터의 현재 선택이나 미저장 편집은 노출하지 않습니다.
+To read another page, pass the returned `next_cursor` as `cursor` on the same document URI.
+A `null` value for `next_cursor` marks the last page. This mode reads only saved data.
+It never exposes the current editor selection or unsaved edits.
 
-### 프로젝트 컴포넌트 조회
+### Query project components
 
-`stellar query . components`는 프로젝트의 `design/components/*.stellar.yaml`을 StableId 순서로 읽습니다. headless MCP에서 `resources/list`의 `stellar://components`를 선택하면 동일한 항목을 읽습니다. 각 `source_hash`는 현재 Git 작업 트리 파일의 실제 bytes에서 계산합니다. [컴포넌트 원본 형식과 조회 범위](../spec/component-source-v1.md)
+`stellar query . components` reads the project’s `design/components/*.stellar.yaml` files in StableId order.
+In headless MCP, select `stellar://components` from `resources/list` to read the same entries.
+Each `source_hash` is computed from the actual file bytes in the current Git working tree. See [Component source format and query scope](../spec/component-source-v1.md "Component sources and detail query coverage").
 
 ```jsonl
 {"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"stellar://components"}}
 ```
 
-목록의 `id`로 정의 자체를 읽습니다. 같은 이름의 정의가 여러 개여도 ID로 구분됩니다. 배치한 인스턴스에서는 `query node`의 컴포넌트 참조 속성(`0x0a01`)이 이 ID입니다.
+Use the `id` from the list to read a definition. IDs distinguish definitions with the same name.
+For a placed instance, the component reference property (`0x0a01`) in `query node` holds this ID.
 
 ```sh
 stellar query . component 0195c530-3acd-7bc1-8414-c213f61cb965
@@ -263,194 +262,209 @@ stellar query . component 0195c530-3acd-7bc1-8414-c213f61cb965
 {"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"stellar://components/0195c530-3acd-7bc1-8414-c213f61cb965?limit=100"}}
 ```
 
-양쪽의 `nodes`는 루트부터 부모 우선·형제 표시 순서로 나옵니다. 각 Frame에는 `id`, `parent`(루트는 null), `order_key`, `display_name`, `kind`, `visible`, `locked`, `payload`가 있습니다. `payload.width`·`height`는 논리 픽셀, `transform`의 여섯 수 중 마지막 두 수는 부모 좌표계에서의 위치입니다. 채우기·테두리·모서리·클립도 원본의 값을 유지합니다. CLI는 단일 정의 전체를 반환합니다. headless MCP의 다음 페이지에는 같은 URI에 `cursor`로 응답의 `next_cursor`를 넣습니다. 프로젝트 revision이나 선택한 파일의 `source_hash`가 바뀐 경우 첫 페이지부터 다시 읽습니다.
+Both interfaces return `nodes` starting at the root, with parents before children and siblings in display order.
+Each Frame has `id`, `parent` (null for the root), `order_key`, `display_name`, `kind`, `visible`, `locked` and `payload`.
+The `payload.width` and `height` fields use logical pixels. The last two of the six numbers in `transform` give the position in the parent’s coordinate system.
+Fills, borders, corners and clipping retain their source values.
+The CLI returns a complete definition. To page through headless MCP results, use the returned `next_cursor` as `cursor` on the same URI.
+If the project revision or the selected file’s `source_hash` changes, start over from the first page.
 
-### 저장된 문서의 진단 조회
+### Read diagnostics for saved documents
 
-현재 headless 서버는 `initialize`에서 `resources`와 `tools`를 광고합니다. `tools/list`에 있는 `document.validate`는 CLI `stellar validate`와 같은 validator를 사용합니다. `document`를 생략하면 이 세션의 프로젝트 전체, 지정하면 해당 문서만 검사합니다.
+The current headless server advertises `resources` and `tools` during `initialize`.
+The `document.validate` tool in `tools/list` uses the same validator as `stellar validate`.
+Omit `document` to check the entire project for this session or specify a document to check it alone.
 
 ```jsonl
 {"jsonrpc":"2.0","id":6,"method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"document.validate","arguments":{"document":"00000000-0001-7000-8000-000000000001","limit":100}}}
 ```
 
-`result.content[0].text`를 JSON으로 읽습니다. `valid`, `errors`, `warnings`는 전체 검사 결과이고 `items`에는 이 페이지의 문서 ID·심각도·진단 코드·메시지가 있습니다. 미해결 참조는 경고입니다. `next_cursor`가 문자열이면 같은 대상의 다음 호출에서 `arguments.cursor`로 전달합니다. 개수는 기본 500개, 최대 2,000개이며 JSON 페이지 한도는 512 KiB입니다. 저장 후 오래된 cursor는 거부되므로 첫 페이지부터 다시 읽습니다.
+Parse `result.content[0].text` as JSON. The `valid`, `errors` and `warnings` fields cover the entire check.
+Each entry in `items` gives a document ID, severity, diagnostic code and message for the current page.
+Unresolved references are warnings. If `next_cursor` is a string, pass it as `arguments.cursor` in the next call for the same target.
+The page size defaults to 500 entries, with a maximum of 2,000 entries and a JSON size limit of 512 KiB.
+Saving invalidates older cursors, so start over from the first page after a save.
 
-### Git HEAD와 저장 문서의 변경 조회
+### Compare Git HEAD with saved documents
 
-같은 headless 세션의 `document.semantic_diff`는 현재 브랜치의 HEAD에 커밋한 문서와 디스크에 저장된 문서와 `design/components/`의 공유 정의를 StableId로 비교합니다. 인자는 생략하거나 `base`에 `HEAD`를 지정합니다.
+In the same headless session, `document.semantic_diff` compares the current branch’s committed HEAD with the saved documents on disk and the shared definitions in `design/components/`, matching by StableId.
+Omit the arguments or set `base` to `HEAD`.
 
 ```jsonl
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"document.semantic_diff","arguments":{"base":"HEAD","limit":100}}}
 ```
 
-`result.content[0].text`에서 `base_commit`은 고정 HEAD의 commit ID, `revision`은 현재 저장 세대, `component_source_hash`는 현재 프로젝트의 컴포넌트 파일 집합 hash입니다. `items`에는 대상 객체, 속성 경로, 이전·이후 값 또는 이동 위치가 있습니다. 공유 컴포넌트 변경에는 `component`에 정의 ID, `document`에 `null`을 반환합니다. 다음 페이지는 `next_cursor`를 같은 도구의 `arguments.cursor`로 요청합니다. commit·저장 세대·컴포넌트 파일 중 하나라도 바뀌면 첫 페이지부터 다시 읽습니다. 두 입력에는 같은 project ID의 `design/current`가 있어야 합니다. HEAD는 일반 파일로 커밋된 정의만 열고, 대상을 해석해야 하는 Git symlink는 거부합니다.
+In `result.content[0].text`, `base_commit` identifies the pinned HEAD commit, `revision` gives the current storage generation and
+`component_source_hash` is the hash of the project’s current set of component files.
+Each entry in `items` gives the target object, property path and before and after values or move positions.
+For a shared component change, `component` holds the definition ID and `document` is `null`.
+Pass `next_cursor` to the same tool as `arguments.cursor` for the next page. If the commit, storage generation or component files change, start over from the first page.
+Both inputs must have a `design/current` for the same project ID. At HEAD, the tool opens only definitions committed as regular files and rejects Git symlinks that would require resolving a target.
 
-## 지정 View의 고정 Frame HTML+CSS
+## Export fixed Frames from a View as HTML and CSS
 
 ```sh
-# 저장된 문서·View ID는 이 조회 결과의 documents[].pages[].views[]에서 얻습니다.
+# Get the saved document and View IDs from documents[].pages[].views[] in the query result.
 stellar query /path/to/project project
 
 stellar export-web /path/to/project DOCUMENT_UUID VIEW_UUID > /tmp/view-result.json
-# 종료 코드가 0일 때만 HTML을 추출합니다.
+# Extract the HTML only if the exit code is 0.
 jq -jer '.result.html' /tmp/view-result.json > /tmp/view.html
 ```
 
-저장된 문서의 선택 View를 CSS가 내장된 독립 HTML 문서로 출력합니다. 고정 크기 Free Frame·Fragment의
-크기·affine·색공간/RGBA·solid 테두리·개별 radius·clipping을 투영합니다. root 캔버스 이동은 생략하고
-자식은 부모 border를 보정한 좌표를 사용합니다. Fragment를 펼치며 숨김과 OrderKey paint 순서를 유지합니다.
-Rectangle Shape는 크기·개별 radius와, 활성 Transform 0개 이상 뒤 단색 Fill 최대 1개인 modifier를 같은 CSS로
-냅니다. 배치한 Free Frame 컴포넌트 인스턴스는 `design/components/`의 정의로 펼칩니다.
-미저장 active document나 앱의 활성 창은 읽지 않으므로 저장 후 문서 ID·View ID를 명시합니다.
+The command exports the selected View in a saved document as a standalone HTML file with embedded CSS.
+For fixed-size Free Frames and Fragments, it projects dimensions, affine transforms, color spaces and RGBA values, solid borders, per-corner radii and clipping.
+It omits the root’s canvas translation and adjusts child coordinates for the parent’s border. It flattens Fragments while preserving visibility and OrderKey paint order.
+Rectangle Shapes use the same CSS for dimensions, per-corner radii and supported modifiers. The modifier sequence may contain zero or more active Transforms followed by at most one solid Fill.
+Placed Free Frame component instances expand from their definitions in `design/components/`.
+Save first and specify the document and View IDs. Export does not read the unsaved active document or the app’s active window.
 
-Text·layout 참조·Frame의 modifier·Rectangle의 그 밖의 modifier(Stroke 포함)·Ellipse·Line·Polygon·Path·
-Image·Path clip·해석할 수 없는 record/profile·지원 숫자 범위 밖 입력은 node ID
-진단과 종료 코드 1, `html: null`로 실패합니다. 색 선언은 보존하지만 부분 투명 색의 브라우저 합성은
-별도 경고를 냅니다. `result.format`은 `fixed-free-frame-html`입니다. 다른 출력·오류 계약은
-[명세](../spec/web-frame-export.md)에 있습니다. 이미지 렌더와 파일 내보내기는
-[이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령)을 봅니다.
+Unsupported input returns a diagnostic with the node ID, exit code 1 and `html: null`. This includes Text, layout references, Frame modifiers, other Rectangle modifiers (including Stroke),
+Ellipse, Line, Polygon, Path, Image, path clips, unresolvable records or profiles and values outside the supported numeric range.
+The export preserves color declarations and separately warns about browser compositing of partially transparent colors.
+The value of `result.format` is `fixed-free-frame-html`. See the [specification](../spec/web-frame-export.md "Output and errors for fixed Frame export") for other output and error contracts.
+For images and file output, see [Render images and export files](#render-images-and-export-files "Image output commands and options").
 
-브라우저 표시는 자동 검사하지 않습니다. 명세의 수동 확인 절차로 봅니다.
+Browser appearance has no automated check. Follow the manual verification procedure in the specification.
 
-## 이미지 렌더와 내보내기 명령
+## Render images and export files
 
-기준: 이 lane 커밋(ADR-0142). 코드는 `tools/stellar-cli/src/{render,export,export_png,export_svg}.rs`,
-`crates/ops/src/{export_view,export_svg,export_files}.rs`입니다.
+This section covers the implementation described in [ADR-0142 on rendering and export](../adr/ADR-0142-render-export-commands-writer-reconciliation-and-export-background-policy.md#decision "Rendering commands and generated output policies"). See `tools/stellar-cli/src/{render,export,export_png,export_svg}.rs` and
+`crates/ops/src/{export_view,export_svg,export_files}.rs`.
 
 ```sh
-# 저장 View를 SVG로(형식은 확장자로 정함). 텍스트는 outline Path로만 씁니다.
+# Render a saved View as SVG. The extension determines the format. Text is written only as outline Paths.
 stellar render /path/to/project DOCUMENT_UUID VIEW_UUID --output /tmp/view.svg --scale 2
-# 같은 View를 PNG로. export png는 형식을 고정한 같은 명령입니다.
+# Render the same View as PNG. The export png command fixes the format.
 stellar export png /path/to/project DOCUMENT_UUID VIEW_UUID --output /tmp/view.png --profile display-p3
-# 생성 코드를 파일로. 출력 디렉터리에 사용자 파일이 있으면 아무것도 쓰지 않습니다.
+# Write generated code to files. Existing user files in the output directory prevent all writes.
 stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/ios-view
 ```
 
-- `export` 하위 명령은 `png`, `svg`, `web`, `styles`, `swiftui`, `appkit`, `compose`입니다. `export png|svg`는
-  `render --format png|svg`와 같은 인자 해석·같은 ops 함수입니다. `export web`은 `export-web`, `export styles`는
-  `export-styles`와 같은 실행 경로이고 옛 이름도 그대로 동작합니다.
-- PNG·SVG 준비(앱과 같은 scene 변환, 입력 고정, 사전 진단)는 `stellar_ops::export_view::prepare_view` 하나입니다.
-  PNG는 CPU target으로 그리고, SVG는 export crate의 SVG writer로 씁니다. 저장은 둘 다 같은 디렉터리 temp → rename
-  atomic 쓰기입니다. 같은 저장 generation과 옵션이면 같은 bytes입니다(golden 시험).
-- 빠진 node(headless Text layout 없음 등)는 `--omit-skipped`, 확인할 사전 진단은 `--accept-issues` 없이 실패합니다.
-  오류 code는 형식 접두어만 다릅니다(`png-skipped-nodes`, `svg-skipped-nodes` 등).
-- headless 도구에는 래스터 경계 rasterizer가 없습니다. shadow·blur·Normal이 아닌 blend가 있는 View는 PNG가
-  `png-unsupported`, SVG가 `svg-rejected`로 실패하고 파일을 쓰지 않습니다. 근사하거나 조용히 빼지 않습니다.
-- `--profile`은 PNG 색 profile(srgb·display-p3)입니다. SVG에 주면 사용법 오류입니다.
-- 이미지 asset의 PNG는 신뢰하지 않은 프로젝트에서 기본으로 별도 worker process(`stellar-parser-worker`)가 먼저
-  해석합니다(ADR-0160). worker는 `stellar`와 같은 폴더에서 찾고, 환경 변수 `STELLAR_PARSER_WORKER`(절대 경로)로 바꿀 수
-  있습니다. worker가 없거나 crash·시간 초과·메모리 상한으로 결과를 내지 못하면 `png-rejected`·`svg-rejected`(종료 1)로
-  실패하고 파일을 쓰지 않습니다. worker 없음·시간·메모리 상한이면 메시지가 지금 설정 값에 맞는 해결 방법을 알립니다.
-  `STELLAR_PARSER_ISOLATION`은 `auto`(기본: 신뢰한 프로젝트만 앱 안에서 해석), `worker`, `in-process`이고 그 밖의 값은
-  `worker`로 읽습니다.
-- 검사의 worker 메모리 상한은 PNG 해석 상한에서 계산합니다. 그래서 해석 상한 안의 이미지(최대 8192×8192 16-bit RGBA
-  등)는 worker 메모리 상한으로 거부되지 않습니다.
-- `web|styles|swiftui|appkit|compose`는 `--out-dir`이 없으면 지금처럼 JSON에 생성 결과를 담습니다. `--out-dir`이 있으면
-  같은 생성 결과를 생성 파일(`index.html`, `styles.js`, `StellarView.swift`, `stellar/generated/StellarView.kt`)로 씁니다.
-  `export styles --out-dir`는 `--target react-native`만 받습니다(Web CSS는 `export web`의 `index.html`에 있음).
+- The `export` subcommands are `png`, `svg`, `web`, `styles`, `swiftui`, `appkit` and `compose`.
+  The `export png|svg` commands use the same argument parser and ops function as `render --format png|svg`.
+  The `export web` and `export styles` commands use the same paths as `export-web` and `export-styles` respectively. Both older names still work.
+- PNG and SVG share `stellar_ops::export_view::prepare_view` for preparation. It uses the app’s scene conversion, fixes the inputs and runs preflight diagnostics.
+  PNG renders to a CPU target. SVG uses the export crate’s SVG writer. Both output formats use atomic writes by renaming a temporary file in the same directory.
+  Golden tests check that identical saved generations and options produce identical bytes.
+- Skipped nodes, such as Text without headless layout, cause failure unless you pass `--omit-skipped`.
+  Preflight issues that require review cause failure unless you pass `--accept-issues`. Error codes differ only by the format prefix, as in `png-skipped-nodes` and `svg-skipped-nodes`.
+- The headless tool lacks a rasterizer for raster boundaries. A View with shadows, blur or a blend mode other than Normal fails with `png-unsupported` for PNG or `svg-rejected` for SVG.
+  The tool writes no file and never approximates or silently omits these effects.
+- The `--profile` option sets the PNG color profile (srgb or display-p3). Passing it for SVG produces a usage error.
+- For untrusted projects, a separate worker process (`stellar-parser-worker`) decodes PNG image assets first by default ([ADR-0160 on parser isolation](../adr/ADR-0160-parser-isolation-call-sites-and-trust-default.md#decision "Image decoding in untrusted projects")).
+  The CLI searches for the worker next to `stellar`. Set the `STELLAR_PARSER_WORKER` environment variable to an absolute path to override the location.
+  If the worker is missing, crashes, times out or exceeds the memory limit without returning a result, the CLI returns `png-rejected` or `svg-rejected` (exit 1) and writes no file.
+  For a missing worker, timeout or memory limit, the message suggests a remedy based on the current settings.
+  The `STELLAR_PARSER_ISOLATION` values are `auto` (the default, which permits in-process decoding only for trusted projects), `worker` and `in-process`.
+  Other values fall back to `worker`.
+- The worker’s memory limit for validation derives from the PNG decoding limits. Images within those limits, including 16-bit RGBA images up to 8192×8192, fit within the worker’s memory limit.
+- Without `--out-dir`, `web|styles|swiftui|appkit|compose` return generated output in JSON as before.
+  With `--out-dir`, they write the same output to generated files (`index.html`, `styles.js`, `StellarView.swift`, `stellar/generated/StellarView.kt`).
+  The `export styles --out-dir` command accepts only `--target react-native`. The `index.html` file from `export web` includes the web CSS.
 
-## 출력 계약
+## Output contract
 
-출력 계약은 `tools/stellar-cli/src/output.rs`가 정의하고, JSON Schema는
-`tools/stellar-cli/schema/cli-result.v1.schema.json`입니다.
+`tools/stellar-cli/src/output.rs` defines the output contract. The JSON Schema is in
+`tools/stellar-cli/schema/cli-result.v1.schema.json`.
 
-### stdout과 stderr
+### stdout and stderr
 
-- **stdout**: 명령이 실행되면(성공·실패 모두) 결과 envelope JSON 문서 정확히 한 개와 개행 하나만
-  씁니다. 예외는 도움말뿐입니다.
-- **JSON 표기**: writer는 공백 없는 결정론적 표기를 만들고, 문자열 안의 개행도 이스케이프합니다.
-  그래서 결과는 항상 한 줄입니다.
-- **사용법 오류(64)**: 명령이 실행되지 않은 상태라 stdout에는 아무것도 쓰지 않습니다. stderr에
-  메시지와 `` `stellar --help`로 사용법을 확인하세요. `` 안내를 씁니다.
-- **stderr**: 사람이 읽는 진단입니다. 형식은 계약이 아니며 입력 경로 같은 지역 정보를 담을 수
-  있습니다. 현재 형식은 다음과 같습니다.
-  - 실패: `stellar <명령>: 오류(<error.code>): <error.message> [<입력 경로>]`
-  - 진단마다 한 줄: `stellar <명령>: <severity>(<code>): <message>`
-  - 사용법 오류: `stellar: <메시지>` 다음 줄에 안내
-- **schema 식별자**: `stellar-cli/result`는 실행 이름과 무관한 계약입니다. 실행 이름을 `stellar`로
-  정한 XXIV.4.1에서도 바꾸지 않았습니다.
+- **stdout** contains exactly one JSON result envelope followed by one newline whenever a command runs,
+  whether it succeeds or fails. Help is the only exception.
+- **JSON formatting** is deterministic. The writer omits extra whitespace and escapes newlines in strings,
+  so each result fits on a single line.
+- **Usage errors (64)** occur before the command runs. stdout stays empty. stderr contains a message and
+  the hint `` `stellar --help`로 사용법을 확인하세요. ``.
+- **stderr** carries human-readable diagnostics and may include local details such as the input path.
+  Its format is outside the contract. The current forms are listed below.
+  - Failure — `stellar <command>: 오류(<error.code>): <error.message> [<input path>]`
+  - One line per diagnostic — `stellar <command>: <severity>(<code>): <message>`
+  - Usage error — `stellar: <message>` with the hint on the next line
+- **Schema identifier** — `stellar-cli/result` is independent of the executable name. It remained the same
+  when [XXIV.4.1 Executable name](../task-reports/XXIV.4.1.md "Why the executable is named stellar") set the executable name to `stellar`.
 
-### envelope v1
+### Envelope v1
 
-모든 key가 항상 이 순서로 나옵니다. schema는 다른 key를 허용하지 않습니다(`additionalProperties: false`).
+Every key always appears in the order below. The schema rejects extra keys (`additionalProperties: false`).
 
-| key | 값 |
+| Key | Value |
 |---|---|
 | `schema` | `"stellar-cli/result"` |
-| `schema_version` | `1`. 호환되지 않는 변경에서만 올립니다 |
-| `command` | 실행한 명령 이름(`"version"`, `"inspect"`). 별칭으로 실행해도 정규 이름입니다 |
-| `ok` | 성공이면 `true` |
-| `exit_code` | 프로세스 종료 코드와 같은 값 |
-| `exit_name` | 종료 코드의 고정 이름(아래 표) |
-| `result` | 명령별 결과 object. 실패하면 `null` |
-| `error` | `{"code", "message"}`. 성공하면 `null` |
-| `diagnostics` | `{"severity", "code", "message"}` 배열. 비어 있을 수 있습니다 |
+| `schema_version` | `1`. Increases only for incompatible changes |
+| `command` | Canonical command name (`"version"`, `"inspect"`), even when invoked through an alias |
+| `ok` | `true` on success |
+| `exit_code` | Process exit code |
+| `exit_name` | Stable name of the exit code (see the table below) |
+| `result` | Command-specific result object, or `null` on failure |
+| `error` | `{"code", "message"}`, or `null` on success |
+| `diagnostics` | Array of `{"severity", "code", "message"}` objects. May be empty |
 
-- `severity`는 `"error"`, `"warning"`, `"info"` 중 하나입니다.
-- `error.code`와 `diagnostics[].code`는 고정된 kebab-case 코드입니다. `message`는 사람이 읽는
-  설명이며 경로를 담지 않습니다.
-- 현재 `version`과 `inspect`는 성공할 때 진단을 만들지 않습니다.
+- `severity` is one of `"error"`, `"warning"` or `"info"`.
+- `error.code` and `diagnostics[].code` are stable kebab-case codes. The human-readable `message`
+  contains no paths.
+- Successful `version` and `inspect` commands currently produce no diagnostics.
 
-## 종료 코드
+## Exit codes
 
-0은 성공, 1은 도메인 실패이고, 64 이상은 BSD `sysexits.h` 값을 그대로 씁니다
-(`tools/stellar-cli/src/exit.rs`). 외부 스크립트와 CI가 의존하는 공개 계약이므로 값을 바꾸거나 다른
-뜻으로 재사용하지 않습니다. `exit_codes_are_golden` 테스트가 값과 이름을 고정합니다.
+Code 0 indicates success and 1 a domain failure. Codes 64 and above use the values from BSD `sysexits.h`
+(`tools/stellar-cli/src/exit.rs`). External scripts and CI rely on this public contract. Never change a value
+or reuse it for another purpose. The `exit_codes_are_golden` test pins the values and names.
 
-| 코드 | `exit_name` | 도움말 설명 | 현재 명령에서 나오는 경우 |
+| Code | `exit_name` | Help description | When current commands return it |
 |---|---|---|---|
-| 0 | `ok` | 성공 | `help`, `version`, `inspect` 성공 |
-| 1 | `failure` | 도메인 실패(검증 진단 등) | `inspect`: 디렉터리가 아님, `stellar.yaml` 없음, `.git` 없음 |
-| 64 | `usage` | 사용법 오류 | 명령 없음, 알 수 없는 명령·옵션, 인자 개수 오류, UTF-8이 아닌 인자 |
-| 65 | `dataerr` | 입력 데이터 형식 오류 | `inspect`: YAML 문법·제한 위반, 스키마 오류, UTF-8이 아닌 `stellar.yaml` |
-| 66 | `noinput` | 입력 없음·읽을 수 없음 | `inspect`: 경로가 없음 |
-| 69 | `unavailable` | 필요한 기능 사용 불가 | 현재 쓰지 않음 |
-| 70 | `software` | 내부 오류 | 현재 명령 경로에서는 쓰지 않음. 실행 파일이 범위 밖 코드를 종료 byte로 바꿀 때의 대체 값 |
-| 73 | `cantcreat` | 출력 생성 불가 | io 오류 종류가 `AlreadyExists`일 때만 |
-| 74 | `ioerr` | 입출력 오류 | stdout 쓰기 실패, 분류되지 않은 io 오류 |
-| 75 | `tempfail` | 일시적 실패(재시도 가능) | io 오류 종류가 `Interrupted`, `WouldBlock`, `TimedOut`일 때만 |
-| 76 | `protocol` | 프로토콜 오류 | 현재 쓰지 않음 |
-| 77 | `noperm` | 권한 부족 | `inspect`: 경로나 `stellar.yaml`에 접근 권한 없음 |
-| 78 | `config` | 설정 오류 | 현재 쓰지 않음 |
+| 0 | `ok` | Success | Successful `help`, `version` or `inspect` |
+| 1 | `failure` | Domain failure, such as a validation diagnostic | `inspect` receives a non-directory path, or `stellar.yaml` or `.git` is missing |
+| 64 | `usage` | Usage error | Missing command, unknown command or option, wrong argument count or a non-UTF-8 argument |
+| 65 | `dataerr` | Invalid input data format | `inspect` encounters invalid or disallowed YAML syntax, a schema error or a non-UTF-8 `stellar.yaml` |
+| 66 | `noinput` | Missing or unreadable input | The path passed to `inspect` does not exist |
+| 69 | `unavailable` | Required functionality unavailable | Currently unused |
+| 70 | `software` | Internal error | Unused by current command paths. The executable falls back to this value when converting an out-of-range code to an exit byte |
+| 73 | `cantcreat` | Cannot create output | Only for I/O errors of kind `AlreadyExists` |
+| 74 | `ioerr` | I/O error | Failed write to stdout or unclassified I/O error |
+| 75 | `tempfail` | Temporary failure, retry allowed | Only for I/O errors of kind `Interrupted`, `WouldBlock` or `TimedOut` |
+| 76 | `protocol` | Protocol error | Currently unused |
+| 77 | `noperm` | Insufficient permissions | `inspect` lacks permission to access the path or `stellar.yaml` |
+| 78 | `config` | Configuration error | Currently unused |
 
-io 오류 종류는 `ExitStatus::from_io_kind`가 다음처럼 분류합니다.
+`ExitStatus::from_io_kind` maps I/O errors to exit codes as follows.
 
-| `std::io::ErrorKind` | 종료 코드 |
+| `std::io::ErrorKind` | Exit code |
 |---|---|
 | `NotFound` | 66 |
 | `PermissionDenied` | 77 |
 | `AlreadyExists` | 73 |
 | `Interrupted`, `WouldBlock`, `TimedOut` | 75 |
 | `InvalidData` | 65 |
-| 그 밖 | 74 |
+| Other | 74 |
 
-## inspect 오류 분류
+## inspect errors
 
-| 상황 | 종료 코드 | `error.code` | `diagnostics[].code` |
+| Condition | Exit code | `error.code` | `diagnostics[].code` |
 |---|---|---|---|
-| 경로가 없음 | 66 | `no-input` | 없음 |
-| 경로에 접근 권한 없음 | 77 | `no-permission` | 없음 |
-| 경로 metadata를 읽는 그 밖의 io 오류 | io 오류 종류에 따름 | `io-error` | 없음 |
-| 경로가 디렉터리가 아님 | 1 | `not-a-stellar-project` | `not-a-directory` |
-| `stellar.yaml`이 없음 | 1 | `not-a-stellar-project` | `missing-manifest` |
-| `.git`이 없음 | 1 | `not-a-stellar-project` | `missing-git` |
-| `stellar.yaml` 열기·읽기 실패 | io 오류 종류에 따름 | `manifest-read` | 없음 |
-| `stellar.yaml`이 UTF-8이 아님 | 65 | `manifest-read` | 없음 |
-| `stellar.yaml`이 1 MiB를 넘음 | 65 | `manifest-syntax` | `input-too-large` |
-| YAML 문법 오류·제한 위반 | 65 | `manifest-syntax` | loader 오류 종류(예: `anchor`) |
-| 스키마 오류 | 65 | `manifest-schema` | `schema` |
+| Path does not exist | 66 | `no-input` | None |
+| Permission denied for the path | 77 | `no-permission` | None |
+| Other I/O error reading path metadata | Depends on I/O error kind | `io-error` | None |
+| Path is not a directory | 1 | `not-a-stellar-project` | `not-a-directory` |
+| Missing `stellar.yaml` | 1 | `not-a-stellar-project` | `missing-manifest` |
+| Missing `.git` | 1 | `not-a-stellar-project` | `missing-git` |
+| Cannot open or read `stellar.yaml` | Depends on I/O error kind | `manifest-read` | None |
+| `stellar.yaml` is not UTF-8 | 65 | `manifest-read` | None |
+| `stellar.yaml` exceeds 1 MiB | 65 | `manifest-syntax` | `input-too-large` |
+| Invalid or disallowed YAML syntax | 65 | `manifest-syntax` | Loader error kind, such as `anchor` |
+| Schema error | 65 | `manifest-schema` | `schema` |
 
-`tools/stellar-cli/tests/fixtures/results/`에 이 표의 주요 경우에 대한 golden 출력이 있고,
-`tests/output_fixtures.rs`가 stdout을 byte 단위로 비교합니다.
+`tools/stellar-cli/tests/fixtures/results/` contains golden output for the main cases in this table.
+`tests/output_fixtures.rs` compares stdout byte for byte.
 
-## 실행 예시
+## Examples
 
-아래 출력은 커밋 `993d7d0`, macOS에서 실제로 실행해 얻은 결과입니다. `$ stellar ...`는
-`cargo run -q --manifest-path <저장소>/Cargo.toml -p stellar-cli -- ...`로 실행했습니다. 각 예시는
-stdout, stderr, 종료 코드를 `[stdout]`, `[stderr]`, `[exit]`로 나눠 적었습니다.
+The following output was captured on macOS at [commit `993d7d0`](https://github.com/taeyoon0137/project-stellar/commit/993d7d0603b6ce857fec9d0032295dfe247bf95a "Revision used for the inspect examples"). Commands shown as `$ stellar ...` ran as
+`cargo run -q --manifest-path <repo>/Cargo.toml -p stellar-cli -- ...`. The labels `[stdout]`, `[stderr]`
+and `[exit]` identify standard output, standard error and the exit code.
 
-### 연습용 프로젝트 준비
+### Prepare a sample project
 
 ```sh
 mkdir -p cli-demo/demo-project && cd cli-demo
@@ -468,8 +482,8 @@ dependencies: {}
 EOF
 ```
 
-`inspect`는 `.git`이 있는지만 확인하므로, 실패 사례용 디렉터리는 `mkdir -p <디렉터리>/.git`으로
-만들었습니다.
+`inspect` checks only for the presence of `.git`, so the failure examples used directories created
+with `mkdir -p <directory>/.git`.
 
 ### `version`
 
@@ -481,9 +495,9 @@ $ stellar version
 [exit] 0
 ```
 
-`stellar -V`도 같은 결과를 냈습니다.
+`stellar -V` produced the same result.
 
-### `inspect` 성공
+### Successful `inspect`
 
 ```text
 $ stellar inspect demo-project
@@ -493,11 +507,10 @@ $ stellar inspect demo-project
 [exit] 0
 ```
 
-실행 전후로 `demo-project` 아래 파일의 SHA-256과 `ls -laR` 출력이 같았습니다.
+The SHA-256 hashes of files under `demo-project` and the output of `ls -laR` were identical before and after the command.
 
-의존성이 있는 매니페스트입니다. `with-dep/stellar.yaml`에는
-`repository: https://example.com/design-system.git`과 `library_id`가 있지만 출력에는 나오지
-않습니다.
+This manifest declares a dependency. The `with-dep/stellar.yaml` file contains
+`repository: https://example.com/design-system.git` and `library_id`. The command omits both from its output.
 
 ```yaml
 schema_version: 1
@@ -553,14 +566,14 @@ $ stellar inspect with-dep | jq .
 }
 ```
 
-`.git`이 gitfile(`gitdir: ../demo-project/.git` 한 줄)인 프로젝트입니다.
+In this project, `.git` is a gitfile containing the single line `gitdir: ../demo-project/.git`.
 
 ```text
 $ stellar inspect gitfile-project | jq -r .result.git_link
 gitfile
 ```
 
-### `inspect` 도메인 실패(1)
+### `inspect` domain failures (1)
 
 ```text
 $ stellar inspect plain-dir
@@ -592,9 +605,9 @@ stellar inspect: error(not-a-directory): 입력 경로가 디렉터리가 아닙
 [exit] 1
 ```
 
-### `inspect` 입력 오류(65, 66)
+### `inspect` input errors (65, 66)
 
-`broken-yaml/stellar.yaml`은 anchor와 alias를 쓴 두 줄(`schema_version: &a 1`, `project: *a`)입니다.
+`broken-yaml/stellar.yaml` has two lines using an anchor and an alias (`schema_version: &a 1` and `project: *a`).
 
 ```text
 $ stellar inspect broken-yaml
@@ -606,7 +619,7 @@ stellar inspect: error(anchor): 1행 19열: anchor는 허용되지 않습니다
 [exit] 65
 ```
 
-`bad-schema/stellar.yaml`은 올바른 매니페스트에 최상위 키 `extra: 1`을 더한 파일입니다.
+`bad-schema/stellar.yaml` adds the top-level key `extra: 1` to an otherwise valid manifest.
 
 ```text
 $ stellar inspect bad-schema
@@ -627,11 +640,11 @@ stellar inspect: 오류(no-input): 입력 경로가 없습니다 [does-not-exist
 [exit] 66
 ```
 
-`stellar inspect -`도 `-`라는 경로가 없어서 같은 66 결과를 냈습니다(stderr 끝은 `[-]`).
+`stellar inspect -` also returned 66 because the path `-` did not exist. The stderr message ended in `[-]`.
 
-### 사용법 오류(64)
+### Usage errors (64)
 
-사용법 오류는 stdout에 아무것도 쓰지 않습니다.
+Usage errors leave stdout empty.
 
 ```text
 $ stellar inspect
@@ -687,13 +700,13 @@ stellar: 명령이 필요합니다.
 [exit] 64
 ```
 
-## 스크립트에서 쓰는 법
+## Scripting
 
-- 종료 코드를 먼저 확인합니다. 64면 stdout이 비어 있으므로 JSON을 parse하지 않습니다.
-- 64가 아니면 stdout 한 줄이 envelope이고, `exit_code`는 프로세스 종료 코드와 같습니다.
-- 분기에는 `error.code`와 `diagnostics[].code`를 씁니다. `message`는 사람용 설명이고, stderr 형식은
-  계약이 아닙니다.
-- stdout만 받으려면 stderr를 버립니다. 다음은 실제로 실행한 결과입니다.
+- Check the exit code first. If it is 64, stdout is empty. Skip JSON parsing.
+- For other exit codes, stdout contains a single-line envelope and `exit_code` matches the process exit code.
+- Branch on `error.code` and `diagnostics[].code`. The `message` field is for human readers, and the stderr
+  format is outside the contract.
+- To capture only stdout, discard stderr. The following examples show recorded output.
 
 ```text
 $ stellar inspect demo-project | jq -c .result.project
@@ -705,98 +718,100 @@ not-a-stellar-project
 missing-manifest
 ```
 
-## 계획: ADR-0005 L1
+## Planned scope of ADR-0005 Layer 1
 
-이 절은 ADR-0005 §1, §2, §7, §8과 Phase XXIV의 범위를 설명합니다. 조회·검증·apply·CI 등
-현재 구현된 명령은 위 명령 표를 따릅니다. 설치는 별도 범위이며,
-세부와 수치는 각 WBS 구현 작업에서 정합니다(ADR-0005 §9).
+This section covers [ADR-0005 §1 Layers](../adr/ADR-0005-agent-tool-layers.md#1-3계층-구조와-의존-방향 "The three layers and their dependency rules"), [§2 CLI](../adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "Standalone command behavior and exit codes"), [§7 Distribution](../adr/ADR-0005-agent-tool-layers.md#7-배포와-명령줄-설치 "Distribution and installation consent"), [§8 Crate layout](../adr/ADR-0005-agent-tool-layers.md#8-crate-배치 "Crates and allowed dependencies for each tool"), and [Phase XXIV of the implementation plan](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xxiv-로드맵--headless-cli와-git-driver "Implementation tasks for the headless CLI and Git driver"). See the command table above for the current
+query, validation, apply and CI commands. Installation has a separate scope. Individual WBS tasks define
+implementation details and numeric limits ([ADR-0005 §9 Implementation decisions](../adr/ADR-0005-agent-tool-layers.md#9-구현-세부-결정-원칙 "When implementation details and limits are set")).
 
-### 계층 경계
+### Layer boundaries
 
-- L1(`stellar`, `stellar-ops`)에는 AI, MCP, 모델, 에이전트 관련 명령과 의존이 없습니다. L2
-  (`stellar-mcp`)는 L1 library를 in-process로 호출하고, 아래 계층은 위 계층을 알지 못합니다.
-- `stellar`는 실행 중 앱의 얇은 클라이언트가 아닙니다. 파일이 원본이고 CI와 merge driver가 앱 없이
-  돌아야 하므로, 실행 중 앱은 프로젝트 파일을 쓰는 여러 writer 중 하나입니다.
-- XXIV.4.7은 `stellar`에 AI·MCP·모델·에이전트 명령과 해당 crate로의 직접·전이 의존이 없음을 검사하는
-  inventory test를 추가합니다.
+- L1 (`stellar`, `stellar-ops`) has no AI, MCP, model or agent commands or dependencies. L2
+  (`stellar-mcp`) calls the L1 library in process. Lower layers have no knowledge of higher layers.
+- `stellar` works directly on project files, the source of truth. CI and the merge driver must work without
+  the app, so the running app is just one of several writers. The CLI runs independently of it.
+- [XXIV.4.7 on dependency checks](../task-reports/XXIV.4.7.md "Inventory of commands and transitive dependencies") adds an inventory test to ensure that `stellar` has no AI, MCP, model or agent commands
+  and no direct or transitive dependencies on the corresponding crates.
 
-### 명령 로드맵과 범위
+### Command roadmap and scope
 
-| 명령 | 계획 내용 | WBS |
+| Command | Plan | WBS |
 |---|---|---|
-| `validate`, `semantic-diff`, `semantic-merge`, `migrate` | fixture corpus를 통과하는 기존 계획 명령 | XXIV.1.3 |
-| `render`/`export` | 구현됨: [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령). 래스터 경계 rasterizer·headless Text layout은 아직 없음 | XXIV.1.4 |
-| `inspect` 확장, `query` | 프로젝트 구조, 문서 트리(cursor 분할), 노드 속성, 토큰, 컴포넌트를 revision과 함께 JSON으로 출력. 기존 `inspect` 결과 필드는 호환을 유지하고 파일을 쓰지 않음 | XXIV.4.3 |
-| `apply` | 파일이나 표준 입력으로 CommandTransaction JSON과 base revision을 받아 closed enum으로 검증하고 세대 전환 저장으로 원자적으로 기록. generation metadata에 writer 종류 headless CLI를 남김. `--dry-run`은 semantic diff만 출력 | XXIV.4.4 |
-| Git merge driver 모드 | base, ours, theirs, result 경로를 받아 Semantic Merge를 비대화형으로 실행. 해결되지 않은 semantic conflict가 있으면 원본을 보존하고 0이 아닌 코드로 끝남. `.gitattributes`·Git config 등록은 사용자 승인 명령으로만 하고 전역 config를 자동으로 바꾸지 않음 | XXIV.2.1\~XXIV.2.3 |
-| CI 모드 | lockfile resolve check, project validation, migration-required check. semantic diff summary artifact는 프로젝트 텍스트·이름·경로 redaction을 기본으로 함. performance replay CLI | XXIV.3.1\~XXIV.3.3 |
+| `validate`, `semantic-diff`, `semantic-merge`, `migrate` | Previously planned commands that must pass the fixture corpus | [XXIV.1.3 Validation and merge](../task-reports/XXIV.1.3.md "Validation, comparison, merge and migration commands") |
+| `render`/`export` | [Render images and export files](#render-images-and-export-files "Supported export commands and limitations") are implemented. Rasterization at raster boundaries and headless Text layout remain pending | [XXIV.1.4 Render and export](../task-reports/XXIV.1.4.md "Rendering and file export commands") |
+| Extended `inspect`, `query` | Return the project structure, document tree with cursor-based pagination, node properties, tokens and components as JSON with the revision. Keep existing `inspect` fields compatible and leave files unchanged | [XXIV.4.3 Project queries](../task-reports/XXIV.4.3.md "Querying project structure and node properties") |
+| `apply` | Read CommandTransaction JSON and a base revision from a file or stdin. Validate against a closed enum and write atomically by switching generations. Record the headless CLI as the writer in generation metadata. `--dry-run` outputs only a semantic diff | [XXIV.4.4 Applying edits](../task-reports/XXIV.4.4.md "Validating, saving and previewing edit requests") |
+| Git merge driver mode | Accept paths for base, ours, theirs and the result. Run semantic merge noninteractively. Preserve originals and exit with a nonzero code on unresolved semantic conflicts. Register the driver in `.gitattributes` and Git config only through a user-approved command. Never change global config automatically | [XXIV.2.1–XXIV.2.3 Git merge driver](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxiv2-git-custom-driver "Noninteractive merges, conflicts and registration") |
+| CI mode | Check lockfile resolution, validate the project and check whether migration is required. Redact project text, names and paths from the semantic diff summary artifact by default. Provide a performance replay CLI | [XXIV.3.1–XXIV.3.3 CI tools](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxiv3-ci-도구 "CI validation, redaction and performance replay") |
 
-출력 원칙은 지금과 같습니다. 표준 출력에는 JSON 결과만, 표준 오류에는 진단만 씁니다.
+The output policy remains unchanged. stdout carries only JSON results and stderr carries only diagnostics.
 
-### crate 구조
+### Crate structure
 
-- `stellar-ops`가 headless 공용 library이며 `stellar-cli`는 ops에 직접 의존합니다. `export-web`의
-  고정 Frame HTML+CSS 투영은 ops에서 codegen·accessibility·target-profile을 재사용합니다(ADR-0049).
-  local-ipc·agent-protocol·mcp-core·agent-host·ffi로의 금지 경계는 유지합니다.
-- ADR-0020은 `stellar` JSON 입출력에 쓸 `serde`·`serde_json`을 승인했고, 도입 예정 행에 XXIV.4.3과
-  XXIV.4.4가 있습니다. 현재 JSON은 외부 crate 없는 자체 모듈(`src/json.rs`)이며, `stellar-mcp`의 같은
-  모듈과 본문이 일치하는지 `json_copy_sync` 테스트가 검사합니다.
+- `stellar-ops` is the shared headless library. `stellar-cli` depends on it directly. For `export-web`,
+  the fixed Frame projection to HTML and CSS reuses codegen, accessibility and target-profile in ops ([ADR-0049 on code generation](../adr/ADR-0049-codegen-crate.md#decision "One-way code generation and the shared intermediate representation")).
+  Dependencies on local-ipc, agent-protocol, mcp-core, agent-host and ffi remain prohibited.
+- [ADR-0020 on external dependencies](../adr/ADR-0020-agent-tool-dependencies.md "Approved dependencies for JSON input and output") approved `serde` and `serde_json` for `stellar` JSON I/O. Planned adoption tasks include [XXIV.4.3 Project queries](../task-reports/XXIV.4.3.md "Querying project structure and node properties")
+  and [XXIV.4.4 Applying edits](../task-reports/XXIV.4.4.md "Validating, saving and previewing edit requests"). The current internal JSON module (`src/json.rs`) uses no external crates. The `json_copy_sync`
+  test checks that its body matches the corresponding module in `stellar-mcp`.
 
-### 쓰기와 실행 중 앱과의 공존
+### Writing while the app is running
 
-- `stellar apply`와 앱 창의 Save Now는 같은 OS 사용자의 프로젝트 ID·canonical target별 잠금을 공유합니다.
-  CLI는 잠금 사용 중이면 `save-lock-busy`(75), 앱은 미저장 편집을 유지한 채 저장 실패를 반환합니다.
-  쓰기 전에 잠금 안에서 현재 세대를 확인합니다. CLI dry-run과 앱의 무변경 저장에는 잠금이 필요 없습니다.
-  잠금 파일은 프로젝트·Git 밖의 OS 사용자 데이터에 둡니다(XXIV.4.5).
-- generation의 writer 종류 기록은 XXIV.4.4의 남은 작업입니다.
-- merge driver 모드는 Git이 넘긴 임시 경로만 쓰므로 저장 잠금과 앱 공존 검사 대상이 아닙니다.
-- 앱이 같은 프로젝트를 열고 있어도 L1 쓰기를 허용합니다. CLI가 먼저 저장하면 옛 세대를 연 앱의
-  저장은 stale로 실패합니다. 외부 세대의 semantic reconciliation은 XXIV.4.6의 후속 작업입니다.
-- 변경이 에이전트 lease와 겹치면 그 에이전트 세션을 끝냅니다(자동 rollback 없음). L1 쓰기는 에이전트
-  출처 표시 대상이 아닙니다.
+- `stellar apply` and Save Now in the app window share a lock per project ID and canonical target for
+  the same OS user. When the lock is busy, the CLI returns `save-lock-busy` (75) and the app reports a
+  save failure while preserving unsaved edits. Both check the current generation under the lock before
+  writing. CLI dry runs and app saves without changes require no lock. The lockfile lives in the OS user's
+  data directory outside the project and Git ([XXIV.4.5 Write lock](../task-reports/XXIV.4.5.md "Cross-process save locking")).
+- Recording the writer kind in generation metadata remains pending under [XXIV.4.4 Applying edits](../task-reports/XXIV.4.4.md "Validating, saving and previewing edit requests").
+- Merge driver mode writes only to temporary paths supplied by Git, so save locks and checks for a running app do not apply.
+- L1 can write while the app has the same project open. If the CLI saves first, an app still on the old generation
+  gets a stale-generation failure when saving. Semantic reconciliation of external generations is follow-up work for [XXIV.4.6 External changes](../task-reports/XXIV.4.6.md "Reconciling CLI saves with the open app").
+- If a change overlaps an agent lease, the agent session ends without automatic rollback. L1 writes receive no
+  agent attribution.
 
-### 종료 코드의 계획 의미
+### Planned exit code meanings
 
-종료 코드 값과 이름은 지금 표 그대로이고, 표는 XXIV.1.2가 소유합니다. ADR-0005 §2 초안은 앞으로의
-명령에서 다음 뜻을 더합니다.
+The exit codes and names follow [XXIV.1.2 Exit codes](../task-reports/XXIV.1.2.md "Exit codes and the JSON output contract"). The draft of [ADR-0005 §2 CLI](../adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "Initial proposal for command exit codes")
+adds the following meanings for future commands.
 
-| 코드 | 계획 의미 |
+| Code | Planned meaning |
 |---|---|
-| 1 | 검증 진단 있음, 미해결 semantic conflict, 거부된 command |
-| 65 | 입력 schema 오류, base revision 불일치 |
-| 66 | 프로젝트를 찾거나 열 수 없음 |
-| 69 | 요청한 동작에 필요한 Stellar 구성 요소를 쓸 수 없음 |
-| 73 | 저장 실패 |
-| 75 | 저장 잠금 사용 중 |
-| 76 | 내부 protocol 버전 불일치 |
+| 1 | Validation diagnostics, unresolved semantic conflict or rejected command |
+| 65 | Input schema error or base revision mismatch |
+| 66 | Cannot find or open the project |
+| 69 | A Stellar component required for the requested operation is unavailable |
+| 73 | Save failed |
+| 75 | Save lock busy |
+| 76 | Internal protocol version mismatch |
 
-Git merge driver 모드에서는 0이 아닌 코드를 모두 충돌로 취급한다는 점을 문서화합니다. 128 이상은
-신호용으로 남겨 둡니다.
+The Git merge driver documentation must state that every nonzero exit code counts as a conflict.
+Codes 128 and above are reserved for signals.
 
-### 배포와 설치
+### Distribution and installation
 
-- macOS 앱 번들에 `stellar`를 helper로 넣고, helper와 앱을 Apple 공식 코드 서명·공증 문서에 따라
-  서명·공증합니다. helper에는 앱 entitlement를 주지 않습니다(XXIV.5.1).
-- 앱이 없는 macOS headless·CI 머신용으로 `stellar` 단독 서명·공증 배포물을 만듭니다. `stellar-mcp`는
-  넣지 않습니다(XXIV.5.2).
-- 앱 첫 실행 때 명령을 사용자 셸 PATH에 설치하는 화면을 제공하고, 사용자가 명시적으로 동의하기 전에는
-  어떤 파일도 만들거나 바꾸지 않습니다(XXIV.5.3\~XXIV.5.6).
-- 설치 이름은 기본 `stellar`입니다. PATH에서 `stellar`가 Stellar가 설치한 자기 링크가 아닌 다른
-  프로그램으로 먼저 해석되면 그 파일을 덮어쓰지 않고 `stellar-cli`라는 이름으로 설치합니다. 그 이름도
-  쓰이고 있으면 설치하지 않고 알립니다.
-- 설치 상태는 앱 사용자 설정(OS 사용자 데이터)에만 두고 프로젝트, Git, 텔레메트리에는 남기지 않습니다.
-- Windows 배포는 ADR-0006에 따라 보류합니다.
+- Bundle `stellar` as a helper in the macOS app. Sign and notarize the helper and app according to Apple's
+  official code signing and notarization documentation. Give the helper none of the app's entitlements ([XXIV.5.1 App bundle](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxiv5-macos-번들-배포와-stellar-명령-설치 "Signing and notarizing the bundled CLI")).
+- Provide a standalone signed and notarized `stellar` distribution for headless macOS and CI machines
+  without the app. Exclude `stellar-mcp` ([XXIV.5.2 Standalone distribution](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxiv5-macos-번들-배포와-stellar-명령-설치 "Distributing the macOS command without the app")).
+- At first launch, offer to install the command on the user's shell PATH. Do not create or change any
+  files for installation until the user explicitly agrees ([XXIV.5.3–XXIV.5.6 CLI installation](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxiv5-macos-번들-배포와-stellar-명령-설치 "Installation paths, user consent, setup and removal")).
+- The default name is `stellar`. If PATH resolves `stellar` first to another program instead of Stellar's own
+  symlink, preserve the existing file and install as `stellar-cli`. If that name is also in use, skip
+  installation and notify the user.
+- Keep installation status only in the app's user preferences (OS user data). Exclude it from the project,
+  Git and telemetry.
+- Windows distribution is deferred under [ADR-0006 on deferred Windows support](../adr/ADR-0006-windows-support-deferred.md "Reasons for deferring Windows distribution").
 
-## 관련 코드와 문서
+## Related code and documents
 
-- `tools/stellar-cli/src/cli.rs`: 명령 registry, 도움말, 인자 해석, 출력 dispatch
-- `tools/stellar-cli/src/commands.rs`: `version`, `inspect` 구현
-- `tools/stellar-cli/src/output.rs`: envelope, stdout·stderr 역할
-- `tools/stellar-cli/src/exit.rs`: 종료 코드
-- `tools/stellar-cli/src/json.rs`: 엄격한 JSON reader·writer
-- `tools/stellar-cli/schema/cli-result.v1.schema.json`: envelope JSON Schema
-- `tools/stellar-cli/tests/`: 도움말 snapshot, golden 결과 fixture, JSON 사본 일치 검사
-- [ADR-0005: 3계층 에이전트 도구 구조](../adr/ADR-0005-agent-tool-layers.md)
-- [ADR-0020: 에이전트 도구 계층 외부 의존성 승인](../adr/ADR-0020-agent-tool-dependencies.md)
-- [구현 계획서](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md) Phase XXIV
-- [crate 지도](crate-map.md)
+- `tools/stellar-cli/src/cli.rs` — command registry, help, argument parsing and output dispatch
+- `tools/stellar-cli/src/commands.rs` — implementations of `version` and `inspect`
+- `tools/stellar-cli/src/output.rs` — envelope and roles of stdout and stderr
+- `tools/stellar-cli/src/exit.rs` — exit codes
+- `tools/stellar-cli/src/json.rs` — strict JSON reader and writer
+- `tools/stellar-cli/schema/cli-result.v1.schema.json` — JSON Schema for the envelope
+- `tools/stellar-cli/tests/` — help snapshots, golden result fixtures and JSON copy consistency checks
+- [ADR-0005 — Three-layer agent tool architecture](../adr/ADR-0005-agent-tool-layers.md "Layer responsibilities and dependencies for agent tools")
+- [ADR-0020 — Approved external dependencies for the agent tool layers](../adr/ADR-0020-agent-tool-dependencies.md "External packages approved for agent tools")
+- [Phase XXIV of the implementation plan](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xxiv-로드맵--headless-cli와-git-driver "Implementation tasks for the headless CLI and Git driver")
+- [Crate map](crate-map.md "Internal crates and their responsibilities")

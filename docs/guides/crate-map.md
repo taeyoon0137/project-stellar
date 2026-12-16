@@ -1,549 +1,644 @@
-# Workspace crate 지도
+# Workspace crate map
 
-이 문서의 기준은 루트 `Cargo.toml`의 workspace member, 각 crate의 manifest·module 선언과
-의존 정책 `tools/xtask/src/crate_graph.rs`입니다. 문서와 코드가 다르면
-코드가 기준입니다.
+**English** · [한국어](crate-map.ko.md "Read this guide in Korean")
 
-## 목차
+This guide follows the workspace members in the root `Cargo.toml`, each crate's manifest and module
+declarations, and the dependency policy in `tools/xtask/src/crate_graph.rs`. If the guide and code
+disagree, follow the code.
 
-- [읽는 법](#읽는-법)
-- [의존 요약 표](#의존-요약-표)
-- [공통 기반](#공통-기반)
-- [문서 모델과 편집](#문서-모델과-편집)
-- [레이아웃, 텍스트, 장면, 렌더링](#레이아웃-텍스트-장면-렌더링)
-- [저장, 프로젝트, Git](#저장-프로젝트-git)
-- [앱 runtime과 셸 경계](#앱-runtime과-셸-경계)
-- [에이전트 도구 계층](#에이전트-도구-계층)
-- [Target Profile과 접근성](#target-profile과-접근성)
-- [개발 도구 crate](#개발-도구-crate)
-- [관련 문서](#관련-문서)
+## Contents
 
-## 읽는 법
+- [Reading the map](#reading-the-map "Understand dependency conventions")
+- [Dependency summary](#dependency-summary "Compare allowed and declared dependencies")
+- [Shared foundations](#shared-foundations "Explore shared types and diagnostics")
+- [Document model and editing](#document-model-and-editing "Review document types, commands and history")
+- [Layout, text, scenes and rendering](#layout-text-scenes-and-rendering "Follow layout, shaping and rendering")
+- [Storage, projects and Git](#storage-projects-and-git "Explore storage, project files and Git integration")
+- [App runtime and shell boundaries](#app-runtime-and-shell-boundaries "Check runtime, FFI and shell responsibilities")
+- [Agent tools](#agent-tools "Review CLI, MCP and local communications")
+- [Target Profiles and accessibility](#target-profiles-and-accessibility "Explore target capabilities and accessibility semantics")
+- [Development tools](#development-tools "Find tools for verification and benchmarks")
+- [Related documents](#related-documents "Find supporting architecture and planning documents")
 
-- **이름**: package 이름은 모두 `stellar-` 접두어를 쓰고(예외: `xtask`), 이 문서의 표와 의존 목록은
-  접두어를 뺀 짧은 이름으로 적습니다. Rust 코드에서는 `stellar_core_types`처럼 밑줄 이름으로 씁니다.
-- **허용 직접 의존**: `crate_graph.rs`의 `allowed_edges()` 목록입니다. `cargo xtask validate-crate-graph`가
-  `crates/*`와 `tools/stellar-*` manifest의 모든 의존 표(`[dependencies]`, `[build-dependencies]`,
-  `[dev-dependencies]`, `[target.<spec>.*]`)에서 `stellar-` 접두어 의존을 읽어 이 목록과 비교합니다.
-  정책에 없는 package는 `unknown-crate`, 목록에 없는 edge는 `forbidden-edge`로 실패합니다.
-- **실제 의존**: manifest에 지금 선언된 내부 의존입니다. 허용 목록의 부분집합이며, 허용됐지만 아직
-  쓰지 않는 edge가 있습니다.
-- **전이 도달 금지**: `tools/xtask/src/crate_graph/reach.rs`의 `FORBIDDEN_REACH`가 ADR-0005 §8 표의
-  "전이적으로도 도달 금지" 열을 인코딩합니다. 시작 crate는 dev를 포함한 모든 표에서 출발하고, 그
-  뒤로는 normal·build 의존만 따라갑니다. 지금 workspace에 있는 crate 중 규칙이 걸린 것은
-  `stellar-cli`, `stellar-ops`, `stellar-local-ipc`, `stellar-mcp-core`, `stellar-mcp`입니다. `stellar-agent-protocol`,
-  `stellar-agent-host` 규칙은 그 crate가 추가되는 순간부터 적용됩니다.
-- **검사 범위 밖**: `tools/xtask`(디렉터리 이름이 `stellar-`로 시작하지 않음), `benchmarks/fixtures`,
-  `tests/integration`은 graph 검사 대상 manifest가 아니고 정책 표에도 없습니다.
-- **외부 의존**: 승인 목록은 `config/dependencies.yaml`이고, `cargo xtask validate-dependencies`가
-  workspace 모든 member의 외부 직접 의존을 검사합니다(ADR-0020 Decision 5). 승인된 외부 crate는
-  manifest에서 `=` exact 버전으로 고정합니다.
-- **공통 설정**: `xtask`를 뺀 member는 workspace의 `edition = "2021"`과 `rust-version = "1.96.0"`
-  (ADR-0001의 baseline)을 상속합니다. `xtask`는 `edition = "2021"`을 직접 적고 `rust-version`을 두지
-  않습니다. 모든 member가 `[lints] workspace = true`로 workspace lint를 적용합니다.
+## Reading the map
 
-## 의존 요약 표
+- **Names.** All package names except `xtask` use the `stellar-` prefix. Tables and dependency lists
+  here omit the prefix. Rust code uses underscores, as in `stellar_core_types`.
+- **Allowed direct dependencies** come from `allowed_edges()` in `crate_graph.rs`. The command
+  `cargo xtask validate-crate-graph` compares this list against dependencies with the `stellar-` prefix
+  in all dependency tables (`[dependencies]`, `[build-dependencies]`, `[dev-dependencies]` and
+  `[target.<spec>.*]`) of the `crates/*` and `tools/stellar-*` manifests. Packages outside the policy fail
+  with `unknown-crate` and unlisted edges fail with `forbidden-edge`.
+- **Actual dependencies** are the internal dependencies currently declared in manifests. They form a
+  subset of the allowed list. Some allowed edges are not yet in use.
+- **Forbidden transitive dependencies.** `FORBIDDEN_REACH` in `tools/xtask/src/crate_graph/reach.rs`
+  encodes the column in [ADR-0005 §8 · Crate boundaries](../adr/ADR-0005-agent-tool-layers.md#8-crate-배치 "Architecture decision — Crate boundaries") that forbids even transitive reachability. Traversal starts from all
+  dependency tables in the source crate, including dev dependencies. Subsequent steps follow only normal
+  and build dependencies. The rules currently cover `stellar-cli`, `stellar-ops`, `stellar-local-ipc`,
+  `stellar-mcp-core` and `stellar-mcp` in the workspace. Rules for `stellar-agent-protocol` and
+  `stellar-agent-host` apply as soon as those crates join the workspace.
+- **Outside the graph check.** The graph check and policy table exclude `tools/xtask` (its directory
+  name lacks the `stellar-` prefix), `benchmarks/fixtures` and `tests/integration`.
+- **External dependencies.** The allowlist is in `config/dependencies.yaml`. The command
+  `cargo xtask validate-dependencies` checks every workspace member's direct external dependencies
+  ([ADR-0020, decision 5 · Agent dependency checks](../adr/ADR-0020-agent-tool-dependencies.md#decision "Architecture decision — Agent dependency checks")). Manifests pin approved external crates to exact versions with `=`.
+- **Shared settings.** All members except `xtask` inherit `edition = "2021"` and `rust-version = "1.96.0"`
+  from the workspace (the [ADR-0001 · Rust toolchain](../adr/ADR-0001-rust-toolchain.md "Architecture decision — Rust toolchain") baseline). The `xtask` manifest sets `edition = "2021"` directly
+  and omits `rust-version`. All members use `[lints] workspace = true` to apply workspace lints.
 
-"dev"는 `[dev-dependencies]`에만 있는 의존이고, `[test-support]`는 그 의존에 켠 feature입니다.
+## Dependency summary
 
-| crate | 위치 | 허용 직접 의존(정책) | 실제 내부 의존 | 외부 직접 의존 |
+“dev” denotes a dependency listed only in `[dev-dependencies]`. The marker `[test-support]` indicates that
+the dependency has this feature enabled.
+
+| Crate | Location | Allowed direct dependencies (policy) | Actual internal dependencies | Direct external dependencies |
 |---|---|---|---|---|
-| core-types | `crates/core-types` | 없음 | 없음 | 없음 |
-| diagnostics | `crates/diagnostics` | core-types | core-types | 없음 |
-| expressions | `crates/expressions` | core-types | core-types | 없음 |
-| document | `crates/document` | core-types, expressions | core-types, expressions | 없음 |
-| commands | `crates/commands` | document, core-types | core-types, document. dev: document`[test-support]` | 없음 |
-| history | `crates/history` | commands, core-types | commands, core-types. dev: commands`[test-support]` | 없음 |
-| bindings | `crates/bindings` | core-types, expressions | core-types, expressions | 없음 |
-| layout | `crates/layout` | core-types | core-types | 없음 |
+| core-types | `crates/core-types` | None | None | None |
+| diagnostics | `crates/diagnostics` | core-types | core-types | None |
+| expressions | `crates/expressions` | core-types | core-types | None |
+| document | `crates/document` | core-types, expressions | core-types, expressions | None |
+| commands | `crates/commands` | document, core-types | core-types, document. dev — document`[test-support]` | None |
+| history | `crates/history` | commands, core-types | commands, core-types. dev — commands`[test-support]` | None |
+| bindings | `crates/bindings` | core-types, expressions | core-types, expressions | None |
+| layout | `crates/layout` | core-types | core-types | None |
 | text | `crates/text` | core-types | core-types | `harfrust =0.15.0`, `unicode-bidi =0.3.18`, `unicode-segmentation =1.13.3`, `unicode-linebreak =0.1.5` |
-| scene | `crates/scene` | core-types | core-types | 없음 |
-| renderer-core | `crates/renderer-core` | scene | scene | 없음 |
-| renderer-metal | `crates/renderer-metal` | renderer-core | renderer-core | 없음 |
-| renderer-d3d12 | `crates/renderer-d3d12` | renderer-core | renderer-core | 없음 |
-| export | `crates/export` | core-types, scene | core-types, scene | 없음 |
-| codegen | `crates/codegen` | core-types, target-profile, accessibility, layout | core-types, target-profile, accessibility, layout | 없음 |
-| storage | `crates/storage` | core-types | core-types | 없음 |
-| assets | `crates/assets` | storage, core-types | core-types, storage | 없음 |
-| dependencies | `crates/dependencies` | core-types | core-types | 없음 |
-| git-porcelain | `crates/git-porcelain` | core-types | core-types | 없음 |
-| project | `crates/project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text. dev: document`[test-support]` | `yaml-rust2 =0.11.0` |
-| semantic-diff | `crates/semantic-diff` | document, core-types | document, core-types. dev: document`[test-support]` | 없음 |
-| semantic-merge | `crates/semantic-merge` | semantic-diff | semantic-diff | 없음 |
-| runtime | `crates/runtime` | core-types, document, commands, history, project, storage, assets, renderer-core, scene, text, ops, git-porcelain | core-types, document, commands, history, project, storage, renderer-core, scene, text, ops, git-porcelain. dev: assets, document·ops·git-porcelain·text`[test-support]` | 없음 |
-| ffi | `crates/ffi` | core-types, runtime | core-types, runtime | 없음 |
-| terminal | `crates/terminal` | core-types | core-types | 없음 |
-| local-ipc | `crates/local-ipc` | core-types | 없음 | 없음 |
-| ops | `crates/ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, diagnostics, codegen, accessibility, target-profile | project, document, commands, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile. dev: document`[test-support]` | 없음 |
-| cli | `tools/stellar-cli` | ops, diagnostics | ops. dev: ops`[test-support]` | 없음 |
-| mcp-core | `crates/mcp-core` | ops, agent-protocol, local-ipc, diagnostics | ops, local-ipc. dev: ops`[test-support]` | 없음 |
-| mcp | `tools/stellar-mcp` | mcp-core, core-types, diagnostics, local-ipc | mcp-core, local-ipc. dev: mcp-core`[test-support]` | 없음 |
-| target-profile | `crates/target-profile` | core-types | core-types | 없음 |
-| accessibility | `crates/accessibility` | core-types | core-types | 없음 |
-| `xtask` | `tools/xtask` | 정책 밖 | storage, core-types | `yaml-rust2 =0.11.0` |
-| bench-fixtures | `benchmarks/fixtures` | 정책 밖 | core-types, document, expressions, storage, project, layout, assets | 없음 |
-| integration-tests | `tests/integration` | 정책 밖 | dev만: core-types, document`[test-support]`, commands`[test-support]`, history, storage, project, git-porcelain`[test-support]`, semantic-diff, semantic-merge, expressions`[test-support]`, renderer-core`[test-support]`, target-profile | 없음 |
+| scene | `crates/scene` | core-types | core-types | None |
+| renderer-core | `crates/renderer-core` | scene | scene | None |
+| renderer-metal | `crates/renderer-metal` | renderer-core | renderer-core | None |
+| renderer-d3d12 | `crates/renderer-d3d12` | renderer-core | renderer-core | None |
+| export | `crates/export` | core-types, scene | core-types, scene | None |
+| codegen | `crates/codegen` | core-types, target-profile, accessibility, layout | core-types, target-profile, accessibility, layout | None |
+| storage | `crates/storage` | core-types | core-types | None |
+| assets | `crates/assets` | storage, core-types | core-types, storage | None |
+| dependencies | `crates/dependencies` | core-types | core-types | None |
+| git-porcelain | `crates/git-porcelain` | core-types | core-types | None |
+| project | `crates/project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text. dev — document`[test-support]` | `yaml-rust2 =0.11.0` |
+| semantic-diff | `crates/semantic-diff` | document, core-types | document, core-types. dev — document`[test-support]` | None |
+| semantic-merge | `crates/semantic-merge` | semantic-diff | semantic-diff | None |
+| runtime | `crates/runtime` | core-types, document, commands, history, project, storage, assets, renderer-core, scene, text, ops, git-porcelain | core-types, document, commands, history, project, storage, renderer-core, scene, text, ops, git-porcelain. dev — assets, document, ops, git-porcelain, text`[test-support]` | None |
+| ffi | `crates/ffi` | core-types, runtime | core-types, runtime | None |
+| terminal | `crates/terminal` | core-types | core-types | None |
+| local-ipc | `crates/local-ipc` | core-types | None | None |
+| ops | `crates/ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, diagnostics, codegen, accessibility, target-profile | project, document, commands, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile. dev — document`[test-support]` | None |
+| cli | `tools/stellar-cli` | ops, diagnostics | ops. dev — ops`[test-support]` | None |
+| mcp-core | `crates/mcp-core` | ops, agent-protocol, local-ipc, diagnostics | ops, local-ipc. dev — ops`[test-support]` | None |
+| mcp | `tools/stellar-mcp` | mcp-core, core-types, diagnostics, local-ipc | mcp-core, local-ipc. dev — mcp-core`[test-support]` | None |
+| target-profile | `crates/target-profile` | core-types | core-types | None |
+| accessibility | `crates/accessibility` | core-types | core-types | None |
+| `xtask` | `tools/xtask` | Outside policy | storage, core-types | `yaml-rust2 =0.11.0` |
+| bench-fixtures | `benchmarks/fixtures` | Outside policy | core-types, document, expressions, storage, project, layout, assets | None |
+| integration-tests | `tests/integration` | Outside policy | dev only — core-types, document`[test-support]`, commands`[test-support]`, history, storage, project, git-porcelain`[test-support]`, semantic-diff, semantic-merge, expressions`[test-support]`, renderer-core`[test-support]`, target-profile | None |
 
-테스트 fixture는 `test-support` feature로 엽니다. commands와 ops는 document의 feature를 전달하고,
-mcp-core는 ops의 feature를 전달합니다. CLI·MCP의 통합 테스트는 dev 의존에서 이를 켭니다.
+The `test-support` feature exposes test fixtures. The commands and ops crates forward the feature from
+document, and mcp-core forwards it from ops. CLI and MCP integration tests enable it on dev dependencies.
 
-## 공통 기반
+## Shared foundations
 
 ### stellar-core-types
 
-`crates/core-types`는 제품 crate가 공유하는 기반 타입을 둡니다. 주요 module은 안정·런타임
-식별자(`ids`), 구조화 오류(`error`), PropertyKey·PropertyPath(`property`), 강한 타입 참조와 미해결
-참조(`reference`), 타입드 값과 기하(`value`), `TypedValue` tagged union(`typed_value`), 문자열 값과
-정규화 경계(`text`), 색상·색공간(`color`), 그라디언트(`gradient`), 그림자(`shadow`), 자식 순서
-키(`order_key`)와 그 merge fixture(`order_key_merge_fixtures`), 단조 시계 추상화(`clock`), revision
-newtype(`revision`)입니다. 정책상 허용 직접 의존이 없고 실제로도 의존이 없는 그래프의 맨 아래
-crate입니다. 주요 ADR은 식별자·참조·공통 기반 타입의 ADR-0007, 값·단위·기하·그래픽 값의 ADR-0008,
-색상 transfer 함수의 ADR-0002, OrderKey 알고리즘의 ADR-0003입니다.
+`crates/core-types` provides the foundational types shared by product crates. Its main modules cover stable
+and runtime identifiers (`ids`), structured errors (`error`), PropertyKey and PropertyPath (`property`),
+strongly typed and unresolved references (`reference`), typed values and geometry (`value`), the `TypedValue`
+tagged union (`typed_value`), string values and normalization boundaries (`text`), colors and color spaces
+(`color`), gradients (`gradient`), shadows (`shadow`), child ordering keys (`order_key`) and their merge
+fixtures (`order_key_merge_fixtures`), the monotonic clock abstraction (`clock`) and the revision newtype
+(`revision`). This crate sits at the bottom of the graph. It has no dependencies and the policy allows none.
+Key decisions cover [ADR-0007 · Identifiers and references](../adr/ADR-0007-core-types-identifiers.md "Architecture decision — Identifiers and references"),
+[ADR-0008 · Values and geometry](../adr/ADR-0008-core-types-values.md "Architecture decision — Values and geometry"), [ADR-0002 · Color conversion tolerances](../adr/ADR-0002-color-transfer-tolerance.md "Architecture decision — Color conversion tolerances") and [ADR-0003 · OrderKey algorithm](../adr/ADR-0003-order-key.md "Architecture decision — OrderKey algorithm").
 
 ### stellar-diagnostics
 
-`crates/diagnostics`는 구조화 로그와 진단 이벤트 타입을 둡니다. 프로젝트 내용·텍스트·경로 같은 민감
-데이터는 `Sensitive`에만 담고, 비민감 `TelemetryEvent`는 컴파일 타임 상수 이름(`&'static str`)과 숫자
-코드만 받으므로 민감 값을 넣으면 컴파일에 실패합니다(`compile_fail` doctest로 고정).
-`SensitiveDiagnostic`은 비민감 이벤트와 민감 detail을 나눠 담습니다. `memory` module은 CPU·GPU 메모리
-예산 provider와 정규화 bucket이며, 운영체제 메모리 provider는 macOS만 지원합니다(ADR-0006). 허용
-직접 의존과 실제 의존은 core-types입니다.
+`crates/diagnostics` defines types for structured logs and diagnostic events. Only `Sensitive` holds sensitive
+data such as project contents, text and paths. The nonsensitive `TelemetryEvent` accepts only compile-time
+constant names (`&'static str`) and numeric codes. Passing sensitive values fails at compile time, as
+verified by a `compile_fail` doctest. `SensitiveDiagnostic` separates the nonsensitive event from its
+sensitive details. The `memory` module provides CPU and GPU memory budget providers and normalized
+buckets. The OS memory provider supports only macOS ([ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral")). The only allowed and actual direct
+dependency is core-types.
 
-## 문서 모델과 편집
+## Document model and editing
 
 ### stellar-expressions
 
-`crates/expressions`는 표현식 타입 시스템과 평가기를 둡니다. 타입과 nullable `Optional<T>`(`types`),
-type rule(`rules`, `arithmetic`, `logic`), 함수 signature registry(`functions`), 닫힌 연산
-집합(`ops`), AST와 구조 검증(`ast`), binary·canonical 직렬화(`codec`), cycle 검출(`cycle`), type
-checker(`typecheck`)가 중심입니다. GUI 편집용 block·edge projection(`graph_view`), socket 타입(`sockets`),
-편집 command plan(`edit_plan`), 오류의 block·socket 매핑(`gui_diagnostics`)도 있습니다. 평가는 공통
-의미(`eval`), bytecode compiler(`bytecode`)와 evaluator(`vm`), AST evaluator(`ast_eval`), 함수
-evaluator(`function_eval`), 환경 입력 key registry(`environment`)로 나뉩니다. `test_support` module은
-기본값이 꺼진 `test-support` feature나 unit test에서만 빌드되며, renderer-core와 따로 보관하는 Display P3 ↔
-sRGB 행렬을 통합 테스트 대조용으로 다시 내보냅니다. 허용 직접 의존과 실제 의존은 core-types입니다. 주요 ADR은
-환경 입력 key registry와 `os_version` 인코딩을 정한 ADR-0026입니다.
+`crates/expressions` contains the expression type system and evaluator. The main modules cover types and
+nullable `Optional<T>` (`types`), type rules (`rules`, `arithmetic`, `logic`), a registry of function signatures
+(`functions`), a closed set of operations (`ops`), the AST and structural validation (`ast`), binary and
+canonical serialization (`codec`), cycle detection (`cycle`) and type checking (`typecheck`). GUI editing
+uses a projection of blocks and edges (`graph_view`), socket types (`sockets`), edit command plans
+(`edit_plan`) and error mapping to blocks and sockets (`gui_diagnostics`). Evaluation spans shared
+semantics (`eval`), the bytecode compiler (`bytecode`) and evaluator (`vm`), the AST evaluator (`ast_eval`),
+the function evaluator (`function_eval`) and the environment input key registry (`environment`).
+The `test_support` module builds only for unit tests or with the `test-support` feature, which is off by
+default. For comparison in integration tests, it re-exports Display P3 ↔ sRGB matrices maintained
+independently of renderer-core. The only allowed and actual direct dependency is core-types. [ADR-0026 · Bindings and environment keys](../adr/ADR-0026-binding-storage-and-environment-registry.md "Architecture decision — Bindings and environment keys")
+defines the environment input key registry and `os_version` encoding.
 
 ### stellar-document
 
-`crates/document`는 문서 모델을 소유합니다. 저장 구조는 generational arena(`arena`), 공통 node 필드의
-SoA 저장(`node_columns`), 문서 소유자와 읽기 전용 snapshot view(`snapshot`)입니다. 모델은 문서·페이지·View
-정의(`definitions`), node 종류(`node_kind`), parent-child 삽입·이동 validator(`tree_ops`), 참조
-index(`reference_index`), node 수·깊이 훅(`tree_stats`)으로 구성됩니다. node payload는 `frame`,
-`fragment`, `shape`, `path`, `text`, `image`이고, modifier stack(`modifier`), capability
-validator(`capabilities`), 컴포넌트 정의·인스턴스·Slot(`component`), Frame control 계약(`control`),
-View 변수와 Variant(`view_variant`)가 붙습니다. Frame property metadata registry(`frame_metadata`)와 modifier
-property metadata·무효화 class registry(`modifier_metadata`)도 있습니다. 영속 레코드(`records`), 전체 validator(`validate`),
-canonical 인코딩과 View subtree 분할(`record_codec`), 런타임 문서 모델(`model`), 열린 문서 집합과
-제한(`open_set`, `open_limits`)도 이 crate에 있습니다. `test_support` module은 기본값이 꺼진
-`test-support` feature나 이 crate의 unit test에서만 컴파일됩니다. 허용 직접 의존과 실제 의존은
-core-types, expressions입니다. expressions 의존은 Property default, 상태 변수 initial, transition
-조건 같은 타입이 선언된 표현식 위치에 씁니다(manifest 주석).
+`crates/document` owns the document model. It stores data in a generational arena (`arena`) and common
+node fields in a structure of arrays (`node_columns`). The `snapshot` module provides the document owner
+and a read-only snapshot view. The model covers document, page and View definitions (`definitions`),
+node kinds (`node_kind`), validation of parent-child insertions and moves (`tree_ops`), a reference
+index (`reference_index`) and hooks for node counts and depth (`tree_stats`). Node payloads include
+`frame`, `fragment`, `shape`, `path`, `text` and `image`. The crate also provides the modifier stack
+(`modifier`), capability validation (`capabilities`), component definitions, instances and slots
+(`component`), Frame control contracts (`control`) and View variables and Variants (`view_variant`).
+Registries cover Frame property metadata (`frame_metadata`) and modifier property metadata and
+invalidation classes (`modifier_metadata`). The crate contains persistent records (`records`), full
+validation (`validate`), canonical encoding and View subtree splitting (`record_codec`), the runtime
+document model (`model`), the open document set and its limits (`open_set`, `open_limits`).
+The `test_support` module compiles only with the opt-in `test-support` feature or for this crate's unit
+tests. Both the policy and manifest list core-types and expressions as direct dependencies. As the
+manifest comments explain, expressions handles typed expression sites such as property defaults,
+initial values of state variables and transition conditions.
 
 ### stellar-commands
 
-`crates/commands`는 편집 command 모델입니다. module 문서에 따르면 사용자·시스템·migration·향후 agent의
-문서 편집이 모두 이 crate의 같은 command 경로를 지납니다. command 식별자와 출처(`id`), numeric
-registry(`kind`), validate·apply·invert 인터페이스를 가진 직렬화 가능한 closed enum(`command`), 적용
-context(`edit`), canonical 직렬화(`codec`), 대상 상태(`state`), base revision과 precondition을 담은
-요청(`request`), 결과 change set(`change`), 되돌리기 guard(`guard`), 전부 성공하거나 전부 롤백하는
-`CommandTransaction`(`transaction`)이 뼈대입니다. 구체 command는 node 구조(`node_ops`),
-`SetProperty`(`property`), modifier stack(`modifier_ops`), node 종류 변환(`convert`),
-`DuplicateSubtree`(`duplicate`), 창별 선택(`selection`)입니다. `pub use stellar_document as document`로
-문서 모델 타입을 다시 내보내므로 history는 document에 직접 의존하지 않고 그 타입을 쓸 수 있습니다.
-`test-support` feature는 테스트 생성기(`test_support`)와 fuzz target(`fuzz`, `sequence_fuzz`)을 다른
-crate의 테스트에 노출합니다. 허용 직접 의존과 실제 의존은 document, core-types입니다.
+`crates/commands` defines the editing command model. According to its module documentation, edits by
+users, the system, migrations and future agents all follow the same command path. Its foundations are
+command identifiers and provenance (`id`), a numeric registry (`kind`), a serializable closed enum with
+validate, apply and invert interfaces (`command`), the application context (`edit`), canonical
+serialization (`codec`), target state (`state`), requests with base revisions and preconditions
+(`request`), resulting change sets (`change`), revert guards (`guard`) and `CommandTransaction`
+(`transaction`), which either succeeds in full or rolls back in full. Specific commands cover node
+structure (`node_ops`), `SetProperty` (`property`), modifier stacks (`modifier_ops`), node kind
+conversion (`convert`), `DuplicateSubtree` (`duplicate`) and per-window selection (`selection`).
+The re-export `pub use stellar_document as document` lets history use document model types without a
+direct dependency on document. The `test-support` feature exposes test generators (`test_support`) and
+fuzz targets (`fuzz`, `sequence_fuzz`) to tests in other crates. Both the policy and manifest list
+document and core-types as direct dependencies.
 
 ### stellar-history
 
-`crates/history`는 창별 undo/redo history입니다. module 문서에 따르면 history는 문서를 직접 바꾸지
-않고 commands의 transaction 실행 경로만 쓰며, 현재 실행 세션의 편집 이벤트로서 Git 이력·저장 파일과
-분리됩니다. 주요 module은 history 항목(`entry`), 창 하나의 stack(`history`), grouping 정책(`grouping`),
-창별 history(`window`)입니다. 로드맵 작업(XXV.1)으로 영속 history journal의 schema(`journal`), 기록
-위치와 기록(`journal_store`), 앱 재실행 후 복원과 journal 봉인(`journal_restore`)이 추가돼 있습니다.
-허용 직접 의존과 실제 의존은 commands, core-types입니다.
+`crates/history` manages undo and redo history per window. Its module documentation specifies that
+history edits the document exclusively through command transactions. History tracks editing events
+for the current session separately from Git history and saved files. The main modules cover history
+entries (`entry`), the stack for a single window (`history`), grouping policy (`grouping`) and
+per-window history (`window`). Roadmap task [XXV.1 · Persistent history journal](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xxv1-영속-history-journal "Implementation plan — Persistent history journal") added the persistent history journal schema
+(`journal`), storage location and writes (`journal_store`), restoration after app restart and journal
+sealing (`journal_restore`). Both the policy and manifest list commands and core-types as direct dependencies.
 
 ### stellar-bindings
 
-`crates/bindings`는 토큰과 통합 Binding Graph를 둡니다. 토큰 쪽은 정의·이름·타입·TokenSet(`token`),
-프로젝트·라이브러리·문서 scope registry(`registry`), dependency graph와 저장 전 cycle
-거부(`token_graph`), 값 평가 cache(`token_cache`), 생성·삭제·rename·expression 변경
-command(`token_commands`)입니다. binding 쪽은 Value Binding 정의·직렬화·type 검증(`binding`), 토큰·속성·
-Component Property·환경 입력을 묶은 dependency graph(`graph`), 영향받는 binding만 위상 순서로
-재평가하는 scheduler(`scheduler`), 평가 값 provenance(`provenance`), binding command(`binding_commands`),
-환경 입력 reverse index(`environment_index`), Orphaned Binding 검증·fallback·재연결(`orphan`,
-`fallback`, `orphan_commands`), 대규모 synthetic graph 생성기(`synthetic`)입니다. 허용 직접 의존과 실제
-의존은 core-types, expressions입니다.
+`crates/bindings` contains tokens and the unified Binding Graph. Token modules cover definitions, names,
+types and TokenSet (`token`), a registry of project, library and document scopes (`registry`), the
+dependency graph and cycle rejection before saving (`token_graph`), the value evaluation cache
+(`token_cache`) and commands to create, delete, rename and change expressions (`token_commands`).
+Binding modules cover Value Binding definitions, serialization and type validation (`binding`), a
+dependency graph for tokens, properties, Component Properties and environment inputs (`graph`), a
+scheduler that reevaluates only affected bindings in topological order (`scheduler`), provenance of
+evaluated values (`provenance`), binding commands (`binding_commands`), a reverse index of environment
+inputs (`environment_index`), validation, fallback and reconnection for orphaned bindings (`orphan`,
+`fallback`, `orphan_commands`) and a large synthetic graph generator (`synthetic`). Both the policy and
+manifest list core-types and expressions as direct dependencies.
 
-## 레이아웃, 텍스트, 장면, 렌더링
+## Layout, text, scenes and rendering
 
 ### stellar-layout
 
-`crates/layout`은 결정론적 레이아웃 엔진입니다. 입력 tree(`input`), 출력 box(`output`), 좌표·크기
-(`geometry`), 입력 속성과 dirty class registry(`property`), layout revision(`revision`), 오류(`error`),
-진입점(`engine`)을 중심으로 자유
-배치(`free`), Stack 배치(`stack`)와 grow·shrink·basis(`flex`), Grid 배치(`grid`, 내부 `grid_tracks`),
-Overlay(`overlay`), Anchor·Constraint(`constraint`), local transform(`transform`)을 구현합니다. 크기
-결정(`sizing`), content intrinsic 측정 hook(`intrinsic`), 측정 cache(`measure`), node별 input hash와
-output cache(`cache`), rounding 정책과 logical subpixel 단위(`rounding`), worker result
-guard(`guard`), 적합성 fixture corpus(`corpus`)도 있습니다. 증분 레이아웃 쪽은 command invalidation을 layout
-dirty set으로 바꾸는 `dirty`, 영향 범위만 다시 배치하는 `incremental`, 단일 leaf 변경 benchmark(`bench`)입니다.
-문서 원천을 Fragment flatten한 layout tree view(`view`)가 있고, 내부 module로 canonical bytes reader·writer
-(`codec`)와 공간 분배(`distribute`)가 있습니다. document에 의존하지 않고 자체 입력 tree를 받습니다. 허용 직접 의존과 실제 의존은 core-types입니다.
+`crates/layout` is the deterministic layout engine. Its foundations are the input tree (`input`),
+output boxes (`output`), coordinates and sizes (`geometry`), the input property and dirty class registry
+(`property`), layout revisions (`revision`), errors (`error`) and the entry point (`engine`). It implements
+free placement (`free`), Stack layout (`stack`) with grow, shrink and basis (`flex`), Grid layout
+(`grid` and the internal `grid_tracks`), Overlay (`overlay`), anchors and constraints (`constraint`)
+and local transforms (`transform`). Additional modules handle sizing (`sizing`), hooks for measuring
+intrinsic content size (`intrinsic`), the measurement cache (`measure`), per-node input hashes and
+output caching (`cache`), rounding policy and logical subpixel units (`rounding`), worker result guards
+(`guard`) and a corpus of conformance fixtures (`corpus`). For incremental layout, `dirty` turns
+command invalidations into a layout dirty set, `incremental` recomputes layout only in affected regions
+and `bench` benchmarks changes to a single leaf. The layout tree view (`view`) flattens Fragments from
+the source document. Internal modules read and write canonical bytes (`codec`) and distribute space
+(`distribute`). The engine takes its own input tree and has no dependency on document. Its only allowed
+and actual direct dependency is core-types.
 
 ### stellar-text
 
-`crates/text`는 결정론적 텍스트 엔진입니다. 폰트 출처·hash·face 참조(`font`), face registry와
-dedup(`registry`), 명시적 fallback chain(`fallback`), missing font 진단(`missing_font`), shaping wrapper
-(`shaping`), BiDi(`bidi`), script·language·direction itemization(`itemize`), 줄바꿈 기회(`line_break`),
-grapheme 단위 font fallback(`font_runs`), 고정소수점 단위(`units`), paragraph pipeline(`paragraph`),
-줄 나누기(`line_layout`), 줄 높이·정렬(`text_layout`), caret·선택·hit test(`caret`), cache key(`cache`),
-paragraph 단위 증분 레이아웃(`incremental`)으로 구성됩니다. 내부 module로 테스트 빌드 전용 작업량
-계수기(`op_count`)와 debug 빌드 정렬 불변식 검사(`tiling`)가 있습니다. `#![forbid(unsafe_code)]`로 unsafe 코드를
-금지합니다. 허용 직접 의존과 실제 내부 의존은 core-types이고, 외부 의존은 ADR-0016이 승인한 순수
-Rust shaping·Unicode crate(`harfrust`, `unicode-bidi`, `unicode-segmentation`, `unicode-linebreak`)뿐입니다.
+`crates/text` is the deterministic text engine. Its modules cover font sources, hashes and face
+references (`font`), face registration and deduplication (`registry`), explicit fallback chains
+(`fallback`), missing font diagnostics (`missing_font`), a shaping wrapper (`shaping`), bidirectional
+text (`bidi`), itemization by script, language and direction (`itemize`), line break opportunities
+(`line_break`), font fallback per grapheme (`font_runs`), fixed-point units (`units`), the paragraph
+pipeline (`paragraph`), line breaking (`line_layout`), line height and alignment (`text_layout`),
+caret placement, selection and hit testing (`caret`), cache keys (`cache`) and incremental paragraph
+layout (`incremental`). Internal modules count operations in test builds (`op_count`) and check
+alignment invariants in debug builds (`tiling`). The crate forbids unsafe code with
+`#![forbid(unsafe_code)]`. Its only allowed and actual internal dependency is core-types. Its only
+external dependencies are the pure Rust shaping and Unicode crates approved by [ADR-0016 · Text shaping dependencies](../adr/ADR-0016-text-shaping-dependencies.md "Architecture decision — Text shaping dependencies") (`harfrust`,
+`unicode-bidi`, `unicode-segmentation` and `unicode-linebreak`).
 
 ### stellar-scene
 
-`crates/scene`은 불변 Scene 모델입니다. module 문서에 따르면 scene은 Document Node와 GPU 객체를 담지
-않고, document 계층이 평가한 값을 복사해 담으며, 외부 cache가 해석하는 데이터는 `SceneResourceRef`
-식별자로만 가리킵니다. 주요 module은 path geometry(`geometry`), 구조 공유 persistent vector
-(`persistent`), node와 resource 참조(`node`), clip·paint stack(`stack`), 불변 snapshot(`snapshot`)과
-canonical serialization(`codec`), DocumentRevision에서 SceneRevision으로의 매핑(`revision`), render
-thread용 읽기 전용 handle(`handle`), 오래된 snapshot 감지(`freshness`), node 종류별 builder(`builder`),
-bounds·공간 인덱스·가시 후보·broad-phase hit test(`bounds`, `spatial`, `visibility`, `hit_test`), node
-종류별 narrow-phase hit test(`narrow_phase`), selection handle·modifier control point의 transient hit-test
-layer(`transient`)입니다.
-renderer-core가 scene에만 직접 의존하므로 `ColorSpace`, `FiniteF32`, `NonFiniteError`, `Size2`, `Vec2`
-같은 core-types 기본 타입을 다시 내보냅니다. 허용 직접 의존과 실제 의존은 core-types입니다.
+`crates/scene` provides the immutable Scene model. Its module documentation specifies that the scene
+contains copies of values evaluated by the document layer. It holds no Document Nodes or GPU objects
+and refers to data resolved by external caches only through `SceneResourceRef` identifiers.
+Key modules cover path geometry (`geometry`), a persistent vector with structural sharing (`persistent`),
+nodes and resource references (`node`), clip and paint stacks (`stack`), immutable snapshots
+(`snapshot`), canonical serialization (`codec`), mapping DocumentRevision to SceneRevision (`revision`),
+a read-only handle for the render thread (`handle`), stale snapshot detection (`freshness`), builders
+per node kind (`builder`), bounds, spatial indexing, visibility candidates and broad-phase hit testing
+(`bounds`, `spatial`, `visibility`, `hit_test`), narrow-phase hit testing per node kind (`narrow_phase`)
+and a transient hit-test layer for selection handles and modifier control points (`transient`).
+Since renderer-core depends directly only on scene, scene re-exports basic types from core-types such as
+`ColorSpace`, `FiniteF32`, `NonFiniteError`, `Size2` and `Vec2`. Its only allowed and actual direct
+dependency is core-types.
 
 ### stellar-renderer-core
 
-`crates/renderer-core`는 플랫폼 공통 렌더러 추상화이고 플랫폼 backend를 역참조하지 않습니다.
-backend 독립 Render Graph(`render_graph`), GPU backend interface(`backend`), generational GPU
-handle(`gpu_handle`), upload queue와 frame-local allocator(`frame_resources`), present queue 깊이 1 이하
-frame scheduler(`frame_scheduler`)가 중심입니다. scene primitive를 pass로 나누는 compiler
-(`pass_compiler`), clip 계획(`clip_plan`), offscreen 경계 분석(`offscreen`), batching(`batching`),
-compile trace(`graph_trace`), tessellation interface(`tessellation`), stroke tessellation(`stroke`),
-tessellation worker pool과 stale 결과 폐기(`tessellation_worker`), glyph atlas interface(`glyph`), content 기반
-texture cache key(`texture_cache`), mipmap 생성과 upload task(`mipmap`), worker 전용 이미지 decoder
-interface(`image_decode`), asset placeholder(`placeholder`), thread 역할 표시(`thread_role`)도 있습니다.
-benchmark용 present queue 깊이·dropped stale frame 지표(`present_metrics`)와 surface 출력 색공간 협상·gamut
-경고·HDR 미지원 상태(`output_color`)도 이 crate에 있습니다. 내부 module `digest`는 결정론적 digest입니다.
-`test_support` module은 기본값이 꺼진 `test-support` feature나 unit test에서만 빌드되며, expressions와 따로
-보관하는 Display P3 ↔ sRGB 행렬을 통합 테스트 대조용으로 다시 내보냅니다. 허용 직접 의존과 실제 의존은 scene
-하나입니다. runtime이 이 crate의 thread 역할 표시를 runtime thread에 bind합니다(ADR-0013).
+`crates/renderer-core` abstracts rendering across platforms without dependencies back to platform
+backends. It provides a backend-independent Render Graph (`render_graph`), the GPU backend interface
+(`backend`), generational GPU handles (`gpu_handle`), an upload queue and frame-local allocator
+(`frame_resources`), and a frame scheduler that limits the present queue depth to 1 (`frame_scheduler`).
+Other modules cover the compiler that splits scene primitives into passes (`pass_compiler`), clip
+planning (`clip_plan`), offscreen boundary analysis (`offscreen`), batching (`batching`), compilation
+traces (`graph_trace`), a tessellation interface (`tessellation`), stroke tessellation (`stroke`), a
+tessellation worker pool that discards stale results (`tessellation_worker`), a glyph atlas interface
+(`glyph`), content-based texture cache keys (`texture_cache`), mipmap generation and upload tasks
+(`mipmap`), a worker-only image decoder interface (`image_decode`), asset placeholders (`placeholder`)
+and thread role markers (`thread_role`). The crate also tracks present queue depth and dropped stale
+frames for benchmarks (`present_metrics`) and handles surface output color space negotiation, gamut
+warnings and unsupported HDR status (`output_color`). The internal `digest` module computes a
+deterministic digest. The `test_support` module builds only for unit tests or with the opt-in
+`test-support` feature. For comparison in integration tests, it re-exports the Display P3 ↔ sRGB
+matrices maintained independently of expressions. The only allowed and actual direct dependency is
+scene. The runtime crate binds these thread role markers to runtime threads ([ADR-0013 · Runtime threads](../adr/ADR-0013-app-runtime-crate.md "Architecture decision — Runtime threads")).
 
 ### stellar-renderer-metal
 
-`crates/renderer-metal`은 macOS Metal backend입니다. `#![cfg(target_os = "macos")]`로 게이트되고,
-`MetalBackend`가 renderer-core의 `RendererBackend`를 Metal로 구현합니다. 공통 계층은 handle·descriptor·graph만
-넘기고 Metal 객체는 이 crate 밖으로 나가지 않습니다. 외부 binding crate 없이 Objective-C runtime(`objc_msgSend`)과
-Metal·QuartzCore·CoreGraphics C 함수를 직접 선언합니다(`objc`, `sys`). module은 모두 crate 내부입니다. format
-대응(`format`), `MTLDevice`·command queue(`device`), CAMetalLayer 연결·drawable·resize·frame skip(`surface`),
-texture 생성(`texture`), buffer와 upload(`buffer`), shader 소스·ABI(`shaders`), shader library·pipeline
-cache(`pipeline`), draw command 기록(`commands`), transient texture pool(`transient`), RenderGraph pass
-encoding(`encode`), frame CPU timestamp trace(`trace`), GPU timestamp query(`timestamps`), 오류 event·GPU 메모리
-예산(`events`), backend 구현(`backend`)이 있습니다. 공개 API는 `MetalBackend`(`with_layer`로 셸의 CAMetalLayer를
-받거나 `headless`로 external texture에만 그림), `MemoryUsage`, `MetalEvent`, `ShaderError`, `LayerOptions`,
-`SurfaceStats`, `MetalFrameTrace`, timing 상수, backend 식별자 `BACKEND = "metal"`입니다. 테스트(XI.8.1\~XI.8.7)는
-실제 Metal device에서 돌고, device가 없으면 실패하며 `STELLAR_ALLOW_MISSING_METAL=1`일 때만 건너뜁니다. 허용 직접
-의존과 실제 의존은 renderer-core이고 외부 의존은 없습니다. 대상 플랫폼은 ADR-0006에 따라 macOS입니다.
+`crates/renderer-metal` provides the Metal backend on macOS. It is gated by `#![cfg(target_os = "macos")]`.
+`MetalBackend` implements the `RendererBackend` interface from renderer-core using Metal. The shared layer
+passes only handles, descriptors and graphs. Metal objects stay inside the crate. Without external binding
+crates, it directly declares the Objective-C runtime (`objc_msgSend`) and C functions from Metal, QuartzCore
+and CoreGraphics (`objc`, `sys`). All modules are internal. They handle format mapping (`format`),
+`MTLDevice` and the command queue (`device`), CAMetalLayer attachment, drawables, resizing and skipped
+frames (`surface`), texture creation (`texture`), buffers and uploads (`buffer`), shader sources and ABI
+(`shaders`), the shader library and pipeline cache (`pipeline`), draw command recording (`commands`),
+the transient texture pool (`transient`), RenderGraph pass encoding (`encode`), per-frame CPU timestamp
+traces (`trace`), GPU timestamp queries (`timestamps`), error events and GPU memory budgets (`events`)
+and the backend implementation (`backend`). The public API exposes `MetalBackend` (accepting the shell's
+CAMetalLayer through `with_layer` or drawing only to external textures through `headless`), `MemoryUsage`,
+`MetalEvent`, `ShaderError`, `LayerOptions`, `SurfaceStats`, `MetalFrameTrace`, timing constants and the
+backend identifier `BACKEND = "metal"`. Tests [XI.8.1 · Metal initialization](../task-reports/XI.8.1.md "Task report — Metal initialization")–[XI.8.7 · Metal error handling](../task-reports/XI.8.7.md "Task report — Metal error handling") run on a real Metal device. A missing device
+fails the tests unless `STELLAR_ALLOW_MISSING_METAL=1` explicitly allows skipping them. The only allowed
+and actual direct dependency is renderer-core. There are no external dependencies. The target platform
+is macOS under [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral").
 
 ### stellar-renderer-d3d12
 
-`crates/renderer-d3d12`는 Windows Direct3D 12 backend 골격입니다. `#![cfg(target_os = "windows")]`로
-게이트되고, 내용은 `BACKEND = "d3d12"` 상수 하나입니다. ADR-0006은 Windows 지원을 보류하면서 이
-골격을 삭제하지 않고 빌드·테스트가 통과하는 상태로 유지하기로 했습니다. 허용 직접 의존과 실제 의존은 renderer-core입니다.
+`crates/renderer-d3d12` is the skeleton of a Windows Direct3D 12 backend, gated by
+`#![cfg(target_os = "windows")]`. It contains only the constant `BACKEND = "d3d12"`. [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral") defers
+Windows support while keeping this skeleton in a state that builds and passes tests. Its only allowed
+and actual direct dependency is renderer-core.
 
 ### stellar-export
 
-`crates/export`는 PNG·SVG 내보내기(Phase XX)용 로드맵 crate입니다. 문서 모델과 GPU 객체를 직접 다루지
-않고 불변 Scene Snapshot을 입력으로 받습니다. 현재 module은 내보내기 요청과 field schema(`request`),
-scene snapshot·resource revision 입력 고정(`capture`), SVG 벡터 변환(`svg`)입니다. 허용 직접 의존과
-실제 의존은 core-types, scene입니다. 주요 ADR은 로드맵 crate를 추가한 ADR-0019입니다.
+`crates/export` is the roadmap crate for PNG and SVG export ([Phase XX · PNG and SVG export](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xx-로드맵--pngsvg-내보내기 "Implementation plan — PNG and SVG export")). It takes an immutable Scene
+Snapshot as input and has no direct access to the document model or GPU objects. Its current modules
+cover export requests and field schemas (`request`), pinning the input scene snapshot and resource
+revisions (`capture`) and SVG vector conversion (`svg`). Both the policy and manifest list core-types
+and scene as direct dependencies. [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates") introduced this roadmap crate.
 
 ### stellar-codegen
 
-`crates/codegen`은 단방향 플랫폼 코드 생성(Phase XXII)용 로드맵 crate입니다. 문서 모델·binding graph를 직접
-읽지 않고 하위 crate의 지역 모델(target-profile의 `ViewModel`, layout의 `LayoutInput`, accessibility의
-`AccessibilitySnapshot`)과 상태 변수·token 선언을 입력으로 받아, Target Profile 하나로 해석한 중립
-IR(`ir::CodegenIr`)을 만듭니다. 현재 module은 IR과 semantic snapshot(`ir`), 결정론 텍스트 도우미(`text`),
-adapter 노트 facet(`facet`), Web adapter의 HTML 모델·접근성 매핑·정적 접근성 검사(`web`), Apple adapter의 접근성·
-색공간 Swift 출력(`apple`)입니다.
-생성 코드를 되읽는 API는 없습니다. 허용 직접 의존과 실제 의존은 core-types, target-profile, accessibility,
-layout입니다. 주요 ADR은 crate와 입력 경계를 정한 ADR-0049입니다.
+`crates/codegen` is the roadmap crate for one-way platform code generation ([Phase XXII · Platform code generation](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xxii-로드맵--단방향-플랫폼-코드-생성 "Implementation plan — Platform code generation")). It has no direct
+access to the document model or binding graph. Its inputs are the local models from lower-level crates
+(`ViewModel` from target-profile, `LayoutInput` from layout and `AccessibilitySnapshot` from accessibility)
+alongside state variable and token declarations. It resolves them for a single Target Profile to produce
+a neutral intermediate representation (`ir::CodegenIr`). Its current modules cover the IR and semantic
+snapshot (`ir`), deterministic text helpers (`text`), the adapter note facet (`facet`), the Web adapter's
+HTML model, accessibility mapping and static accessibility checks (`web`), and the Apple adapter's Swift
+output for accessibility and color spaces (`apple`).
+There is no API to read generated code back in. Both the policy and manifest list core-types,
+target-profile, accessibility and layout as direct dependencies. [ADR-0049 · Code generation inputs](../adr/ADR-0049-codegen-crate.md "Architecture decision — Code generation inputs") defines the crate and its
+input boundaries.
 
-## 저장, 프로젝트, Git
+## Storage, projects and Git
 
 ### stellar-storage
 
-`crates/storage`는 생성(generation) 기반 저장소입니다. canonical binary 인코딩(`canonical`), content
-hash(`hash`), chunk 저장소(`chunk`), atomic 파일 쓰기(`atomic_file`), generation 저장(`generation`),
-저장 트랜잭션(`save`), garbage collection(`gc`), 스키마 버전과 마이그레이션(`migration`)을 둡니다.
-내부 `fs_guard`는 저장소 파일을 정규 파일·크기 상한으로만 읽기, symlink 저장소 디렉터리 거부, 파일
-identity 비교를 맡습니다. 허용 직접 의존과 실제 의존은 core-types입니다. 주요 ADR은 content hash
-알고리즘의 ADR-0004, 저장 포맷 기준선의 ADR-0010, 저장 트랜잭션·GC 보존·마이그레이션의 ADR-0011,
-chunk 분할 임계치의 ADR-0012, decoder·파일 접근 경화의 ADR-0015입니다.
+`crates/storage` implements generation-based storage. Its modules cover canonical binary encoding
+(`canonical`), content hashing (`hash`), the chunk store (`chunk`), atomic file writes (`atomic_file`),
+generation storage (`generation`), save transactions (`save`), garbage collection (`gc`), and schema
+versions and migrations (`migration`). The internal `fs_guard` limits reads to regular files within
+size limits, rejects symlinks as storage directories and compares file identities. The only permitted
+direct dependency is core-types, which the crate uses. Key decisions cover the content hash algorithm
+([ADR-0004 · Content hashing](../adr/ADR-0004-content-hash.md "Architecture decision — Content hashing")), the storage format baseline ([ADR-0010 · Storage format](../adr/ADR-0010-storage-format-baseline.md "Architecture decision — Storage format")), save transactions, GC retention and migrations
+([ADR-0011 · Save, cleanup and migration](../adr/ADR-0011-storage-save-gc-migration.md "Architecture decision — Save, cleanup and migration")), chunk split thresholds ([ADR-0012 · Chunk split thresholds](../adr/ADR-0012-chunk-split-threshold.md "Architecture decision — Chunk split thresholds")) and hardening of the decoder and file access ([ADR-0015 · Decoder hardening](../adr/ADR-0015-storage-hardening.md "Architecture decision — Decoder hardening")).
 
 ### stellar-assets
 
-`crates/assets`는 콘텐츠 주소 에셋 저장입니다. 식별자(`id`), media type(`media_type`), record와
-canonical 인코딩(`record`), 기기별 비밀 key HMAC으로 만든 외부 원본 출처 지문(`origin`), streaming
-content hash(`hash_stream`), content 파일 경로(`path`), 저장소와 외부 파일 import·dedup(`store`),
-catalog(`catalog`), temp·fsync·atomic rename 쓰기(`atomic_write`), 원본 재import(`update_source`),
-프로젝트 내부 원본 경로 경계(`project_source`), 에셋 content GC(`gc`), import 정책(`policy`)으로
-구성됩니다. 내부 `fs_guard`는 symlink를 따라가지 않는 열기와 파일 identity 비교를 맡습니다. 허용 직접
-의존과 실제 의존은 storage, core-types이고, content hash는 ADR-0004를 따릅니다.
+`crates/assets` provides content-addressed asset storage. It includes identifiers (`id`), media types
+(`media_type`), records and canonical encoding (`record`), fingerprints of external sources using HMAC
+with a per-device secret key (`origin`), streaming content hashes (`hash_stream`), content file paths
+(`path`), the store, external file imports and deduplication (`store`), the catalog (`catalog`), writes
+using a temporary file, fsync and atomic rename (`atomic_write`), reimporting sources (`update_source`),
+path boundaries for in-project sources (`project_source`), asset content garbage collection (`gc`) and
+import policy (`policy`). The internal `fs_guard` opens files without following symlinks and compares
+file identities. The permitted and actual direct dependencies are storage and core-types. Content
+hashing follows [ADR-0004 · Content hashing](../adr/ADR-0004-content-hash.md "Architecture decision — Content hashing").
 
 ### stellar-dependencies
 
-`crates/dependencies`는 Git 기반 외부 Component·Token library 의존성 모델(Phase XV)입니다.
-`stellar.yaml`·`stellar.lock.yaml` 텍스트, 시스템 Git 실행, 프로젝트 probe·저장소 검증은 project
-crate가 이 crate의 trait과 형식 중립 트리(`node`)를 구현·연결합니다. 선언 모델(`declaration`), version
-선택자와 lock pin(`selection`), 선언 충돌 검증(`validation`), 민감값 분류와 redaction
-(`sensitivity`), resolver 그래프와 전이 resolver(`graph`, `resolver`), 시스템 Git 실행 경계와 ref
-해석(`git`, `git_refs`), library cache(`content_hash`, `cache_root`, `cache_index`, `mirror`,
-`cache_entry`, `cache_lock`, `entry_validation`, `cache_privacy`), lock 변환과 무결성(`lock`,
-`lock_integrity`), local path override(`local_override`), 다중 버전 경고(`duplicate_report`)가 주요
-module입니다. 사용 프로젝트 쪽 library 모델(Phase XV.5·XV.7)은 읽기 전용 library snapshot과 resource
-key(`library_snapshot`), 외부 component·token 참조(`external_ref`), library resource 읽기 전용 정책
-(`read_only`), 외부 참조 scope 해석(`ref_resolution`), lock 기준 library 로드와 부분 열기(`library_load`),
-update 후보 준비(`library_update`), library resource Semantic Diff(`resource_diff`)입니다. 허용 직접 의존과
-실제 의존은 core-types입니다. document·commands crate는 이 crate에 의존할 수 없으므로, `read_only` 판정을
-command 경로에 연결하는 위치는 project crate(또는 project를 거치는 runtime)이며 아직 연결은 없습니다. 주요
-ADR은 의존성 entry와 lock entry 형식을 단일화한 ADR-0021, library cache entry 범위와 content hash의 ADR-0022,
-library snapshot resource key의 ADR-0027입니다.
+`crates/dependencies` models dependencies on external Git-based component and token libraries ([Phase XV · External libraries](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xv-git-기반-외부-componenttoken-library "Implementation plan — External libraries")).
+The project crate implements the traits and connects the format-neutral tree (`node`) to the
+`stellar.yaml` and `stellar.lock.yaml` text formats, system Git, project probing and storage validation.
+
+The main modules cover declarations (`declaration`), version selectors and lockfile pins (`selection`),
+conflicting declarations (`validation`), sensitive value classification and redaction (`sensitivity`),
+the dependency graph and transitive resolution (`graph`, `resolver`), system Git execution and ref
+resolution (`git`, `git_refs`), library caching (`content_hash`, `cache_root`, `cache_index`, `mirror`,
+`cache_entry`, `cache_lock`, `entry_validation`, `cache_privacy`), lockfile conversion and integrity
+(`lock`, `lock_integrity`), local path overrides (`local_override`) and warnings about multiple versions
+(`duplicate_report`).
+
+For projects consuming a library (Phases [XV.5 · Read-only library loading](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xv5-읽기-전용-library-로드 "Implementation plan — Read-only library loading") and [XV.7 · Library updates](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xv7-library-업데이트 "Implementation plan — Library updates")), the crate provides read-only library snapshots
+and resource keys (`library_snapshot`), external component and token references (`external_ref`),
+read-only policies for library resources (`read_only`), scope resolution for external references
+(`ref_resolution`), loading libraries from the lockfile and opening projects partially (`library_load`),
+preparing update candidates (`library_update`) and semantic diffs of library resources (`resource_diff`).
+
+The only permitted and actual direct dependency is core-types. The document and commands crates
+cannot depend on this crate, so the project crate or the runtime working through project must connect
+the `read_only` decision to command handling. This connection is still pending. Key decisions cover the
+common format for dependency and lockfile entries ([ADR-0021 · Manifest and lock entries](../adr/ADR-0021-dependency-manifest-lock-format.md "Architecture decision — Manifest and lock entries")), library cache entry scope and content
+hashing ([ADR-0022 · Library cache hashing](../adr/ADR-0022-library-cache-entry-content-hash.md "Architecture decision — Library cache hashing")) and library snapshot resource keys ([ADR-0027 · Library resource keys](../adr/ADR-0027-library-snapshot-resource-key.md "Architecture decision — Library resource keys")).
 
 ### stellar-git-porcelain
 
-`crates/git-porcelain`은 System Git porcelain입니다. document를 직접 수정하지 않고, Git 상태는
-`SnapshotSource` 원천별 snapshot(파일 목록, blob, materialize된 임시 프로젝트 디렉터리)으로만
-제공합니다. Git 실행 기반은 executable 탐색(`discovery`), 버전 probe(`version`), 보안 실행기(`runner`),
-취소와 프로세스 tree 종료(`cancel`), 결과·출력 디코딩·trace redaction(`command`, `decode`, `trace`)
-입니다. 설치 쪽은 상태 머신(`install_state`), macOS·Windows 설치 어댑터(`install_macos`,
-`install_windows`), 재탐지(`reprobe`)입니다. 저장소 연산은 `repo`, `ops`, `status`, `repo_status`,
-`classify`, 파일 단위 영역별 status(`file_status`), raw status와 semantic status 실패 분리(`project_status`),
-stage candidate 임시 tree writer(`candidate_tree`), `commit`, `identity`, `object`, `remote`, `refname`, 신뢰
-gate(`trust`), 위치
-판별(`location`), capability probe(`capability`), conflict 수집과 virtual snapshot(`conflict`,
-`conflict_snapshot`), snapshot provider(`snapshot`), Git LFS 감지(`lfs`)이고, 로드맵 기능으로 고급 Git
-core API(`advanced`)와 Merge Composer(`composer`)가 있습니다. `fixture` module은 `test-support` feature
-뒤의 Git 통합 fixture harness이고, `corpus`(unix 테스트 빌드 전용)는 특수 경로·mode·LFS pointer·손상
-프로젝트 Git corpus입니다. 허용 직접 의존과 실제 의존은 core-types입니다. Windows 설치
-어댑터는 ADR-0006에 따라 유지되는 Windows 지향 코드입니다.
+`crates/git-porcelain` implements porcelain for system Git. It leaves documents untouched and exposes Git
+state only through snapshots for each `SnapshotSource` (file lists, blobs and temporary project directories
+materialized on disk). The Git execution layer covers executable discovery (`discovery`), version probing
+(`version`), secure command execution (`runner`), cancellation and process tree termination (`cancel`),
+command results, output decoding and trace redaction (`command`, `decode`, `trace`). Installation support
+includes a state machine (`install_state`), macOS and Windows adapters (`install_macos`, `install_windows`)
+and detection after installation (`reprobe`).
+
+Repository operations include `repo`, `ops`, `status`, `repo_status`, `classify`, per-file status by area
+(`file_status`), separate handling of failures in raw and semantic status (`project_status`), a temporary
+tree writer for staging candidates (`candidate_tree`), `commit`, `identity`, `object`, `remote`, `refname`,
+the trust gate (`trust`), location detection (`location`), capability probing (`capability`), conflict
+collection and virtual snapshots (`conflict`, `conflict_snapshot`), the snapshot provider (`snapshot`)
+and Git LFS detection (`lfs`). Roadmap features include advanced Git core APIs (`advanced`) and Merge
+Composer (`composer`).
+
+The `fixture` module provides a Git integration fixture harness behind the `test-support` feature.
+The `corpus` module, available only in Unix test builds, supplies a Git corpus with unusual paths,
+file modes, LFS pointers and corrupt projects. The only permitted and actual direct dependency is
+core-types. [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral") retains the Windows installation adapter as Windows-specific code.
 
 ### stellar-project
 
-`crates/project`는 프로젝트 수명주기를 담당하고 다른 core crate를 가장 많이 묶습니다. 제한
-YAML(`yaml`), `stellar.yaml` 매니페스트(`manifest`), 의존성 형식 중립 트리 변환(`manifest_node`),
-exact commit의 library 매니페스트 읽기(`manifest_source`), `stellar.lock.yaml` 모델과 기록
-transaction(`lock`, `lockfile_write`)이 파일 형식을 맡습니다. 폴더 이름·root 검증·식별(`folder_name`,
-`root`, `identity`), 생성과 scaffold(`create`, `fs_transaction`, `scaffold`), 열기 probe(`probe`),
-신뢰 상태·저장소·capability matrix(`trust`, `trust_store`, `capability`), clone 요청(`clone`), 복구
-스냅샷(`recovery`, `recovery_payload`, `recovery_probe`, `recovery_shutdown`), 경로 resolver
-(`path_resolver`), 문서와 chunk model 입출력(`document_io`), 파일 감시와 외부 변경
-(`watcher`, `external_change`), 창 문서 세션과 clean 창의 외부 generation 자동 reload(`window_session`), 지연
-자동 저장(`autosave`), 저장된 프로젝트 loader(`saved_project`),
-비공개 임시 디렉터리(`private_temp`), conflict virtual project 열기(`conflict_open`), 폰트(`fonts`)가
-수명주기를 맡습니다. 허용 직접 의존은 core-types, document, storage, assets, dependencies,
-git-porcelain, commands, history, text이고, 아홉 개를 모두 씁니다(commands·history는 autosave dirty
-판정과 창 session, XIII.1.2·XIII.3.1). 외부 의존은 `yaml-rust2 =0.11.0`입니다. `stellar` 명령의
-`inspect`가 이 crate의 `probe`와 `root`를 씁니다. 주요 ADR은 ADR-0021입니다.
+`crates/project` manages the project lifecycle and ties together more core crates than any other crate.
+File format modules cover restricted YAML (`yaml`), the `stellar.yaml` manifest (`manifest`), conversion
+to and from the format-neutral dependency tree (`manifest_node`), reading library manifests at an exact
+commit (`manifest_source`) and the `stellar.lock.yaml` model and write transaction (`lock`, `lockfile_write`).
+
+Lifecycle modules cover folder names, root validation and identity (`folder_name`, `root`, `identity`),
+creation and scaffolding (`create`, `fs_transaction`, `scaffold`), probing before opening a project
+(`probe`), trust state, trust storage and the capability matrix (`trust`, `trust_store`, `capability`),
+clone requests (`clone`), recovery snapshots (`recovery`, `recovery_payload`, `recovery_probe`,
+`recovery_shutdown`), path resolution (`path_resolver`), document and chunk model I/O (`document_io`),
+file watching and external changes (`watcher`, `external_change`), per-window document sessions and
+automatic reload of external generations in windows with no local edits (`window_session`), delayed
+autosave (`autosave`), loading saved projects (`saved_project`), private temporary directories
+(`private_temp`), opening virtual projects for conflicts (`conflict_open`) and fonts (`fonts`).
+
+The crate uses all nine permitted direct dependencies, core-types, document, storage, assets,
+dependencies, git-porcelain, commands, history and text. Commands and history support dirty-state
+checks for autosave and window sessions ([XIII.1.2 · Autosave triggers](../task-reports/XIII.1.2.md "Task report — Autosave triggers") and [XIII.3.1 · Automatic reloads](../task-reports/XIII.3.1.md "Task report — Automatic reloads")). The external dependency is
+`yaml-rust2 =0.11.0`. The `inspect` subcommand of `stellar` uses this crate's `probe` and `root`.
+The key decision is [ADR-0021 · Manifest and lock entries](../adr/ADR-0021-dependency-manifest-lock-format.md "Architecture decision — Manifest and lock entries").
 
 ### stellar-semantic-diff
 
-`crates/semantic-diff`는 의미 기반 diff(Phase XIV.3)입니다. Git HEAD·Index·Working Tree에서 읽은 영속
-레코드를 `SemanticSnapshot`(StableId index)으로 펼치고, 두 snapshot의 차이를 `StableId + PropertyPath`
-단위로 계산합니다. module은 속성 값과 key(`value`, `keys`), snapshot 모델과 구성(`snapshot`,
-`build`), 변경 모델(`change`), diff(`diff`), canonical 인코딩(`codec`), diff 적용(`apply`)입니다. Git 화면용
-module로 HEAD·Index·WorkingTree semantic status 분류(`status`), 선택 변경 Staging 계획(`stage`), 변경
-dependency graph(`dependency`), snapshot 무결성 validator(`validate`), snapshot을 영속 문서 레코드로 되돌리는
-역투영(`records`)이 있습니다.
-semantic-merge가 이 crate에만 의존하므로 `pub use stellar_core_types as core_types`로 공용 값 타입을
-다시 내보냅니다. 허용 직접 의존과 실제 의존은 document, core-types입니다.
+`crates/semantic-diff` implements semantic diff (Phase [XIV.3 · Semantic diffs](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xiv3-semantic-snapshot과-diff-모델 "Implementation plan — Semantic diffs")). It expands persistent records from Git
+HEAD, the index and the working tree into a `SemanticSnapshot` indexed by StableId, then compares
+two snapshots at the granularity of `StableId + PropertyPath`. Modules cover property values and keys
+(`value`, `keys`), snapshot modeling and construction (`snapshot`, `build`), the change model (`change`),
+diffing (`diff`), canonical encoding (`codec`) and applying diffs (`apply`).
+
+Modules for the Git UI classify semantic status across HEAD, the index and the working tree (`status`),
+plan staging of selected changes (`stage`), track the change dependency graph (`dependency`), validate
+snapshot integrity (`validate`) and map snapshots back into persistent document records (`records`).
+Since semantic-merge depends only on this crate, it re-exports shared value types through
+`pub use stellar_core_types as core_types`. The permitted and actual direct dependencies are document
+and core-types.
 
 ### stellar-semantic-merge
 
-`crates/semantic-merge`는 3-way Semantic Merge(Phase XIV.10)입니다. base·ours·theirs
-`SemanticSnapshot`을 `StableId + PropertyPath` 단위로 비교해 겹치지 않는 변경은 자동 병합하고, 겹치는
-변경은 세 상태를 모두 담은 conflict로 남깁니다. module은 입력·결과·conflict 모델(`model`)과 merge
-엔진(`merge`)입니다. 허용 직접 의존과 실제 의존은 semantic-diff 하나입니다. 페이지·View·Slot 정의 목록은 3-way 목록
-병합으로 합치고 candidate에 남은 소속 객체와 맞춥니다(SM-1 수정, XIV.10.6 작업 보고서).
+`crates/semantic-merge` implements three-way semantic merge (Phase [XIV.10 · Three-way merge](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xiv10-3-way-semantic-merge-엔진 "Implementation plan — Three-way merge")). It compares the base, ours
+and theirs versions of a `SemanticSnapshot` by `StableId + PropertyPath`, automatically merges disjoint
+changes and records overlapping changes as conflicts that retain all three states. Modules cover the
+input, result and conflict models (`model`) and the merge engine (`merge`). The only permitted and actual
+direct dependency is semantic-diff. A three-way list merge combines page, View and Slot definition lists
+and reconciles them with the objects that remain in the candidate ([SM-1 · Page and View merge](../task-reports/XIV.10.6.md#sm-1-해소-2026-11-14 "Resolution — Page and View merge") fix, task report [XIV.10.6 · Independent insertions](../task-reports/XIV.10.6.md "Task report — Independent insertions")).
 
-## 앱 runtime과 셸 경계
+## App runtime and shell boundaries
 
 ### stellar-runtime
 
-`crates/runtime`은 앱 프로세스 runtime입니다. 아키텍처 §9.2의 앱 내부 thread 모델(Native UI,
-Document, Render, Worker Pool)을 코어 쪽에서 구성합니다. module은 DocumentThread event
-loop(`document_thread`), UI에서 DocumentThread로 가는 bounded command queue와 입력 우선순위
-(`command_queue`), RenderThread와 최신 scene snapshot의 lock-free handoff(`render_thread`), 셸 경계용
-앱 runtime(프로젝트·문서 session, 완료 event, 상태 snapshot, `app`)입니다. 외부 의존 없이 표준
-라이브러리 thread·동기화만 씁니다. 네이티브 셸은 `stellar-ffi`를 거쳐 이 crate에 도달하고, 이 crate는
-ffi를 역참조하지 않습니다. 창별 편집·저장은 commands, history, project, storage를 거치며 viewport는 scene에,
-Git 선택 staging 후보 검증은 ops와 git-porcelain에 연결합니다. 허용 의존과 실제 의존은 위 표를
-참고합니다. 주요 ADR은 crate 경계와 thread 모델의 ADR-0013, 셸↔코어 FFI의 ADR-0014입니다.
+`crates/runtime` supplies the app process runtime. It implements the core side of the in-process threading
+model in architecture [§9.2 · App threads](../PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md#92-threads-in-the-app-process "Technical architecture — App threads") (Native UI, Document, Render and Worker Pool). Modules include the
+DocumentThread event loop (`document_thread`), the bounded command queue from the UI to DocumentThread
+and input prioritization (`command_queue`), RenderThread and lock-free handoff of the latest scene
+snapshot (`render_thread`), and the app runtime at the shell boundary, including project and document
+sessions, completion events and state snapshots (`app`).
+
+Threading and synchronization use only the standard library, with no external dependencies. The native
+shell reaches this crate through `stellar-ffi`. There is no reverse dependency on ffi. Per-window editing
+and saving use commands, history, project and storage. The viewport uses scene. Validation of Git
+candidates for selective staging uses ops and git-porcelain. See the table above for permitted and
+actual dependencies. Key decisions cover crate boundaries and threading ([ADR-0013 · Runtime threads](../adr/ADR-0013-app-runtime-crate.md "Architecture decision — Runtime threads")) and the FFI between
+the shell and core ([ADR-0014 · Shell and core FFI](../adr/ADR-0014-ffi-shell-surface.md "Architecture decision — Shell and core FFI")).
 
 ### stellar-ffi
 
-`crates/ffi`는 네이티브 셸과 코어 사이의 C ABI 경계입니다. runtime handle을 opaque pointer가 아니라
-정수형 registry handle(0은 무효)로 노출하고, 모든 작업 함수는 `StellarStatus`를 반환하며, 오류 세부는
-전역이 아니라 handle별 `stellar_last_error`로 읽습니다. 모든 경계는 `ffi_guard`로 감싸 panic이
-경계를 넘지 않고 `InternalPanic`으로 바뀝니다. 프로젝트·문서 요청(`stellar_project_*`,
-`stellar_document_*`)은 `stellar-runtime`의 `AppRuntime`으로 넘기고, 완료는 pull 방식 event와 상태
-snapshot으로만 셸에 돌아옵니다. 입력 쪽 module은 공통 입력 이벤트(`input`), macOS `NSEvent`
-adapter(`input_macos`), coalescing 입력 대기열(`input_queue`, 용량 `INPUT_QUEUE_CAPACITY` = 4096)입니다.
-`crate-type = ["lib", "staticlib"]`로 빌드하고, C 헤더 `crates/ffi/include/stellar_ffi.h`는
-`cargo xtask generate-ffi-header`가 생성합니다. 허용 직접 의존과 실제 의존은 core-types, runtime이며
-문서·프로젝트 작업에는 runtime을 통해서만 도달합니다. 주요 ADR은 C ABI 기준선의 ADR-0009, ADR-0013,
-ADR-0014입니다.
+`crates/ffi` defines the C ABI between the native shell and the core. Runtime handles are integer keys
+into a registry, with 0 reserved as invalid. No opaque pointers cross the boundary. All operation functions
+return `StellarStatus`, and `stellar_last_error` retrieves error details for each handle without global
+error state. Every boundary uses `ffi_guard` to convert panics into `InternalPanic` before they cross it.
+Project and document requests (`stellar_project_*`, `stellar_document_*`) go to `AppRuntime` in
+`stellar-runtime`. The shell receives completion information only by pulling events and state snapshots.
+
+Input modules cover shared input events (`input`), the macOS `NSEvent` adapter (`input_macos`) and a
+coalescing input queue (`input_queue`, capacity `INPUT_QUEUE_CAPACITY` = 4096). The crate builds with
+`crate-type = ["lib", "staticlib"]`. The command `cargo xtask generate-ffi-header` generates the C header
+`crates/ffi/include/stellar_ffi.h`. The permitted and actual direct dependencies are core-types and runtime.
+The crate accesses document and project operations exclusively through runtime. Key decisions include
+the C ABI baseline in [ADR-0009 · C ABI baseline](../adr/ADR-0009-ffi-c-abi-baseline.md "Architecture decision — C ABI baseline"), [ADR-0013 · Runtime threads](../adr/ADR-0013-app-runtime-crate.md "Architecture decision — Runtime threads") and [ADR-0014 · Shell and core FFI](../adr/ADR-0014-ffi-shell-surface.md "Architecture decision — Shell and core FFI").
 
 ### stellar-terminal
 
-`crates/terminal`은 내장 터미널 세션 코어(Phase XVIII)입니다. 운영체제 셸을 호스팅하는 세션의 코어만
-두고 UI는 앱 셸이 맡으며, Git이나 AI 로직을 재구현하지 않습니다. module은 세션 식별자(`id`), argv
-배열 명령·환경·cwd profile(`profile`), 환경 변수 허용 목록(`env`), 작업 디렉터리 선택·검증(`cwd`),
-child process 상태(`state`), 창별 다중 세션 registry(`registry`), 신뢰된 프로젝트에서만 시작하게 하는
-capability token(`capability`), 실행 요청과 프로세스 경계(`launch`), 행·열 크기(`size`), 셸
-설정(`shell`), header metadata(`header`), macOS 전용 POSIX PTY 실행기(`pty`)입니다. 세션·출력·프로세스
-상태는 메모리에만 두고 저장·복구 snapshot에 넣지 않으며, 저장소·프로젝트·문서·직렬화 crate에 의존하지
-않는다는 점을 테스트로 고정합니다. 허용 직접 의존과 실제 의존은 core-types이고, 주요 ADR은 ADR-0019
-입니다.
+`crates/terminal` implements the session core for the integrated terminal ([Phase XVIII · Integrated terminal](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xviii-로드맵--내장-네이티브-pty-터미널 "Implementation plan — Integrated terminal")). It hosts operating
+system shells and leaves the UI to the app shell. It does not reimplement Git or AI logic. Modules cover
+session identifiers (`id`), profiles containing an argv command array, environment and working directory
+(`profile`), the environment variable allowlist (`env`), working directory selection and validation
+(`cwd`), child process state (`state`), a per-window registry of multiple sessions (`registry`), a capability
+token that restricts launch to trusted projects (`capability`), launch requests and the process boundary
+(`launch`), row and column dimensions (`size`), shell settings (`shell`), header metadata (`header`) and a
+macOS-only POSIX PTY runner (`pty`).
 
-## 에이전트 도구 계층
+Session state, output and process state stay in memory and are excluded from saves and recovery snapshots.
+Tests enforce the absence of dependencies on storage, project, document and serialization crates. The
+only permitted and actual direct dependency is core-types. The key decision is [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates").
+
+## Agent tools
 
 ### stellar-local-ipc
 
-`crates/local-ipc`는 `stellar-mcp` 브리지와 실행 중 앱 runtime이 함께 쓰는 로컬 제어 채널입니다.
-network port를 쓰지 않고 사용자 전용 디렉터리의 Unix domain socket만 씁니다. module은 OS 사용자
-식별과 사용자별 디렉터리(`os`), 실행 중 앱 endpoint registry(`registry`), session nonce(`nonce`), 같은
-OS 사용자 확인과 nonce handshake(`handshake`), 연결 상대 자격 증명(`peer`), 코드 서명 신원
-검사(`code_identity`), 인증 기준(`auth`), 앱 측 endpoint와 IPC I/O 스레드(`listener`), 앱 측 연결
-수명(`session`)이며, 모두 `cfg(target_os = "macos")`로 게이트되어 다른 OS에서는 빈 crate로 빌드됩니다.
-registry와 handshake 구현은 처음에 `tools/stellar-mcp`에 있었고 앱 runtime이 같은 코드를 쓰도록 이
-crate로 옮겼습니다. 허용 직접 의존은 core-types이지만 실제 manifest에는 내부·외부 의존이 없습니다.
-전이 도달 금지 대상은 document, commands, ops입니다. 주요 ADR은 ADR-0005 §5·§8과 ADR-0006입니다.
+`crates/local-ipc` provides a local control channel shared by the `stellar-mcp` bridge and the running app
+runtime. It uses a Unix domain socket in a per-user private directory and opens no network port. Modules
+cover OS user identity and user-specific directories (`os`), the registry of running app endpoints
+(`registry`), session nonces (`nonce`), same-user verification and the nonce handshake (`handshake`),
+peer credentials (`peer`), code signing identity checks (`code_identity`), authentication criteria
+(`auth`), the app endpoint and IPC I/O thread (`listener`) and the lifetime of app-side connections
+(`session`). All modules are gated by `cfg(target_os = "macos")`, so the crate builds empty on other
+operating systems.
 
-### stellar-ops와 stellar-cli (`stellar` 명령)
+The registry and handshake implementations originally lived in `tools/stellar-mcp` and moved here for
+reuse by the app runtime. The policy allows a direct dependency on core-types, but the manifest declares
+no internal or external dependencies. The crate must never reach document, commands or ops, even
+transitively. Key decisions are in [ADR-0005 §5 · Local authentication](../adr/ADR-0005-agent-tool-layers.md#5-로컬-제어-채널과-신원-확인 "Architecture decision — Local authentication"), [ADR-0005 §8 · Crate boundaries](../adr/ADR-0005-agent-tool-layers.md#8-crate-배치 "Architecture decision — Crate boundaries") and [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral").
 
-`crates/ops`는 저장 프로젝트의 조회·검증·변경을 제공하는 L1 library입니다. CLI와 MCP의
-headless 읽기 모드는 같은 snapshot과 문서 조회 코드를 사용합니다. CLI 진입점 `tools/stellar-cli`는
-`stellar` 실행 파일을 제공하며 앱을 실행하지 않고 동작합니다. 명령 예시는 [stellar 명령 사용 안내](stellar-cli.md)에
-있습니다. 예를 들어 `query tree`는 저장된 노드를 페이지로 읽고, `export-web`은 지정 View의 고정 Frame을
-HTML+CSS로 내보냅니다. `apply`는 변경 전 미리보기를 지원합니다.
-실행 시 전체 명령과 사용법은 `stellar --help`에서 확인합니다.
+### stellar-ops and stellar-cli (the `stellar` command)
 
-CLI는 결과 envelope를 stdout에, 사람이 읽는 진단을 stderr에 씁니다. 엄격한 JSON 구현은
-`tools/stellar-cli/src/json.rs`와 `crates/mcp-core/src/json.rs`에 두며 `json_copy_sync` 테스트가
-두 본문이 같은지 검사합니다. L1에서 L2 MCP·IPC로 향하는 의존은 crate graph가 차단합니다(ADR-0005).
+`crates/ops` is the L1 library for querying, validating and modifying saved projects. The CLI and MCP
+headless read mode share the same snapshot and document query code. The CLI entry point in
+`tools/stellar-cli` provides the `stellar` executable, which works without launching the app. See the
+[Stellar CLI guide](stellar-cli.md "Read Stellar command examples") for examples. The `query tree` command reads saved nodes in
+pages, `export-web` exports fixed Frames in a specified View to HTML and CSS, and `apply` can preview
+changes before applying them. Run `stellar --help` for the full command list and usage.
 
-### stellar-mcp-core와 stellar-mcp
+The CLI writes its result envelope to stdout and human-readable diagnostics to stderr. The strict JSON
+implementations live in `tools/stellar-cli/src/json.rs` and `crates/mcp-core/src/json.rs`. The
+`json_copy_sync` test checks that their bodies are identical. The crate graph blocks dependencies from
+L1 to L2 MCP and IPC ([ADR-0005 · Agent tool layers](../adr/ADR-0005-agent-tool-layers.md "Architecture decision — Agent tool layers")).
 
-`tools/stellar-mcp`는 stdio JSON-RPC 진입점입니다. protocol, framing, server, attach,
-headless와 resource catalog는 `crates/mcp-core`에 있습니다. 실행 파일은 stdout을 protocol에
-사용하고 로그를 stderr에 씁니다. 기존 library 경로는 mcp-core의 모듈을 재노출합니다.
+### stellar-mcp-core and stellar-mcp
 
-인자 없이 실행하면 기본 MCP 세션을 시작합니다. `--attach [--instance <id>]`는 macOS에서 실행 중인
-앱을 인증·연결합니다. `--connection-info --project <프로젝트 경로>`는 해당 프로젝트의 headless 클라이언트 등록 정보를 출력합니다.
-`--headless --project <절대 경로>`는 신뢰 등록된 프로젝트 루트 하나로 고정합니다. 이 모드에서 클라이언트는
-resource 목록·template을 조회하고 프로젝트 구조와 문서 트리를 읽을 수 있습니다. 문서 페이지는
-revision과 cursor로 이어 읽고, 쓰기 도구 목록은 비어 있습니다. 실제 stdio 요청·응답 검증은
-`tools/stellar-mcp/tests/headless_read.rs`에 있습니다(ADR-0005, XIX.9.3).
+`tools/stellar-mcp` is the stdio JSON-RPC entry point. Protocol handling, framing, server logic, app
+attachment, headless mode and the resource catalog live in `crates/mcp-core`. The executable reserves
+stdout for the protocol and writes logs to stderr. The existing library path re-exports the modules
+from mcp-core.
 
-## Target Profile과 접근성
+Running without arguments starts a default MCP session. On macOS, `--attach [--instance <id>]`
+authenticates and connects to a running app. The option `--connection-info --project <project-path>`
+prints headless client registration details for the project. The option
+`--headless --project <absolute-path>` restricts the session to a single trusted project root. In this
+mode, clients can list resources and templates and read the project structure and document tree.
+Document pagination uses a revision and cursor. The list of write tools is empty.
+`tools/stellar-mcp/tests/headless_read.rs` checks actual stdio requests and responses
+([ADR-0005 · Agent tool layers](../adr/ADR-0005-agent-tool-layers.md "Architecture decision — Agent tool layers"), [XIX.9.3 · Headless reads](../task-reports/XIX.9.3.md "Task report — Headless reads")).
+
+## Target Profiles and accessibility
 
 ### stellar-target-profile
 
-`crates/target-profile`은 Target Profile과 Capability Registry(Phase IX.10)입니다. core-types에만 의존하므로
-`stellar.yaml` 텍스트는 project crate가 형식 중립 트리(`node`)로 바꿔 주고받는 구조이고, 문서·command·binding
-계층의 입력은 이 crate의 지역 타입과 trait(예: upgrade의 `ProjectSnapshot`, 적용의 `UpgradeHost`)으로 받아 상위
-crate가 구현합니다. module은 형식 중립 매니페스트 트리와 스키마 오류(`node`), profile 식별자·종류·schema
-version(`profile`), 종류별 필드(`spec`), 프로젝트 profile 목록과 기본 profile(`manifest`), registry 버전과
-프로젝트 pin(`registry`), capability 상태와 element·property·contract별 registry 표(`capability`), 앱 내장
-registry release(`builtin`), 생성 가능 여부와 비활성화 사유 조회(`query`), Binding 환경 입력(`environment`),
-profile 희소 override resolver(`overrides`), 다중 profile 검사(`validate`), upgrade plan(`upgrade`), 승인된
-upgrade 적용과 undo(`apply`)입니다.
+`crates/target-profile` implements Target Profiles and the Capability Registry (Phase [IX.10 · Target Profile capabilities](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#ix10-target-profile과-capability-registry "Implementation plan — Target Profile capabilities")). It depends
+only on core-types, so the project crate handles conversion between `stellar.yaml` text and a
+format-neutral tree (`node`). The document, command and binding layers supply inputs through local
+types and traits, such as `ProjectSnapshot` for upgrades and `UpgradeHost` for applying them. Higher-level
+crates provide the implementations.
 
-- `spec`·`manifest`가 정한 `target_profiles` 키와 `default_target_profile`은 미연결 초안입니다. project crate
-  파서(`docs/spec/stellar-format.md` §14.5)와 호환되지 않고 crate graph에 project → target-profile edge도
-  없습니다. 형식 통합과 연결 방식은 ADR 결정이 남아 있습니다(IX.10.3·IX.10.4 `[~]`).
-- `environment`는 crate graph상 expressions를 쓸 수 없어 ADR-0026 환경 key registry의 profile key 1\~3과
-  `platform` enum 번호를 지역 상수로 복제합니다. 통합 테스트 `constant_copies`가 두 사본을 대조합니다.
+Modules cover the format-neutral manifest tree and schema errors (`node`), profile identifiers, types
+and schema versions (`profile`), type-specific fields (`spec`), project profiles and the default profile
+(`manifest`), registry versions and the project's pinned version (`registry`), capability states and
+registry tables for elements, properties and contracts (`capability`), the built-in registry release
+(`builtin`), queries for creation support and reasons for disabling a feature (`query`), environment
+inputs to bindings (`environment`), sparse profile override resolution (`overrides`), multi-profile
+validation (`validate`), upgrade planning (`upgrade`) and applying and undoing approved upgrades (`apply`).
 
-허용 직접 의존과 실제 의존은 core-types입니다.
+- The `target_profiles` and `default_target_profile` keys defined by `spec` and `manifest` are drafts
+  awaiting integration. They are incompatible with the project crate's parser
+  (`docs/spec/stellar-format.md` [§14.5 · Project manifest](../spec/stellar-format.md#145-stellaryaml "File format — Project manifest")), and the crate graph has no project → target-profile edge.
+  An ADR still needs to resolve format unification and integration ([IX.10.3 · Default profile](../task-reports/IX.10.3.md "Task report — Default profile") and [IX.10.4 · Version pinning](../task-reports/IX.10.4.md "Task report — Version pinning") `[~]`).
+- The crate graph prevents `environment` from using expressions, so it keeps local copies of profile
+  keys 1–3 from the [ADR-0026 · Bindings and environment keys](../adr/ADR-0026-binding-storage-and-environment-registry.md "Architecture decision — Bindings and environment keys") environment key registry and the numeric values of the `platform` enum.
+  The `constant_copies` integration test compares the two copies.
+
+The only permitted and actual direct dependency is core-types.
 
 ### stellar-accessibility
 
-`crates/accessibility`는 시각 layer와 독립된 접근성 의미 모델(기술 아키텍처 §18, Phase IX.8)입니다.
-document·bindings 값을 직접 읽지 않고 StableId·PropertyPath·TypedValue로 출처를 가리킵니다. module은
-canonical binary 도우미(`codec`), 접근성 의미 node(`node`), 시각 tree와 별도 parent/child를 갖는 접근성
-트리(`tree`), 생성기 입력인 중립 시각 source tree(`source`), 기본 접근성 트리 생성기(`generate`), Control
-contract의 role·state·action 매핑(`control`), label 누락·잘못된 중첩·focus·동작 불일치·읽기 순서 중복
-진단(`diagnostics`), Target adapter용 중립 접근성 snapshot(`snapshot`)이고, `test_support`는 unit test
-전용입니다. 허용 직접 의존과 실제 의존은 core-types입니다.
+`crates/accessibility` models accessibility semantics independently of the visual layers
+(technical architecture [§18 · Accessibility semantics](../PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md#18-accessibility-semantics "Technical architecture — Accessibility semantics"), Phase [IX.8 · Accessibility tree](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#ix8-접근성-의미-트리 "Implementation plan — Accessibility tree")). It identifies sources by StableId, PropertyPath and TypedValue
+without reading document or bindings values directly. Modules include canonical binary helpers
+(`codec`), accessibility nodes (`node`), an accessibility tree with its own parent and child relationships
+(`tree`), a neutral visual source tree for the generator (`source`), the default accessibility tree
+generator (`generate`), Control contract mappings for roles, states and actions (`control`), diagnostics
+for missing labels, invalid nesting, focus and action mismatches and duplicate reading order entries
+(`diagnostics`), and a neutral accessibility snapshot for target adapters (`snapshot`). The
+`test_support` module is for unit tests only. The only permitted and actual direct dependency is
+core-types.
 
-## 개발 도구 crate
+## Development tools
 
 ### xtask
 
-`tools/xtask`는 저장소 작업 runner이고 `.cargo/config.toml`의 alias(`cargo xtask` =
-`cargo run --package xtask --`)로 실행합니다. 등록 명령은 `help`, `generate-ledger`,
+`tools/xtask` runs repository tasks. The alias in `.cargo/config.toml` maps `cargo xtask` to
+`cargo run --package xtask --`. The 17 registered commands are `help`, `generate-ledger`,
 `generate-ffi-header`, `validate-task-status`, `validate-task-report`, `validate-pr-body`,
 `validate-commit-message`, `validate-versions`, `validate-dependencies`, `validate-adr`, `verify-task`,
-`sync-plan`, `check-core`, `validate-crate-graph`, `validate-storage-fixtures`, `bench-chunk-size`,
-`test-migrations` 17개이고, 종료 코드는 성공 0, 입력 오류 64, 정책 위반 65, 내부 오류 70입니다. 의존
-방향 정책(`crate_graph`), ADR 보호 경로 정책(`adr_policy`), 의존성 승인 검사(`dependencies`), 커밋
-제목 검사(`commit_message`), PR 본문 검사(`pr_body`), 버전 검사(`versions`), FFI 헤더 생성(`ffi_header`),
-chunk 크기 측정(`chunk_bench`), migration fixture runner(`migration_fixtures`), storage fixture 검사
-(`storage_fixtures`), 기준 커밋 대비 ADR 보호 경로·커밋 제목 검사와 workspace fmt·clippy·test·doctest 통합
-검증(`check_core`), 명령 dispatch(`commands`),
-계획서·작업 추적·보고서 검증(`plan`, `task_status`, `task_report`, `sync`), 제한 YAML(`yaml`)이 module로
-나뉩니다. 내부 도구라 `main.rs`에서
-`missing_docs`를 allow 하고, edition은 workspace 값을 상속하지 않고 직접 `"2021"`로 적습니다. 의존은
-storage, core-types(chunk 크기 측정 harness용)와 `yaml-rust2 =0.11.0`이며, crate graph 정책 검사 대상은
-아닙니다.
+`sync-plan`, `check-core`, `validate-crate-graph`, `validate-storage-fixtures`, `bench-chunk-size`
+and `test-migrations`. Exit codes are 0 for success, 64 for input errors, 65 for policy violations
+and 70 for internal errors.
+
+Modules cover dependency direction policy (`crate_graph`), paths protected by ADR policy (`adr_policy`),
+dependency approvals (`dependencies`), commit subjects (`commit_message`), PR bodies (`pr_body`),
+version checks (`versions`), FFI header generation (`ffi_header`), chunk size measurement (`chunk_bench`),
+the migration fixture runner (`migration_fixtures`), storage fixture validation (`storage_fixtures`),
+checks for ADR-protected paths and commit subjects against a base commit plus workspace fmt, clippy,
+tests and doctests (`check_core`), command dispatch (`commands`), validation of the plan, task tracking
+and reports (`plan`, `task_status`, `task_report`, `sync`) and restricted YAML (`yaml`).
+
+As an internal tool, xtask allows `missing_docs` in `main.rs` and sets the edition explicitly to
+`"2021"` without inheriting the workspace value. Dependencies include storage and core-types for the
+chunk size benchmark harness, plus `yaml-rust2 =0.11.0`. The crate graph policy check excludes xtask.
 
 ### stellar-bench-fixtures
 
-`benchmarks/fixtures`는 성능 기준 fixture 생성기(XVI.3)입니다. 제품 crate가 아니며 제품 코드가 이
-crate에 의존하지 않습니다. fixture 파일을 저장소에 넣지 않고 generator version, fixture 종류, seed,
-규모 매개변수로 필요할 때 다시 만듭니다. 문서는 실제 문서 모델로 조립해 전체 validator를 통과시키고,
-`stellar_project::document_io`로 chunk model을 만든 뒤 content hash를 계산합니다. module은 대규모
-synthetic fixture(`synthetic`), 한계 fixture(`limits`), workload fixture(`workload`), sparse synthetic
-asset provider(`asset_provider`), chunk split 계획 요약(`split`), content hash(`digest`)이고, 공용 부품으로
-결정론적 PRNG(`rng`), StableId 발급기(`ids`), 생성 오류(`error`), payload factory와 문서 마무리(`build`),
-생성 CLI(`cli`)가 있습니다. 실행
-파일은 `cargo run -p stellar-bench-fixtures --release -- <fixture>`로 요약 JSON을 출력합니다. 의존은
-core-types, document, expressions, storage, project, layout, assets이고 crate graph 정책 검사 대상은
-아닙니다. 주요 ADR은 ADR-0019입니다.
+`benchmarks/fixtures` generates performance baseline fixtures ([XVI.3 · Benchmark fixtures](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#xvi3-기준-프로젝트-fixture "Implementation plan — Benchmark fixtures")). Product code has no dependency
+on this development crate. Fixtures are regenerated on demand from the generator version, fixture type,
+seed and size parameters. The repository does not store the fixture files. The generator assembles
+documents with the actual document model, runs full validation, builds a chunk model using
+`stellar_project::document_io` and computes the content hash.
+
+Modules cover large synthetic fixtures (`synthetic`), limit cases (`limits`), workload fixtures
+(`workload`), a sparse synthetic asset provider (`asset_provider`), a summary of the chunk split plan
+(`split`) and content hashing (`digest`). Shared components include a deterministic PRNG (`rng`),
+a StableId allocator (`ids`), generation errors (`error`), the payload factory and document finalization
+(`build`) and the generation CLI (`cli`). Run `cargo run -p stellar-bench-fixtures --release -- <fixture>`
+to print a JSON summary. Dependencies are core-types, document, expressions, storage, project, layout
+and assets. The crate graph policy check excludes this crate. The key decision is [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates").
 
 ### stellar-integration-tests
 
-`tests/integration`은 여러 crate를 잇는 종단 시나리오 테스트 전용 crate입니다(ADR-0019와 같은 개발용
-crate 원칙). 제품 crate는 이 crate에 의존하지 않고, 테스트는 crate의 `tests/` 아래에 둡니다.
+`tests/integration` is dedicated to end-to-end scenarios spanning several crates. It follows the
+development crate principles in [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates"). Product crates have no dependency on it. Tests live under
+the crate's `tests/` directory.
 
-- 프로젝트 시나리오: `project_lifecycle`, `recovery_round_trip`, `chunk_layout`, `component_library`,
-  `gesture_grouping`, `multi_window`, `random_sequences`. 공용 helper는 `tests/common/`(`mod.rs`,
-  `builders.rs`)입니다.
-- Git 시나리오: `git_snapshot_diff`, `git_semantic_merge`, `git_trust_gate`. 공용 helper는
-  `tests/git_common/mod.rs`입니다(git-porcelain fixture harness 사용).
-- 상수 사본 대조: `constant_copies`. crate graph상 서로 의존할 수 없는 crate가 따로 보관하는 같은 계약 값이
-  같은지 검사합니다. 대상은 환경 key registry의 target-profile 사본과 expressions 원본, Display P3 ↔ sRGB
-  행렬의 expressions·renderer-core 사본입니다.
-- 알려진 결함을 재현하는 테스트 하나는 `#[ignore]`입니다. `chunk_layout`의
-  `product_serializer_splits_views_over_approved_threshold`(V.6.4 보고서 "남은 위험")입니다. SM-1 재현 테스트
-  `git_semantic_merge`의 `independent_page_and_view_insertions_merge_cleanly`는 수정 후 기본 실행 대상입니다.
+- Project scenarios include `project_lifecycle`, `recovery_round_trip`, `chunk_layout`, `component_library`,
+  `gesture_grouping`, `multi_window` and `random_sequences`. Shared helpers live in `tests/common/`
+  (`mod.rs`, `builders.rs`).
+- Git scenarios include `git_snapshot_diff`, `git_semantic_merge` and `git_trust_gate`. Shared helpers
+  in `tests/git_common/mod.rs` use the git-porcelain fixture harness.
+- The `constant_copies` test checks that crates forbidden from depending on each other by the crate
+  graph agree on shared contract values they store separately. It compares target-profile's copy of
+  the environment key registry with the original in expressions, and the Display P3 ↔ sRGB matrices
+  in expressions and renderer-core.
+- One test reproducing a known defect carries `#[ignore]`. It is
+  `product_serializer_splits_views_over_approved_threshold` in `chunk_layout` (see remaining risks
+  in the [V.6.4 · Chunk split planning](../task-reports/V.6.4.md "Task report — Chunk split planning") report). After the [SM-1 · Page and View merge](../task-reports/XIV.10.6.md#sm-1-해소-2026-11-14 "Resolution — Page and View merge") fix, the regression test
+  `independent_page_and_view_insertions_merge_cleanly` in `git_semantic_merge` runs by default.
 
-`[dependencies]`는 비어 있고, `[dev-dependencies]`에 core-types, document(`test-support`),
-commands(`test-support`), history, storage, project, git-porcelain(`test-support`), semantic-diff,
-semantic-merge, expressions(`test-support`), renderer-core(`test-support`), target-profile이 있습니다. crate
-graph 정책 검사 대상은 아닙니다.
+The `[dependencies]` table is empty. The `[dev-dependencies]` table lists core-types, document
+(`test-support`), commands (`test-support`), history, storage, project, git-porcelain (`test-support`),
+semantic-diff, semantic-merge, expressions (`test-support`), renderer-core (`test-support`) and
+target-profile. The crate graph policy check excludes this crate.
 
-## 관련 문서
+## Related documents
 
-- [Crate 의존 그래프](../architecture/crate-dependency-graph.md): 허용 직접 의존의 사람용 기준표
-- [ADR 목록](../adr/)
-- [기술 아키텍처 정의서](../PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md)
-- [구현 계획서](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md)
-- [stellar 명령 사용 안내](stellar-cli.md)
+- The [crate dependency graph](../architecture/crate-dependency-graph.md "Check permitted crate dependencies") provides a human-readable reference for permitted direct dependencies.
+- [Architecture decision records](../adr/ "Browse the architectural decisions")
+- [Technical architecture](../PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md "Read the technical architecture")
+- [Implementation plan](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md "Review implementation tasks and acceptance criteria")
+- [Stellar CLI guide](stellar-cli.md "Read the Stellar command reference")
