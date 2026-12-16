@@ -85,6 +85,7 @@ git config core.hooksPath .githooks
 | --- | --- | --- |
 | 프로젝트 개요 | [Project overview](../../README.md "영문판 프로젝트 개요 읽기") | 현재 페이지 |
 | 사용자 경험·Flow·패키지 | [Design model](../../docs/design/flow.md "영문 Flow·User Flow·Scenario 설계 기준 읽기") | [제품 사용자 경험 설계](../../docs/design/flow.ko.md "Flow·User Flow·Scenario 설계 기준 살펴보기") |
+| 완성 기준·작업 순서 | [Product work plan](../../docs/design/product-plan.md "영문 제품 완성 기준과 작업 계획 읽기") | [제품 작업 계획](../../docs/design/product-plan.ko.md "국문 제품 완성 기준과 작업 계획 읽기") |
 | 아키텍처와 성능 | [Technical architecture](../../docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.en.md "영문 기술 아키텍처와 성능 기준 읽기") | [기술 아키텍처](../../docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md "국문 기술 아키텍처와 성능 기준 읽기") |
 | CLI·MCP | [Command guide](../../docs/guides/stellar-cli.md "영문 CLI·MCP 사용법 읽기") | [명령 사용 안내](../../docs/guides/stellar-cli.ko.md "국문 CLI·MCP 사용법 읽기") |
 | 생성 코드·crate 지도 | [Developer guides](../../docs/guides/README.md "영문 개발 가이드 살펴보기") | [개발 가이드](../../docs/guides/README.ko.md "국문 개발 가이드 살펴보기") |
