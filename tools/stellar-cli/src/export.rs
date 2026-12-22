@@ -225,14 +225,17 @@ fn write_error(error: WriteError) -> CliError {
     let message = error.to_string();
     match error {
         WriteError::UserFiles(files) => {
-            CliError::new(ExitStatus::Failure, "export-user-files", message).with_result(
-                JsonValue::object(vec![(
-                    "user_files",
-                    JsonValue::Array(files.into_iter().map(JsonValue::string).collect()),
-                )]),
+            // stdout JSON carries no paths, so user files and output paths go to stderr.
+            CliError::new(
+                ExitStatus::Failure,
+                "export-user-files",
+                format!(
+                    "생성 manifest 밖 파일 {}개가 있어 덮어쓰지 않습니다",
+                    files.len()
+                ),
             )
+            .with_context(files.join(", "))
         }
-        // stdout JSON에는 경로를 넣지 않습니다(출력 경로는 stderr로).
         WriteError::NotADirectory(path) => out_dir_error("출력 경로가 디렉터리가 아닙니다", &path),
         WriteError::Symlink(path) => out_dir_error("symlink는 쓰지 않습니다", &path),
         WriteError::InvalidManifest(path) => out_dir_error("생성 manifest가 잘못되었습니다", &path),

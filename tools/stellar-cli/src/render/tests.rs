@@ -222,6 +222,23 @@ fn failures_share_the_png_classification_and_write_nothing() {
         );
         assert!(!file.exists(), "{format}: 실패는 파일을 쓰지 않음");
     }
+    let dir = project("render-fail-write", Variant::Plain);
+    let target = out.path.join("missing/private.png");
+    let target = target.to_str().unwrap();
+    let (code, value, stderr) = stellar(&[
+        "render",
+        dir.path.to_str().unwrap(),
+        &document,
+        &view,
+        "--output",
+        target,
+    ]);
+    assert_eq!(code, 73);
+    let value = json::write(&value.unwrap());
+    assert!(value.contains("png-write-failed"));
+    assert!(!value.contains("private.png"));
+    assert!(stderr.contains(target));
+
     // shadow: PNG는 CPU target 미지원(렌더 실패), SVG는 래스터 경계 형식 차단입니다.
     let dir = project("render-fail-shadow", Variant::WithShadow);
     let path = dir.path.to_str().unwrap();
