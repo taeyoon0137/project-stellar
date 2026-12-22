@@ -20,6 +20,8 @@ pub(super) struct FindingsPage {
     /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음 등, ADR-0152 결정 3). 오류가 있으면 문서 목록이 비어도 유효하지
     /// 않습니다.
     issues: Vec<SnapshotIssue>,
+    /// [`paging::content_digest`] of this result.
+    digest: String,
 }
 
 fn cursor_key(document: Option<StableId>) -> String {
@@ -39,14 +41,17 @@ impl FindingsPage {
             .iter()
             .filter(|f| f.severity == FindingSeverity::Error)
             .count();
-        Self {
+        let mut page = Self {
             document,
             revision: snapshot.revision(),
             documents_checked,
             errors,
             findings,
             issues: snapshot.issues(),
-        }
+            digest: String::new(),
+        };
+        page.digest = paging::content_digest(&page);
+        page
     }
 }
 
@@ -55,7 +60,7 @@ impl PageSource for FindingsPage {
         cursor_key(self.document)
     }
     fn revision_token(&self) -> String {
-        self.revision.token()
+        format!("{}-{}", self.revision, self.digest)
     }
     fn revision_json(&self) -> J {
         revision(self.revision)
@@ -110,7 +115,7 @@ pub(super) fn page(
                 .ok_or_else(|| invalid("문서 ID가 필요합니다"))
         })
         .transpose()?;
-    paging::validate_request(
+    paging::validate_before_digest(
         &cursor_key(document),
         &cached.snapshot.revision().token(),
         request,

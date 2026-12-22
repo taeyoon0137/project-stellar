@@ -284,7 +284,7 @@ Parse `result.content[0].text` as JSON. The `valid`, `errors` and `warnings` fie
 Each entry in `items` gives a document ID, severity, diagnostic code and message for the current page.
 Unresolved references are warnings. If `next_cursor` is a string, pass it as `arguments.cursor` in the next call for the same target.
 The page size defaults to 500 entries, with a maximum of 2,000 entries and a JSON size limit of 512 KiB.
-Saving invalidates older cursors, so start over from the first page after a save.
+Older cursors are rejected after a save or when a new check finds different results. Start over from the first page.
 
 ### Compare Git HEAD with saved documents
 

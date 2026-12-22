@@ -275,7 +275,7 @@ stellar query . component 0195c530-3acd-7bc1-8414-c213f61cb965
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"document.validate","arguments":{"document":"00000000-0001-7000-8000-000000000001","limit":100}}}
 ```
 
-`result.content[0].text`를 JSON으로 읽습니다. `valid`, `errors`, `warnings`는 전체 검사 결과이고 `items`에는 이 페이지의 문서 ID·심각도·진단 코드·메시지가 있습니다. 미해결 참조는 경고입니다. `next_cursor`가 문자열이면 같은 대상의 다음 호출에서 `arguments.cursor`로 전달합니다. 개수는 기본 500개, 최대 2,000개이며 JSON 페이지 한도는 512 KiB입니다. 저장 후 오래된 cursor는 거부되므로 첫 페이지부터 다시 읽습니다.
+`result.content[0].text`를 JSON으로 읽습니다. `valid`, `errors`, `warnings`는 전체 검사 결과이고 `items`에는 이 페이지의 문서 ID·심각도·진단 코드·메시지가 있습니다. 미해결 참조는 경고입니다. `next_cursor`가 문자열이면 같은 대상의 다음 호출에서 `arguments.cursor`로 전달합니다. 개수는 기본 500개, 최대 2,000개이며 JSON 페이지 한도는 512 KiB입니다. 저장했거나 다시 검사한 결과가 달라지면 이전 cursor는 거부되므로 첫 페이지부터 다시 읽습니다.
 
 ### Git HEAD와 저장 문서의 변경 조회
 

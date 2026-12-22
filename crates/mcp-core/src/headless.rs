@@ -704,6 +704,43 @@ mod tests {
         assert_eq!(file_digest(&fx.temp.path), after_save);
     }
 
+    #[test]
+    fn refreshing_diagnostics_rejects_a_cursor_from_changed_results() {
+        let fx = Fixture::new();
+        save_documents(
+            &fx.project,
+            &[&stellar_ops::test_support::document_with_unresolved_clips(
+                3,
+            )],
+        );
+        let backend = fx.backend();
+        let page = |cursor: Option<JsonValue>| {
+            let mut args = vec![("limit", JsonValue::int(1))];
+            if let Some(cursor) = cursor {
+                args.push(("cursor", cursor));
+            }
+            backend.call(Some(&JsonValue::object(vec![
+                ("name", JsonValue::string(tools::DIAGNOSTICS.name)),
+                ("arguments", JsonValue::object(args)),
+            ])))
+        };
+        let first = page(None).unwrap();
+        let cursor = first
+            .get("structuredContent")
+            .unwrap()
+            .get("data")
+            .unwrap()
+            .get("next_cursor")
+            .unwrap()
+            .clone();
+        assert_eq!(page(None).unwrap(), first);
+        page(Some(cursor.clone())).unwrap();
+        std::fs::write(fx.project.join(".gitattributes"), "").unwrap();
+        assert_ne!(page(None).unwrap(), first);
+        let error = page(Some(cursor)).unwrap_err();
+        assert_eq!(crate::failure::kind_of(&error), Some(Kind::Stale));
+    }
+
     /// 서버 한 개를 initialize하고 `tools/call` 응답 하나를 돌려줍니다.
     fn served_call(server: crate::server::Server) -> JsonValue {
         let mut server = server;

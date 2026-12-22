@@ -25,6 +25,8 @@ pub(super) struct DiagnosticsPage {
     unreadable: Vec<(StableId, String)>,
     /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음 등, ADR-0152 결정 3).
     issues: Vec<SnapshotIssue>,
+    /// [`paging::content_digest`] of this result.
+    digest: String,
 }
 
 fn cursor_key(filter: &DiagnosticFilter) -> String {
@@ -61,7 +63,7 @@ impl DiagnosticsPage {
                 None => break,
             }
         }
-        Self {
+        let mut page = Self {
             filter,
             revision: snapshot.revision(),
             documents_checked: collected.documents_checked,
@@ -69,7 +71,10 @@ impl DiagnosticsPage {
             items,
             unreadable: collected.unreadable,
             issues: collected.issues,
-        }
+            digest: String::new(),
+        };
+        page.digest = paging::content_digest(&page);
+        page
     }
 }
 
@@ -78,7 +83,7 @@ impl PageSource for DiagnosticsPage {
         cursor_key(&self.filter)
     }
     fn revision_token(&self) -> String {
-        self.revision.token()
+        format!("{}-{}", self.revision, self.digest)
     }
     fn revision_json(&self) -> J {
         revision(self.revision)
@@ -187,7 +192,7 @@ pub(super) fn page(
     request: &PageRequest,
 ) -> Result<J, RpcError> {
     let filter = parse_filter(arguments)?;
-    paging::validate_request(
+    paging::validate_before_digest(
         &cursor_key(&filter),
         &cached.snapshot.revision().token(),
         request,
