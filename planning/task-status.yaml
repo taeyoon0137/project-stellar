@@ -2439,6 +2439,16 @@ tasks:
     required_environments:
       - DEV-MAC
     report: "docs/task-reports/V.10.13.md"
+  - id: "V.10.14"
+    title: "[2A.2 · 참조 유지](roadmap/engine.ko.md#unit-2a-2 \"다른 폴더의 공용 정의와 끊긴 호출 구분\")를 `crates/project/src/document_io/flow_source.rs`와 `tools/stellar-cli/src/flow_source.rs`의 ID 조회에 연결합니다. 한영 기술 기준·명령 안내·engine·coverage 및 결정에 기록합니다."
+    status: reported_done
+    depends_on:
+      - "V.10.1"
+      - "V.10.8"
+      - "XXIV.4.3"
+    required_environments:
+      - DEV-MAC
+    report: "docs/task-reports/V.10.14.md"
   - id: "VI.1.1"
     title: "`document`에 `ProjectDocumentIndex`, `DocumentDefinition`, `PageDefinition`, `ViewDefinition` 타입을 추가합니다. 각 타입은 고유 StableId와 표시 이름을 가집니다."
     status: verified

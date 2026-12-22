@@ -1003,6 +1003,8 @@ ProjectName/
 
 [화면 없는 Flow 원본](guides/stellar-cli.ko.md#flow-source "Flow별 저장과 ID로 다시 읽기")은 선택 사항입니다. 정의와 호출 위치를 고유 ID로 구분합니다. 문서가 쓰고 지우는 파일 집합과 캐시 키에서 제외합니다. 원본이 없으면 빈 목록을 반환합니다. 내부 형식은 [Flow 원본 결정](adr/ADR-0173-flow-source.md "제한 YAML과 파일별 저장")을 따릅니다.
 
+Flow의 폴더와 파일명은 정리용입니다. `design/flows/` 아래에서 파일을 옮겨도 호출은 파일 안의 정의 ID를 따라갑니다. [이동과 참조 진단](adr/ADR-0183-flow-references.md "중복 ID와 끊긴 호출 처리")을 따릅니다.
+
 ### 19.1 프로젝트와 Git의 관계
 
 - `stellar.yaml`과 `.git` 디렉터리 또는 gitfile은 같은 루트에 존재

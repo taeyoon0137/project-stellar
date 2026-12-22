@@ -26,6 +26,13 @@ fn detail(library: &Library, id: StableId) -> Result<J, CliError> {
     })?;
     let mut result = summary(entry);
     result.push(("source", J::from(entry.flow.source())));
+    let targets = entry
+        .flow
+        .targets(library)
+        .into_iter()
+        .map(|target| J::object(summary(target)))
+        .collect();
+    result.push(("targets", J::Array(targets)));
     let issues = entry
         .flow
         .issues(library)
@@ -39,6 +46,18 @@ fn detail(library: &Library, id: StableId) -> Result<J, CliError> {
             J::object(vec![
                 ("code", J::string(code)),
                 ("call", views::id(issue.call)),
+                (
+                    "source_field",
+                    J::string(format!(
+                        "calls[{}].{}",
+                        issue.index,
+                        if issue.outcome.is_some() {
+                            "on"
+                        } else {
+                            "target"
+                        }
+                    )),
+                ),
                 ("target", views::id(issue.target)),
                 ("outcome", issue.outcome.map_or(J::Null, J::string)),
             ])

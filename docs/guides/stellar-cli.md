@@ -172,6 +172,7 @@ Omit the hash only for a new ID. For an update, append the entire `result.hash` 
 - `outcomes` maps direct results to `completion` or `failure`. Callers may handle `cancelled`, a shared failure that definitions cannot redeclare.
 - An empty `notice: ""` leaves the wording undecided. Omit `notice` for no message. `retry: same-call` points to the same call site.
 - A missing verification definition produces `missing-target` and the call ID in `issues`. The advisory `not-directly-declared` leaves propagation unresolved.
+- Keep the same `id` when moving a source into a subfolder of `design/flows/` or renaming it. In `show` and `put`, `targets` lists each directly called definition once with its current name, path and hash. For a broken link, use the call ID and the zero-based `source_field` in `issues`, such as `calls[0].target`.
 - This command is local to the CLI. It grants no access to app sessions, MCP or task skills.
 
 ### `help`

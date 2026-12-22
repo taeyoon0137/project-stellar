@@ -15,12 +15,40 @@ use stellar_storage::hash::ContentHash;
 /// Relative to the tracked design directory.
 pub const PREFIX: &str = "flows/";
 
-/// Match just the independent source directory. Other unknown paths still fail.
+/// A Flow can be moved within the Flow library without changing its identity.
 pub fn is_flow_path(relative: &str) -> bool {
-    relative.strip_prefix(PREFIX).is_some_and(|name| {
-        name.strip_suffix(".stellar.yaml")
-            .is_some_and(|stem| !stem.is_empty() && !stem.contains('/') && !stem.contains('\\'))
+    relative.strip_prefix(PREFIX).is_some_and(|path| {
+        path.rsplit('/')
+            .next()
+            .and_then(|name| name.strip_suffix(".stellar.yaml"))
+            .is_some_and(|stem| !stem.is_empty())
+            && crate::path_resolver::split_project_path(path).is_ok()
     })
+}
+
+/// Use the same cross-platform component rules as a project folder. Remember the
+/// spelling of parent folders too, so Foo/a and foo/b do not diverge across disks.
+fn validate_path<'a>(
+    name: &'a str,
+    seen: &mut BTreeMap<(&'a str, String), &'a str>,
+) -> Result<(), Error> {
+    let mut offset = 0;
+    for segment in name.split('/') {
+        crate::folder_name::validate_folder_name(segment).map_err(invalid)?;
+        let key = crate::folder_name::collision_key(segment);
+        if matches!(key.as_str(), ".git" | ".stellar") {
+            return Err(invalid("Reserved directory in Flow source path"));
+        }
+        if let Some(old) = seen.insert((&name[..offset], key), segment) {
+            if old != segment {
+                return Err(invalid(format!(
+                    "Ambiguous Flow path elements {old} and {segment}"
+                )));
+            }
+        }
+        offset += segment.len() + 1;
+    }
+    Ok(())
 }
 
 /// A validated Flow with the original source value for lossless tool queries.
@@ -54,6 +82,8 @@ pub struct Source {
 /// A link to another Flow that needs the designer's attention.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Issue {
+    /// Zero-based position in the saved calls sequence, for locating the field.
+    pub index: usize,
     /// Caller-owned invocation site.
     pub call: StableId,
     /// Intended Flow definition.
@@ -225,11 +255,19 @@ impl Flow {
         write_canonical_checked(&self.source).map_err(invalid)
     }
 
+    /// Resolve direct references by ID in deterministic order. Include each target
+    /// once even if the same definition is called repeatedly or recursively.
+    pub fn targets<'a>(&self, library: &'a Library) -> Vec<&'a Source> {
+        let ids: BTreeSet<_> = self.calls.iter().map(|call| call.target).collect();
+        ids.into_iter().filter_map(|id| library.get(&id)).collect()
+    }
+
     /// Check links separately so a missing Flow does not erase an unfinished design.
     pub fn issues(&self, library: &Library) -> Vec<Issue> {
         let mut issues = Vec::new();
-        for call in &self.calls {
+        for (index, call) in self.calls.iter().enumerate() {
             let issue = |outcome| Issue {
+                index,
                 call: call.id,
                 target: call.target,
                 outcome,
@@ -281,12 +319,15 @@ pub fn read(root: &Path) -> Result<Library, Error> {
         }
     }
     let mut entries = Library::new();
-    for (name, input) in project::read_dir(&dir)? {
+    let inputs = project::read_dir(&dir)?;
+    let mut seen = BTreeMap::new();
+    for (name, input) in &inputs {
         let path = format!("{PREFIX}{name}");
         if !is_flow_path(&path) {
             return Err(invalid("Unexpected Flow path").at(path, None, None));
         }
-        let flow = Flow::decode(&input).map_err(|e| e.at(&path, None, None))?;
+        validate_path(name, &mut seen).map_err(|e| e.at(&path, None, None))?;
+        let flow = Flow::decode(input).map_err(|e| e.at(&path, None, None))?;
         let hash = ContentHash::compute(input.as_bytes());
         let id = flow.id();
         if let Some(old) = entries.insert(
