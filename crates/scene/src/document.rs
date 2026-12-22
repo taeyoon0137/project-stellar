@@ -1040,6 +1040,19 @@ impl<'a, 'o> Converter<'a, 'o> {
                 return None;
             }
         };
+        // 정의가 선언하지 않은 Slot의 override는 놓을 자리가 없습니다. 기본 내용으로 바꿔 그리지 않습니다.
+        if let Some(NodePayload::ComponentInstance(payload)) =
+            self.index.payload_value(id).as_deref()
+        {
+            let entry = library.get(payload.component());
+            if payload
+                .slot_overrides()
+                .any(|(slot, _)| entry.and_then(|entry| entry.slot(slot)).is_none())
+            {
+                self.skip(key, SkipReason::Instance, id);
+                return None;
+            }
+        }
         let mut virtual_nodes = Vec::new();
         let mut skipped = Vec::new();
         let root = expand_node(
@@ -1048,6 +1061,7 @@ impl<'a, 'o> Converter<'a, 'o> {
             id,
             Some(placement),
             size,
+            0,
             &mut virtual_nodes,
             &mut skipped,
         );
@@ -1081,16 +1095,26 @@ pub fn expand(
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
 ) -> Option<SceneKey> {
-    expand_node(expansion, id, instance, placement, None, out, skipped)
+    expand_node(expansion, id, instance, placement, None, 0, out, skipped)
 }
 
-/// [`expand`]에 정의 root 크기 대체(`root_size`, 인스턴스 layout 결과 크기)를 더한 것.
+/// 인스턴스 하나를 펼친 가상 node 수 상한(웹 내보내기의 Frame 상한과 같음). 작은 정의 몇 개가 서로를 여러 번 담으면
+/// 펼친 수가 곱으로 늘어납니다.
+const MAX_INSTANCE_NODES: usize = 16_384;
+
+/// 펼친 subtree의 깊이 상한. 펼치기와 scene 평가가 층마다 재귀합니다.
+const MAX_INSTANCE_DEPTH: usize = 256;
+
+/// [`expand`]에 정의 root 크기 대체(`root_size`, 인스턴스 layout 결과 크기)를 더한 것. `depth`는 인스턴스 root가 0입니다.
+/// 상한을 넘는 node와 자식을 찾을 수 없는(없는 정의·재귀·중첩 상한) 안쪽 인스턴스는 [`SkipReason::Instance`]입니다.
+#[allow(clippy::too_many_arguments)]
 fn expand_node(
     expansion: &InstanceExpansion<'_>,
     id: &ExpandedNodeId,
     instance: StableId,
     placement: Option<Transform2D>,
     root_size: Option<Size2>,
+    depth: usize,
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
 ) -> Option<SceneKey> {
@@ -1098,6 +1122,10 @@ fn expand_node(
         ExpandedNodeId::Virtual { instances, source } => SceneKey::virtual_node(instances, *source),
         ExpandedNodeId::Owned(node) => SceneKey::node(*node),
     };
+    if out.len() >= MAX_INSTANCE_NODES || depth >= MAX_INSTANCE_DEPTH {
+        skipped.push((key, SkipReason::Instance));
+        return None;
+    }
     let Ok(node) = expansion.node(id) else {
         skipped.push((key, SkipReason::Instance));
         return None;
@@ -1192,11 +1220,27 @@ fn expand_node(
             locked: node.locked(),
         }),
     };
-    let children = expansion
-        .children(id)
-        .unwrap_or_default()
+    let Ok(children) = expansion.children(id) else {
+        skipped.push((key, SkipReason::Instance));
+        return None;
+    };
+    // 안쪽 인스턴스의 정의 root도 정의의 캔버스 원점을 쓰지 않습니다(자리는 안쪽 인스턴스 node의 자리).
+    let nested = matches!(payload.as_ref(), NodePayload::ComponentInstance(_));
+    let placement = nested.then(Transform2D::identity);
+    let children = children
         .iter()
-        .filter_map(|child| expand(expansion, child, instance, None, out, skipped))
+        .filter_map(|child| {
+            expand_node(
+                expansion,
+                child,
+                instance,
+                placement,
+                None,
+                depth + 1,
+                out,
+                skipped,
+            )
+        })
         .collect();
     out.push((key, SourceNode::with_children(kind, children)));
     Some(key)
