@@ -951,6 +951,10 @@ impl<'a, 'o> Converter<'a, 'o> {
             };
             node_effects.apply(paint);
         }
+        // 하나만 평가하면 나머지 Boolean의 operand가 그려지지 않은 채 사라집니다(겹친 효과와 같이 거부).
+        if booleans.len() > 1 {
+            return Err(SkipReason::UnsupportedModifiers);
+        }
         if let Some((op, operands)) = booleans.into_iter().next() {
             if !matches!(node.kind, SourceKind::Shape(_) | SourceKind::Path(_)) {
                 return Err(SkipReason::UnsupportedModifiers);
