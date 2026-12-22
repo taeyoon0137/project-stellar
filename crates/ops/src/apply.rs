@@ -811,7 +811,8 @@ fn resolve_commands(
     Ok((commands, origins))
 }
 
-/// 레코드를 거쳐 문서 사본을 만듭니다.
+/// 레코드를 거쳐 문서 사본을 만듭니다. 레코드 밖 문서 상태(Component Context, 활성 기본값 세트)도 옮겨, 앞 command를
+/// 사본에 적용한 결과가 본 적용과 같습니다.
 fn copy_model(model: &DocumentModel) -> Result<DocumentModel, ApplyError> {
     let records = model
         .to_records()
@@ -988,38 +989,47 @@ fn locked_change(
         })
 }
 
-/// 잠금 거부를 처음 일으킨 입력 위치. 거부 경로에서만 앞에서부터 command를 하나씩 더 적용하며 같은 검사를 다시
-/// 합니다. 같은 노드나 조상을 가리키는 무관한 앞 command를 지목하지 않습니다. 찾지 못하면 입력 수입니다.
+/// 거부를 처음 일으킨 command 위치. 거부 경로에서만 문서를 한 번 더 열고 앞에서부터 command를 하나씩 적용하며
+/// `rejects`가 처음 참인 위치를 찾습니다(저장 잠금 안이므로 앞부분을 매번 다시 적용하지 않음). 찾지 못하면 command
+/// 수입니다.
+fn first_rejected(
+    snapshot: &crate::snapshot::ProjectSnapshot,
+    document: StableId,
+    commands: &[Command],
+    mut rejects: impl FnMut(&mut DocumentState, &CommandTransaction) -> bool,
+) -> usize {
+    let Ok(model) = snapshot.document_model(document) else {
+        return 0;
+    };
+    let mut state = DocumentState::new(model);
+    commands
+        .iter()
+        .position(|command| {
+            let transaction = CommandTransaction {
+                id: command_id(document, std::slice::from_ref(command)),
+                origin: CommandOrigin::User,
+                requests: vec![CommandRequest::new(state.revision(), command.clone())],
+            };
+            rejects(&mut state, &transaction)
+        })
+        .unwrap_or(commands.len())
+}
+
+/// 잠금 거부를 처음 일으킨 입력 위치([`first_rejected`]). 같은 노드나 조상을 가리키는 무관한 앞 command를 지목하지
+/// 않습니다.
 fn locked_input(
     snapshot: &crate::snapshot::ProjectSnapshot,
     document: StableId,
     before: &stellar_document::records::DocumentRecords,
     commands: &[Command],
 ) -> usize {
-    (1..=commands.len())
-        .find(|&end| {
-            let Ok(model) = snapshot.document_model(document) else {
-                return true;
-            };
-            let mut state = DocumentState::new(model);
-            let transaction = CommandTransaction {
-                id: command_id(document, &commands[..end]),
-                origin: CommandOrigin::User,
-                requests: commands[..end]
-                    .iter()
-                    .cloned()
-                    .map(|command| CommandRequest::new(DocumentRevision(0), command))
-                    .collect(),
-            };
-            if state.execute_transaction(&transaction).is_err() {
-                return true;
-            }
-            state.into_model().to_records().map_or(true, |mut after| {
+    first_rejected(snapshot, document, commands, |state, transaction| {
+        state.execute_transaction(transaction).is_err()
+            || state.model().to_records().map_or(true, |mut after| {
                 after.sort_canonical();
                 locked_change(before, &after).is_some()
             })
-        })
-        .map_or(commands.len(), |end| end - 1)
+    })
 }
 
 /// 이 프로젝트의 활성 에이전트 lease(ADR-0146 결정 3). 잠금 정책이 없으면(merge driver 임시 경로) 빈 목록입니다.
@@ -1044,32 +1054,16 @@ fn project_leases(
         .map_err(|error| ApplyError::Lock(crate::lock::coordinator_error(error)))
 }
 
-/// lease 거부를 처음 일으킨 입력 위치. 거부 경로에서만 앞에서부터 command를 하나씩 더 적용하며 같은 판정을 다시
-/// 합니다([`locked_input`]과 같은 방식). 찾지 못하면 command 수입니다.
+/// lease 거부를 처음 일으킨 입력 위치([`first_rejected`]).
 fn leased_input(
     snapshot: &crate::snapshot::ProjectSnapshot,
     document: StableId,
     commands: &[Command],
     leases: &LeaseTable,
 ) -> usize {
-    (1..=commands.len())
-        .find(|&end| {
-            let Ok(model) = snapshot.document_model(document) else {
-                return true;
-            };
-            let mut state = DocumentState::new(model);
-            let transaction = CommandTransaction {
-                id: command_id(document, &commands[..end]),
-                origin: CommandOrigin::User,
-                requests: commands[..end]
-                    .iter()
-                    .cloned()
-                    .map(|command| CommandRequest::new(DocumentRevision(0), command))
-                    .collect(),
-            };
-            execute_leased(&mut state, &transaction, leases).is_err()
-        })
-        .map_or(commands.len(), |end| end - 1)
+    first_rejected(snapshot, document, commands, |state, transaction| {
+        execute_leased(state, transaction, leases).is_err()
+    })
 }
 
 /// command id: 요청 내용 canonical bytes의 content hash 앞 16바이트(결정론적, 저장하지 않음).
@@ -1184,7 +1178,11 @@ pub fn apply(
                 .is_some_and(|lock| stellar_commands::lock::EditIntent::Duplicate.blocked_by(lock));
             if locked {
                 return Err(ApplyError::Rejected {
-                    index,
+                    // 입력 하나가 command 여러 개로 펼쳐질 수 있어 입력 위치로 바꿔 알립니다.
+                    index: origins
+                        .get(index)
+                        .copied()
+                        .unwrap_or(request.commands.len()),
                     reason: format!("잠긴 노드 {}는 복제할 수 없습니다", duplicate.source),
                 });
             }
