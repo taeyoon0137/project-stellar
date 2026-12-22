@@ -50,7 +50,9 @@ use stellar_core_types::order_key::OrderKey;
 use stellar_core_types::typed_value::TypedValue;
 use stellar_core_types::value::{Rect, Size2, Transform2D, Vec2};
 use stellar_document::component::definition::ComponentLibrary;
-use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
+use stellar_document::component::expansion::{
+    ExpandedNodeId, InstanceExpansion, SceneIndex, MAX_INSTANCE_NODES,
+};
 use stellar_document::component::instance::{frame_instance_transform, placed_free_frame};
 use stellar_document::component::variant_override::VariantOverrideSet;
 use stellar_document::frame::Clipping;
@@ -1062,6 +1064,7 @@ impl<'a, 'o> Converter<'a, 'o> {
             Some(placement),
             size,
             0,
+            &mut Some(MAX_INSTANCE_NODES),
             &mut virtual_nodes,
             &mut skipped,
         );
@@ -1095,14 +1098,21 @@ pub fn expand(
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
 ) -> Option<SceneKey> {
-    expand_node(expansion, id, instance, placement, None, 0, out, skipped)
+    let mut budget = Some(MAX_INSTANCE_NODES);
+    expand_node(
+        expansion,
+        id,
+        instance,
+        placement,
+        None,
+        0,
+        &mut budget,
+        out,
+        skipped,
+    )
 }
 
-/// 인스턴스 하나를 펼친 가상 node 수 상한(웹 내보내기의 Frame 상한과 같음). 작은 정의 몇 개가 서로를 여러 번 담으면
-/// 펼친 수가 곱으로 늘어납니다.
-const MAX_INSTANCE_NODES: usize = 16_384;
-
-/// 펼친 subtree의 깊이 상한. 펼치기와 scene 평가가 층마다 재귀합니다.
+/// Maximum depth of an expanded subtree. Expansion and scene evaluation recurse once per level.
 const MAX_INSTANCE_DEPTH: usize = 256;
 
 /// [`expand`]에 정의 root 크기 대체(`root_size`, 인스턴스 layout 결과 크기)를 더한 것. `depth`는 인스턴스 root가 0입니다.
@@ -1115,14 +1125,17 @@ fn expand_node(
     placement: Option<Transform2D>,
     root_size: Option<Size2>,
     depth: usize,
+    budget: &mut Option<usize>,
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
 ) -> Option<SceneKey> {
+    let left = (*budget)?;
     let key = match id {
         ExpandedNodeId::Virtual { instances, source } => SceneKey::virtual_node(instances, *source),
         ExpandedNodeId::Owned(node) => SceneKey::node(*node),
     };
-    if out.len() >= MAX_INSTANCE_NODES || depth >= MAX_INSTANCE_DEPTH {
+    *budget = left.checked_sub(1);
+    if budget.is_none() || depth >= MAX_INSTANCE_DEPTH {
         skipped.push((key, SkipReason::Instance));
         return None;
     }
@@ -1237,6 +1250,7 @@ fn expand_node(
                 placement,
                 None,
                 depth + 1,
+                budget,
                 out,
                 skipped,
             )
