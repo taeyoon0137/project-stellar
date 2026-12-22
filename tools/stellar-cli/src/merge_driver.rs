@@ -102,7 +102,10 @@ fn resolve_args(args: &[String]) -> Result<ResolveArgs, CliError> {
             "--resolve" => {
                 let value = iter.next().ok_or_else(usage)?;
                 let (index, action) = value.split_once('=').ok_or_else(usage)?;
-                let index = index.parse().map_err(|_| usage())?;
+                let index: usize = index.parse().map_err(|_| usage())?;
+                // 같은 번호를 다시 적으면 마지막 것만 적용합니다. 앞의 것을 적용했다가 바꾸면 그 해결이 지운
+                // override가 돌아오지 않습니다.
+                resolutions.retain(|(earlier, _)| *earlier != index);
                 resolutions.push((index, action.to_owned()));
             }
             _ => return Err(usage()),
