@@ -7,7 +7,7 @@
 | Decision | Question | Where to investigate a failure |
 | --- | --- | --- |
 | [Engine review](#engine "Reach the same conclusion from the same source") | Can someone explain a call and its outcome with the app closed? | [Specification and engine](engine.md "Source, interpretation, editing and recovery") |
-| [First hands-on review](#first-use "A designer completes the task independently") | Can a designer build sign-up without assistance and change only the cancellation path? | [Editor](editor.md#task-3a "From basic edits to external changes") |
+| [First hands-on review](#first-use "A designer completes the task independently") | Can a designer start from a Scenario, extract shared verification without changing the experience, then edit only the cancellation path? | [Editor](editor.md#task-3b "From a single path to a shared Flow") |
 | [Initial release](#release "Product criteria and technical requirements for a release candidate") | Can a team open the project on a new machine, work with agents inside and outside the app and recover from failure? | [Collaboration](editor.md#task-4c "Merges and external saves") · [Release evidence](../release/initial-release-checklist.md "Links between technical criteria and evidence") |
 | [Product acceptance](#product "Review design, reuse and collaboration together") | Can someone else and an agent take over the same design and change the intended experience? | [Packages](editor.md#task-4b "Public definitions and locked versions") · [Agents](editor.md#task-4d "Evidence, approvals, changes and undo") |
 
@@ -15,20 +15,22 @@
 
 ## Compare the same example
 
-Sign-up and account recovery call one shared PASS identity verification Flow. The outcomes below are design choices for this example. They make no assumptions about the service’s actual rules. Use fictitious input only.
+Write down the [expected paths](engine.md#task-1a "Record outcomes and counterexamples first") before sharing one PASS identity verification Flow between sign-up and account recovery. The same results must hold afterward. Use fictitious input only. These choices apply to the example and make no assumptions about the service’s actual rules.
 
 | Path | Expected result | Also check |
 | --- | --- | --- |
 | Sign-up → verification succeeds | Proceed to the next sign-up step. | No cancellation or expiry message appears. |
 | Sign-up → verification cancelled | Return to sign-up with entries intact and show a cancellation message. | The first visit has no cancellation message. |
-| Sign-up → verification expires → retry | Offer another attempt and follow its outcome. | The path can be saved even if the expiry copy is undecided. |
+| Sign-up → verification expires → retry → success | Start a fresh attempt and proceed to the next sign-up step on success. | The path can be saved even if the expiry copy is undecided. |
 | Account recovery → verification cancelled | Return to account lookup. | No sign-up copy or entries carry over. |
 
 <a id="engine"></a>
 
 ## Engine review
 
-- [ ] Compare the [expected paths](engine.md#task-1a "Write outcomes and counterexamples first") with results from an empty cache. Explain the caller, outcome, return point, retained input and open questions from the source. If a separate handoff exists, it must yield the same answers and cite the same definitions.
+- [ ] [Preserve the expected paths](engine.md#unit-2a-5 "Keep the designer’s original expectations independent of computed results") from the [example](#example "The four PASS outcomes") before extraction. With an empty cache, [resolve visible paths](engine.md#unit-2b-4 "Follow a selected branch across Flow boundaries") before and after extraction. Compare the order of visits, choices, return points and retained input against the same expectations. Trace each result to its caller and source, including open questions. A separate handoff must cite the same definitions and yield the same answers.
+- [ ] Check [return and handoff in Journal](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/examples/journal/README.en.md#L5-L11 "Compare saving a new entry with editing an existing one"). Saving a new entry closes composition and hands off to the reader. Back must open the library. Saving an edit called from the reader must update that same reader.
+- [ ] Check [payment by fingerprint](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en/06-example.md#L75-L106 "Hidden method selection, failure propagation and the visible payment path"). Going back must show confirmation → fingerprint sheet → confirmation. The method check stays hidden. Trace `LockedOut` through [Actions and contracts](engine.md#unit-2a-4 "Distinguish direct failures from propagated failures"). The scan produces it, biometric authentication passes it through unchanged and payment offers password authentication.
 - [ ] Change only the cancellation message. Save, rename and reopen. Other calls and the shared definition must remain intact. Distinguish older formats, undecided values, broken references and unsupported versions.
 - [ ] Reproduce [an interrupted multi-file save](engine.md#task-2e "Recover one consistent edit") and cache removal separately. Compare full and incremental evaluation. Data loss, mixed revisions or missing results block the affected path.
 
@@ -36,8 +38,14 @@ Sign-up and account recovery call one shared PASS identity verification Flow. Th
 
 ## First hands-on review
 
-- [ ] A designer starts in an empty Git project, defines the Flow and connects a sign-up screen and input component. Record where developer assistance, a terminal or a completed sample becomes necessary. The review stays open if the designer depends on that help.
-- [ ] Find the same cancellation point in [all three modes](editor.md#task-3b "Preserve the call and visit through an edit"). Change the message in Scenario, inspect its impact in User Flow, then undo it in Flow. Switching modes alone must leave the files unchanged. Redo, save, quit and reopen the app. Compare all four paths above.
+Start in an empty Git project. Record any step where the designer needs developer assistance, a terminal or a completed sample. Dependence on that help keeps this review open.
+
+- [ ] [Author a Scenario](editor.md#unit-3b-5 "Record one visible path before deciding what to reuse") for successful sign-up before drawing screens or choosing Flow boundaries. Add expiry with retry, cancellation and account recovery cancellation as separate, branch-free paths. Save and reopen them.
+- [ ] [Compose a User Flow](editor.md#unit-3b-6 "Overlap Scenarios for one task and confirm where they diverge") by overlapping the sign-up paths. Show the shared start once, then the distinct outcomes and the retry. Keep account recovery a separate task. Confirm the [expected paths](#example "Compare the original PASS experiences before extraction") before proceeding.
+- [ ] [Extract a shared Flow](editor.md#unit-3b-7 "Keep both calls and their return paths in one reversible edit") for PASS. Define its inputs, outcomes and hidden Actions. Both tasks must call one definition and retain their own return points. Undo the extraction in one step, redo, save and reopen. All four visible paths must still match. An interrupted save must leave both callers and the definition at one consistent revision.
+- [ ] Open the sign-up Flow from its Feature page. Focus on the sign-up screen, connect the input component and return to the same call and visit. Find the second visit after cancellation in [all three modes](editor.md#task-3b "Preserve the call and visit through an edit"). Switching modes alone must leave the files unchanged.
+- [ ] [Compare design intent](editor.md#unit-3c-4 "Locate the first difference without rewriting the expected path"). Deliberately clear the input on sign-up cancellation, save and reopen. The comparison must flag the second visit, show expected and actual input and locate the responsible branch. The other paths and recorded expectations must stay intact. Undo the change and check that the difference disappears.
+- [ ] Change only the cancellation message in Scenario, inspect its impact in User Flow, then undo it in Flow. Redo, save, quit and reopen the app. Only the return visit after sign-up cancellation may show the new message.
 - [ ] Edit and save that message in another tool. Locate the visible change without manually refreshing or losing the selection and zoom. Check Korean text composition, keyboard navigation, reading order and preview behavior.
 
 At this point a designer can evaluate the product directly. This review can proceed without separate packages or a connected agent. The collaboration checks below must also pass before launch.
@@ -66,6 +74,7 @@ At this point a designer can evaluate the product directly. This review can proc
 | MCP without the app | Read and validate the saved state of a designated trusted project. Explain that live selection and unsaved edits are unavailable. | [Headless access](../guides/stellar-cli.md#read-a-trusted-project-through-mcp "Current read-only path for saved data") is read-only. Never reroute a denied write. |
 | Task skills | Sessions use topic guides for the current task. A short entry skill (`SKILL.md`) points outside clients to available MCP tools and guidance for the installed version. | Skills describe procedures. Check connection, read, proposal and apply permissions at call time. Installing a skill grants no privileges. |
 
+- [ ] Read the same saved revision in the app UI, CLI and MCP. Compare the [PASS paths](#example "Visible steps, results and return visits for each caller") and the [deliberate mismatch](#first-use "Detect lost input on the return visit"). All three must agree on visible order, affected visit, first difference and source. Read-only access must suffice.
 - [ ] Repeat the [sign-up cancellation edit](editor.md#task-4d "Evidence, proposals, rejection and undo for one visit") in the app and over external MCP on separate copies of the same source. Compare caller, visit, affected paths and saved diff. Rejection or revocation must prevent further writes.
 - [ ] Following [Arch’s external skill installation pattern](https://github.com/taeyoon0137/arch-browser/blob/e02b0a4ae27f655bb2a77d45a352444440973730/docs/agents.md#skills-for-outside-agents "Target selection and protection of edited copies"), show the location and version before installing, updating or removing a skill. At the user’s chosen destination, replace or remove only unmodified copies installed by Stellar. Preserve existing user skills and local edits.
 

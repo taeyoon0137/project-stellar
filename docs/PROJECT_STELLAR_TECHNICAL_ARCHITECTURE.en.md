@@ -25,9 +25,9 @@ The latest decisions supersede earlier proposals. Numerical targets that remain 
 
 Stellar helps teams **design the user experience of a product**. Designers define what people want to accomplish, what they see and choose, how the product responds and what they can do next. This covers success, failure, cancellation, going back and trying again.
 
-In [Flow-based product design](design/flow.md "See how Flows lead to screens"), **a Flow abstracts the user experience around a single purpose**. Designers typically define the Flow first, then design the screens that experience requires, one at a time.
+In [Flow-based product design](design/flow.md "See how Flows lead to screens"), **a Flow abstracts the user experience around a single purpose**. In the [design process](design/flow.md#design-process "From concrete experiences to shared Flows"), designers can start with a Scenario for one case, a User Flow for known branches or a Flow for a known purpose and boundary. They design the required screens one at a time within the Flow.
 
-Designers move among three modes to edit and review the same design. Scenario follows one path through a task. User Flow shows multiple paths and their branches. Flow shows actions and calls between Flows. Edits in all three modes update the same Flows and the design elements they reference.
+Designers move among three modes to edit and review the same design. Scenario follows one path through a task. User Flow shows multiple paths and their branches. Flow shows actions and calls between Flows. Behavior edits in all three modes update the same Flows and the design elements they reference. Preserve the original expectations for comparison with current paths until the designer explicitly revises them.
 
 Designers specify how the experience changes for the user. For example, when identity verification expires, what message appears, which entries remain and how does the product offer another attempt? Stellar's scope excludes authoring API specifications, data models and business rules, as well as producing standalone artwork or finished product code.
 
@@ -78,7 +78,7 @@ Design the file format and its semantics for eventual publication. Early version
 
 ## 4. Scope and non-goals
 
-The [product roadmap](roadmap/README.md#scope "User journeys, priorities and verification evidence") orders work around defining a Flow, connecting screens and editing in three modes. The [initial release](roadmap/acceptance.md#release "Requirements after the first hands-on review") requires external file edits, Git collaboration, the in-app agent, external MCP access and task skills. [Product acceptance](roadmap/acceptance.md#product "Verify two integrated design packages") repeats collaboration checks with design packages connected. The [Windows deferral](adr/ADR-0006-windows-support-deferred.md#decision "Deferred Windows work and verification") applies to Windows-specific conditions.
+The [product roadmap](roadmap/README.md#scope "User journeys, priorities and verification evidence") orders work around overlaying paths, extracting shared Flows, connecting screens and comparing the experience with the original intent. The [initial release](roadmap/acceptance.md#release "Requirements after the first hands-on review") requires external file edits, Git collaboration, the in-app agent, external MCP access and task skills. [Product acceptance](roadmap/acceptance.md#product "Verify two integrated design packages") repeats collaboration checks with design packages connected. The [Windows deferral](adr/ADR-0006-windows-support-deferred.md#decision "Deferred Windows work and verification") applies to Windows-specific conditions.
 
 ### 4.1 Initial release scope
 

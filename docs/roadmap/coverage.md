@@ -6,13 +6,15 @@
 
 ## Implementation work
 
-At [develop · 94b7dce5](https://github.com/taeyoon0137/project-stellar/commit/94b7dce505b5859e0f3fb437467ee121daf576f5 "Revision used for the initial evidence review"), no merged PR has been credited to the [proposed work tables](weights.md#totals "Relative scope by product task"). The [engineering record](implementation.md#coverage "Scope of earlier work and limits of the evidence") includes verified work in the core. Reuse it where the same inputs and outcome can be established. The first end-to-end review still needs an empty project, an edit to one cancellation path and a successful reopen.
+At [develop · 94b7dce5](https://github.com/taeyoon0137/project-stellar/commit/94b7dce505b5859e0f3fb437467ee121daf576f5 "Revision used for the initial evidence review"), no merged PR has been credited to the [original work tables](weights.md#totals "Relative scope by product task"). The [engineering record](implementation.md#coverage "Scope of earlier work and limits of the evidence") includes verified work in the core. Reuse it where the same inputs and outcome can be established. The first end-to-end review still needs an empty project, concrete paths, shared extraction, an isolated cancellation edit and a successful reopen.
+
+The [review of 57 local drafts](draft-review.md#summary "Reusable parts and reasons to rework each draft") based on [develop · b5f375cd](https://github.com/taeyoon0137/project-stellar/commit/b5f375cd8464449a88f0bafe63105d75c0d3ee3f "Development baseline for the 57 drafts") identifies **24 candidates for reuse and 33 for rework**. These counts describe draft coverage. The table below tracks verified user outcomes and credit on `develop` separately.
 
 Record a PR link here when it exists. Before opening a PR, identify the proposed change by branch and reviewed revision. Update the existing entry when adding evidence. An assignment has one owner PR. Check the table and the decisions in `origin/develop` before assigning an ID.
 
 | Work table row | PR and comparison base | Evidence and limits | Next pass condition | Credited points |
 | --- | --- | --- | --- | ---: |
-| No implementation assignments at this revision | — | [Initial evidence](README.md#baseline "What was checked on the baseline and local branches") | [Define the caller outcomes](engine.md#unit-s-flow-examples "Prepare the shared example before evaluating storage") | 0 |
+| No implementation credit at the initial baseline | — | [Initial evidence](README.md#baseline "What was checked on the baseline and local branches") | [Compare expectations across extraction](engine.md#unit-s-flow-examples "Prepare the shared example before evaluating storage") | 0 |
 
 <a id="support"></a>
 
@@ -23,6 +25,12 @@ Use one unique `S-` identifier for each new supporting decision. Documentation, 
 <a id="plan"></a>
 
 [S-product-roadmap · Product roadmap and acceptance criteria](README.md#scope "Scope of this documentation review") defines work units, estimates and review rules, including the first-release agent requirements. The [release configuration and checker](acceptance.md#release-gap "Existing restrictions and required product verification") still need to change with the implementation.
+
+[PR #7 · Product roadmap baseline](https://github.com/taeyoon0137/project-stellar/pull/7 "Approved work table and review method") merged at [develop · b5f375cd](https://github.com/taeyoon0137/project-stellar/commit/b5f375cd8464449a88f0bafe63105d75c0d3ee3f "Development baseline for the 57 drafts").
+
+<a id="design-process"></a>
+
+**[S-design-process · Realign experience design and review existing drafts](README.md#first "From discovering paths to hands-on review")** is the approved documentation revision. It aligns the [design process](../design/flow.md#design-process "Edit one source across all modes"), [first hands-on review](acceptance.md#first-use "Compare expected and actual paths"), [review of 57 local drafts](draft-review.md#summary "Reusable parts and reasons to rework each draft") and [work table changes](weights.md#revision "New outcomes and estimates") as one decision. Individual implementations and product credit remain separate decisions.
 
 The following merged decisions predate these IDs. Their original records remain intact.
 
