@@ -195,7 +195,7 @@ pub fn probe_recovery_snapshots(
             continue; // 형식이 아닌 파일 이름은 무시.
         };
         let window = WindowSessionId::from_stable_id(id);
-        // 읽지 못한 스냅샷 하나가 다른 스냅샷의 제안을 막지 않습니다.
+        // One unreadable snapshot does not block offers for the others.
         let Ok(Some(bytes)) = store.read_snapshot(identity, window) else {
             continue;
         };

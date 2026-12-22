@@ -593,7 +593,7 @@ impl FontCache {
                     glyphs.push((g.origin, index));
                     Some(index)
                 }
-                // 그리지 못하는 glyph 하나가 Text 전체를 숨기지 않습니다.
+                // One glyph that cannot be drawn does not hide the whole Text.
                 GlyphDraw::Empty(EmptyReason::NoInk | EmptyReason::Failed) => None,
                 _ => return None,
             };

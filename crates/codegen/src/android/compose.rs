@@ -1160,7 +1160,7 @@ impl<'a> Generator<'a> {
         }
     }
 
-    /// fr 합의 폭. `Modifier.weight`는 0보다 커야 하므로(아니면 실행 중 예외) `0fr`은 폭 0입니다.
+    /// Width of an fr sum. `Modifier.weight` throws at run time unless it is above 0, so `0fr` becomes width 0.
     fn weight(&mut self, fr: f32) -> String {
         if fr > 0.0 {
             return format!("weight({})", float(fr));

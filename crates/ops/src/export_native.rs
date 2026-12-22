@@ -229,7 +229,8 @@ pub fn export_native(
                         format_length(style.translation.0),
                     );
                     replace(&mut declarations, "top", format_length(style.translation.1));
-                    // 자유 배치 자식이 명시한 inset은 Web 출력·캔버스와 같이 쓰지 않습니다(`ignored-free-inset`).
+                    // Explicit insets on a freely placed child are ignored, as in Web output and on the canvas
+                    // (`ignored-free-inset`).
                     replace(&mut declarations, "right", "auto".to_string());
                     replace(&mut declarations, "bottom", "auto".to_string());
                 }
@@ -238,7 +239,8 @@ pub fn export_native(
                     translation = style.translation;
                 }
                 Placement::Flow => translation = style.translation,
-                // 내보내는 root에는 부모가 없어 명시한 위치를 쓰지 않습니다(Web 출력과 같음, `ignored-root-item-longhand`).
+                // The exported root has no parent, so its explicit position is ignored, as in Web output
+                // (`ignored-root-item-longhand`).
                 Placement::Root => {
                     replace(&mut declarations, "position", "relative".to_string());
                     for inset in ["top", "right", "bottom", "left"] {

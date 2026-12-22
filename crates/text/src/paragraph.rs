@@ -252,7 +252,7 @@ impl ShapedParagraph {
             if per_unit == 0 {
                 continue;
             }
-            // cluster 시작(논리 순서)과, 그 cluster의 glyph 가운데 run glyph 순서상 마지막 glyph의 자리.
+            // Each cluster start (logical order) with the position of its last glyph in run glyph order.
             let mut clusters: Vec<(u32, usize)> = run
                 .glyphs
                 .iter()
@@ -268,7 +268,7 @@ impl ShapedParagraph {
                 same
             });
             for (i, (start, last)) in clusters.iter().enumerate() {
-                // cluster의 끝은 다음 cluster 시작 또는 run 끝입니다.
+                // A cluster ends at the next cluster start or at the end of the run.
                 let end = clusters
                     .get(i + 1)
                     .map_or(run.range.end, |(next, _)| *next as usize);

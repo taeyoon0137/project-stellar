@@ -71,7 +71,7 @@ impl AttachedBackend {
         }
     }
 
-    /// `tools/list`: link가 처리하는 편집 tool. params는 `_meta` 말고는 비어 있어야 합니다(page 없음).
+    /// `tools/list`: the edit tools the link handles. Params must be empty apart from `_meta` (there are no pages).
     pub fn list(&self, params: Option<&JsonValue>) -> Result<JsonValue, RpcError> {
         check_fields(params, &[])?;
         Ok(JsonValue::object(vec![(

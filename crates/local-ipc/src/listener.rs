@@ -260,7 +260,7 @@ impl ListenerEvent {
 /// 사용량은 이 값으로 제한됩니다.
 pub const MAX_PENDING_HANDSHAKES: usize = 16;
 
-/// 자원 부족(열린 파일 수 상한 등)으로 accept가 실패한 뒤 다시 받을 때까지 쉬는 시간.
+/// Pause before accepting again after a resource shortage, such as the open file limit.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// 실행 중인 앱 측 listener. drop하면 I/O 스레드를 멈추고 socket 파일을 지웁니다.
@@ -428,7 +428,7 @@ struct IoLoop {
     thread: ThreadId,
     ledger: NonceLedger,
     pending: Vec<Pending>,
-    /// 자원 부족으로 accept가 실패했을 때 다시 받을 시각([`ACCEPT_RETRY`] 뒤). 그때까지 listener를 poll하지 않습니다.
+    /// When to accept again after a resource shortage ([`ACCEPT_RETRY`] later). The listener is not polled until then.
     accept_after: Option<Instant>,
 }
 
@@ -519,8 +519,8 @@ impl IoLoop {
                 {
                     continue
                 }
-                // 열린 파일 수 상한처럼 잠시 모자란 자원은 listener를 끝낼 이유가 아닙니다. 연결은 kernel backlog에 남으므로
-                // 잠깐 쉬었다가 다시 받습니다(바로 다시 poll하면 계속 준비 상태라 CPU를 씁니다).
+                // A temporary shortage such as the open file limit is no reason to end the listener. The connection
+                // stays in the kernel backlog, so pause first. Polling at once would report ready and spin.
                 Err(e) if os::is_out_of_resources(&e) => {
                     self.accept_after = Some(Instant::now() + ACCEPT_RETRY);
                     return Ok(());

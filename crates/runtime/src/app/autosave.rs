@@ -1132,7 +1132,7 @@ fn flush_window(ctx: &mut DocumentContext, session: WindowSessionHandle) -> Flus
     }
 }
 
-/// 사용자가 시킨 저장(flush, Save Now)이 stale로 거부된 창의 다음 할 일을 기록하고 자동 저장을 멈춥니다.
+/// Records the next step for a window whose requested save (flush, Save Now) was rejected as stale, and stops autosave.
 pub(super) fn mark_stale(entry: &mut WindowEntry) -> StaleResolution {
     let resolution = stale_resolution(&entry.session);
     entry.autosave.stale = Some(resolution);

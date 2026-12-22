@@ -38,15 +38,16 @@ mod sys {
     pub const CS_DARWIN_USER_TEMP_DIR: i32 = 65537;
     /// `<poll.h>` `POLLIN`.
     pub const POLLIN: i16 = 0x0001;
-    /// `<sys/errno.h>` `ENFILE`(시스템 전체의 열린 파일 표가 참).
+    /// `<sys/errno.h>` `ENFILE` (the system-wide open file table is full).
     pub const ENFILE: i32 = 23;
-    /// `<sys/errno.h>` `EMFILE`(프로세스의 열린 파일 수 상한).
+    /// `<sys/errno.h>` `EMFILE` (the process reached its open file limit).
     pub const EMFILE: i32 = 24;
-    /// `<sys/errno.h>` `ENOBUFS`(socket 버퍼 공간 부족).
+    /// `<sys/errno.h>` `ENOBUFS` (no socket buffer space).
     pub const ENOBUFS: i32 = 55;
 }
 
-/// 자원이 잠시 모자라 실패한 오류인지(열린 파일 수 상한, socket 버퍼·메모리 부족). 자원이 풀리면 같은 호출이 성공합니다.
+/// Whether an error comes from a temporary shortage (open files, socket buffers or memory). The same call succeeds once
+/// resources are free.
 pub(crate) fn is_out_of_resources(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::OutOfMemory
         || matches!(

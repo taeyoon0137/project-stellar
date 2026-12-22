@@ -103,8 +103,8 @@ fn resolve_args(args: &[String]) -> Result<ResolveArgs, CliError> {
                 let value = iter.next().ok_or_else(usage)?;
                 let (index, action) = value.split_once('=').ok_or_else(usage)?;
                 let index: usize = index.parse().map_err(|_| usage())?;
-                // 같은 번호를 다시 적으면 마지막 것만 적용합니다. 앞의 것을 적용했다가 바꾸면 그 해결이 지운
-                // override가 돌아오지 않습니다.
+                // If a number is repeated, apply only the last one. Applying the earlier choice first would not bring back the
+                // overrides it deleted.
                 resolutions.retain(|(earlier, _)| *earlier != index);
                 resolutions.push((index, action.to_owned()));
             }
@@ -402,7 +402,7 @@ fn record_conflicts(relative: &Path, value: &JsonValue) -> std::io::Result<PathB
     ));
     let mut text = crate::json::write(value);
     text.push('\n');
-    // 이름이 같은 임시 파일은 끝난 실행이 남긴 것입니다.
+    // A temporary file with this name was left by a finished run.
     let _ = std::fs::remove_file(&temp);
     create_new(&temp, &text)?;
     std::fs::rename(&temp, &target)?;
@@ -443,7 +443,7 @@ fn record_dir(root: &Path, create: bool) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// 새 파일을 만들어 씁니다. 이미 있으면(symlink도 포함) 따라가지 않고 실패합니다.
+/// Creates and writes a new file. Fails if anything already exists there, including a symlink.
 fn create_new(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     std::fs::OpenOptions::new()

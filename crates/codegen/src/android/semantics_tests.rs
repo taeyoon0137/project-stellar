@@ -137,7 +137,7 @@ fn layout_findings_follow_compose_rules() {
 
 #[test]
 fn zero_fr_columns_do_not_emit_a_weight() {
-    // `Modifier.weight`는 0보다 큰 값만 받고 아니면 실행 중 예외를 던집니다.
+    // `Modifier.weight` throws at run time unless it is above 0.
     use stellar_core_types::value::FiniteF32;
     use stellar_layout::style::{Display, LayoutStyle, TrackSize};
     let grid = LayoutStyle {

@@ -30,7 +30,8 @@ fn cursor_key(document: Option<StableId>) -> String {
 
 impl FindingsPage {
     fn load(snapshot: &ProjectSnapshot, document: Option<StableId>) -> Self {
-        // 문서를 정하지 않으면 `stellar validate`와 같은 함수로 전체를 검증합니다(원본을 읽을 수 없으면 오류는 issues 하나).
+        // Without a document this validates everything with the function behind `stellar validate`. An unreadable source is
+        // then a single error in `issues`.
         let documents = match document {
             None => validate_snapshot(snapshot).documents,
             Some(id) => vec![validate_snapshot_document(snapshot, id)],
@@ -121,7 +122,8 @@ pub(super) fn page(
         request,
     )
     .map_err(|error| super::Failure::failure(&error))?;
-    // snapshot이 고정하지 않는 컴포넌트 원본도 보므로 첫 page는 늘 다시 검증하고, 이어 읽는 page만 같은 결과를 씁니다.
+    // Validation also reads component sources the snapshot does not pin. The first page therefore always validates again,
+    // and only later pages reuse the result.
     if request.cursor.is_none()
         || cached
             .validation

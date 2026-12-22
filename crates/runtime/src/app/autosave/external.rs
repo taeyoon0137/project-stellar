@@ -82,7 +82,7 @@ impl ExternalWatch {
 /// 프로젝트 하나의 감시 상태.
 struct ProjectWatch {
     root: std::path::PathBuf,
-    /// 감시를 시작할 때의 신뢰 상태(외부 target 감시 여부를 정함).
+    /// Trust state when watching started. It decides whether external targets are watched.
     trust: TrustStatus,
     #[cfg(target_os = "macos")]
     watcher: Option<stellar_project::watcher::fsevents::FsEventsWatcher>,
@@ -301,7 +301,7 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
             return;
         };
         let state = app.current_state();
-        // 신뢰를 주거나 거두면 감시를 새 신뢰 상태로 다시 시작합니다(외부 symlink target 감시는 신뢰된 프로젝트만).
+        // Restart watching when trust changes. External symlink targets are watched only in trusted projects.
         watches.retain(|project, watch| {
             state
                 .project(*project)

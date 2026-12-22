@@ -66,7 +66,7 @@ fn non_conflicting_batch_revert_restores_baseline_without_touching_state() {
 
 #[test]
 fn context_edit_reverts_with_the_rest_of_the_batch() {
-    // Context는 문서 레코드 밖 상태라, 레코드만 옮긴 계획용 사본에서는 key를 찾지 못했습니다.
+    // Context lives outside the document records, so a planning copy built from records alone could not find the key.
     use crate::context::{ContextCommand, ContextEdit};
     use stellar_core_types::typed_value::TypedValue;
     use stellar_document::context::key::{ContextKey, ContextScope};

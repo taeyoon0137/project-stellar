@@ -811,8 +811,8 @@ fn resolve_commands(
     Ok((commands, origins))
 }
 
-/// 레코드를 거쳐 문서 사본을 만듭니다. 레코드 밖 문서 상태(Component Context, 활성 기본값 세트)도 옮겨, 앞 command를
-/// 사본에 적용한 결과가 본 적용과 같습니다.
+/// Copies the document through its records. Also carries state outside the records (Component Context, active style
+/// defaults) so that applying earlier commands to the copy matches the real application.
 fn copy_model(model: &DocumentModel) -> Result<DocumentModel, ApplyError> {
     let records = model
         .to_records()
@@ -995,9 +995,9 @@ fn locked_change(
         })
 }
 
-/// 거부를 처음 일으킨 command 위치. 거부 경로에서만 문서를 한 번 더 열고 앞에서부터 command를 하나씩 적용하며
-/// `rejects`가 처음 참인 위치를 찾습니다(저장 잠금 안이므로 앞부분을 매번 다시 적용하지 않음). 찾지 못하면 command
-/// 수입니다.
+/// Index of the command that first caused a rejection. Only the rejection path reopens the document and applies the
+/// commands one by one until `rejects` first holds (inside the save lock, so the prefix is not reapplied each time).
+/// Returns the command count if none is found.
 fn first_rejected(
     snapshot: &crate::snapshot::ProjectSnapshot,
     document: StableId,
@@ -1021,8 +1021,8 @@ fn first_rejected(
         .unwrap_or(commands.len())
 }
 
-/// 잠금 거부를 처음 일으킨 입력 위치([`first_rejected`]). 같은 노드나 조상을 가리키는 무관한 앞 command를 지목하지
-/// 않습니다.
+/// Input that first caused a lock rejection ([`first_rejected`]). Does not blame an unrelated earlier command that names
+/// the same node or an ancestor.
 fn locked_input(
     snapshot: &crate::snapshot::ProjectSnapshot,
     document: StableId,
@@ -1060,7 +1060,7 @@ fn project_leases(
         .map_err(|error| ApplyError::Lock(crate::lock::coordinator_error(error)))
 }
 
-/// lease 거부를 처음 일으킨 입력 위치([`first_rejected`]).
+/// Input that first caused a lease rejection ([`first_rejected`]).
 fn leased_input(
     snapshot: &crate::snapshot::ProjectSnapshot,
     document: StableId,
@@ -1184,7 +1184,7 @@ pub fn apply(
                 .is_some_and(|lock| stellar_commands::lock::EditIntent::Duplicate.blocked_by(lock));
             if locked {
                 return Err(ApplyError::Rejected {
-                    // 입력 하나가 command 여러 개로 펼쳐질 수 있어 입력 위치로 바꿔 알립니다.
+                    // One input can expand to several commands, so report the input index.
                     index: origins
                         .get(index)
                         .copied()

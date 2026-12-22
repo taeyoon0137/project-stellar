@@ -953,7 +953,7 @@ impl<'a, 'o> Converter<'a, 'o> {
             };
             node_effects.apply(paint);
         }
-        // 하나만 평가하면 나머지 Boolean의 operand가 그려지지 않은 채 사라집니다(겹친 효과와 같이 거부).
+        // Evaluating only one would silently lose the operands of the others. Reject, as for repeated effects.
         if booleans.len() > 1 {
             return Err(SkipReason::UnsupportedModifiers);
         }
@@ -1042,7 +1042,7 @@ impl<'a, 'o> Converter<'a, 'o> {
                 return None;
             }
         };
-        // 정의가 선언하지 않은 Slot의 override는 놓을 자리가 없습니다. 기본 내용으로 바꿔 그리지 않습니다.
+        // An override for an undeclared Slot has no place to go. Do not draw the default content instead.
         if let Some(NodePayload::ComponentInstance(payload)) =
             self.index.payload_value(id).as_deref()
         {
@@ -1115,8 +1115,12 @@ pub fn expand(
 /// Maximum depth of an expanded subtree. Expansion and scene evaluation recurse once per level.
 const MAX_INSTANCE_DEPTH: usize = 256;
 
-/// [`expand`]에 정의 root 크기 대체(`root_size`, 인스턴스 layout 결과 크기)를 더한 것. `depth`는 인스턴스 root가 0입니다.
-/// 상한을 넘는 node와 자식을 찾을 수 없는(없는 정의·재귀·중첩 상한) 안쪽 인스턴스는 [`SkipReason::Instance`]입니다.
+/// [`expand`] with a replacement size for the definition root (`root_size`, from the instance layout). `depth` is 0 at the
+/// instance root.
+///
+/// `budget` is the number of nodes that may still be visited. Every visited node takes one on entry, including skipped
+/// ones. The first node past the budget is recorded once and sets it to `None`, which ends the whole expansion. Nodes past
+/// a limit and nested instances whose children cannot be resolved are [`SkipReason::Instance`].
 #[allow(clippy::too_many_arguments)]
 fn expand_node(
     expansion: &InstanceExpansion<'_>,
@@ -1237,7 +1241,7 @@ fn expand_node(
         skipped.push((key, SkipReason::Instance));
         return None;
     };
-    // 안쪽 인스턴스의 정의 root도 정의의 캔버스 원점을 쓰지 않습니다(자리는 안쪽 인스턴스 node의 자리).
+    // The root of a nested definition does not use its canvas origin either. The nested instance node gives its place.
     let nested = matches!(payload.as_ref(), NodePayload::ComponentInstance(_));
     let placement = nested.then(Transform2D::identity);
     let children = children

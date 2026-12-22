@@ -153,7 +153,7 @@ fn image_refs(
     Ok(())
 }
 
-/// payload bytes로 보관하는 node(컴포넌트 정의, View Variant)의 이미지 참조. 해석하지 못하면 판정하지 않습니다.
+/// Image reference of a node stored as payload bytes (component definition, View Variant). Fails if it cannot be decoded.
 fn encoded_image_ref(
     kind: NodeKind,
     payload: &[u8],
@@ -860,7 +860,7 @@ mod tests {
             let view = records.views().next().unwrap();
             (view.id, view.root_frame)
         };
-        // Variant 구조 patch가 더하는 Image node만 `unused`를 가리키게 합니다.
+        // Only the Image node added by the Variant's structure patch refers to `unused`.
         let mut overrides = VariantOverrideSet::new();
         overrides.set_structure(
             sid(20),

@@ -45,10 +45,11 @@ use crate::style::{
 /// grid 하나의 최대 cell 수(열 × 행).
 pub const MAX_GRID_CELLS: usize = 1 << 20;
 
-/// grid 자동 배치 작업량 상한(배치 시도 수와, 살펴보거나 표시한 cell [`CELLS_PER_WORK`]개마다 1).
+/// Work limit for auto placement (attempts, plus 1 per [`CELLS_PER_WORK`] cells inspected or marked). Sizing the
+/// tracks of one axis has the same limit, counting 1 per [`CELLS_PER_WORK`] tracks and items visited.
 pub const MAX_GRID_WORK: usize = MAX_GRID_CELLS * 4;
 
-/// 작업량 1로 세는 점유 표 cell 수.
+/// Occupancy cells, or track sizing visits, counted as one unit of work.
 const CELLS_PER_WORK: usize = 64;
 
 /// 변환된 track 최솟값.
@@ -259,12 +260,12 @@ struct Occupancy {
 }
 
 impl Occupancy {
-    /// 비어 있는지와, 살펴본 cell 수(작업량 상한에 셈).
+    /// Whether the area is empty, and the number of cells inspected (counted toward the work limit).
     fn fits(&self, column: i32, row: i32, span: [i32; 2], offset: [i32; 2]) -> (bool, usize) {
         let mut seen = 0;
         for r in row..row + span[1] {
             let ri = (r - offset[1]) as usize;
-            // 표 끝 뒤의 행은 모두 비어 있습니다.
+            // Every row past the end of the table is empty.
             let Some(cells) = self.rows.get(ri) else {
                 break;
             };
@@ -339,8 +340,8 @@ fn place(
         }
         resolved.push((child, slot, r));
     }
-    // 배치한 뒤의 grid 크기 상한입니다. 배치는 grid를 키우기만 하므로 점유 표를 늘리기 전에 같은 상한을 먼저 봐서, 넘는
-    // grid의 표를 할당하지 않습니다.
+    // Grid size limit after placement. Placement only grows the grid, so check the same limit before extending the
+    // occupancy table to avoid allocating one for a grid that exceeds it.
     let within = |columns: i32, rows: i32| -> Result<(), LayoutError> {
         let (columns, rows) = (columns as usize, rows as usize);
         let limit = if columns > MAX_GRID_TRACKS || rows > MAX_GRID_TRACKS {

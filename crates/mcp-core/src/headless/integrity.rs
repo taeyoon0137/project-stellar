@@ -21,7 +21,8 @@ pub(super) struct DiagnosticsPage {
     documents_checked: usize,
     total: usize,
     items: Vec<Diagnostic>,
-    /// 레코드를 읽지 못해 검사하지 못한 문서와 이유(CLI `diagnose`의 `unreadable`과 같음).
+    /// Documents that could not be checked because their records are unreadable, with the reason (`unreadable` in the CLI
+    /// `diagnose`).
     unreadable: Vec<(StableId, String)>,
     /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음 등, ADR-0152 결정 3).
     issues: Vec<SnapshotIssue>,
@@ -198,8 +199,8 @@ pub(super) fn page(
         request,
     )
     .map_err(|error| super::Failure::failure(&error))?;
-    // 진단은 `.gitattributes`·`assets/`·library lock처럼 snapshot이 고정하지 않는 파일도 봅니다. 그래서 첫 page는 늘 다시
-    // 모으고, 이어 읽는 page만 같은 결과를 씁니다.
+    // Diagnostics also read files the snapshot does not pin, such as `.gitattributes`, `assets/` and the library lock. The
+    // first page therefore always collects again, and only later pages reuse the result.
     if request.cursor.is_none()
         || cached
             .diagnostics

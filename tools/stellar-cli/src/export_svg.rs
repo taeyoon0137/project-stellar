@@ -27,7 +27,7 @@ fn error(error: ViewSvgError, path: &str) -> CliError {
         ViewSvgError::Write(_) => {
             CliError::new(ExitStatus::Failure, "svg-write-failed", message).with_context(path)
         }
-        // stdout JSON에는 경로를 넣지 않습니다(출력 경로는 stderr로).
+        // stdout JSON carries no paths, so the output path goes to stderr.
         ViewSvgError::Save {
             path: target,
             error,

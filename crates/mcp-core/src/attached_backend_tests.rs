@@ -79,7 +79,7 @@ fn attached_server_lists_edit_tools_and_forwards_calls_to_the_app() {
         .and_then(JsonValue::as_str)
         .unwrap()
         .contains("attached 세션"));
-    // `_meta`는 프로토콜이 모든 요청에 허용합니다.
+    // The protocol allows `_meta` on every request.
     let list = handle(
         &mut server,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"progressToken":1}}}"#,
@@ -101,7 +101,7 @@ fn attached_server_lists_edit_tools_and_forwards_calls_to_the_app() {
             "document.complete_agent_edit"
         ]
     );
-    // schema에 없는 인자(`externals`의 오타)는 앱에 보내지 않고 거부합니다.
+    // An argument outside the schema (a typo of `externals`) is rejected without reaching the app.
     let misspelled = format!(
         r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"document.begin_agent_edit","arguments":{{"document":"{DOC}","targets":["{NODE}"],"description":"작업","external":[]}}}}}}"#
     );

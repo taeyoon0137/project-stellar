@@ -121,7 +121,7 @@ fn match_template(def: &ResourceDef, path: &str) -> Option<Option<String>> {
     }
 }
 
-/// tool 인자가 object이고 input schema에 선언된 key만 있는지 확인합니다. headless와 attached가 같이 씁니다.
+/// Checks that tool arguments are an object holding only keys the input schema declares. Headless and attached share it.
 pub fn check_argument_keys(tool: &ToolDef, arguments: &JsonValue) -> Result<(), ScopeError> {
     let undeclared = |key: &str| ScopeError::UndeclaredArgument {
         key: key.to_string(),
@@ -203,7 +203,7 @@ impl ApprovedScope {
         Err(ScopeError::UnknownResource)
     }
 
-    /// tool 인자를 검사합니다(선언된 key만([`check_argument_keys`]), 문서 id는 승인 프로젝트 소속).
+    /// Checks tool arguments: declared keys only ([`check_argument_keys`]) and document ids of the approved project.
     pub fn check_tool_arguments(
         &self,
         tool: &ToolDef,

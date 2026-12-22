@@ -279,7 +279,7 @@ fn grid_cell_limit_is_enforced() {
         }),
         vec![style(|s| s.grid_row_start = GridLine::Line(1024))],
     );
-    // item 하나의 span이 큰 grid는 점유 표(약 4 GiB)를 만들기 전에 거부합니다.
+    // Reject the large span before allocating the 4 GiB occupancy table.
     let span = grid_input(
         style(|s| s.display = Display::Grid),
         vec![style(|s| {

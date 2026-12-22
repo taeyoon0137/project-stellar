@@ -2327,8 +2327,8 @@ impl AppRuntime {
         self.submit(move |ctx, request| {
             let result = perform_on_thread(ctx, request, session, command);
             if command == AppCommand::SaveNow && result.is_err() {
-                // 실패 완료는 상태를 게시하지 않으므로, 기다리며 반영한 자동 저장 결과와 새로 안 stale을 여기서
-                // 게시합니다.
+                // A failed completion does not publish the state, so publish the autosave result applied while
+                // waiting and any newly found stale state here.
                 shared.publish_state(build_state(ctx));
             }
             result

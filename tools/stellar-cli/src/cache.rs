@@ -140,7 +140,7 @@ fn parse_cleanup(rest: &[String]) -> Option<JournalCleanup> {
     }
 }
 
-/// 명령 오류의 종료 상태와 코드. 모든 하위 명령이 같습니다.
+/// Exit status and code of a command error, shared by every subcommand.
 fn command_error(error: CacheCommandError, project: &str) -> CliError {
     let message = error.to_string();
     match error {
@@ -148,7 +148,7 @@ fn command_error(error: CacheCommandError, project: &str) -> CliError {
         CacheCommandError::Path(kind) => {
             CliError::new(ExitStatus::from_io_kind(kind), "path", message)
         }
-        // cache에만 있는 편집을 지키려고 쓰지 않음: 사용자가 `--discard-cache-edits`로 고를 데이터 상태입니다.
+        // Nothing is written, to keep edits that exist only in the cache. The user can choose `--discard-cache-edits`.
         CacheCommandError::Cache(CacheError::CacheAhead(_)) => {
             CliError::new(ExitStatus::DataErr, "cache-ahead", message)
         }

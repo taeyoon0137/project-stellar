@@ -180,8 +180,8 @@ impl fmt::Display for RevertError {
 
 impl std::error::Error for RevertError {}
 
-/// 문서 사본(승인 전 미리보기와 같은 방식, 원본은 읽기만 함). 레코드 밖 문서 상태(Component Context, 활성 기본값
-/// 세트)도 옮겨, Context 편집의 inverse와 정의 지문이 원본과 같은 상태에서 계산됩니다.
+/// Copies the document the way the approval preview does, only reading the original. Also carries state outside the
+/// records (Component Context, active style defaults) so that Context inverses and definition fingerprints match it.
 pub fn scratch_copy(state: &DocumentState) -> Result<DocumentState, String> {
     let mut records = state.model().to_records().map_err(|e| e.to_string())?;
     records.sort_canonical();

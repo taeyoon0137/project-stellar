@@ -104,7 +104,7 @@ pub fn install_driver(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(InstallError::Io(e)),
     };
-    // 손실 변환 문자열은 줄이 있는지 볼 때만 씁니다. 쓸 때는 UTF-8이 아닌 bytes도 그대로 둡니다.
+    // Use the lossy text only to look for the line. Writing keeps bytes that are not UTF-8.
     let text = existing
         .as_deref()
         .map(String::from_utf8_lossy)

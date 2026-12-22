@@ -265,7 +265,7 @@ impl ProjectSummary {
             let _guard = match lock_candidate(&store, &id, window) {
                 Ok(g) => g,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                // 복구본 하나를 읽지 못해도 다른 창의 복구본은 제안합니다(내용과 경로는 기록하지 않음).
+                // One unreadable copy does not hide those of other windows. Neither content nor path is logged.
                 Err(e) => {
                     eprintln!(
                         "Stellar recovery: 잠글 수 없는 복구본을 건너뜁니다({})",

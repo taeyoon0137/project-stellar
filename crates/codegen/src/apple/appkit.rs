@@ -446,7 +446,8 @@ impl Generator<'_> {
                 matrix_finding("grid-column-start", "grid-placement", reason),
             );
         }
-        // 아래에서 track마다 `column(at:)`·`row(at:)`를 부르므로 빈 grid도 한 행을 냅니다(행이 없으면 열도 없음).
+        // `column(at:)` and `row(at:)` are called per track below, so an empty grid still emits one row. Without rows there
+        // are no columns either.
         let rows = plan.rows.len().max(1);
         let columns = plan.columns.len();
         let mut names = Vec::new();

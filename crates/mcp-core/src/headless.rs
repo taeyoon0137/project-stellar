@@ -349,7 +349,7 @@ fn read_error(error: TrustedReadError) -> RpcError {
     }
 }
 
-/// 요청 params의 key를 검사합니다. `_meta`는 프로토콜이 모든 요청에 허용하므로 받고 쓰지 않습니다.
+/// Checks the keys of request params. The protocol allows `_meta` on every request, so it is accepted and ignored.
 pub(crate) fn check_fields(params: Option<&JsonValue>, allowed: &[&str]) -> Result<(), RpcError> {
     if let Some(params) = params {
         let fields = params

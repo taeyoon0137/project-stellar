@@ -222,7 +222,7 @@ pub(crate) fn layout_fixture() -> Fixture {
     }
 }
 
-/// 1 Frame(grid) 하나와 Text item(2부터)만 있는 fixture.
+/// Fixture with one grid Frame (1) and its Text items (from 2).
 pub(crate) fn grid_fixture(grid: LayoutStyle, items: Vec<LayoutStyle>) -> Fixture {
     let mut root = LayoutNode::new(sid(1)).with_style(grid);
     let mut nodes = Vec::new();
@@ -413,7 +413,7 @@ fn grid_keeps_explicit_rows_and_reports_placements_the_target_cannot_hold() {
         s.grid_template_rows = vec![fixed(10.0), fixed(20.0), fixed(30.0)];
     });
     let placement = (1, "grid-column-start", "grid-placement");
-    // item이 없는 명시 행도 냅니다. NSGridView는 없는 행에 `row(at:)`를 부르면 실행 중 멈춥니다.
+    // Explicit rows without items are emitted. NSGridView traps when `row(at:)` names a missing row.
     let first_row = grid_fixture(grid.clone(), vec![placed(1, 1, 1)]);
     let export = ui(&first_row, &fx::mac_profile(), AppleDialect::AppKit);
     assert!(!layout_codes(&export).contains(&placement));
@@ -431,7 +431,8 @@ fn grid_keeps_explicit_rows_and_reports_placements_the_target_cannot_hold() {
     assert!(export
         .source
         .contains("Color.clear.frame(height: 30).gridCellUnsizedAxes(.horizontal)"));
-    // 겹치는 칸은 한 행의 열 수를 바꾸므로, 상한을 넘는 grid는 빈 칸이 너무 많아 문서 순서로 내고 진단합니다.
+    // Overlapping cells would change a row's column count and oversized grids need too many empty cells. Both fall back
+    // to document order with a finding.
     for items in [
         vec![placed(1, 2, 1), placed(2, 1, 1)],
         vec![placed(1, 65_534, 32_767)],

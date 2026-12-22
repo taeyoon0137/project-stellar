@@ -376,9 +376,9 @@ impl Edit<'_> {
         Ok(())
     }
 
-    /// `owner`의 정의 목록([`member_list_key`])을 C에 있는 소속 객체와 맞춥니다(SM-1). 지금 목록의 순서를 지키고,
-    /// 없어진 객체는 빼고, 빠진 소속 객체는 `sides` 목록에서 앞에 있던 객체 뒤에 넣습니다. 맞추지 않으면 해결한
-    /// 결과가 지운 객체를 가리키거나 받아들인 객체를 빠뜨려 쓰기 조건이 막습니다.
+    /// Matches the definition list of `owner` ([`member_list_key`]) to the members present in C (SM-1). Keeps the current
+    /// order, drops missing objects, and inserts unlisted members after their predecessor in the `sides` lists. Otherwise
+    /// the resolved result would list a deleted object or omit an accepted one, and the write conditions would block it.
     fn settle_list(
         &mut self,
         (owner, key): (StableId, PropertyKey),
@@ -838,7 +838,7 @@ fn resolve(
                 edit.settle_list(list, [None, side], source)?;
             }
         }
-        // 사용자가 직접 적은 목록(custom)은 고치지 않습니다. 맞지 않으면 쓰기 조건이 알립니다.
+        // Leave a list the user typed (custom) alone. The write conditions report a mismatch.
         ConflictTarget::Property(path) if source != Source::Custom => {
             if let [list] = path.keys() {
                 edit.settle_list(
@@ -908,7 +908,7 @@ mod tests {
         assert_ne!(candidate.snapshot(), &before_b);
     }
 
-    /// 첫 conflict를 `resolution`으로 해결한 C가 쓰기 조건을 통과하고, 역 command가 원래 C를 되돌립니다.
+    /// Resolving the first conflict yields a C that passes the write conditions, and the inverse restores the original C.
     fn resolved(
         base: &SemanticSnapshot,
         ours: &SemanticSnapshot,

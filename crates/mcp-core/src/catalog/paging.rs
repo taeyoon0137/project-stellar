@@ -265,7 +265,7 @@ pub fn read_result(uri: &str, content: &JsonValue) -> JsonValue {
     )])
 }
 
-/// `%XX`를 풉니다. 잘못된 escape이거나 UTF-8이 아니면 `None`입니다.
+/// Decodes `%XX`. Returns `None` for a malformed escape or a result that is not UTF-8.
 fn percent_decoded(value: &str) -> Option<String> {
     let mut bytes = value.bytes();
     let mut out = Vec::with_capacity(value.len());
@@ -281,8 +281,8 @@ fn percent_decoded(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// page resource URI의 query(`?cursor=..&limit=..`)를 해석합니다. 그 밖의 key·중복은 거부합니다. cursor의 `:`는 URI
-/// template 확장(RFC 6570)이 `%3A`로 바꾸므로 percent encoding을 풀어 읽습니다.
+/// Parses a page resource URI query (`?cursor=..&limit=..`) and rejects other or repeated keys. URI template expansion
+/// (RFC 6570) turns `:` in a cursor into `%3A`, so the value is percent-decoded.
 pub fn parse_page_query(uri: &str) -> Result<(String, PageRequest), PageError> {
     let (base, query) = match uri.split_once('?') {
         None => return Ok((uri.to_string(), PageRequest::default())),
@@ -531,7 +531,7 @@ mod tests {
                 }
             )
         );
-        // URI template 확장(RFC 6570)이 바꾼 `:`도 같은 cursor입니다.
+        // A `:` escaped by URI template expansion (RFC 6570) is the same cursor.
         assert_eq!(
             parse_page_query("stellar://documents/d?cursor=p1.3.d.g1%3Asha256%3Aab")
                 .unwrap()
