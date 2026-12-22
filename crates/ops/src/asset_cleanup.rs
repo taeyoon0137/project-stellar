@@ -8,8 +8,9 @@
 //!
 //! # 참조 판정
 //!
-//! 첫 문서, 추가 root 문서(ADR-0131 결정 3), 컴포넌트 정의의 Image node가 가리키는 asset id가 참조입니다(문서 모델에서
-//! asset을 가리키는 것은 Image node뿐). 살아 있는 content는 남는 이미지 record와 문서가 등록한 글꼴 asset record의 content
+//! 첫 문서, 추가 root 문서(ADR-0131 결정 3), 컴포넌트 정의의 Image node와 View Variant가 더하거나 교체하는 Image
+//! node가 가리키는 asset id가 참조입니다. View Variant의 속성 patch가 담은 리소스 참조도 참조로 셉니다(어느 속성인지
+//! 가리지 않고 지우지 않는 쪽으로 판정). 살아 있는 content는 남는 이미지 record와 문서가 등록한 글꼴 asset record의 content
 //! hash입니다. 같은 content를 여러 record가 공유하면 하나만 남아도 파일을 지우지 않습니다(`assets::gc`). 판정 함수는 하나
 //! (`usage_of`)이고 입력을 얻는 방법만 둘입니다.
 //!
@@ -42,6 +43,7 @@ use stellar_assets::gc::{
 use stellar_assets::path::AssetObjectPath;
 use stellar_assets::record::AssetRecord;
 use stellar_document::component::definition::ComponentLibrary;
+use stellar_document::component::variant_override::StructurePatch;
 use stellar_document::node_kind::NodeKind;
 use stellar_document::record_codec::decode_payload;
 use stellar_document::records::{DocumentRecords, NodePayload};
@@ -60,6 +62,7 @@ use stellar_storage::hash::ContentHash;
 use stellar_storage::source_file;
 
 use crate::core_types::ids::StableId;
+use crate::core_types::typed_value::TypedValue;
 use crate::lock::{LockError, LockPolicy, SaveLock};
 use crate::snapshot::ProjectSnapshot;
 
@@ -123,11 +126,45 @@ pub struct AssetUsage {
     pub live_content: BTreeSet<ContentHash>,
 }
 
-fn image_refs(records: &DocumentRecords, out: &mut BTreeSet<StableId>) {
+fn image_refs(
+    records: &DocumentRecords,
+    out: &mut BTreeSet<StableId>,
+) -> Result<(), AssetCleanupError> {
     out.extend(records.nodes.iter().filter_map(|node| match &node.payload {
         NodePayload::Image(image) => Some(image.asset.id()),
         _ => None,
     }));
+    for variant in records.view_variants.iter().flat_map(|m| m.variants()) {
+        for (_, patch) in variant.overrides.structure_patches() {
+            if let StructurePatch::Add { node, .. } | StructurePatch::Replace { node } = patch {
+                out.extend(encoded_image_ref(node.kind, &node.payload)?);
+            }
+        }
+        out.extend(
+            variant
+                .overrides
+                .property_patches()
+                .filter_map(|(_, value)| match value {
+                    TypedValue::ResourceRef(resource) => Some(resource.id()),
+                    _ => None,
+                }),
+        );
+    }
+    Ok(())
+}
+
+/// payload bytes로 보관하는 node(컴포넌트 정의, View Variant)의 이미지 참조. 해석하지 못하면 판정하지 않습니다.
+fn encoded_image_ref(
+    kind: NodeKind,
+    payload: &[u8],
+) -> Result<Option<StableId>, AssetCleanupError> {
+    if kind != NodeKind::Image {
+        return Ok(None);
+    }
+    Ok(match decode_payload(kind, payload).map_err(source_error)? {
+        NodePayload::Image(image) => Some(image.asset.id()),
+        _ => None,
+    })
 }
 
 fn font_content(
@@ -150,19 +187,12 @@ fn usage_of(
     let mut referenced = BTreeSet::new();
     let mut live = BTreeSet::new();
     for records in documents {
-        image_refs(records, &mut referenced);
+        image_refs(records, &mut referenced)?;
         font_content(records, &mut live)?;
     }
     for entry in components.iter() {
         for node in entry.tree().iter() {
-            if node.kind != NodeKind::Image {
-                continue;
-            }
-            if let NodePayload::Image(image) =
-                decode_payload(node.kind, &node.payload).map_err(source_error)?
-            {
-                referenced.insert(image.asset.id());
-            }
+            referenced.extend(encoded_image_ref(node.kind, &node.payload)?);
         }
     }
     let mut unreferenced_records = Vec::new();
@@ -813,6 +843,54 @@ mod tests {
         assert!(!asset_diagnostics(root)
             .iter()
             .any(|(_, code, _)| code == "unreferenced-image-record"));
+    }
+
+    #[test]
+    fn records_referenced_only_by_a_view_variant_are_kept() {
+        use crate::core_types::order_key::OrderKey;
+        use stellar_document::component::variant_override::{VariantNode, VariantOverrideSet};
+        use stellar_document::view_variant::commands::{ViewVariantCommand, ViewVariantModel};
+        use stellar_document::view_variant::condition::VariantCondition;
+        use stellar_document::view_variant::resolver::{ViewVariant, ViewVariantId};
+        let fx = fixture("asset-gc-variant");
+        let files = read_source(&fx.root).unwrap().unwrap();
+        let mut project = decode_source(&files).unwrap();
+        let view = {
+            let records = project.document.to_records().unwrap();
+            let view = records.views().next().unwrap();
+            (view.id, view.root_frame)
+        };
+        // Variant 구조 patch가 더하는 Image node만 `unused`를 가리키게 합니다.
+        let mut overrides = VariantOverrideSet::new();
+        overrides.set_structure(
+            sid(20),
+            StructurePatch::Add {
+                node: VariantNode {
+                    id: sid(20),
+                    kind: NodeKind::Image,
+                    visible: true,
+                    locked: false,
+                    display_name: "Photo".into(),
+                    payload: stellar_document::record_codec::encode_payload(&NodePayload::Image(
+                        ImagePayload::new(AssetRef::new(fx.unused), Size2::new(4.0, 4.0).unwrap()),
+                    )),
+                },
+                parent: view.1,
+                order_key: OrderKey::between(None, None),
+            },
+        );
+        let mut variants = ViewVariantModel::new(view.0);
+        ViewVariantCommand::CreateVariant(ViewVariant::new(
+            ViewVariantId::new(sid(21)),
+            VariantCondition::new(),
+            overrides,
+        ))
+        .apply(&mut variants)
+        .unwrap();
+        project.document.set_view_variants(variants).unwrap();
+        commit(&fx.root, &files.base, &project).unwrap();
+        let usage = usage_from_source(&read_source(&fx.root).unwrap().unwrap()).unwrap();
+        assert!(usage.unreferenced_records.is_empty(), "{usage:?}");
     }
 
     #[test]
