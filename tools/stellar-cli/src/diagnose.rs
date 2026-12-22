@@ -46,7 +46,7 @@ fn parse_id(value: &str, what: &str) -> Result<StableId, CliError> {
 fn parse_args(args: &[String]) -> Result<Args<'_>, CliError> {
     let mut path = None;
     let mut filter = DiagnosticFilter::default();
-    let mut limit = DEFAULT_LIMIT;
+    let mut limit = None;
     let mut cursor = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -67,7 +67,7 @@ fn parse_args(args: &[String]) -> Result<Args<'_>, CliError> {
                 })?;
                 filter.kinds.insert(kind);
             }
-            "--severity" => {
+            "--severity" if filter.min_severity.is_none() => {
                 let name = value("--severity")?;
                 filter.min_severity = Some(Severity::from_name(name).ok_or_else(|| {
                     CliError::usage(format!("심각도는 info|warning|error입니다: {name}"))
@@ -89,22 +89,24 @@ fn parse_args(args: &[String]) -> Result<Args<'_>, CliError> {
                 }
                 filter.document = Some(None);
             }
-            "--source" => filter.source = Some(parse_id(value("--source")?, "source id")?),
-            "--limit" => {
+            "--source" if filter.source.is_none() => {
+                filter.source = Some(parse_id(value("--source")?, "source id")?)
+            }
+            "--limit" if limit.is_none() => {
                 let text = value("--limit")?;
-                limit = text
+                let parsed = text
                     .parse::<usize>()
                     .ok()
-                    .filter(|n| (1..=MAX_PAGE_LIMIT).contains(n))
-                    .ok_or_else(|| {
-                        CliError::usage(format!(
-                            "--limit는 1..={MAX_PAGE_LIMIT} 정수입니다: {text}"
-                        ))
-                    })?;
+                    .filter(|n| (1..=MAX_PAGE_LIMIT).contains(n));
+                limit = Some(parsed.ok_or_else(|| {
+                    CliError::usage(format!("--limit는 1..={MAX_PAGE_LIMIT} 정수입니다: {text}"))
+                })?);
             }
-            "--cursor" => cursor = Some(value("--cursor")?),
+            "--cursor" if cursor.is_none() => cursor = Some(value("--cursor")?),
             option if option.starts_with('-') => {
-                return Err(CliError::usage(format!("알 수 없는 옵션: {option}")))
+                return Err(CliError::usage(format!(
+                    "알 수 없거나 중복된 옵션: {option}"
+                )))
             }
             positional if path.is_none() => path = Some(positional),
             extra => return Err(CliError::usage(format!("인자가 너무 많습니다: {extra}"))),
@@ -113,7 +115,7 @@ fn parse_args(args: &[String]) -> Result<Args<'_>, CliError> {
     Ok(Args {
         path: path.ok_or_else(|| CliError::usage(USAGE))?,
         filter,
-        limit,
+        limit: limit.unwrap_or(DEFAULT_LIMIT),
         cursor,
     })
 }
