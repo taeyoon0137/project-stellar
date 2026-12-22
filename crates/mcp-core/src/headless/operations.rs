@@ -329,8 +329,9 @@ pub(super) fn propose_css_paste(cached: &CachedRead, args: &J) -> Result<J, RpcE
     ]))
 }
 
-/// PNG 응답 상한(base64 전 byte). JSON-RPC 메시지 상한(1 MiB) 안에 base64와 나머지 field가 들어가게 합니다.
-pub const MAX_PNG_RESPONSE_BYTES: usize = 512 * 1024;
+/// PNG 응답 상한(base64 전 byte). tool 결과는 같은 data를 `content`와 `structuredContent`에 두 번 담으므로
+/// ([`crate::result::tool_success`]) base64 두 벌과 나머지 field가 JSON-RPC 메시지 상한(1 MiB)에 들어가게 합니다.
+pub const MAX_PNG_RESPONSE_BYTES: usize = 380 * 1024;
 
 /// `document.export_png`: `stellar export png`와 같은 [`render_view_png`]. 파일을 쓰지 않고 PNG를 base64로 돌려줍니다
 /// (ADR-0116 결정 5). 빠진 node·확인할 진단은 `omit_skipped`·`accept_issues`가 없으면 실패입니다.
