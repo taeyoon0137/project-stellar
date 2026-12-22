@@ -65,6 +65,42 @@ fn non_conflicting_batch_revert_restores_baseline_without_touching_state() {
 }
 
 #[test]
+fn context_edit_reverts_with_the_rest_of_the_batch() {
+    // Context는 문서 레코드 밖 상태라, 레코드만 옮긴 계획용 사본에서는 key를 찾지 못했습니다.
+    use crate::context::{ContextCommand, ContextEdit};
+    use stellar_core_types::typed_value::TypedValue;
+    use stellar_document::context::key::{ContextKey, ContextScope};
+    use stellar_document::expressions::ast::{ExprNode, ExprNodeId, ExpressionAst};
+    use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+    let edit = |edit| Command::EditContext(Box::new(ContextCommand { edit }));
+    let literal = ExprNodeId::new(sid(971));
+    let key = ContextKey::new(
+        sid(970),
+        "gap",
+        ContextScope::Project,
+        TypeSpec::required(ExpressionType::Boolean),
+        ExpressionAst::new(
+            literal,
+            vec![ExprNode::literal(literal, TypedValue::Boolean(true))],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut state = DocumentState::new(small_model());
+    user(&mut state, edit(ContextEdit::CreateKey(key)));
+    let baseline = state.model().context().clone();
+    let rename = ContextEdit::RenameKey {
+        key: sid(970),
+        name: "agent".into(),
+    };
+    let batch = apply(&mut state, 1, vec![edit(rename)]);
+    let plan = plan_revert(&state, &[&batch], &BTreeSet::new()).unwrap();
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    run(&mut state, &plan);
+    assert_eq!(state.model().context(), &baseline);
+}
+
+#[test]
 fn later_user_edit_is_conflict_kept_by_default_and_restored_when_chosen() {
     let mut state = DocumentState::new(small_model());
     let batch = apply(

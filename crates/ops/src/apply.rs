@@ -816,9 +816,11 @@ fn copy_model(model: &DocumentModel) -> Result<DocumentModel, ApplyError> {
     let records = model
         .to_records()
         .map_err(|e| ApplyError::Document(DocumentReadError::Records(e.to_string())))?;
-    DocumentModel::from_records(records)
-        .map(|(model, _)| model)
-        .map_err(|e| ApplyError::Document(DocumentReadError::Records(format!("{e:?}"))))
+    let (mut copy, _) = DocumentModel::from_records(records)
+        .map_err(|e| ApplyError::Document(DocumentReadError::Records(format!("{e:?}"))))?;
+    copy.replace_context(model.context().clone());
+    copy.replace_style_defaults(model.style_defaults_state().clone());
+    Ok(copy)
 }
 
 /// 사본 문서가 있으면 command를 그 위에 적용합니다.
