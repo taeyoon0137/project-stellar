@@ -84,7 +84,8 @@ use super::source_v4::incremental::{
     LibraryInput, ProjectInput, ViewSplits,
 };
 use super::source_v4::project::{
-    check_write_sizes, decode, encode, from_saved_documents, read_dir, TextProject, DOCUMENT_PATH,
+    check_write_sizes, decode, encode, from_saved_documents, read_matching, TextProject,
+    DOCUMENT_PATH,
 };
 use super::source_v4::token::TokenSetSource;
 use super::text_source::{LocatedSourceError, TextSourceError};
@@ -265,6 +266,7 @@ fn document_source_without_document(design: &Path) -> Result<Option<String>, Tex
             } else if kind.is_file()
                 && name.ends_with(".stellar.yaml")
                 && !is_library_path(&relative)
+                && !super::flow_source::is_flow_path(&relative)
                 && !stellar_storage::source_file::is_apple_double(&entry.path())?
             {
                 return Ok(Some(relative));
@@ -280,11 +282,12 @@ fn document_source_without_document(design: &Path) -> Result<Option<String>, Tex
     }
 }
 
-/// `design` 폴더의 원본 파일 집합(기본값 세트 파일 제외). [`read_dir`]를 그대로 쓰고 결과만 거릅니다.
+/// 문서가 소유하는 원본만 읽습니다. 기본값 세트와 독립 Flow는 저장·삭제 대상에서 제외합니다.
 pub fn read_source_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceError> {
-    let mut files = read_dir(design)?;
-    files.retain(|path, _| !path.starts_with(STYLE_DEFAULTS_PREFIX));
-    Ok(files)
+    read_matching(design, |path| !super::flow_source::is_flow_path(path)).map(|mut files| {
+        files.retain(|path, _| !path.starts_with(STYLE_DEFAULTS_PREFIX));
+        files
+    })
 }
 
 /// 원본이 담고 모델(`DocumentModel`)이 담지 않는 프로젝트 의미: 컴포넌트 정의, token set, 이미지 record.

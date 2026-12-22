@@ -15,6 +15,7 @@ Record a PR link here when it exists. Before opening a PR, identify the proposed
 | Work table row | PR and comparison base | Evidence and limits | Next pass condition | Credited points |
 | --- | --- | --- | --- | ---: |
 | No implementation credit at the initial baseline | — | [Initial evidence](README.md#baseline "What was checked on the baseline and local branches") | [Compare expectations across extraction](engine.md#unit-s-flow-examples "Prepare the shared example before evaluating storage") | 0 |
+| [2A.1 · Screenless Flow](engine.md#unit-2a-1 "Screenless Flow") | `feat/screenless-flow-storage` · [a4785750](https://github.com/taeyoon0137/project-stellar/commit/a4785750ad95b8876045dfe41a283437490bbe9a "develop") | [Local verification](../task-reports/V.10.13.md "Screenless Flow · DEV-MAC") · Reopened two callers and one shared definition without a document or cache. The callers retained distinct return locations and undecided expiry text. A stale write was refused. | See the linked report for limits. | 6 |
 
 <a id="support"></a>
 

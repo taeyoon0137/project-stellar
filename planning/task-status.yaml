@@ -2412,6 +2412,33 @@ tasks:
     required_environments:
       - DEV-MAC
     report: "docs/task-reports/V.10.10.md"
+  - id: "V.10.11"
+    title: "[2A.1 · 화면 없는 Flow의 파일 형식](roadmap/engine.ko.md#unit-2a-1 \"한 PR 안에서 원본·저장·명령을 분리\")을 `crates/project/src/document_io/`의 flow_source, mod, session, source_v4/project에서 구현합니다. 화면 원본 집합과 분리합니다. 기술 아키텍처 양쪽 판과 ADR-0173에 기록합니다."
+    status: reported_done
+    depends_on:
+      - "V.10.1"
+      - "V.10.8"
+    required_environments:
+      - DEV-MAC
+    report: "docs/task-reports/V.10.11.md"
+  - id: "V.10.12"
+    title: "[2A.1 · Flow 저장과 Git 선택](roadmap/engine.ko.md#unit-2a-1 \"한 정의만 저장하고 선택\")을 `crates/ops/src/`의 flow_source, lib, git, candidate/session에서 구현합니다."
+    status: reported_done
+    depends_on:
+      - "V.10.1"
+      - "XXIV.4.2"
+    required_environments:
+      - DEV-MAC
+    report: "docs/task-reports/V.10.12.md"
+  - id: "V.10.13"
+    title: "[2A.1 · 화면 없는 Flow 명령](roadmap/engine.ko.md#unit-2a-1 \"캐시 없이 명령으로 저장하고 다시 열기\")을 `tools/stellar-cli/src/`의 flow_source, lib, cli와 한영 안내에서 제공합니다. roadmap의 engine·coverage 두 판에서 검증 범위를 기록합니다."
+    status: reported_done
+    depends_on:
+      - "XXIV.4.2"
+      - "XXIV.4.3"
+    required_environments:
+      - DEV-MAC
+    report: "docs/task-reports/V.10.13.md"
   - id: "VI.1.1"
     title: "`document`에 `ProjectDocumentIndex`, `DocumentDefinition`, `PageDefinition`, `ViewDefinition` 타입을 추가합니다. 각 타입은 고유 StableId와 표시 이름을 가집니다."
     status: verified

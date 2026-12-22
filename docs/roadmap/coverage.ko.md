@@ -15,6 +15,7 @@ PR을 열기 전에는 브랜치와 검토 커밋으로 변경을 식별합니�
 | 작업표 행 | PR과 비교 기준 | 확인한 근거와 한계 | 다음 통과 조건 | 반영 점수 |
 | --- | --- | --- | --- | ---: |
 | 최초 기준에서 반영된 구현 PR 없음 | — | [시작 시점의 근거](README.ko.md#baseline "개발 기준과 로컬 브랜치에서 확인한 범위") | [분리 전후의 기대 경로 대조](engine.ko.md#unit-s-flow-examples "저장을 평가하기 전에 공통 예제부터 준비") | 0 |
+| [2A.1 · 화면 없는 Flow](engine.ko.md#unit-2a-1 "화면 없는 Flow") | `feat/screenless-flow-storage` · [a4785750](https://github.com/taeyoon0137/project-stellar/commit/a4785750ad95b8876045dfe41a283437490bbe9a "develop") | [로컬 검증](../task-reports/V.10.13.md "화면 없는 Flow · DEV-MAC") · 문서와 캐시 없이 두 호출자와 공통 정의를 다시 읽었습니다. 각 복귀 위치와 미정인 만료 안내를 보존했고, 이전 해시로 덮어쓰는 요청은 거부했습니다. | 남은 범위는 보고서에서 확인합니다. | 6 |
 
 <a id="support"></a>
 

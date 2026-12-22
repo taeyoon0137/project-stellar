@@ -984,6 +984,7 @@ ProjectName/
 │   ├── pages/<page>/<view>.stellar.yaml
 │   ├── components/<name>-<hash12>.stellar.yaml
 │   ├── interfaces/<name>-<hash12>.stellar.yaml  # 선택 사항
+│   ├── flows/<id>.stellar.yaml
 │   ├── tokens/<set>.stellar.yaml
 │   ├── assets/catalog.stellar.yaml
 │   └── context.stellar.yaml                     # 선택 사항
@@ -999,6 +1000,8 @@ ProjectName/
 ```
 
 복구 스냅샷은 프로젝트 폴더가 아니라 운영체제별 Application Support 또는 App Data 영역에 저장합니다.
+
+[화면 없는 Flow 원본](guides/stellar-cli.ko.md#flow-source "Flow별 저장과 ID로 다시 읽기")은 선택 사항입니다. 정의와 호출 위치를 고유 ID로 구분합니다. 문서가 쓰고 지우는 파일 집합과 캐시 키에서 제외합니다. 원본이 없으면 빈 목록을 반환합니다. 내부 형식은 [Flow 원본 결정](adr/ADR-0173-flow-source.md "제한 YAML과 파일별 저장")을 따릅니다.
 
 ### 19.1 프로젝트와 Git의 관계
 

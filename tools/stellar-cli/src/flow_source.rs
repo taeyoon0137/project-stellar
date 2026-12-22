@@ -1,0 +1,90 @@
+//! CLI for screen-independent Flow definitions in a Stellar project.
+use crate::exit::ExitStatus;
+use crate::json::JsonValue as J;
+use crate::output::{CliError, Success};
+use crate::{text_source::operation_error, views};
+use std::path::Path;
+use stellar_ops::core_types::ids::StableId;
+use stellar_ops::flow_source::{self, Library, Source};
+
+fn summary(entry: &Source) -> Vec<(&'static str, J)> {
+    vec![
+        ("id", views::id(entry.flow.id())),
+        ("name", J::string(entry.flow.name())),
+        ("path", J::string(format!("design/{}", entry.path))),
+        ("hash", J::string(entry.hash.to_string())),
+    ]
+}
+
+fn detail(library: &Library, id: StableId) -> Result<J, CliError> {
+    let entry = library.get(&id).ok_or_else(|| {
+        CliError::new(
+            ExitStatus::NoInput,
+            "flow-not-found",
+            format!("Flow {id} was not found"),
+        )
+    })?;
+    let mut result = summary(entry);
+    result.push(("source", J::from(entry.flow.source())));
+    let issues = entry
+        .flow
+        .issues(library)
+        .into_iter()
+        .map(|issue| {
+            let code = if issue.outcome.is_some() {
+                "not-directly-declared"
+            } else {
+                "missing-target"
+            };
+            J::object(vec![
+                ("code", J::string(code)),
+                ("call", views::id(issue.call)),
+                ("target", views::id(issue.target)),
+                ("outcome", issue.outcome.map_or(J::Null, J::string)),
+            ])
+        })
+        .collect();
+    result.push(("issues", J::Array(issues)));
+    Ok(J::object(result))
+}
+
+pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
+    let usage = || {
+        CliError::usage("flow-source list <project> | show <project> <id> | put <project> <source> [expected-hash]")
+    };
+    let [action, project, rest @ ..] = args else {
+        return Err(usage());
+    };
+    let root = Path::new(project);
+    let result = match (action.as_str(), rest) {
+        ("list", []) => {
+            let library = flow_source::read(root).map_err(|e| operation_error(&e))?;
+            let flows = library
+                .values()
+                .map(|entry| J::object(summary(entry)))
+                .collect();
+            J::object(vec![
+                ("count", views::count(library.len())),
+                ("flows", J::Array(flows)),
+            ])
+        }
+        ("show", [id]) => {
+            let id = id
+                .parse()
+                .map_err(|_| CliError::usage("Expected a Flow StableId"))?;
+            let library = flow_source::read(root).map_err(|e| operation_error(&e))?;
+            detail(&library, id)?
+        }
+        ("put", [input, hash @ ..]) if hash.len() <= 1 => {
+            let (library, id) =
+                flow_source::put(root, Path::new(input), hash.first().map(String::as_str))
+                    .map_err(|e| operation_error(&e))?;
+            detail(&library, id)?
+        }
+        _ => return Err(usage()),
+    };
+    Ok(Success {
+        result,
+        diagnostics: Vec::new(),
+    })
+}

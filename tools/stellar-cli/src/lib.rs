@@ -90,4 +90,5 @@ mod assets;
 /// `cache`: Git 밖 chunk cache 명령과 옛 배치 변환 (ADR-0122, ADR-0131).
 mod cache;
 mod component_source;
+mod flow_source;
 mod merge_driver;

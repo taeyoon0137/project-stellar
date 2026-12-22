@@ -71,6 +71,7 @@ Run `stellar --help` to see command-specific options.
 | `diff-summary` | None | `<base> <target> [--output <file>] [--include-content]` | Summary artifact |
 | `ci` | None | `<path>` | Lockfile, document and migration checks |
 | `apply` | None | `<path> <input-file or -> [--dry-run]` | Transaction validation followed by a save or a diff |
+| `flow-source` | None | `list <project>`, `show <project> <id>`, `put <project> <source> [expected-hash]` | [Read and save a Flow before creating screens](#flow-source "Check the saved hash and preserve undecided copy") |
 | `component-source` | None | `create <folder> <name> <id> <root-id>`, `check <folder>`, `resize <file> <source-hash> <width> <height>`, `set-fill <file> <source-hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <file> <source-hash> <parent-id> <new-id> <name> <width> <height>` | Create per-component files, reassemble the library, change root Frame size or fill, or add a nested Free Frame. See [Component source format](../spec/component-source-v1.md "Component file layout and editing rules"). |
 | `text-source` | None | `export <project> <new-file>`, `check <file>` | Create a single-View text source or check it read-only. See [Syntax and coverage](../spec/text-view-source-v1.md "Single-View syntax and limitations"). |
 | `export-web` | `export web` | `<path> <document-id> <View-id> [--frame <Frame-id>]` | HTML and CSS for fixed Free Frames and Rectangles, revision and diagnostics. `--frame` limits the export to one Frame subtree in the View. |
@@ -127,6 +128,51 @@ The check compares the document at the start of the request with the proposed re
   The canvas also rejects moving a node under a hidden ancestor or a flow layout parent, while `apply` allows it.
   Duplicating a subtree with locked descendants (`duplicate-subtree`) is allowed, as in the app’s ⌘D and Option-drag actions ([ADR-0070, decision 5 on locking](../adr/ADR-0070-inspector-css-property-surface.md#decision "Duplication and deletion with locked descendants")).
   [UX.3.11 on shared lock checks](../adr/ADR-0070-inspector-css-property-surface.md#개정2026-11-18-ux311 "Amendment on shared edit permissions") records the shared implementation. The user command validator ([XIX.4.3 Lock checks](../task-reports/XIX.4.3.md "Validation of user edits to locked subtrees")) uses the same check for rejections.
+
+<a id="flow-source"></a>
+
+### Screenless Flow
+
+A caller can specify where to return and what to show before a Stellar project has any screens. Save this sign-up definition as `signup.yaml` outside the project. Use the shared verification Flow ID for `target`. The example uses fictional input names.
+
+```yaml
+format: stellar-flow
+schema_version: "1"
+id: 0195c530-3acd-7bc1-8414-c213f61cb952
+name: Sign up
+feature: account
+entry: joinForm
+outcomes: {}
+calls:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb953
+    at: joinForm
+    target: 0195c530-3acd-7bc1-8414-c213f61cb951
+    input: {purpose: signUp}
+    on:
+      verified: {to: joinNext}
+      cancelled:
+        to: joinForm
+        retain: [alias]
+        notice: Sign-up verification cancelled.
+      expired:
+        to: joinForm
+        retain: [alias]
+        notice: ""
+        retry: same-call
+```
+
+```sh
+stellar flow-source put . ../signup.yaml
+stellar flow-source list .
+stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
+```
+
+Omit the hash only for a new ID. For an update, append the entire `result.hash` from `show`. A different saved hash blocks the write. Reads include saved sources only. They cannot see unsaved edits in the app.
+
+- `outcomes` maps direct results to `completion` or `failure`. Callers may handle `cancelled`, a shared failure that definitions cannot redeclare.
+- An empty `notice: ""` leaves the wording undecided. Omit `notice` for no message. `retry: same-call` points to the same call site.
+- A missing verification definition produces `missing-target` and the call ID in `issues`. The advisory `not-directly-declared` leaves propagation unresolved.
+- This command is local to the CLI. It grants no access to app sessions, MCP or task skills.
 
 ### `help`
 

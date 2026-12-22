@@ -661,7 +661,9 @@ fn tree_sides(sides: SideFiles) -> Result<TextSides, String> {
             let Some(relative) = design_relative(Path::new(&path)) else {
                 continue;
             };
-            if relative.starts_with(stellar_project::document_io::session::STYLE_DEFAULTS_PREFIX) {
+            if relative.starts_with(stellar_project::document_io::session::STYLE_DEFAULTS_PREFIX)
+                || stellar_project::document_io::flow_source::is_flow_path(&relative)
+            {
                 continue;
             }
             let text =
@@ -857,6 +859,9 @@ impl ConflictSession {
         let unmerged: Vec<(String, &UnmergedEntry)> = entries
             .iter()
             .filter_map(|entry| design_relative(&entry.path).map(|relative| (relative, entry)))
+            .filter(|(relative, _)| {
+                !stellar_project::document_io::flow_source::is_flow_path(relative)
+            })
             .collect();
         for (relative, _) in &unmerged {
             context.remove(relative);
