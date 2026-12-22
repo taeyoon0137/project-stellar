@@ -260,6 +260,9 @@ impl ListenerEvent {
 /// 사용량은 이 값으로 제한됩니다.
 pub const MAX_PENDING_HANDSHAKES: usize = 16;
 
+/// 자원 부족(열린 파일 수 상한 등)으로 accept가 실패한 뒤 다시 받을 때까지 쉬는 시간.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
 /// 실행 중인 앱 측 listener. drop하면 I/O 스레드를 멈추고 socket 파일을 지웁니다.
 ///
 /// 정지 신호는 listener 소유 socketpair(waker)로 보냅니다. socket 경로로 깨우기 연결을 보내지 않으므로
@@ -312,6 +315,7 @@ impl AppListener {
                     thread: std::thread::current().id(),
                     ledger: NonceLedger::new(),
                     pending: Vec::new(),
+                    accept_after: None,
                 }
                 .run();
             })?;
@@ -424,6 +428,8 @@ struct IoLoop {
     thread: ThreadId,
     ledger: NonceLedger,
     pending: Vec<Pending>,
+    /// 자원 부족으로 accept가 실패했을 때 다시 받을 시각([`ACCEPT_RETRY`] 뒤). 그때까지 listener를 poll하지 않습니다.
+    accept_after: Option<Instant>,
 }
 
 /// I/O 스레드를 끝낼 이유(앱이 listener를 drop했거나 이벤트 채널이 닫힘).
@@ -442,7 +448,10 @@ impl IoLoop {
     /// poll 한 번과 그 결과 처리.
     fn step(&mut self, now: Instant) -> Result<(), Stop> {
         self.expire(now)?;
-        let accepting = self.pending.len() < MAX_PENDING_HANDSHAKES;
+        if self.accept_after.is_some_and(|at| at <= now) {
+            self.accept_after = None;
+        }
+        let accepting = self.pending.len() < MAX_PENDING_HANDSHAKES && self.accept_after.is_none();
         let mut fds = vec![self.wake_rx.as_raw_fd()];
         if accepting {
             fds.push(self.endpoint.listener.as_raw_fd());
@@ -452,7 +461,9 @@ impl IoLoop {
         let timeout = self
             .pending
             .iter()
-            .map(|p| p.deadline.saturating_duration_since(now))
+            .map(|p| p.deadline)
+            .chain(self.accept_after)
+            .map(|at| at.saturating_duration_since(now))
             .min();
         let ready = os::poll_readable(&fds, timeout).map_err(|_| Stop)?;
         if ready[0] {
@@ -507,6 +518,12 @@ impl IoLoop {
                     ) =>
                 {
                     continue
+                }
+                // 열린 파일 수 상한처럼 잠시 모자란 자원은 listener를 끝낼 이유가 아닙니다. 연결은 kernel backlog에 남으므로
+                // 잠깐 쉬었다가 다시 받습니다(바로 다시 poll하면 계속 준비 상태라 CPU를 씁니다).
+                Err(e) if os::is_out_of_resources(&e) => {
+                    self.accept_after = Some(Instant::now() + ACCEPT_RETRY);
+                    return Ok(());
                 }
                 Err(_) => return Err(Stop),
             };
@@ -666,6 +683,7 @@ mod tests {
             thread: std::thread::current().id(),
             ledger: NonceLedger::new(),
             pending: Vec::new(),
+            accept_after: None,
         };
         (io_loop, events)
     }
