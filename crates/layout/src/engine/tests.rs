@@ -279,13 +279,25 @@ fn grid_cell_limit_is_enforced() {
         }),
         vec![style(|s| s.grid_row_start = GridLine::Line(1024))],
     );
-    assert!(matches!(
-        compute_layout(&input),
-        Err(LayoutError::LimitExceeded {
-            limit: crate::error::LayoutLimit::GridCells,
-            ..
-        })
-    ));
+    // item 하나의 span이 큰 grid는 점유 표(약 4 GiB)를 만들기 전에 거부합니다.
+    let span = grid_input(
+        style(|s| s.display = Display::Grid),
+        vec![style(|s| {
+            s.grid_column_start = GridLine::Line(1);
+            s.grid_column_end = GridLine::Span(65_534);
+            s.grid_row_start = GridLine::Line(1);
+            s.grid_row_end = GridLine::Span(65_534);
+        })],
+    );
+    for input in [input, span] {
+        assert!(matches!(
+            compute_layout(&input),
+            Err(LayoutError::LimitExceeded {
+                limit: crate::error::LayoutLimit::GridCells,
+                ..
+            })
+        ));
+    }
 }
 
 #[test]

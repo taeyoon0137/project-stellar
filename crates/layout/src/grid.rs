@@ -45,8 +45,11 @@ use crate::style::{
 /// grid 하나의 최대 cell 수(열 × 행).
 pub const MAX_GRID_CELLS: usize = 1 << 20;
 
-/// grid 자동 배치 작업량 상한(cell 검사 수).
+/// grid 자동 배치 작업량 상한(배치 시도 수와, 살펴보거나 표시한 cell [`CELLS_PER_WORK`]개마다 1).
 pub const MAX_GRID_WORK: usize = MAX_GRID_CELLS * 4;
+
+/// 작업량 1로 세는 점유 표 cell 수.
+const CELLS_PER_WORK: usize = 64;
 
 /// 변환된 track 최솟값.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,20 +259,24 @@ struct Occupancy {
 }
 
 impl Occupancy {
-    fn fits(&self, column: i32, row: i32, span: [i32; 2], offset: [i32; 2]) -> bool {
+    /// 비어 있는지와, 살펴본 cell 수(작업량 상한에 셈).
+    fn fits(&self, column: i32, row: i32, span: [i32; 2], offset: [i32; 2]) -> (bool, usize) {
+        let mut seen = 0;
         for r in row..row + span[1] {
             let ri = (r - offset[1]) as usize;
+            // 표 끝 뒤의 행은 모두 비어 있습니다.
             let Some(cells) = self.rows.get(ri) else {
-                continue;
+                break;
             };
             for c in column..column + span[0] {
+                seen += 1;
                 let ci = (c - offset[0]) as usize;
                 if ci < cells.len() && cells[ci] {
-                    return false;
+                    return (false, seen);
                 }
             }
         }
-        true
+        (true, seen)
     }
 
     fn mark(&mut self, area: [Span; 2], offset: [i32; 2]) {
@@ -332,13 +339,20 @@ fn place(
         }
         resolved.push((child, slot, r));
     }
-    let limit = MAX_GRID_TRACKS as i32;
-    if last[fixed] - first[fixed] > limit {
-        return Err(LayoutError::LimitExceeded {
-            node,
-            limit: LayoutLimit::GridLines,
-        });
-    }
+    // 배치한 뒤의 grid 크기 상한입니다. 배치는 grid를 키우기만 하므로 점유 표를 늘리기 전에 같은 상한을 먼저 봐서, 넘는
+    // grid의 표를 할당하지 않습니다.
+    let within = |columns: i32, rows: i32| -> Result<(), LayoutError> {
+        let (columns, rows) = (columns as usize, rows as usize);
+        let limit = if columns > MAX_GRID_TRACKS || rows > MAX_GRID_TRACKS {
+            LayoutLimit::GridLines
+        } else if columns.saturating_mul(rows) > MAX_GRID_CELLS {
+            LayoutLimit::GridCells
+        } else {
+            return Ok(());
+        };
+        Err(LayoutError::LimitExceeded { node, limit })
+    };
+    within(last[fixed] - first[fixed], last[grows] - first[grows])?;
     let fixed_count = (last[fixed] - first[fixed]) as usize;
     // 흐름 축 기준 좌표계로 occupancy를 둡니다(columns = 고정 축 track 수).
     let swap = |area: [Span; 2]| -> [Span; 2] {
@@ -369,8 +383,9 @@ fn place(
     for (n, (child, slot, r)) in resolved.iter().enumerate() {
         if let [Resolved::Definite(c), Resolved::Definite(w)] = r {
             let area = [*c, *w];
+            let cells = (c.end - c.start) as usize * (w.end - w.start) as usize;
+            bump(1 + cells / CELLS_PER_WORK)?;
             occupancy.mark(swap(area), offset_flow);
-            bump(1)?;
             placed[n] = Some(GridItem {
                 index: *child,
                 slot: *slot,
@@ -387,18 +402,20 @@ fn place(
         if let (Resolved::Definite(flow_span), Resolved::Auto(span)) = (r[grows], r[fixed]) {
             let mut column = *row_cursor.get(&flow_span.start).unwrap_or(&first[fixed]);
             loop {
-                bump(1)?;
                 if column + span > last[fixed] {
                     // 고정 축이 넘치면 암시 track을 만듭니다.
                     last[fixed] = column + span;
+                    within(last[fixed] - first[fixed], last[grows] - first[grows])?;
                     occupancy.columns = (last[fixed] - first[fixed]) as usize;
                 }
-                if occupancy.fits(
+                let (fits, seen) = occupancy.fits(
                     column,
                     flow_span.start,
                     [span, flow_span.end - flow_span.start],
                     offset_flow,
-                ) {
+                );
+                bump(1 + seen / CELLS_PER_WORK)?;
+                if fits {
                     break;
                 }
                 column += 1;
@@ -437,13 +454,14 @@ fn place(
                 }
                 cursor[0] = span.start;
                 loop {
-                    bump(1)?;
-                    if occupancy.fits(
+                    let (fits, seen) = occupancy.fits(
                         span.start,
                         cursor[1],
                         [span.end - span.start, flow_span],
                         offset_flow,
-                    ) {
+                    );
+                    bump(1 + seen / CELLS_PER_WORK)?;
+                    if fits {
                         break;
                     }
                     cursor[1] += 1;
@@ -451,27 +469,29 @@ fn place(
                 span
             }
             Resolved::Auto(span) => loop {
-                bump(1)?;
-                if cursor[0] + span <= last[fixed]
-                    && occupancy.fits(cursor[0], cursor[1], [span, flow_span], offset_flow)
-                {
+                if cursor[0] + span > last[fixed] {
+                    bump(1)?;
+                    cursor[1] += 1;
+                    cursor[0] = first[fixed];
+                    continue;
+                }
+                let (fits, seen) =
+                    occupancy.fits(cursor[0], cursor[1], [span, flow_span], offset_flow);
+                bump(1 + seen / CELLS_PER_WORK)?;
+                if fits {
                     break Span {
                         start: cursor[0],
                         end: cursor[0] + span,
                     };
                 }
-                if cursor[0] + span > last[fixed] {
-                    cursor[1] += 1;
-                    cursor[0] = first[fixed];
-                } else {
-                    cursor[0] += 1;
-                }
+                cursor[0] += 1;
             },
         };
         let flow = Span {
             start: cursor[1],
             end: cursor[1] + flow_span,
         };
+        within(last[fixed] - first[fixed], flow.end - first[grows])?;
         let mut area = [fixed_area, flow];
         if fixed == 1 {
             area = [flow, fixed_area];
@@ -490,19 +510,8 @@ fn place(
             last[axis] = last[axis].max(item.area[axis].end);
         }
     }
+    within(last[0] - first[0], last[1] - first[1])?;
     let count = [(last[0] - first[0]) as usize, (last[1] - first[1]) as usize];
-    if count[0] > MAX_GRID_TRACKS || count[1] > MAX_GRID_TRACKS {
-        return Err(LayoutError::LimitExceeded {
-            node,
-            limit: LayoutLimit::GridLines,
-        });
-    }
-    if count[0].saturating_mul(count[1]) > MAX_GRID_CELLS {
-        return Err(LayoutError::LimitExceeded {
-            node,
-            limit: LayoutLimit::GridCells,
-        });
-    }
     Ok(Placed {
         items,
         first_line: first,
