@@ -152,7 +152,7 @@ pub fn export_native(
         diagnostics: web
             .diagnostics
             .iter()
-            .filter(|d| d.code != "fixed-free-frame-only")
+            .filter(|d| !matches!(d.code, "fixed-free-frame-only" | "css-layout-scope"))
             .cloned()
             .collect(),
     };
@@ -229,13 +229,22 @@ pub fn export_native(
                         format_length(style.translation.0),
                     );
                     replace(&mut declarations, "top", format_length(style.translation.1));
+                    // 자유 배치 자식이 명시한 inset은 Web 출력·캔버스와 같이 쓰지 않습니다(`ignored-free-inset`).
+                    replace(&mut declarations, "right", "auto".to_string());
+                    replace(&mut declarations, "bottom", "auto".to_string());
                 }
                 Placement::Inset => {
                     replace(&mut declarations, "position", "absolute".to_string());
                     translation = style.translation;
                 }
                 Placement::Flow => translation = style.translation,
-                Placement::Root => {}
+                // 내보내는 root에는 부모가 없어 명시한 위치를 쓰지 않습니다(Web 출력과 같음, `ignored-root-item-longhand`).
+                Placement::Root => {
+                    replace(&mut declarations, "position", "relative".to_string());
+                    for inset in ["top", "right", "bottom", "left"] {
+                        replace(&mut declarations, inset, "auto".to_string());
+                    }
+                }
             }
             if !style.linear_identity {
                 note(
