@@ -1061,23 +1061,16 @@ impl<'a> Generator<'a> {
                 ),
             );
         }
-        let rows = plan.rows.len();
         let column_gap = s.column_gap.get();
         let mut body = Vec::new();
         self.use_name("Row");
         self.use_name("Box");
         self.use_name("Arrangement");
-        for row in 0..rows {
-            let cells: Vec<GridCell> = plan
-                .cells
-                .iter()
-                .filter(|cell| cell.row as usize == row)
-                .copied()
-                .collect();
+        for (row, cells) in plan.cells_by_row().enumerate() {
             let mut row_lines = Vec::new();
             let mut column = 0usize;
             let mut stretch_vertical = false;
-            for cell in &cells {
+            for cell in cells {
                 while column < cell.column as usize {
                     row_lines.push(self.empty_cell(plan, column));
                     column += 1;

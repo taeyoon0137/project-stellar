@@ -456,12 +456,12 @@ impl Generator<'_> {
             names.push(name);
         }
         let mut grid_rows = Vec::new();
+        // Cells are sorted by row.
+        let mut cells = plan.cells.iter().zip(&names).peekable();
         for row in 0..rows {
             let mut items = vec!["NSGridCell.emptyContentView".to_string(); columns];
-            for (cell, name) in plan.cells.iter().zip(&names) {
-                if cell.row as usize == row {
-                    items[cell.column as usize] = name.clone();
-                }
+            while let Some((cell, name)) = cells.next_if(|(cell, _)| cell.row as usize == row) {
+                items[cell.column as usize] = name.clone();
             }
             grid_rows.push(format!("[{}]", items.join(", ")));
         }

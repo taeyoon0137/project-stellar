@@ -435,6 +435,7 @@ fn grid_keeps_explicit_rows_and_reports_placements_the_target_cannot_hold() {
     for items in [
         vec![placed(1, 2, 1), placed(2, 1, 1)],
         vec![placed(1, 65_534, 32_767)],
+        vec![placed(2, 65_534, 1)],
     ] {
         let fixture = grid_fixture(grid.clone(), items);
         for (profile, dialect) in [
@@ -443,6 +444,25 @@ fn grid_keeps_explicit_rows_and_reports_placements_the_target_cannot_hold() {
         ] {
             assert!(layout_codes(&ui(&fixture, &profile, dialect)).contains(&placement));
         }
+    }
+}
+
+#[test]
+fn oversized_templates_bound_both_auto_and_fallback_placement() {
+    let grid = css(|s| {
+        s.display = Display::Grid;
+        s.grid_template_columns = vec![TrackSize::AUTO; 1025];
+        s.grid_template_rows = vec![TrackSize::AUTO; 1024];
+    });
+    for first in [LayoutStyle::default(), placed(1, 1, 1)] {
+        let fixture = grid_fixture(grid.clone(), vec![first, LayoutStyle::default()]);
+        let analysis = native::analyze(&fixture.ir(&fx::ios_profile()));
+        let native::Container::Grid(plan) = &analysis.nodes[0].container else {
+            panic!("expected a grid");
+        };
+        assert!(plan.fallback.is_some());
+        assert!(plan.columns.len() * plan.rows.len() <= stellar_layout::grid::MAX_GRID_CELLS);
+        assert_eq!(plan.cells.len(), 2);
     }
 }
 
