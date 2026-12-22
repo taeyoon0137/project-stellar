@@ -26,7 +26,7 @@ fn hanging_process_is_killed_after_heartbeat_timeout() {
     assert!(gone(pid), "멈춘 process를 정리함");
 }
 
-/// stdin을 읽지 않는 process의 응답이 pipe를 채워도 pump가 막히지 않고 heartbeat 시간 초과로 끝냅니다.
+/// Backpressure must stop admission before the trailing protocol violation.
 #[test]
 fn process_that_never_reads_replies_is_killed() {
     let fx = Fixture::new("plugin-process-deaf", 1);

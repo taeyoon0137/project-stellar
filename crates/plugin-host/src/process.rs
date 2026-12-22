@@ -16,9 +16,10 @@
 //!   process가 스스로 끝나거나 죽어도 Host process에는 영향이 없고 session만 닫힙니다. Host가 끝낸 경우에는 queue에
 //!   남은 요청을 실행하지 않습니다([`HostSession::abort`]).
 //!
-//! 수명 관리는 [`ProcessPlugin::pump`]를 부르는 thread 하나에서 합니다(앱은 plugin supervisor thread에서 부릅니다). stdin 쓰기와
-//! stdout 읽기는 각각 자기 thread가 하고 줄 [`MAX_QUEUED_LINES`]개까지만 쌓습니다. 그래서 stdin을 읽지 않는 child가 pump를
-//! 막지 못하고(heartbeat 시간 초과로 끝남), 줄을 쏟아 내는 child는 자기 stdout에서 기다립니다.
+//! One thread manages the lifetime by calling [`ProcessPlugin::pump`] (the app's plugin supervisor thread). Writing stdin
+//! and reading stdout each have their own thread and queue at most [`MAX_QUEUED_LINES`] lines. A child that does not read
+//! stdin therefore cannot block the pump and ends on the heartbeat timeout. While its replies are backed up, no new request
+//! is admitted, and a child that floods stdout waits on its own pipe.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
@@ -31,7 +32,7 @@ use crate::session::HostSession;
 /// 수명 메시지 version.
 pub const STELLAR_PROCESS_VERSION: i64 = 1;
 
-/// stdin·stdout thread와 pump 사이에 쌓는 줄 수 상한(방향마다).
+/// Maximum number of lines queued between the pump and each of the stdin and stdout threads.
 const MAX_QUEUED_LINES: usize = 64;
 
 /// 수명 설정.
@@ -88,10 +89,13 @@ enum Line {
 /// 한 외부 process 플러그인.
 pub struct ProcessPlugin {
     child: Child,
-    /// stdin 쓰기 thread로 가는 줄. 놓으면 thread가 끝나고 stdin이 닫힙니다.
+    /// Lines for the stdin writer thread. Dropping it ends the thread and closes stdin.
     stdin: Option<SyncSender<String>>,
-    /// 대기열이 차서 아직 넘기지 못한 줄과 그때 시각. 줄이 하나라도 들어가면 지웁니다.
+    /// The line that did not fit in the full queue and when that happened. Cleared once the line is accepted.
     unsent: Option<(String, Instant)>,
+    /// One RPC message read while replies were backed up. While it is held, stdout is not read either, so a child that keeps
+    /// sending requests without reading replies cannot grow the reply queue.
+    deferred: Option<String>,
     lines: Receiver<Line>,
     session: Option<HostSession>,
     config: ProcessConfig,
@@ -176,6 +180,7 @@ impl ProcessPlugin {
             child,
             stdin: Some(stdin),
             unsent: None,
+            deferred: None,
             lines,
             session: Some(session),
             config,
@@ -196,8 +201,8 @@ impl ProcessPlugin {
         self.child.id()
     }
 
-    /// 줄 하나를 쓰기 thread에 넘깁니다. 대기열이 찼으면 `since`와 함께 `unsent`에 두고 `false`입니다. child가 stdin을
-    /// 닫았으면 줄을 버립니다(끝난 process는 pump가, 살아 있는 process는 heartbeat 시간 초과가 정리함).
+    /// Hands one line to the writer thread. If the queue is full, keeps it in `unsent` with `since` and returns `false`.
+    /// If the child closed stdin, drops the line: the pump cleans up an exited process and the heartbeat timeout a live one.
     fn send_line(&mut self, line: String, since: Instant) -> bool {
         let Some(stdin) = self.stdin.as_ref() else {
             return true;
@@ -211,7 +216,7 @@ impl ProcessPlugin {
         }
     }
 
-    /// 미룬 줄과 Host 응답을 대기열이 받는 만큼 넘깁니다. 모두 넘겼으면 `true`입니다.
+    /// Hands over the held line and Host replies while the queue accepts them. Returns `true` once all are handed over.
     fn send_replies(&mut self) -> bool {
         if let Some((line, since)) = self.unsent.take() {
             if !self.send_line(line, since) {
@@ -273,7 +278,9 @@ impl ProcessPlugin {
             }
             return Ok(());
         }
-        if let Some(session) = &self.session {
+        if self.unsent.is_some() {
+            self.deferred = Some(text.to_owned());
+        } else if let Some(session) = &self.session {
             session.submit(text);
         }
         Ok(())
@@ -286,13 +293,13 @@ impl ProcessPlugin {
         }
         let deadline = Instant::now() + wait;
         loop {
-            // Host 응답을 child에 넘깁니다. 대기열이 찼으면 heartbeat는 자리가 난 뒤에 보냅니다.
+            // Hand Host replies to the child. If the queue is full, the heartbeat waits for room.
             let ready = self.send_replies();
             if let Ok(Some(_)) = self.child.try_wait() {
                 return self.exited();
             }
             let now = Instant::now();
-            // heartbeat에 답하지 않거나, 그 시간 동안 stdin을 한 줄도 읽지 않으면 멈춘 process입니다.
+            // A process that leaves a heartbeat unanswered or accepts no line for that long has hung.
             let waiting = [
                 self.pending.map(|(_, sent)| sent),
                 self.unsent.as_ref().map(|(_, since)| *since),
@@ -323,6 +330,14 @@ impl ProcessPlugin {
                 return self.state;
             }
             let slice = (deadline - now).min(Duration::from_millis(10));
+            if self.deferred.is_some() {
+                if self.unsent.is_some() {
+                    std::thread::sleep(slice);
+                } else if let (Some(text), Some(session)) = (self.deferred.take(), &self.session) {
+                    session.submit(&text);
+                }
+                continue;
+            }
             match self.lines.recv_timeout(slice) {
                 Ok(Line::Text(text)) => {
                     if let Err(reason) = self.handle_line(&text) {

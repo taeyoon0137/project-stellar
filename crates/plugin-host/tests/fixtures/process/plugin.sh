@@ -4,7 +4,7 @@
 #   crash: 요청 하나를 보낸 뒤 code 3으로 끝납니다.
 #   hang: stdin을 읽지 않고 멈춥니다(heartbeat 응답 없음).
 #   garbage: JSON이 아닌 줄을 보냅니다.
-#   deaf: 요청을 계속 보내면서 stdin은 읽지 않습니다.
+#   deaf: Never read stdin. The invalid line must stay behind the blocked requests.
 mode="$1"
 out="$2"
 case "$mode" in
@@ -16,7 +16,13 @@ case "$mode" in
     exec sleep 60
     ;;
   deaf)
-    exec yes '{"stellar_rpc":1,"id":1,"method":"host.info"}'
+    i=0
+    while [ "$i" -lt 2048 ]; do
+      echo '{"stellar_rpc":1,"id":1,"method":"host.info"}'
+      i=$((i+1))
+    done
+    echo 'not json'
+    exec sleep 60
     ;;
 esac
 echo '{"stellar_rpc":1,"id":1,"method":"host.info"}'
