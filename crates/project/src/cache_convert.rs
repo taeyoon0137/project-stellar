@@ -33,7 +33,7 @@ use stellar_storage::location::{
     LOCAL_CACHE_DIR,
 };
 
-use crate::cache::{migrate_layout, project_id, CacheError};
+use crate::cache::{migrate_layout, writable_project_id, CacheError};
 use crate::document_io::component_source::read_project_library;
 use crate::document_io::load::load_document_from_generation;
 use crate::document_io::session::{
@@ -158,7 +158,10 @@ pub fn convert_legacy(root: &Path) -> Result<LegacyConversion, CacheError> {
     let Some(pointer_digest) = legacy_pointer_digest(root) else {
         return Err(CacheError::LegacyWithoutSource);
     };
-    let project = project_id(root)?;
+    // Reject incompatible definitions before copying chunks or writing the
+    // marker that allows the legacy working tree to be moved.
+    crate::document_io::flow_source::read(root).map_err(unconvertible)?;
+    let project = writable_project_id(root).map_err(unconvertible)?;
     let view = legacy_copy(root, &std::env::temp_dir())?;
     let lazy =
         LazyGeneration::open(view.path(), project, &mut NoopRecorder).map_err(unconvertible)?;

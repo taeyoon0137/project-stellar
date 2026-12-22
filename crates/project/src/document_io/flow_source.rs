@@ -177,6 +177,20 @@ impl Flow {
     /// Parse the restricted YAML before exposing or saving any field.
     pub fn decode(input: &str) -> Result<Self, Error> {
         let source = load_restricted(input).map_err(invalid)?;
+        // Inspect the version envelope before requiring the body fields used by
+        // this reader. A future version may have renamed or removed those fields.
+        if text(field(&source, "format")?)? != "stellar-flow" {
+            return Err(Error::Unsupported(
+                "Expected a stellar-flow definition".into(),
+            ));
+        }
+        let version = text(field(&source, "schema_version")?)?;
+        if version != "1" {
+            return Err(Error::Unsupported(format!(
+                "Unsupported Flow schema version {:.64} (supported version: 1)",
+                version.escape_debug()
+            )));
+        }
         fields(
             &source,
             &[
@@ -190,13 +204,6 @@ impl Flow {
                 "calls",
             ],
         )?;
-        if text(field(&source, "format")?)? != "stellar-flow"
-            || text(field(&source, "schema_version")?)? != "1"
-        {
-            return Err(Error::Unsupported(
-                "Unsupported Flow source format or version".into(),
-            ));
-        }
         let id = identity(&source, "id")?;
         let name = nonempty(&source, "name")?;
         nonempty(&source, "feature")?;

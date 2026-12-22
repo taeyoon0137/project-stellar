@@ -192,6 +192,10 @@ fn stamp_path(root: &Path) -> PathBuf {
 /// 없으면 아무것도 하지 않습니다. Git index는 건드리지 않습니다([`untrack_legacy`]). Git snapshot을 푼 비공개
 /// 폴더처럼 다른 writer가 없는 곳에만 씁니다. 사용자 작업 트리는 [`migrate_working_tree`]입니다.
 pub fn migrate_layout(root: &Path) -> Result<LayoutMigration, CacheError> {
+    if has_legacy_layout(root) {
+        crate::document_io::flow_source::read(root)
+            .map_err(|e| CacheError::Source(e.to_string()))?;
+    }
     let moved = move_legacy_layout(root).map_err(CacheError::Legacy)?;
     let mut stamp_cleared = false;
     if moved.current_replaced {
@@ -252,6 +256,8 @@ pub fn migrate_working_tree_with(
                 ..LayoutMigration::default()
             });
         }
+        crate::document_io::flow_source::read(root)
+            .map_err(|e| CacheError::Source(e.to_string()))?;
         let moved = transfer_legacy_layout(root, LegacyTransfer::Move, LegacyPointer::Drop)
             .map_err(CacheError::Legacy)?;
         return Ok(LayoutMigration {
@@ -274,6 +280,22 @@ pub fn migrate_working_tree_with(
 
 /// `stellar.yaml`의 project id.
 pub fn project_id(root: &Path) -> Result<StableId, CacheError> {
+    project_and_version(root).map(|(id, _)| id)
+}
+
+// Reading an identity is safe across versions. Writing the project's
+// sources also requires a schema this writer understands.
+pub(crate) fn writable_project_id(root: &Path) -> Result<StableId, CacheError> {
+    let (id, version) = project_and_version(root)?;
+    if version != crate::manifest::CURRENT_SCHEMA_VERSION {
+        return Err(CacheError::Manifest(format!(
+            "Unsupported project schema version {version}"
+        )));
+    }
+    Ok(id)
+}
+
+fn project_and_version(root: &Path) -> Result<(StableId, u32), CacheError> {
     let bytes =
         stellar_storage::source_file::read(&root.join(MANIFEST_FILE), MAX_INPUT_BYTES as u64)
             .map_err(|error| CacheError::Manifest(error.to_string()))?;
@@ -283,6 +305,7 @@ pub fn project_id(root: &Path) -> Result<StableId, CacheError> {
     let manifest =
         Manifest::from_yaml(&value).map_err(|error| CacheError::Manifest(error.to_string()))?;
     parse_project_id(&manifest.project.id)
+        .map(|id| (id, manifest.schema_version))
         .ok_or_else(|| CacheError::Manifest(format!("project id 형식: {}", manifest.project.id)))
 }
 

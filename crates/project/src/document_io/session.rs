@@ -660,6 +660,20 @@ fn landed(root: &Path, changes: &[JournalChange]) -> Option<Landed> {
 /// [`SourceCommitError::Encode`]이고, 디스크 목록을 읽지 못한 I/O 오류는 [`SourceCommitError::Journal`]의
 /// [`JournalError::Io`]입니다(원본을 쓸 수 없는 의미가 아니라 쓰기 실패).
 fn write_limit(root: &Path, changes: &[JournalChange]) -> Result<(), SourceCommitError> {
+    // The codec also writes standalone design directories. For a project,
+    // recheck the manifest before publishing even if it changed after open.
+    let standalone = [crate::root::MANIFEST_FILE, crate::root::GIT_LINK]
+        .iter()
+        .all(|name| {
+            root.join(name)
+                .symlink_metadata()
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        });
+    if !standalone {
+        crate::cache::writable_project_id(root).map_err(|error| {
+            SourceCommitError::Encode(TextSourceError::Unsupported(error.to_string()))
+        })?;
+    }
     let prefix = format!("{DESIGN_DIR}/");
     let mut written = BTreeMap::new();
     let mut removed = BTreeSet::new();
@@ -667,6 +681,13 @@ fn write_limit(root: &Path, changes: &[JournalChange]) -> Result<(), SourceCommi
         let Some(path) = change.path().strip_prefix(&prefix) else {
             continue;
         };
+        // Never trust an old document base to own an independent Flow, even
+        // when the current reader cannot decode the definition.
+        if path.starts_with(super::flow_source::PREFIX) {
+            return Err(SourceCommitError::Encode(TextSourceError::Unsupported(
+                format!("Document saves cannot change {path}"),
+            )));
+        }
         match change.kind() {
             ChangeKind::Write(bytes) => {
                 written.insert(path.to_owned(), bytes.len() as u64);
@@ -1465,6 +1486,13 @@ pub fn convert_saved(
     model: &DocumentModel,
     text: Option<&SourceFiles>,
 ) -> Result<(SourceBase, SourceLibrary), String> {
+    // Conversion replaces the source representation. It must still belong to
+    // this generation, and both the project and Flow schemas must be writable.
+    let project = crate::cache::writable_project_id(root).map_err(|error| error.to_string())?;
+    if project != lazy.manifest().project_id {
+        return Err("Project identity changed before conversion".into());
+    }
+    super::flow_source::read(root).map_err(|error| error.to_string())?;
     let decoded = text
         .map(decode_source)
         .transpose()

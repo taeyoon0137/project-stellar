@@ -3,7 +3,7 @@
 - 기준 아키텍처: `PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`
 - 기준일: 2026-06-23
 - 현재 진행 상황은 아래 WBS 표와 [작업 원장](../planning/task-status.yaml)에서 확인합니다.
-- 원자 작업 수: 1164개
+- 원자 작업 수: 1165개
 - 구현 Phase 수: 30개 (`I`\~`XXX`)
 - 초기 릴리스는 [기존 기술 게이트](#15-단계-완료-게이트 "초기 릴리스의 성능·보안·복구·패키징 조건")와 [에이전트 출시 전환](#agent-release "앱 내 에이전트, 외부 MCP와 스킬의 선행 작업")을 함께 적용합니다.
 - 작업 번호는 역사적 분류입니다. [제품 로드맵](roadmap/README.ko.md#scope "기능별 필수 사용 시점")에서 첫 출시와 후속 작업을 구분합니다.
@@ -571,6 +571,7 @@ V.10.8\~V.10.10은 2026-11-23에 text-source-codec lane이 임시 번호(TS-R2, 
 | V.10.12 | `[~]` | [2A.1 · Flow 저장과 Git 선택](roadmap/engine.ko.md#unit-2a-1 "한 정의만 저장하고 선택")을 `crates/ops/src/`의 flow_source, lib, git, candidate/session에서 구현합니다. | `[DEV-MAC]` 기존 해시와 맞을 때만 해당 파일을 쓰고 문서 선택이 Flow를 포함하지 않습니다. | V.10.1, XXIV.4.2 |
 | V.10.13 | `[~]` | [2A.1 · 화면 없는 Flow 명령](roadmap/engine.ko.md#unit-2a-1 "캐시 없이 명령으로 저장하고 다시 열기")을 `tools/stellar-cli/src/`의 flow_source, lib, cli와 한영 안내에서 제공합니다. roadmap의 engine·coverage 두 판에서 검증 범위를 기록합니다. | `[DEV-MAC]` 두 호출자가 같은 인증을 참조하고 각 취소 경로와 만료 문구 미정이 캐시 없는 재열기 뒤 유지됩니다. | XXIV.4.2, XXIV.4.3 |
 | V.10.14 | `[~]` | [2A.2 · 참조 유지](roadmap/engine.ko.md#unit-2a-2 "다른 폴더의 공용 정의와 끊긴 호출 구분")를 `crates/project/src/document_io/flow_source.rs`와 `tools/stellar-cli/src/flow_source.rs`의 ID 조회에 연결합니다. 한영 기술 기준·명령 안내·engine·coverage 및 결정에 기록합니다. | `[DEV-MAC]` 폴더와 이름을 바꿔도 두 호출이 새 경로를 찾고, 잘못된 ID를 사용한 호출 위치에만 진단이 남습니다. | V.10.1, V.10.8, XXIV.4.3 |
+| V.10.15 | `[~]` | [2A.3 · 버전 호환성](roadmap/engine.ko.md#unit-2a-3 "지원 범위 밖의 원본 보호")을 `crates/project/src/document_io/{flow_source,session}.rs`와 `crates/project/src/{cache,cache_convert}.rs`에서 처리합니다. 한영 CLI 안내와 engine·coverage에 호환성 표와 검증 범위를 남깁니다. | `[DEV-MAC]` Flow가 없는 폴더를 바꾸지 않고 열고, 지원하지 않는 버전이나 필드가 있으면 해당 정의를 덮거나 프로젝트 원본을 변환하지 않습니다. | V.10.1, V.10.8 |
 
 **Phase V 완료 조건:** 저장 fault matrix, migration golden test, 정상 세대 fallback을 통과합니다.
 
