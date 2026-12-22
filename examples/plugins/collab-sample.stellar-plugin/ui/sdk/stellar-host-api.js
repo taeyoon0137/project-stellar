@@ -8,6 +8,9 @@ export const HOST_API_VERSION = 1;
 /** RPC envelope version. */
 export const STELLAR_RPC_VERSION = 1;
 
+/** 메시지 하나의 최대 UTF-8 byte 수. */
+const MAX_MESSAGE_BYTES = 1048576;
+
 /** 모든 method(IDL 순). */
 export const METHODS = Object.freeze([
   "host.info",
@@ -93,8 +96,14 @@ export function createHostClient(transport) {
   const send = (body) =>
     new Promise((resolve, reject) => {
       const id = next++;
+      const text = JSON.stringify({ stellar_rpc: STELLAR_RPC_VERSION, id, ...body });
+      // Host는 상한을 넘는 메시지를 읽지 않아 어느 요청의 거부인지 알려 줄 수 없습니다. 보내기 전에 거부합니다.
+      if (new TextEncoder().encode(text).length > MAX_MESSAGE_BYTES) {
+        reject(new HostRpcError({ code: "too-large", message: "메시지 크기 상한을 넘습니다" }));
+        return;
+      }
       pending.set(id, { resolve, reject });
-      transport.send(JSON.stringify({ stellar_rpc: STELLAR_RPC_VERSION, id, ...body }));
+      transport.send(text);
     });
 
   const call = (method, params) => send({ method, params });
