@@ -306,3 +306,15 @@ fn no_command_imports_generated_code_back() {
     }
     assert_eq!(file_digest(&dir.path), before, "문서 불변");
 }
+
+#[test]
+fn failed_restore_reports_the_backup_only_on_stderr() {
+    use stellar_ops::export_web_write::WriteError;
+    let error = super::write_error(WriteError::RestoreFailed {
+        cause: Box::new(WriteError::UserFiles(vec!["private.txt".into()])),
+        restore: std::io::ErrorKind::PermissionDenied.into(),
+        backup: "/work/.web.stellar-old".into(),
+    });
+    assert!(!error.message.contains("private.txt") && !error.message.contains("/work"));
+    assert!(error.context.unwrap().contains("/work/.web.stellar-old"));
+}

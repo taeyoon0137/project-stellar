@@ -240,6 +240,12 @@ fn write_error(error: WriteError) -> CliError {
             CliError::new(ExitStatus::Failure, "export-marker", message)
         }
         WriteError::Io(_) => CliError::new(ExitStatus::CantCreate, "export-write-failed", message),
+        WriteError::RestoreFailed { .. } => CliError::new(
+            ExitStatus::CantCreate,
+            "export-write-failed",
+            "출력 폴더를 교체하지 못했고 원래 폴더도 되돌리지 못했습니다",
+        )
+        .with_context(message),
     }
 }
 

@@ -115,6 +115,20 @@ fn user_files_are_never_overwritten() {
     let error = replace_directory(&web, &files(&[("index.html", "<p>2</p>")])).unwrap_err();
     assert!(matches!(&error, WriteError::UserFiles(list) if list == &["assets/".to_string()]));
     assert!(web.join("assets").is_dir());
+    // Simulate a file arriving after the initial check, just before the swap.
+    let late = temp.0.join("late");
+    replace_directory(&late, &files(&[("a.css", "x")])).unwrap();
+    let staged = temp.0.join("staged");
+    fs::create_dir(&staged).unwrap();
+    fs::write(late.join("notes.txt"), "keep").unwrap();
+    let error = install_directory(&late, &staged, true).unwrap_err();
+    assert!(matches!(error, WriteError::UserFiles(_)));
+    assert_eq!(fs::read_to_string(late.join("notes.txt")).unwrap(), "keep");
+    fs::remove_file(late.join("notes.txt")).unwrap();
+    fs::create_dir(&staged).unwrap();
+    fs::write(late.join(MANIFEST), "broken").unwrap();
+    let error = install_directory(&late, &staged, true).unwrap_err();
+    assert!(matches!(error, WriteError::InvalidManifest(path) if path == late.join(MANIFEST)));
     // 파일 경로는 디렉터리가 아니므로 거부합니다.
     let error = replace_directory(&mine.join("src/app.js"), &files(&[("a.css", "x")])).unwrap_err();
     assert!(matches!(error, WriteError::NotADirectory(_)));
