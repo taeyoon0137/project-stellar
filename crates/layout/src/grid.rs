@@ -950,6 +950,18 @@ fn size_tracks(
         .collect();
     spans.sort_unstable();
     spans.dedup();
+    // Every distinct span length walks all items and tracks once per phase, and every item walks its own span.
+    const PHASES: usize = 5;
+    let walked = entries.iter().fold(
+        spans.len().saturating_mul(count + entries.len()),
+        |sum, e| sum.saturating_add((e.span.end - e.span.start) as usize),
+    );
+    if walked.saturating_mul(PHASES) / CELLS_PER_WORK > MAX_GRID_WORK {
+        return Err(LayoutError::LimitExceeded {
+            node,
+            limit: LayoutLimit::GridWork,
+        });
+    }
     for span_len in spans {
         let group: Vec<&Entry> = entries
             .iter()
@@ -1008,9 +1020,10 @@ fn size_tracks(
             let mut planned = vec![LayoutUnit::ZERO; count];
             for entry in &group {
                 let range = entry.span.start as usize..entry.span.end as usize;
-                let affected: Vec<usize> = range
-                    .clone()
-                    .filter(|&t| pick(&tracks[t], constraint))
+                // Indexes are relative to the span so that the cost does not depend on the grid size.
+                let spanned = &tracks[range.clone()];
+                let affected: Vec<usize> = (0..spanned.len())
+                    .filter(|&t| pick(&spanned[t], constraint))
                     .collect();
                 if affected.is_empty() {
                     continue;
@@ -1025,19 +1038,19 @@ fn size_tracks(
                 if space <= LayoutUnit::ZERO {
                     continue;
                 }
-                let sizes: Vec<LayoutUnit> = tracks.iter().map(|t| t.base).collect();
-                let limits: Vec<Option<LayoutUnit>> = tracks.iter().map(|t| t.limit).collect();
+                let sizes: Vec<LayoutUnit> = spanned.iter().map(|t| t.base).collect();
+                let limits: Vec<Option<LayoutUnit>> = spanned.iter().map(|t| t.limit).collect();
                 let mut beyond: Vec<usize> = affected
                     .iter()
                     .copied()
-                    .filter(|&t| beyond_pick(&tracks[t], constraint))
+                    .filter(|&t| beyond_pick(&spanned[t], constraint))
                     .collect();
                 if beyond.is_empty() {
                     beyond = affected.clone();
                 }
                 let increase = distribute_extra(space, &affected, &sizes, &limits, &beyond, None);
-                for t in 0..count {
-                    planned[t] = planned[t].max(increase[t]);
+                for (t, increase) in range.zip(increase) {
+                    planned[t] = planned[t].max(increase);
                 }
             }
             for t in 0..count {
@@ -1078,9 +1091,10 @@ fn size_tracks(
             let mut grew_from_infinite = vec![false; count];
             for entry in &group {
                 let range = entry.span.start as usize..entry.span.end as usize;
-                let affected: Vec<usize> = range
-                    .clone()
-                    .filter(|&t| pick(&tracks[t], constraint))
+                // Indexes are relative to the span so that the cost does not depend on the grid size.
+                let spanned = &tracks[range.clone()];
+                let affected: Vec<usize> = (0..spanned.len())
+                    .filter(|&t| pick(&spanned[t], constraint))
                     .collect();
                 if affected.is_empty() {
                     continue;
@@ -1095,8 +1109,8 @@ fn size_tracks(
                 if space <= LayoutUnit::ZERO {
                     continue;
                 }
-                let sizes: Vec<LayoutUnit> = tracks.iter().map(Track::limit_or_base).collect();
-                let limits: Vec<Option<LayoutUnit>> = tracks
+                let sizes: Vec<LayoutUnit> = spanned.iter().map(Track::limit_or_base).collect();
+                let limits: Vec<Option<LayoutUnit>> = spanned
                     .iter()
                     .map(|t| match t.def.max {
                         MaxTrackP::FitContent(length) => {
@@ -1107,11 +1121,11 @@ fn size_tracks(
                     })
                     .collect();
                 let increase = distribute_extra(space, &affected, &sizes, &limits, &affected, None);
-                for t in 0..count {
-                    if increase[t] > planned[t] {
-                        planned[t] = increase[t];
+                for (t, increase) in range.zip(increase) {
+                    if increase > planned[t] {
+                        planned[t] = increase;
                     }
-                    if tracks[t].limit.is_none() && increase[t] > LayoutUnit::ZERO {
+                    if tracks[t].limit.is_none() && increase > LayoutUnit::ZERO {
                         grew_from_infinite[t] = true;
                     }
                 }
@@ -1132,12 +1146,12 @@ fn size_tracks(
         let mut planned = vec![LayoutUnit::ZERO; count];
         for entry in entries.iter().filter(|e| e.flexible) {
             let range = entry.span.start as usize..entry.span.end as usize;
-            let affected: Vec<usize> = range
-                .clone()
+            let spanned = &tracks[range.clone()];
+            let affected: Vec<usize> = (0..spanned.len())
                 .filter(|&t| {
-                    tracks[t].is_flexible()
+                    spanned[t].is_flexible()
                         && matches!(
-                            tracks[t].def.min,
+                            spanned[t].def.min,
                             MinTrackP::MinContent | MinTrackP::MaxContent | MinTrackP::Auto
                         )
                 })
@@ -1164,12 +1178,12 @@ fn size_tracks(
             if space <= LayoutUnit::ZERO {
                 continue;
             }
-            let sizes: Vec<LayoutUnit> = tracks.iter().map(|t| t.base).collect();
-            let limits: Vec<Option<LayoutUnit>> = vec![None; count];
-            let weights: Vec<u64> = tracks.iter().map(Track::flex).collect();
+            let sizes: Vec<LayoutUnit> = spanned.iter().map(|t| t.base).collect();
+            let limits: Vec<Option<LayoutUnit>> = vec![None; spanned.len()];
+            let weights: Vec<u64> = spanned.iter().map(Track::flex).collect();
             let increase = distribute_extra(space, &affected, &sizes, &limits, &[], Some(&weights));
-            for t in 0..count {
-                planned[t] = planned[t].max(increase[t]);
+            for (t, increase) in range.zip(increase) {
+                planned[t] = planned[t].max(increase);
             }
         }
         for t in 0..count {

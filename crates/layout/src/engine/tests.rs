@@ -301,6 +301,29 @@ fn grid_cell_limit_is_enforced() {
 }
 
 #[test]
+fn overlapping_spans_exceed_the_track_sizing_budget() {
+    use crate::style::GridLine;
+    let items = (2..=1001)
+        .chain([65_534])
+        .map(|span| {
+            style(|s| {
+                s.grid_column_start = GridLine::Line(1);
+                s.grid_column_end = GridLine::Span(span);
+                s.grid_row_start = GridLine::Line(1);
+            })
+        })
+        .collect();
+    let input = grid_input(style(|s| s.display = Display::Grid), items);
+    assert!(matches!(
+        compute_layout(&input),
+        Err(LayoutError::LimitExceeded {
+            limit: crate::error::LayoutLimit::GridWork,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn grid_cyclic_percentage_is_reported() {
     use crate::style::TrackSize;
     // fit-content grid 안 50% 너비 item: 열 크기 계산에서는 auto(콘텐츠), 배치에서는 영역의 50%입니다.
