@@ -26,6 +26,23 @@ fn hanging_process_is_killed_after_heartbeat_timeout() {
     assert!(gone(pid), "멈춘 process를 정리함");
 }
 
+/// stdin을 읽지 않는 process의 응답이 pipe를 채워도 pump가 막히지 않고 heartbeat 시간 초과로 끝냅니다.
+#[test]
+fn process_that_never_reads_replies_is_killed() {
+    let fx = Fixture::new("plugin-process-deaf", 1);
+    let out = fx.temp.path.join("process.log");
+    let mut plugin = launch(&fx, "deaf", &out, fast());
+    let pid = plugin.pid();
+    pump_until(&mut plugin, Duration::from_secs(10), |s| {
+        *s != ProcessState::Running
+    });
+    assert_eq!(
+        plugin.state(),
+        ProcessState::Killed(KillReason::HeartbeatTimeout)
+    );
+    assert!(gone(pid));
+}
+
 #[test]
 fn protocol_violation_kills_and_drop_cleans_up() {
     let fx = Fixture::new("plugin-process-garbage", 1);

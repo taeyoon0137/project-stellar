@@ -16,11 +16,13 @@
 //!   process가 스스로 끝나거나 죽어도 Host process에는 영향이 없고 session만 닫힙니다. Host가 끝낸 경우에는 queue에
 //!   남은 요청을 실행하지 않습니다([`HostSession::abort`]).
 //!
-//! 수명 관리는 [`ProcessPlugin::pump`]를 부르는 thread 하나에서 합니다(앱은 plugin supervisor thread에서 부릅니다).
+//! 수명 관리는 [`ProcessPlugin::pump`]를 부르는 thread 하나에서 합니다(앱은 plugin supervisor thread에서 부릅니다). stdin 쓰기와
+//! stdout 읽기는 각각 자기 thread가 하고 줄 [`MAX_QUEUED_LINES`]개까지만 쌓습니다. 그래서 stdin을 읽지 않는 child가 pump를
+//! 막지 못하고(heartbeat 시간 초과로 끝남), 줄을 쏟아 내는 child는 자기 stdout에서 기다립니다.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use crate::json::{parse, write, JsonLimits, JsonNumber, JsonValue as J};
@@ -28,6 +30,9 @@ use crate::session::HostSession;
 
 /// 수명 메시지 version.
 pub const STELLAR_PROCESS_VERSION: i64 = 1;
+
+/// stdin·stdout thread와 pump 사이에 쌓는 줄 수 상한(방향마다).
+const MAX_QUEUED_LINES: usize = 64;
 
 /// 수명 설정.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +88,10 @@ enum Line {
 /// 한 외부 process 플러그인.
 pub struct ProcessPlugin {
     child: Child,
-    stdin: Option<ChildStdin>,
+    /// stdin 쓰기 thread로 가는 줄. 놓으면 thread가 끝나고 stdin이 닫힙니다.
+    stdin: Option<SyncSender<String>>,
+    /// 대기열이 차서 아직 넘기지 못한 줄과 그때 시각. 줄이 하나라도 들어가면 지웁니다.
+    unsent: Option<(String, Instant)>,
     lines: Receiver<Line>,
     session: Option<HostSession>,
     config: ProcessConfig,
@@ -102,7 +110,7 @@ impl std::fmt::Debug for ProcessPlugin {
     }
 }
 
-fn read_lines(stdout: impl std::io::Read, max: usize, out: std::sync::mpsc::Sender<Line>) {
+fn read_lines(stdout: impl std::io::Read, max: usize, out: SyncSender<Line>) {
     let mut reader = BufReader::new(stdout);
     let mut line = Vec::new();
     loop {
@@ -145,15 +153,29 @@ impl ProcessPlugin {
             .stderr(Stdio::null())
             .spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
-        let stdin = child.stdin.take();
-        let (tx, lines) = channel();
+        let mut input = child.stdin.take().expect("piped stdin");
+        let (stdin, replies) = sync_channel::<String>(MAX_QUEUED_LINES);
+        std::thread::Builder::new()
+            .name("stellar-plugin-process-writer".to_owned())
+            .spawn(move || {
+                for line in replies {
+                    if writeln!(input, "{line}")
+                        .and_then(|()| input.flush())
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            })?;
+        let (tx, lines) = sync_channel(MAX_QUEUED_LINES);
         let max = config.max_line_bytes;
         std::thread::Builder::new()
             .name("stellar-plugin-process-reader".to_owned())
             .spawn(move || read_lines(stdout, max, tx))?;
         Ok(ProcessPlugin {
             child,
-            stdin,
+            stdin: Some(stdin),
+            unsent: None,
             lines,
             session: Some(session),
             config,
@@ -174,13 +196,34 @@ impl ProcessPlugin {
         self.child.id()
     }
 
-    fn send_line(&mut self, line: &str) -> bool {
-        match self.stdin.as_mut() {
-            Some(stdin) => writeln!(stdin, "{line}")
-                .and_then(|()| stdin.flush())
-                .is_ok(),
-            None => false,
+    /// 줄 하나를 쓰기 thread에 넘깁니다. 대기열이 찼으면 `since`와 함께 `unsent`에 두고 `false`입니다. child가 stdin을
+    /// 닫았으면 줄을 버립니다(끝난 process는 pump가, 살아 있는 process는 heartbeat 시간 초과가 정리함).
+    fn send_line(&mut self, line: String, since: Instant) -> bool {
+        let Some(stdin) = self.stdin.as_ref() else {
+            return true;
+        };
+        match stdin.try_send(line) {
+            Err(TrySendError::Full(line)) => {
+                self.unsent = Some((line, since));
+                false
+            }
+            Ok(()) | Err(TrySendError::Disconnected(_)) => true,
         }
+    }
+
+    /// 미룬 줄과 Host 응답을 대기열이 받는 만큼 넘깁니다. 모두 넘겼으면 `true`입니다.
+    fn send_replies(&mut self) -> bool {
+        if let Some((line, since)) = self.unsent.take() {
+            if !self.send_line(line, since) {
+                return false;
+            }
+        }
+        while let Some(reply) = self.session.as_ref().and_then(HostSession::try_recv) {
+            if !self.send_line(reply, Instant::now()) {
+                return false;
+            }
+        }
+        true
     }
 
     fn finish(&mut self, state: ProcessState) -> ProcessState {
@@ -243,21 +286,28 @@ impl ProcessPlugin {
         }
         let deadline = Instant::now() + wait;
         loop {
-            // Host 응답을 child에 넘깁니다.
-            while let Some(reply) = self.session.as_ref().and_then(HostSession::try_recv) {
-                if !self.send_line(&reply) {
-                    return self.exited();
-                }
-            }
+            // Host 응답을 child에 넘깁니다. 대기열이 찼으면 heartbeat는 자리가 난 뒤에 보냅니다.
+            let ready = self.send_replies();
             if let Ok(Some(_)) = self.child.try_wait() {
                 return self.exited();
             }
             let now = Instant::now();
-            if let Some((_, sent)) = self.pending {
-                if now.duration_since(sent) >= self.config.heartbeat_timeout {
-                    return self.finish(ProcessState::Killed(KillReason::HeartbeatTimeout));
-                }
-            } else if now.duration_since(self.last_heartbeat) >= self.config.heartbeat_interval {
+            // heartbeat에 답하지 않거나, 그 시간 동안 stdin을 한 줄도 읽지 않으면 멈춘 process입니다.
+            let waiting = [
+                self.pending.map(|(_, sent)| sent),
+                self.unsent.as_ref().map(|(_, since)| *since),
+            ];
+            if waiting
+                .into_iter()
+                .flatten()
+                .any(|since| now.duration_since(since) >= self.config.heartbeat_timeout)
+            {
+                return self.finish(ProcessState::Killed(KillReason::HeartbeatTimeout));
+            }
+            if ready
+                && self.pending.is_none()
+                && now.duration_since(self.last_heartbeat) >= self.config.heartbeat_interval
+            {
                 let seq = self.next_seq;
                 self.next_seq += 1;
                 let message = write(&J::object(vec![
@@ -267,9 +317,7 @@ impl ProcessPlugin {
                 ]));
                 self.pending = Some((seq, now));
                 self.last_heartbeat = now;
-                if !self.send_line(&message) {
-                    return self.exited();
-                }
+                self.send_line(message, now);
             }
             if now >= deadline {
                 return self.state;
