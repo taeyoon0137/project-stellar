@@ -45,7 +45,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use stellar_storage::hash::{ContentHash, ParseContentHashError};
 
 use crate::atomic_write::{
-    write_atomic_streamed, AtomicWriteError, NoopObserver, WriteObserver, WriteStage,
+    sync_parent_dir, write_atomic_streamed, AtomicWriteError, NoopObserver, WriteObserver,
+    WriteStage,
 };
 use crate::fs_guard::{is_symlink_refusal, open_read, FileIdentity, NoFollow};
 use crate::hash_stream::{hash_reader_with, StreamDigest, StreamHashError, STREAM_BUFFER_SIZE};
@@ -744,9 +745,9 @@ impl WriteObserver for DirGuard<'_> {
     }
 }
 
-/// 실제 디렉터리를 보장하고 그 identity를 돌려줍니다. 없으면 만들고(`create_dir`, 한 단계),
-/// symlink면 따라가지 않고 [`ImportError::SymlinkedAssetsDirectory`], 디렉터리가 아니면 I/O
-/// 오류입니다.
+/// 실제 디렉터리를 보장하고 그 identity를 돌려줍니다. 없으면 만들고(`create_dir`, 한 단계) 부모를
+/// sync합니다(새 디렉터리 항목은 부모를 sync해야 내구화됨). symlink면 따라가지 않고
+/// [`ImportError::SymlinkedAssetsDirectory`], 디렉터리가 아니면 I/O 오류입니다.
 fn ensure_real_dir(path: &Path) -> Result<FileIdentity, ImportError> {
     let create_error = |e: std::io::Error| ImportError::io(ImportOperation::CreateDirectory, &e);
     let checked = match FileIdentity::lstat(path) {
@@ -756,6 +757,9 @@ fn ensure_real_dir(path: &Path) -> Result<FileIdentity, ImportError> {
                 // 동시에 다른 import가 만든 경우: 무엇이 생겼는지 다시 확인합니다.
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(create_error(e)),
+            }
+            if let Some(parent) = path.parent() {
+                sync_parent_dir(parent).map_err(create_error)?;
             }
             FileIdentity::lstat(path)
         }
