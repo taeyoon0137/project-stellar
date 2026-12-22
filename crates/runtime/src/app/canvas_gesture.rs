@@ -629,10 +629,11 @@ pub(crate) fn selection_roots(
     root: StableId,
     selected: &[StableId],
 ) -> Option<Vec<StableId>> {
+    let chosen: std::collections::BTreeSet<StableId> = selected.iter().copied().collect();
     let mut roots = Vec::with_capacity(selected.len());
     for &node in selected {
         let chain = ancestry(model, node, root)?;
-        if !chain[1..].iter().any(|a| selected.contains(a)) {
+        if !chain[1..].iter().any(|a| chosen.contains(a)) {
             roots.push(node);
         }
     }

@@ -219,12 +219,12 @@ pub(super) fn unlocked_selected_roots(
         .find(|v| v.id == view)
         .ok_or_else(invalid)?
         .root_frame;
-    let selected = window.view().selection().ids();
+    let selected = window.view().selection();
     if selected.is_empty() {
         return Err(invalid());
     }
     let mut roots = Vec::new();
-    for &node in selected {
+    for &node in selected.ids() {
         if node == root {
             return Err(invalid());
         }
@@ -242,7 +242,7 @@ pub(super) fn unlocked_selected_roots(
                 break;
             }
             current = record.parent.ok_or_else(invalid)?;
-            covered |= selected.contains(&current);
+            covered |= selected.contains(current);
         }
         if !covered {
             roots.push(node);

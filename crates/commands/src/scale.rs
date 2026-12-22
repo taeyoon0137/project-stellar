@@ -233,7 +233,7 @@ pub fn scale_commands(
         commands: Vec::new(),
         skipped: Vec::new(),
     };
-    let selected: Vec<StableId> = targets.iter().map(|t| t.node).collect();
+    let selected: std::collections::BTreeSet<StableId> = targets.iter().map(|t| t.node).collect();
     for target in targets {
         let mut ancestor = crate::tree::parent_of(model, target.node).flatten();
         let mut covered = false;
