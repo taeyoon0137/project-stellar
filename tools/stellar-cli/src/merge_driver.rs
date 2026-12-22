@@ -382,9 +382,17 @@ fn record_conflicts(relative: &Path, value: &JsonValue) -> std::io::Result<PathB
     })?;
     let within = relative.strip_prefix(&root).unwrap_or(relative);
     let dir = record_dir(&root, true)?;
-    match create_new(&dir.join(".gitignore"), "*\n") {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
-        _ => {}
+    let ignore = dir.join(".gitignore");
+    match create_new(&ignore, "*\n") {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !ignores_everything(&ignore)? {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{MERGE_RECORD_DIR}/.gitignore가 기록을 Git에서 제외하지 않습니다"),
+                ));
+            }
+        }
+        result => result?,
     }
     let target = dir.join(record_name(within));
     let temp = dir.join(format!(
@@ -401,8 +409,19 @@ fn record_conflicts(relative: &Path, value: &JsonValue) -> std::io::Result<PathB
     Ok(target)
 }
 
-/// 기록 폴더. `create`이면 없는 폴더를 한 단계씩 만듭니다. 저장소가 `.stellar`나 `.stellar/merge`를 symlink로 담고
-/// 있으면 기록이 프로젝트 밖에 생기거나 지워지므로 따라가지 않고 실패합니다.
+/// Whether an existing ignore file hides every record. Git does not follow a symlinked `.gitignore`, and any
+/// negated pattern could expose a record.
+fn ignores_everything(path: &Path) -> std::io::Result<bool> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(false);
+    }
+    let text = std::fs::read_to_string(path)?;
+    let mut rules = text.split('\n').map(|line| line.trim_end_matches(' '));
+    Ok(rules.clone().any(|rule| rule == "*") && !rules.any(|rule| rule.starts_with('!')))
+}
+
+/// Record directory. With `create`, creates missing directories one level at a time. If the repository tracks `.stellar`
+/// or `.stellar/merge` as a symlink, fails instead of writing or deleting records outside the project.
 fn record_dir(root: &Path, create: bool) -> std::io::Result<PathBuf> {
     use std::io::{Error, ErrorKind};
     let mut dir = root.to_path_buf();
@@ -560,5 +579,36 @@ fn drive(args: &[String]) -> Result<Success, CliError> {
             error.to_string(),
         )
         .with_context(path.clone())),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn conflict_records_require_an_effective_ignore_rule() {
+        let root = std::env::temp_dir().join(format!("stellar-ignore-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("stellar.yaml"), "").unwrap();
+        let dir = root.join(MERGE_RECORD_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let ignore = dir.join(".gitignore");
+        let path = root.join("design/example");
+        let target = dir.join("design__example.json");
+        for rules in ["", "*\n!*.json\n"] {
+            fs::write(&ignore, rules).unwrap();
+            assert!(record_conflicts(&path, &JsonValue::Null).is_err());
+            assert!(!target.exists());
+            assert_eq!(fs::read_to_string(&ignore).unwrap(), rules);
+        }
+        fs::write(&ignore, "*\n").unwrap();
+        record_conflicts(&path, &JsonValue::Null).unwrap();
+        assert!(target.is_file());
+        clear_record(&path);
+        assert!(!target.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 }
