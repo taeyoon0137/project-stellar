@@ -80,6 +80,14 @@ fn fresh_and_regenerated_directories_are_replaced_with_manifest() {
 }
 
 #[test]
+fn missing_parent_directories_are_created() {
+    let temp = TempDir::new("parent");
+    let out = temp.0.join("new/web");
+    replace_directory(&out, &files(&[("index.html", "<p>1</p>")])).expect("write");
+    assert_eq!(list_files(&out).expect("list"), [MANIFEST, "index.html"]);
+}
+
+#[test]
 fn user_files_are_never_overwritten() {
     // 검증 기준(XXII.5.2): user file preservation fixture.
     let temp = TempDir::new("user");

@@ -203,8 +203,11 @@ pub fn replace_directory(
             }
         }
     }
-    // 1. 임시 디렉터리에 전부 씁니다.
+    // 1. 임시 디렉터리에 전부 씁니다. 임시 디렉터리는 출력 위치 옆이라 없는 부모 폴더를 먼저 만듭니다.
     let temp = sibling(out_dir, "tmp")?;
+    if let Some(parent) = out_dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::create_dir(&temp)?;
     let result = (|| -> Result<Vec<String>, WriteError> {
         let mut written = Vec::new();
@@ -231,21 +234,21 @@ pub fn replace_directory(
     // 2. rename으로 교체합니다(기존은 백업 이름으로 옮겼다가 지움, 실패하면 되돌림).
     if exists {
         let backup = sibling(out_dir, "old")?;
-        fs::rename(out_dir, &backup)?;
+        if let Err(error) = fs::rename(out_dir, &backup) {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(error.into());
+        }
         if let Err(error) = fs::rename(&temp, out_dir) {
             let _ = fs::rename(&backup, out_dir);
             let _ = fs::remove_dir_all(&temp);
             return Err(error.into());
         }
-        fs::remove_dir_all(&backup)?;
-    } else {
-        if let Some(parent) = out_dir.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        if let Err(error) = fs::rename(&temp, out_dir) {
-            let _ = fs::remove_dir_all(&temp);
-            return Err(error.into());
-        }
+        // 출력은 이미 새 것으로 바뀌었습니다. 백업을 못 지운 것을 실패로 알리면 "오류면 출력이 그대로"라는 계약과
+        // 어긋나므로 숨김 백업 폴더만 남깁니다.
+        let _ = fs::remove_dir_all(&backup);
+    } else if let Err(error) = fs::rename(&temp, out_dir) {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(error.into());
     }
     let now: BTreeSet<&String> = written.iter().collect();
     Ok(WriteReport {
