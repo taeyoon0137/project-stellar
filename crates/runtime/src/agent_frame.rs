@@ -59,9 +59,6 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// 20개, 수십 ms라 충분하고, bridge 호출 상한과 앱 대기 상한의 여유 5 s 안입니다.
 const APPLY_GRACE: Duration = Duration::from_secs(2);
 
-/// 접수 상한이 차 있을 때 연결 종료 요청을 다시 넣는 간격.
-const DISCONNECT_RETRY: Duration = Duration::from_millis(20);
-
 #[derive(Debug, Default)]
 struct Open {
     lease: Option<LeaseId>,
@@ -291,36 +288,15 @@ impl AgentFrontEnd {
 
     /// 연결이 끝났습니다. 결합을 풀고 `Disconnected` 요청을 넣습니다(외부 클라이언트는 종료 절차, 앱 시작 세션은 유지).
     ///
-    /// 다시 보낼 상대가 없는 요청이라 접수 상한이 차 있으면([`ResultKind::Busy`]) 자리가 날 때까지 기다렸다 넣습니다(최대
-    /// [`CALL_DEADLINE`]). 버리면 끝난 연결의 lease와 세션이 앱을 닫을 때까지 남습니다.
+    /// Returns without waiting. The request is kept until the document thread accepts it, even when this reports
+    /// [`ResultKind::Busy`].
     pub fn disconnected(
         &mut self,
         connection: AgentConnection,
     ) -> Result<AgentTicket, HostRefusal> {
-        let session = self
-            .host
-            .bound(connection)
-            .map(|b| b.session)
-            .ok_or(HostRefusal::new(
-                ResultKind::NotTrusted,
-                "unbound-connection",
-            ))?;
-        let entry_id = CommandId::from_stable_id(fresh_id());
-        let started = std::time::Instant::now();
-        let ticket = loop {
-            let request = AgentRequest::Disconnected { session, entry_id };
-            match self.host.submit(connection, request) {
-                Err(refusal)
-                    if refusal.kind == ResultKind::Busy && started.elapsed() < CALL_DEADLINE =>
-                {
-                    std::thread::sleep(DISCONNECT_RETRY);
-                }
-                ticket => break ticket,
-            }
-        };
-        self.host.unbind(connection);
         self.open.remove(&connection);
-        ticket
+        self.host
+            .disconnect(connection, CommandId::from_stable_id(fresh_id()))
     }
 
     /// 연결 하나를 끝까지 처리합니다: frame을 읽어 요청으로 바꿔 접수하고, 처리 결과를 `Reply` frame으로 씁니다. 형식이
