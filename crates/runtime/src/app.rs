@@ -1590,6 +1590,9 @@ fn perform_on_thread(
         AppCommand::SaveNow => {
             let outcome = window.save_now().map_err(|error| {
                 let failure = if error.is_stale() {
+                    if let Some(entry) = ctx.app_sessions_mut().windows.get_mut(&session) {
+                        autosave::mark_stale(entry);
+                    }
                     RequestFailure::SaveStale
                 } else {
                     RequestFailure::SaveFailed
@@ -2320,7 +2323,16 @@ impl AppRuntime {
         session: WindowSessionHandle,
         command: AppCommand,
     ) -> Result<RequestId, RequestError> {
-        self.submit(move |ctx, request| perform_on_thread(ctx, request, session, command))
+        let shared = Arc::clone(&self.shared);
+        self.submit(move |ctx, request| {
+            let result = perform_on_thread(ctx, request, session, command);
+            if command == AppCommand::SaveNow && result.is_err() {
+                // 실패 완료는 상태를 게시하지 않으므로, 기다리며 반영한 자동 저장 결과와 새로 안 stale을 여기서
+                // 게시합니다.
+                shared.publish_state(build_state(ctx));
+            }
+            result
+        })
     }
 
     /// 창 session에서 undo합니다([`AppCommand::Undo`]).

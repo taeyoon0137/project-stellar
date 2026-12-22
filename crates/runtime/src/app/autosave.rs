@@ -1126,15 +1126,20 @@ fn flush_window(ctx: &mut DocumentContext, session: WindowSessionHandle) -> Flus
             }
         }
         Err(error) if error.is_stale() => {
-            let resolution = stale_resolution(&entry.session);
-            entry.autosave.stale = Some(resolution);
-            if let Some(schedule) = entry.autosave.schedule.as_mut() {
-                schedule.mark_stale();
-            }
-            FlushOutcome::Blocked(FlushBlock::Stale(resolution))
+            FlushOutcome::Blocked(FlushBlock::Stale(mark_stale(entry)))
         }
         Err(error) => FlushOutcome::Blocked(FlushBlock::Failed(save_failure_code(&error).into())),
     }
+}
+
+/// 사용자가 시킨 저장(flush, Save Now)이 stale로 거부된 창의 다음 할 일을 기록하고 자동 저장을 멈춥니다.
+pub(super) fn mark_stale(entry: &mut WindowEntry) -> StaleResolution {
+    let resolution = stale_resolution(&entry.session);
+    entry.autosave.stale = Some(resolution);
+    if let Some(schedule) = entry.autosave.schedule.as_mut() {
+        schedule.mark_stale();
+    }
+    resolution
 }
 
 /// Git UI 전 상태(XIV.2.8). 쓰지 않습니다.
