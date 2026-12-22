@@ -601,8 +601,10 @@ impl AgentEditSessions {
             AgentGroupOutcome::Completed,
         )
         .map_err(SessionError::History)?;
-        ctx.leases.release(lease).map_err(SessionError::Lease)?;
+        // `release`는 실패해도 lease를 목록에서 뺍니다. 세션에 남겨 두면 다시 완료하려 해도 새 편집을 시작하려 해도 세션이 끝날
+        // 때까지 거부되므로 먼저 비웁니다(편집은 위에서 이미 확정됨).
         slot.lease = None;
+        ctx.leases.release(lease).map_err(SessionError::Lease)?;
         Ok(CompletedEdit {
             lease,
             history_sequence: sequence,
