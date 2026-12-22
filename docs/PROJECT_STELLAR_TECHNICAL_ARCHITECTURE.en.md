@@ -1003,6 +1003,8 @@ Recovery snapshots live outside the project folder in the operating system's App
 
 [Screenless Flow sources](guides/stellar-cli.md#flow-source "Save each Flow separately and resolve by ID") are optional. Definitions and call sites have distinct IDs. Document writes, deletion plans and document cache keys exclude these sources. An absent collection reads as empty. See the [Flow storage decision](adr/ADR-0173-flow-source.md "Restricted YAML and individual writes") for the internal format.
 
+Flow folders and filenames organize the library. Calls resolve by definition ID after a move within `design/flows/`. See [Flow reference resolution](adr/ADR-0183-flow-references.md "Handling ambiguous IDs and broken links").
+
 ### 19.1 Projects and Git
 
 - The `stellar.yaml` file and the `.git` directory or gitfile share the same root.

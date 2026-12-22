@@ -100,6 +100,8 @@ Use the [expected paths](#task-1a "Shared verification and separate callers"), [
 | <a id="unit-2a-4"></a>[2A.4 · Actions and contracts](#task-2a "Scope and verification · Actions and contracts") | Preserve View and System Actions, Invocations, state changes and the Flow’s input, direct outcomes, value formats and Handoff targets. | 3 | 2 | Flow model and source format | Reopen PASS with a hidden check and a direct expiry Failure. Exclude Cancellation, Crash and propagated Failures from direct declarations. Distinguish a Handoff from an Invocation. |
 | <a id="unit-2a-5"></a>[2A.5 · Preserve expected paths](#task-2a "Scope and verification · Preserve expected paths") | Keep each Scenario’s original expectations and task membership independently of the current Flow, using [Action references](#unit-2a-4 "Identify the Actions behind visible steps"). | 3 | 2 | References and expected observations | Change the return to clear the form and reopen without a cache. The original expectation still says to keep the input. Only an explicit change of intent can update it. |
 
+[Local verification · Stable references](../task-reports/V.10.14.md "Stable references · DEV-MAC") — Both callers resolved a moved and renamed definition. Breaking one target produced a diagnostic for that caller alone.
+
 [Local verification · Screenless Flow](../task-reports/V.10.13.md "Screenless Flow · DEV-MAC") — Reopened two callers and one shared definition without a document or cache. The callers retained distinct return locations and undecided expiry text. A stale write was refused.
 
 <a id="task-2b"></a>

@@ -173,6 +173,7 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 - `outcomes`는 직접 내는 결과를 `completion` 또는 `failure`로 분류합니다. `cancelled`는 공통 실패입니다. 공용 정의에 직접 등록하지 않습니다.
 - `on`의 `notice: ""`는 문구 미정입니다. `notice`를 생략하면 안내가 없습니다. `retry: same-call`은 재시도 시 같은 호출 위치를 가리킵니다.
 - 인증 정의가 없으면 `issues`에 `missing-target`과 호출 ID가 남습니다. `not-directly-declared`는 직접 선언되지 않은 결과로, 전파 여부는 이 조회에서 판정하지 않습니다.
+- `design/flows/` 안에서 파일을 하위 폴더로 옮기거나 이름을 바꿔도 `id`는 유지합니다. `show`와 `put`의 `targets`는 직접 호출한 정의별로 현재 이름·파일·해시를 한 번씩 보여 줍니다. 참조가 끊기면 `issues`의 호출 ID와 `source_field`(`calls[0].target` 등)로 고칠 위치를 찾습니다. 인덱스는 0부터 시작합니다.
 - 로컬 CLI에만 제공됩니다. 앱 내 세션, MCP와 작업 스킬은 이 명령으로 권한을 얻지 않습니다.
 
 ### `help`
