@@ -252,20 +252,30 @@ impl ShapedParagraph {
             if per_unit == 0 {
                 continue;
             }
-            // cluster 시작(논리 순서)과 그 cluster의 끝(다음 cluster 시작 또는 run 끝).
-            let mut starts: Vec<u32> = run.glyphs.iter().map(|g| g.cluster).collect();
-            starts.sort_unstable();
-            starts.dedup();
-            for (i, start) in starts.iter().enumerate() {
-                let end = starts
+            // cluster 시작(논리 순서)과, 그 cluster의 glyph 가운데 run glyph 순서상 마지막 glyph의 자리.
+            let mut clusters: Vec<(u32, usize)> = run
+                .glyphs
+                .iter()
+                .enumerate()
+                .map(|(at, glyph)| (glyph.cluster, at))
+                .collect();
+            clusters.sort_unstable();
+            clusters.dedup_by(|next, kept| {
+                let same = next.0 == kept.0;
+                if same {
+                    kept.1 = next.1;
+                }
+                same
+            });
+            for (i, (start, last)) in clusters.iter().enumerate() {
+                // cluster의 끝은 다음 cluster 시작 또는 run 끝입니다.
+                let end = clusters
                     .get(i + 1)
-                    .map_or(run.range.end, |next| *next as usize);
+                    .map_or(run.range.end, |(next, _)| *next as usize);
                 let units = self.text[*start as usize..end].graphemes(true).count() as i64;
                 let add = per_unit * units;
-                // 같은 cluster의 glyph 가운데 run glyph 순서상 마지막 glyph에 더합니다.
-                if let Some(glyph) = run.glyphs.iter_mut().rev().find(|g| g.cluster == *start) {
-                    glyph.x_advance = TextUnit::from_i64(i64::from(glyph.x_advance.raw()) + add)?;
-                }
+                let glyph = &mut run.glyphs[*last];
+                glyph.x_advance = TextUnit::from_i64(i64::from(glyph.x_advance.raw()) + add)?;
                 // segment는 논리 순서로 빈틈없이 이어지므로(범위 오름차순) 이분 탐색으로 찾습니다.
                 let at = out
                     .segments
