@@ -292,7 +292,7 @@ fn malformed(message: &'static str) -> RpcError {
 }
 
 /// page·scope 오류를 결과 종류로 나눕니다. 두 오류의 문구는 고정 형식이고 프로젝트 문자열이 없습니다.
-trait Failure {
+pub(crate) trait Failure {
     fn failure(&self) -> RpcError;
 }
 
@@ -352,7 +352,8 @@ fn read_error(error: TrustedReadError) -> RpcError {
     }
 }
 
-fn check_fields(params: Option<&JsonValue>, allowed: &[&str]) -> Result<(), RpcError> {
+/// 요청 params의 key를 검사합니다. `_meta`는 프로토콜이 모든 요청에 허용하므로 받고 쓰지 않습니다.
+pub(crate) fn check_fields(params: Option<&JsonValue>, allowed: &[&str]) -> Result<(), RpcError> {
     if let Some(params) = params {
         let fields = params
             .as_object()

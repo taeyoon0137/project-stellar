@@ -122,6 +122,24 @@ fn match_template(def: &ResourceDef, path: &str) -> Option<Option<String>> {
     }
 }
 
+/// tool 인자가 object이고 input schema에 선언된 key만 있는지 확인합니다. headless와 attached가 같이 씁니다.
+pub fn check_argument_keys(tool: &ToolDef, arguments: &JsonValue) -> Result<(), ScopeError> {
+    let undeclared = |key: &str| ScopeError::UndeclaredArgument {
+        key: key.to_string(),
+    };
+    let pairs = arguments.as_object().ok_or_else(|| undeclared(""))?;
+    let schema =
+        json::parse(tool.input_schema, JsonLimits::default()).map_err(|_| undeclared(""))?;
+    let properties = schema.get("properties");
+    match pairs
+        .iter()
+        .find(|(key, _)| properties.and_then(|p| p.get(key)).is_none())
+    {
+        Some((key, _)) => Err(undeclared(key)),
+        None => Ok(()),
+    }
+}
+
 impl ApprovedScope {
     /// 승인 범위를 만듭니다. `project`는 프로젝트 식별 key(IV.2.3), `session`은 세션 id입니다.
     pub fn new(project: impl Into<String>, session: impl Into<String>) -> ApprovedScope {
@@ -186,30 +204,20 @@ impl ApprovedScope {
         Err(ScopeError::UnknownResource)
     }
 
-    /// tool 인자를 검사합니다(선언된 key만, 문서 id는 승인 프로젝트 소속).
+    /// tool 인자를 검사합니다(선언된 key만([`check_argument_keys`]), 문서 id는 승인 프로젝트 소속).
     pub fn check_tool_arguments(
         &self,
         tool: &ToolDef,
         arguments: &JsonValue,
         documents: &dyn ProjectDocuments,
     ) -> Result<(), ScopeError> {
-        let pairs = arguments
-            .as_object()
-            .ok_or(ScopeError::UndeclaredArgument { key: String::new() })?;
-        let schema = json::parse(tool.input_schema, JsonLimits::default())
-            .map_err(|_| ScopeError::UndeclaredArgument { key: String::new() })?;
-        let properties = schema.get("properties");
-        for (key, value) in pairs {
-            if properties.and_then(|p| p.get(key)).is_none() {
-                return Err(ScopeError::UndeclaredArgument { key: key.clone() });
-            }
-            if key == "document" {
-                let id = value
-                    .as_str()
-                    .ok_or(ScopeError::UndeclaredArgument { key: key.clone() })?;
-                if !documents.owns_document(id) {
-                    return Err(ScopeError::ForeignDocument);
-                }
+        check_argument_keys(tool, arguments)?;
+        if let Some(value) = arguments.get("document") {
+            let id = value.as_str().ok_or(ScopeError::UndeclaredArgument {
+                key: "document".to_string(),
+            })?;
+            if !documents.owns_document(id) {
+                return Err(ScopeError::ForeignDocument);
             }
         }
         Ok(())
