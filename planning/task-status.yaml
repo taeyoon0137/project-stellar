@@ -2449,6 +2449,15 @@ tasks:
     required_environments:
       - DEV-MAC
     report: "docs/task-reports/V.10.14.md"
+  - id: "V.10.15"
+    title: "[2A.3 · 버전 호환성](roadmap/engine.ko.md#unit-2a-3 \"지원 범위 밖의 원본 보호\")을 `crates/project/src/document_io/{flow_source,session}.rs`와 `crates/project/src/{cache,cache_convert}.rs`에서 처리합니다. 한영 CLI 안내와 engine·coverage에 호환성 표와 검증 범위를 남깁니다."
+    status: reported_done
+    depends_on:
+      - "V.10.1"
+      - "V.10.8"
+    required_environments:
+      - DEV-MAC
+    report: "docs/task-reports/V.10.15.md"
   - id: "VI.1.1"
     title: "`document`에 `ProjectDocumentIndex`, `DocumentDefinition`, `PageDefinition`, `ViewDefinition` 타입을 추가합니다. 각 타입은 고유 StableId와 표시 이름을 가집니다."
     status: verified

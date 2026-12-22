@@ -175,6 +175,16 @@ Omit the hash only for a new ID. For an update, append the entire `result.hash` 
 - Keep the same `id` when moving a source into a subfolder of `design/flows/` or renaming it. In `show` and `put`, `targets` lists each directly called definition once with its current name, path and hash. For a broken link, use the call ID and the zero-based `source_field` in `issues`, such as `calls[0].target`.
 - This command is local to the CLI. It grants no access to app sessions, MCP or task skills.
 
+#### Flow source compatibility
+
+| Saved data | Read | Write and conversion |
+| --- | --- | --- |
+| No Flows | Returns an empty list without creating a directory. | The first explicit save creates a definition. |
+| `stellar-flow` version 1 | Reads supported fields. | An update must match the saved hash. |
+| Unknown version or key | `flow-source` reports the file and reason. | Stops Flow writes and source conversion. |
+
+A document-only save cannot write or delete independent Flow files. If conversion stops, inspect the file using a reader that supports that version.
+
 ### `help`
 
 - Writes plain-text help to stdout and exits with 0. The output must match the snapshot in `tools/stellar-cli/tests/fixtures/help.txt`.
