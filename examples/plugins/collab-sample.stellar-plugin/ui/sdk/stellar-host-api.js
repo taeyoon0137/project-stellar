@@ -8,8 +8,11 @@ export const HOST_API_VERSION = 1;
 /** RPC envelope version. */
 export const STELLAR_RPC_VERSION = 1;
 
-/** 메시지 하나의 최대 UTF-8 byte 수. */
+/** Maximum UTF-8 byte length of one message. */
 const MAX_MESSAGE_BYTES = 1048576;
+/** Maximum JSON nesting depth and value count of one message. */
+const MAX_JSON_DEPTH = 64;
+const MAX_JSON_NODES = 65536;
 
 /** 모든 method(IDL 순). */
 export const METHODS = Object.freeze([
@@ -52,6 +55,38 @@ export function createHostClient(transport) {
   const pending = new Map();
   const listeners = new Map();
 
+  // Mirrors the Host reader: every value counts as one node and only containers add depth.
+  const exceedsJsonLimits = (text) => {
+    let depth = 0;
+    let nodes = 1;
+    let inString = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (inString) {
+        if (c === "\\") {
+          i++;
+        } else if (c === '"') {
+          inString = false;
+        }
+      } else if (c === '"') {
+        inString = true;
+      } else if (c === "[" || c === "{") {
+        depth++;
+        if (text[i + 1] !== "]" && text[i + 1] !== "}") {
+          nodes++;
+        }
+      } else if (c === "]" || c === "}") {
+        depth--;
+      } else if (c === ",") {
+        nodes++;
+      }
+      if (depth > MAX_JSON_DEPTH || nodes > MAX_JSON_NODES) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const settleWhole = (waiter, text) => {
     const message = JSON.parse(text);
     if (message.error !== undefined) {
@@ -69,6 +104,15 @@ export function createHostClient(transport) {
     if (message.event !== undefined && message.id === undefined) {
       for (const handler of listeners.get(message.event) ?? []) {
         handler(message.data);
+      }
+      return;
+    }
+    // The Host could not read the id, so any pending call may be the rejected one. End them all rather than wait forever.
+    if (message.id === null && message.error !== undefined) {
+      const waiters = [...pending.values()];
+      pending.clear();
+      for (const waiter of waiters) {
+        waiter.reject(new HostRpcError(message.error));
       }
       return;
     }
@@ -97,8 +141,8 @@ export function createHostClient(transport) {
     new Promise((resolve, reject) => {
       const id = next++;
       const text = JSON.stringify({ stellar_rpc: STELLAR_RPC_VERSION, id, ...body });
-      // Host는 상한을 넘는 메시지를 읽지 않아 어느 요청의 거부인지 알려 줄 수 없습니다. 보내기 전에 거부합니다.
-      if (new TextEncoder().encode(text).length > MAX_MESSAGE_BYTES) {
+      // The Host does not read messages over its limits and cannot say which call it rejected. Reject before sending.
+      if (new TextEncoder().encode(text).length > MAX_MESSAGE_BYTES || exceedsJsonLimits(text)) {
         reject(new HostRpcError({ code: "too-large", message: "메시지 크기 상한을 넘습니다" }));
         return;
       }
