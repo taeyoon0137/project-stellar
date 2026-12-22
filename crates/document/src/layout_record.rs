@@ -870,7 +870,8 @@ impl LayoutLonghand {
                             message: "repeat()는 1 이상 정수 반복만 받습니다".into(),
                         })?;
                         let inner = split_tracks(inner.trim())?;
-                        if count == 0 || inner.is_empty() || count * inner.len() > MAX_TRACKS {
+                        // 반복 수는 원본·붙여넣기에서 온 값이라 곱하지 않고 나눠 비교합니다(곱은 넘쳐서 0이 될 수 있음).
+                        if count == 0 || inner.is_empty() || count > MAX_TRACKS / inner.len() {
                             return Err(LayoutValueError::invalid(
                                 "repeat() 반복 수가 범위 밖입니다",
                             ));
@@ -890,7 +891,13 @@ impl LayoutLonghand {
                 if tracks.is_empty() {
                     return Err(LayoutValueError::invalid("track이 비어 있습니다"));
                 }
-                Ok(LayoutValue::Tracks(tracks))
+                // 원본과 command는 `repeat()`를 펼친 정규 텍스트를 담고 같은 입력 상한으로 다시 읽습니다. 펼친 텍스트가
+                // 상한을 넘는 값은 저장할 수 없으므로 여기서 거부합니다([`Self::accepts`]와 같은 판정).
+                let tracks = LayoutValue::Tracks(tracks);
+                if format_value(&tracks).len() > value::MAX_INPUT_LEN {
+                    return Err(LayoutValueError::invalid("펼친 track 목록이 너무 깁니다"));
+                }
+                Ok(tracks)
             }
         }
     }
@@ -1539,6 +1546,13 @@ mod tests {
             (LayoutLonghand::GridTemplateRows, "repeat(auto-fill, 10px)"),
             (LayoutLonghand::GridTemplateRows, "repeat(0, 10px)"),
             (LayoutLonghand::GridTemplateRows, "repeat(300, 10px)"),
+            // 반복 수 × track 수가 2^64를 넘겨 0이 되어도 상한을 지납니다.
+            (
+                LayoutLonghand::GridTemplateRows,
+                "repeat(9223372036854775808, 1px 1px)",
+            ),
+            // 펼친 정규 텍스트(399자)를 저장·command에서 다시 읽을 수 없습니다.
+            (LayoutLonghand::GridTemplateRows, "repeat(100, 1fr)"),
         ];
         for (longhand, input) in cases {
             assert!(longhand.parse(input).is_err(), "{longhand} {input}은 거부");
