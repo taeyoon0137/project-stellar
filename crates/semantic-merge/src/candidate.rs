@@ -848,7 +848,29 @@ fn resolve(
                 )?;
             }
         }
-        ConflictTarget::Property(_) | ConflictTarget::Position => {}
+        ConflictTarget::Position => {
+            // Each side may have listed the object under the parent it chose, so settle all of those lists.
+            let side = match source {
+                Source::Base => Some(Side::Base),
+                Source::A => Some(Side::Ours),
+                Source::B => Some(Side::Theirs),
+                Source::Auto | Source::Custom => None,
+            };
+            let lists: BTreeSet<_> = [Side::Base, Side::Ours, Side::Theirs]
+                .into_iter()
+                .filter_map(|side| {
+                    side_snapshot(&edit.candidate.input, side)
+                        .get(key.0)
+                        .and_then(membership)
+                })
+                .chain(before)
+                .chain(listed_in(edit))
+                .collect();
+            for list in lists {
+                edit.settle_list(list, [None, side], source)?;
+            }
+        }
+        ConflictTarget::Property(_) => {}
     }
     if matches!(
         conflict.kind,
@@ -919,6 +941,21 @@ mod tests {
         let base = pages(&[(2, &[3]), (4, &[])]);
         let ours = pages(&[(2, &[3])]);
         let theirs = edit(&base, 4, |o| set(o, keys::DISPLAY_NAME, text("renamed")));
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseOurs),
+            ours
+        );
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseTheirs),
+            theirs
+        );
+    }
+
+    #[test]
+    fn resolving_a_view_move_updates_both_page_lists() {
+        let base = pages(&[(2, &[3]), (4, &[]), (6, &[])]);
+        let ours = pages(&[(2, &[]), (4, &[3]), (6, &[])]);
+        let theirs = pages(&[(2, &[]), (4, &[]), (6, &[3])]);
         assert_eq!(
             resolved(&base, &ours, &theirs, Resolution::ChooseOurs),
             ours
