@@ -216,6 +216,11 @@ fn absolute(path: &str) -> Result<PathBuf, CliError> {
     Ok(cwd.join(path))
 }
 
+fn out_dir_error(message: &str, path: &Path) -> CliError {
+    CliError::new(ExitStatus::Failure, "export-out-dir", message)
+        .with_context(path.display().to_string())
+}
+
 fn write_error(error: WriteError) -> CliError {
     let message = error.to_string();
     match error {
@@ -227,9 +232,10 @@ fn write_error(error: WriteError) -> CliError {
                 )]),
             )
         }
-        WriteError::NotADirectory(_) | WriteError::Symlink(_) | WriteError::InvalidManifest(_) => {
-            CliError::new(ExitStatus::Failure, "export-out-dir", message)
-        }
+        // stdout JSON에는 경로를 넣지 않습니다(출력 경로는 stderr로).
+        WriteError::NotADirectory(path) => out_dir_error("출력 경로가 디렉터리가 아닙니다", &path),
+        WriteError::Symlink(path) => out_dir_error("symlink는 쓰지 않습니다", &path),
+        WriteError::InvalidManifest(path) => out_dir_error("생성 manifest가 잘못되었습니다", &path),
         WriteError::MarkerMissing(_) | WriteError::MarkerMismatch(_) => {
             CliError::new(ExitStatus::Failure, "export-marker", message)
         }
@@ -316,8 +322,13 @@ fn write_files(kind: &str, args: &[String]) -> Result<Success, CliError> {
         error.diagnostics = diagnostics;
         return Err(error);
     }
-    let report =
-        write_code_files(&out_dir, &files.files).map_err(|e| write_error(e).with_context(path))?;
+    let report = write_code_files(&out_dir, &files.files).map_err(|e| {
+        let error = write_error(e);
+        match error.context {
+            Some(_) => error,
+            None => error.with_context(path),
+        }
+    })?;
     let list =
         |items: &[String]| JsonValue::Array(items.iter().cloned().map(JsonValue::string).collect());
     fields.push(("written", list(&report.written)));
