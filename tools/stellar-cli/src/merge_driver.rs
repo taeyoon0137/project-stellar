@@ -381,11 +381,10 @@ fn record_conflicts(relative: &Path, value: &JsonValue) -> std::io::Result<PathB
         )
     })?;
     let within = relative.strip_prefix(&root).unwrap_or(relative);
-    let dir = root.join(MERGE_RECORD_DIR);
-    std::fs::create_dir_all(&dir)?;
-    let ignore = dir.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(&ignore, "*\n")?;
+    let dir = record_dir(&root, true)?;
+    match create_new(&dir.join(".gitignore"), "*\n") {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
     }
     let target = dir.join(record_name(within));
     let temp = dir.join(format!(
@@ -395,16 +394,53 @@ fn record_conflicts(relative: &Path, value: &JsonValue) -> std::io::Result<PathB
     ));
     let mut text = crate::json::write(value);
     text.push('\n');
-    std::fs::write(&temp, text)?;
+    // 이름이 같은 임시 파일은 끝난 실행이 남긴 것입니다.
+    let _ = std::fs::remove_file(&temp);
+    create_new(&temp, &text)?;
     std::fs::rename(&temp, &target)?;
     Ok(target)
+}
+
+/// 기록 폴더. `create`이면 없는 폴더를 한 단계씩 만듭니다. 저장소가 `.stellar`나 `.stellar/merge`를 symlink로 담고
+/// 있으면 기록이 프로젝트 밖에 생기거나 지워지므로 따라가지 않고 실패합니다.
+fn record_dir(root: &Path, create: bool) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind};
+    let mut dir = root.to_path_buf();
+    for name in MERGE_RECORD_DIR.split('/') {
+        dir.push(name);
+        if create {
+            match std::fs::create_dir(&dir) {
+                Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
+            }
+        }
+        if !std::fs::symlink_metadata(&dir)?.is_dir() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!("{MERGE_RECORD_DIR}가 프로젝트 안의 실제 폴더가 아닙니다"),
+            ));
+        }
+    }
+    Ok(dir)
+}
+
+/// 새 파일을 만들어 씁니다. 이미 있으면(symlink도 포함) 따라가지 않고 실패합니다.
+fn create_new(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(text.as_bytes())
 }
 
 /// 같은 경로의 이전 conflict 기록을 지웁니다(병합 성공 시).
 fn clear_record(relative: &Path) {
     if let Some(root) = project_root_of(relative) {
         let within = relative.strip_prefix(&root).unwrap_or(relative);
-        let _ = std::fs::remove_file(root.join(MERGE_RECORD_DIR).join(record_name(within)));
+        if let Ok(dir) = record_dir(&root, false) {
+            let _ = std::fs::remove_file(dir.join(record_name(within)));
+        }
     }
 }
 
