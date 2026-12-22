@@ -52,23 +52,30 @@ impl fmt::Display for SensitiveUrl {
     }
 }
 
-/// URL에서 host만 추출합니다(scheme·userinfo·경로 제외). 추출하지 못하거나 userinfo와 host의 경계가 분명하지
-/// 않으면 `None`입니다(자격증명 일부를 host로 보이지 않게).
+/// Extracts only the host from an unambiguous `scheme://` URL or SCP-style address (`[user@]host:path`). Everything else,
+/// such as a relative path or a password containing a delimiter, returns `None` so that no private part is shown as a host.
 fn extract_host(url: &str) -> Option<&str> {
-    // scheme://의 authority는 첫 '/'·'?'·'#' 앞까지이고, 없으면 scp 유사(user@host:path)라 첫 ':'·'/' 앞까지입니다.
     let (authority, rest) = match url.split_once("://") {
         Some((_, after)) => after.split_at(after.find(['/', '?', '#']).unwrap_or(after.len())),
-        None => url.split_at(url.find([':', '/']).unwrap_or(url.len())),
+        // Git treats an address as SCP-style only when the first ':' comes before any '/'.
+        None => url.split_at(
+            url.find([':', '/'])
+                .filter(|&i| url[i..].starts_with(':'))?,
+        ),
     };
-    // userinfo(user[:pass]@)를 뺍니다. 비밀번호에 '@'가 있을 수 있어 마지막 '@' 뒤가 host입니다.
-    let host = match authority.rsplit_once('@') {
-        Some((_, host)) => host,
-        // '@'가 authority 뒤에만 있으면 비밀번호에 구분 문자가 든 URL일 수 있습니다.
-        None if rest.contains('@') => return None,
-        None => authority,
-    };
+    // An '@' after the authority may belong to a password that contains a delimiter.
+    if rest.contains('@') {
+        return None;
+    }
+    // A password may contain '@', so the host follows the last one.
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let host = host.split(':').next().unwrap_or(host);
-    (!host.is_empty()).then_some(host)
+    // A single letter before ':' is a Windows drive.
+    (host.len() > 1
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_')))
+    .then_some(host)
 }
 
 /// 프로젝트 clone 요청.
@@ -280,7 +287,7 @@ mod tests {
             extract_host("ssh://git@example.com:22/x/y.git"),
             Some("example.com")
         );
-        // 비밀번호의 '@'와 경로 없는 query를 host로 보이지 않습니다.
+        // Neither an '@' in the password nor a query without a path is shown as the host.
         assert_eq!(
             extract_host("https://user:p@ss@github.com/org/x.git"),
             Some("github.com")
@@ -289,7 +296,18 @@ mod tests {
             extract_host("https://github.com?token=SECRET"),
             Some("github.com")
         );
-        assert_eq!(extract_host("https://user:pa/ss@github.com/x.git"), None);
+        for ambiguous in [
+            "private-project/repo.git",
+            "private-project/repo:branch",
+            "https://user:pa/ss@github.com/x.git",
+            "https://user:p@ss/word@host/repo",
+            "C:\\private\\repo.git",
+        ] {
+            assert_eq!(
+                SensitiveUrl::new(ambiguous).redacted(),
+                "[redacted Git URL]"
+            );
+        }
     }
 
     #[test]
