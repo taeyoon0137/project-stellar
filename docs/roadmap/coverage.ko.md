@@ -6,13 +6,15 @@
 
 ## 구현 작업
 
-[개발 기준 94b7dce5](https://github.com/taeyoon0137/project-stellar/commit/94b7dce505b5859e0f3fb437467ee121daf576f5 "최초 검토 시점의 develop 커밋")에서 [이번 작업표](weights.ko.md#totals "과업별 상대적인 구현 범위")에 반영한 병합 PR은 없습니다. [기존 기술 기록](implementation.ko.md#coverage "기존 작업의 범위와 근거의 한계")에는 검증을 마친 코어 작업이 있습니다. 같은 입력과 결과를 확인할 수 있는 근거는 재사용합니다. 빈 프로젝트에서 가입 취소 경로 하나를 고치고 다시 여는 첫 사용자 검토는 아직 남았습니다.
+[개발 기준 94b7dce5](https://github.com/taeyoon0137/project-stellar/commit/94b7dce505b5859e0f3fb437467ee121daf576f5 "최초 검토 시점의 develop 커밋")에서 [기존 작업표](weights.ko.md#totals "과업별 상대적인 구현 범위")에 반영한 병합 PR은 없습니다. [기존 기술 기록](implementation.ko.md#coverage "기존 작업의 범위와 근거의 한계")에는 검증을 마친 코어 작업이 있습니다. 같은 입력과 결과를 확인할 수 있는 근거는 재사용합니다. 빈 프로젝트에서 여러 경로를 작성하고 공용 인증을 분리한 뒤 가입 취소 안내만 고쳐 다시 여는 첫 사용자 검토는 아직 남았습니다.
+
+[develop · b5f375cd](https://github.com/taeyoon0137/project-stellar/commit/b5f375cd8464449a88f0bafe63105d75c0d3ee3f "초안 57개를 대조한 개발 기준")에서 출발한 [로컬 초안 57개 검토](draft-review.ko.md#summary "개별 초안에서 유지할 구현과 재작업 사유") 결과는 **유지 후보 24개, 재작업 33개**입니다. 이 수치는 검토한 초안 수입니다. 사용자 과업의 검증 결과와 `develop`에 반영한 점수는 아래에서 별도로 추적합니다.
 
 PR을 열기 전에는 브랜치와 검토 커밋으로 변경을 식별합니다. PR이 생기면 아래에 연결하고 보완한 근거는 같은 행에 갱신합니다. 작업 ID를 배정하기 전에는 이 표와 `origin/develop`의 결정 기록에서 이미 맡은 PR이 있는지 확인합니다.
 
 | 작업표 행 | PR과 비교 기준 | 확인한 근거와 한계 | 다음 통과 조건 | 반영 점수 |
 | --- | --- | --- | --- | ---: |
-| 기준 시점에 배정된 구현 PR 없음 | — | [시작 시점의 근거](README.ko.md#baseline "개발 기준과 로컬 브랜치에서 확인한 범위") | [호출자별 기대 결과 작성](engine.ko.md#unit-s-flow-examples "저장을 평가하기 전에 공통 예제부터 준비") | 0 |
+| 최초 기준에서 반영된 구현 PR 없음 | — | [시작 시점의 근거](README.ko.md#baseline "개발 기준과 로컬 브랜치에서 확인한 범위") | [분리 전후의 기대 경로 대조](engine.ko.md#unit-s-flow-examples "저장을 평가하기 전에 공통 예제부터 준비") | 0 |
 
 <a id="support"></a>
 
@@ -23,6 +25,12 @@ PR을 열기 전에는 브랜치와 검토 커밋으로 변경을 식별합니�
 <a id="plan"></a>
 
 [S-product-roadmap · 제품 로드맵과 완료 기준](README.ko.md#scope "검토 대상인 문서의 전체 범위")에서는 첫 출시 에이전트 요건을 포함해 작업 단위, 추정치와 검토 절차를 정합니다. [현재 출시 설정과 검사기](acceptance.ko.md#release-gap "출시 전에 바꿀 기존 조건과 필요한 검증")는 구현과 함께 바꿔야 합니다.
+
+[PR #7 · 제품 로드맵 기준](https://github.com/taeyoon0137/project-stellar/pull/7 "승인된 작업표와 검토 방식")은 [develop · b5f375cd](https://github.com/taeyoon0137/project-stellar/commit/b5f375cd8464449a88f0bafe63105d75c0d3ee3f "초안 57개를 대조한 개발 기준")에 반영됐습니다.
+
+<a id="design-process"></a>
+
+**[S-design-process · 경험 설계 순서와 기존 초안 재검토](README.ko.md#first "설계 경로 발견부터 사용자 검토까지")**는 승인된 문서 개정입니다. [설계 원칙](../design/flow.ko.md#design-process "세 모드에서 같은 원본 편집"), [첫 사용자 검토](acceptance.ko.md#first-use "기대와 실제 비교"), [로컬 초안 57개 검토](draft-review.ko.md#summary "개별 초안에서 유지할 구현과 재작업 사유")와 [작업표 변경](weights.ko.md#revision "새로 필요한 결과와 배점")을 함께 반영했습니다. 이 결정은 개별 구현의 승인이나 배점 반영을 포함하지 않습니다.
 
 아래 결정은 ID를 도입하기 전에 병합했습니다. 당시 기록을 유지합니다.
 

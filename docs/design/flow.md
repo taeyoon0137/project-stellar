@@ -12,27 +12,34 @@ This document expands on [Architecture §2, Product definition](../PROJECT_STELL
 
 ## Definitions from Flow
 
-The terms below follow [taeyoon0137/flow](https://github.com/taeyoon0137/flow/tree/5f43bcd8c5a2bb6acffdd2f404eba46f4d398f44/docs/en "English documentation for the original Flow model") at [Flow source commit `5f43bcd8`](https://github.com/taeyoon0137/flow/commit/5f43bcd8c5a2bb6acffdd2f404eba46f4d398f44 "Exact revision used for the Flow definitions"). This section summarizes the source. The remaining sections describe how Stellar should use it.
+The terms below follow [taeyoon0137/flow](https://github.com/taeyoon0137/flow/tree/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en "Original Flow definitions and examples in English") at [commit `1f990aed`](https://github.com/taeyoon0137/flow/commit/1f990aedf9821aadb92403b947be8a5f987d7f7e "Revision used for the design process and examples"). This section summarizes the source. The remaining sections describe how Stellar should use it.
 
 | Term | Meaning |
 | --- | --- |
 | Scenario | One sequence of Actions a person experiences in a particular case. It can cross Flow boundaries. It contains no branches or hidden operations. |
-| User Flow | The shared paths and branches of several Scenarios for the same task. Neither a Scenario nor a User Flow can run or be invoked. |
+| User Flow | The visible paths of Scenarios for one task, overlaid to show shared steps and branches. Neither a Scenario nor a User Flow can run or be invoked. |
 | Flow | The smallest unit of functionality that serves one purpose. A Flow has one entry point. Other Flows can invoke it. It can work without displaying a screen. |
 | Action | One operation in a particular Flow Execution. A View Action interacts with the user, a System Action interacts with an outside system and a Flow Invocation calls another Flow. |
 | Feature | A group of related Flows. Each Flow belongs to one Feature. Features cannot be nested or invoked. Membership does not determine which Flows call one another. |
 
-- [Contracts and Features](https://github.com/taeyoon0137/flow/blob/5f43bcd8c5a2bb6acffdd2f404eba46f4d398f44/docs/en/02-flow.md "Flow inputs, outcomes and Feature membership"). A Flow's Contract declares its input, the Completions and Failures it produces directly, their value formats and any possible Chained Invocation targets. Failure codes have the same meaning throughout the app. Cancellation is predefined. The list of direct Failures excludes Cancellation and Failures that bubble up.
-- [Actions](https://github.com/taeyoon0137/flow/blob/5f43bcd8c5a2bb6acffdd2f404eba46f4d398f44/docs/en/03-action.md "View Actions, System Actions and invocations") and [execution lifetime](https://github.com/taeyoon0137/flow/blob/5f43bcd8c5a2bb6acffdd2f404eba46f4d398f44/docs/en/04-execution.md "Completion and Termination in a Flow execution"). **Completion and Termination are separate.** A screen remains Live while the user can return to it. A person can submit an address, return and correct it, producing another Completion in the same execution. A Failure releases all Actions in that execution.
-- [Composing Flows](https://github.com/taeyoon0137/flow/blob/5f43bcd8c5a2bb6acffdd2f404eba46f4d398f44/docs/en/05-composition.md "How Nested and Chained Invocations pass outcomes"). In a **Nested Invocation**, the caller receives the Outcome. In a **Chained Invocation**, the Flow produces a Completion and starts a successor under the same parent. The predecessor does not receive its successor's Outcome. The successor's Completion goes only to a Handler passed along to it. Its parent handles Failure using the original Nested Invocation's Handlers. Unhandled nested Failures bubble up. Unhandled chained Failures stop at that parent. An unhandled Failure at the ApplicationFlow ends the application.
+- [Contracts and Features](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en/02-flow.md#22-contract "Inputs, direct Outcomes, shared Failure codes and Feature membership"). A Contract identifies the input, direct Completions and Failures, their value formats and any Successor Flow. Failure codes share a meaning and format throughout the application. Cancellation and Crash are predefined. The direct Failure list omits both, along with Failures that bubble up.
+- [Actions](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en/03-action.md#32-classes-of-action "Screen, Sheet, Dialog, Networking, Local, External and Flow Invocation"). A View Action presents a Screen, Sheet or Dialog. A System Action interacts with a server (Networking), device (Local) or another application or page (External). A Flow Invocation starts a child execution. Each call creates a distinct execution.
+- [Execution lifetime](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en/04-execution.md "Live Actions, Completion, release and Termination"). **Completion and Termination are separate.** A person can submit an address, return to a Live screen and correct it, producing another Completion in the same execution. A Failure releases all its Actions. Ending without any Outcome counts as Cancellation.
+- [Invocation and Handoff](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en/05-composition.md#51-invocation-and-handoff "Who receives a Completion and where the next execution starts"). An **Invocation** delivers Outcomes to the caller. A **Handoff** accompanies a Completion and starts a successor under the same parent. It adds no Action. The original Completion keeps its recipient. Only a Handler passed on to the successor can receive the successor’s Completion. The predecessor receives none of its successor’s Outcomes.
+- [Handling Failures](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en/05-composition.md#55-handling-failures-and-bubbling "Failure handling at a call, after a Handoff and at the application root"). The first matching Handler at the call site handles the Failure. Without a match, an invoked Flow’s Failure bubbles up with the same code and value. For a successor, the parent checks only the original call’s Handlers. An unmatched Failure stops there. The ApplicationFlow cannot hand off. Any Failure it receives and leaves unhandled ends the application.
+
+<a id="design-process"></a>
 
 ## From Flow to screens
 
-**In Stellar, a Flow is an abstraction of the user experience.** Start with a purpose, such as verifying someone's identity during sign-up, and decide how each outcome affects the rest of sign-up. The method of verification and the number of screens can stay open. Invocations and Outcomes from the source model express how experiences connect and who gets to choose what happens next.
+**A Flow describes a user experience around one purpose.** Start with what the person needs to do, then design the necessary screens. If the purpose is clear, define a Flow directly. If the branches are clear, start in User Flow. If all you know is what happens to one person, start in Scenario. The [design process in Flow](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en/05-composition.md#L153-L181 "How to find reusable Flows and compare the result with the original Scenarios") suggests this last route for new and existing products. Stellar adds screen editing within the Flow. Designers can switch modes at any time.
 
-1. **[Define the Flow first.](product-plan.md#task-1a "Defining Flow purposes, calls and outcomes")** Identify its purpose, the situation that leads into it, user choices, outcomes and connections to other Flows.
-2. **[Design the necessary screens one at a time.](product-plan.md#task-3a "Creating and editing screen elements")** Connect a screen wherever people need to see, decide or act. A screen may return in a different state. Some steps need no new screen.
-3. **[Follow and refine the paths.](product-plan.md#task-3c "Reviewing success, cancellation, expiry and retry paths")** Move between a single experience and its branches to find missing states or unnecessary steps. Edit them in place.
+1. **[Record concrete cases.](product-plan.md#task-3b "Write a Scenario before deciding what to reuse")** For sign-up with PASS, a Korean mobile identity verification service, follow a new user through success. Add separate cases for expiry, cancellation and leaving partway through. Record what the person does, sees and expects next. For an existing product, start with observations.
+2. **[Overlay one task’s Scenarios.](product-plan.md#task-3b "Find shared steps and branches in User Flow")** Identify the steps shared up to the start of verification. Show the different returns as branches. Account recovery has its own User Flow even though it also uses PASS.
+3. **[Extract an independent purpose.](product-plan.md#task-2a "Preserve references as a sequence becomes a reusable Flow")** During or after the overlay, separate identity verification into a Flow. Sign-up and account recovery each call it. Keep the return destination and retained entries with each caller.
+4. **[Describe how the Flows connect.](product-plan.md#task-1a "Define the Contract and include steps that do not require a screen")** Specify why verification starts, what counts as success or expiry and how each caller handles cancellation. Add hidden Actions such as checking availability where they affect the choices offered.
+5. **[Design one screen at a time.](product-plan.md#task-3a "Edit a screen in the context of its Flow")** Treat each Feature as a page for its related Flows. Focus on the screen for a selected step, then return to the same visit. Reuse a screen in different states. Leave steps that need no screen as they are.
+6. **[Compare with the original Scenarios.](product-plan.md#task-3c "Locate the first difference between expected and current experiences")** Trace the combined Flows. If cancelling now clears the form, point to the first difference and its source. Correct the design or explicitly revise the expectation.
 
 ```mermaid
 flowchart LR
@@ -46,11 +53,13 @@ flowchart LR
     E -->|Try again| B
 ```
 
-The initial form, the return after cancellation and the retry prompt can all use the same sign-up screen. While verification is pending, describe what the person sees and can do.
+The initial form, the return after cancellation and the retry prompt can all use the same sign-up screen. In this example, the PASS Flow takes a reason for verification, completes when identity is confirmed and reports expiry as a direct Failure. Cancellation is already common to all Flows. The caller decides what the person sees while waiting and where they return.
 
 ## One design, three editing modes
 
-**Flows are the source of the design.** Scenario and User Flow are editable views of the same work. Saving a named path should preserve which path to show without copying its screens, conditions or calls.
+**Flows are the source of the design.** Scenario and User Flow are editable views of the same work. When designers start with a path, record the steps in a provisional Flow without asking them to settle reuse or draw screens. Keep the links to each step as it moves to its final Flow. Each Flow still belongs to one Feature. Moving it to another Feature changes its grouping alone.
+
+Keep **the original expectation** distinct from **the path the current Flows produce**. For example, save who is signing up, where they start, the choices and visible steps in order, and the expectation that their entries survive cancellation. Link the steps to the design without copying screens, conditions or calls. Edits, extraction and external saves must preserve that expectation until the designer changes it explicitly. Flag any lost or ambiguous links for review. If a designer starts with a Flow and has recorded no expectations, leave the comparison open. Switching modes, selecting a visit or running a comparison leaves Git unchanged.
 
 | Mode | Designing sign-up with PASS, a Korean identity verification service |
 | --- | --- |
@@ -66,6 +75,13 @@ The editor should preserve four things as designers move between modes.
 4. **[Show open decisions.](product-plan.md#task-1a "Distinguishing valid designs, open decisions and reference errors")** If the options after expiration are undecided, leave them open and continue designing the other screens.
 
 For example, add a message in Scenario only for the return to sign-up after cancellation. User Flow should show it only on that branch. Flow should select the sign-up cancellation handler and screen state. The shared verification Flow and account recovery path stay unchanged. Undo in any mode should remove the change from all three.
+
+<a id="examples"></a>
+
+### Cases that look alike on screen
+
+- In the [biometric payment example](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/docs/en/06-example.md#L27-L104 "Follow a fingerprint prompt through a screenless biometric Flow"), the person sees payment confirmation and the fingerprint prompt. The invisible choice of authentication method stays in Flow. The payment Flow can receive `LockedOut` from fingerprint authentication and offer a password, even though the intermediate Flow does not declare this Failure.
+- In [the Journal example](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/examples/journal/README.en.md#L5-L11 "Compare the destinations after creating and editing an entry"), both saves show the entry. Saving a new entry [closes composition and hands off to the reader](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/examples/journal/src/features/JournalFeature/flows/ComposeFlow/ComposeFlow.ts#L79-L89 "Completion with explicit release and Handoff to ReadFlow"). Back returns to the library. For an existing entry, [the reader invokes editing](https://github.com/taeyoon0137/flow/blob/1f990aedf9821aadb92403b947be8a5f987d7f7e/examples/journal/src/features/JournalFeature/flows/ReadFlow/ReadFlow.ts#L52-L61 "ReadFlow invokes EditFlow and remains available"). Saving updates that same reader. Matching screens alone cannot identify shared steps or decide who receives a result.
 
 ## Screens and UI elements
 
@@ -98,7 +114,7 @@ For audio playback alone, attach the action to the Flow without creating an empt
 
 Every project should be usable as a **design package**. Its authors decide what to expose. Other projects use the public contracts to design their own experiences. Following a path into a dependency should leave its source read-only in the consuming project.
 
-- **PASS identity verification.** A project exposes a verification Flow. Sign-up and account recovery each make a Nested Invocation. On cancellation, one returns to the sign-up form and the other to the account lookup screen. Neither caller needs to know the sequence of verification screens.
+- **PASS identity verification.** A project exposes a verification Flow. Sign-up and account recovery each invoke it. On cancellation, one returns to the sign-up form and the other to the account lookup screen. Neither caller needs to know the sequence of verification screens.
 - **Design systems.** A project exposes components, tokens and assets. A consuming screen connects a field's public properties and events to its own state and behavior. A Flow that uses a shared screen determines when to present it.
 
 The messages and branches illustrate design choices. They make no claims about the actual service's API or policies.
@@ -115,7 +131,7 @@ The messages and branches illustrate design choices. They make no claims about t
 
 Reflect existing policies when they change the available choices. For example, design how to show the time left before another attempt, leaving the duration open if it has yet to be set.
 
-A Git review should reveal which paths through a task changed. An agent should be able to read the same design, trace the user's path through connected Flows, screens and states, identify package versions and open decisions, and propose edits. Preserve those relationships in a JSON or YAML handoff.
+A Git review should reveal which paths through a task changed. An agent should be able to read the same design, trace the user's path through connected Flows, screens and states, identify package versions and open decisions, and propose edits. Preserve those relationships in a JSON or YAML handoff. Distinguish the designer’s expectation from what the saved Flows currently produce, and point to the first difference.
 
 Start an agent task from the designer's selection. For instance, “Do people keep their entries when they cancel verification during sign-up?” The agent should point to the call site and the state on return, or flag an open decision if the design leaves it unspecified. A proposed change should identify affected paths and shared definitions. Designers must be able to review and undo applied changes.
 
@@ -142,6 +158,8 @@ The latest valid save in the open working tree determines the result. Coordinati
 Check the actual screen and change indication against the source diff and the reopened design. File watcher events alone cannot demonstrate a visible update.
 
 ## Existing foundations and review order
+
+The table describes the [reviewed baseline](../roadmap/README.md#baseline "Versions of the app and engine used for review"). The [review of unmerged drafts](../roadmap/draft-review.md#summary "What to retain and what to revisit in each draft") records reusable work and gaps separately.
 
 | Order | Evidence in the repository | What to establish next |
 | --- | --- | --- |
