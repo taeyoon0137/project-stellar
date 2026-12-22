@@ -214,6 +214,9 @@ pub fn parse_resolution(text: &str) -> Result<Resolution, String> {
             let hex = other
                 .strip_prefix("custom:")
                 .ok_or_else(|| format!("알 수 없는 해결 action: {other}"))?;
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("custom 값 16진수".into());
+            }
             if hex.len() % 2 != 0 {
                 return Err("custom 값 16진수 길이".into());
             }
