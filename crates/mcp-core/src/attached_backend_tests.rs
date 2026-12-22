@@ -107,6 +107,7 @@ fn attached_server_lists_edit_tools_and_forwards_calls_to_the_app() {
     );
     let reply = write(&handle(&mut server, &misspelled).unwrap());
     assert!(reply.contains("invalid-arguments"), "{reply}");
+    assert!(!reply.contains("external"), "{reply}");
     let begin = format!(
         r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"_meta":{{"progressToken":2}},"name":"document.begin_agent_edit","arguments":{{"document":"{DOC}","targets":["{NODE}"],"description":"작업"}}}}}}"#
     );

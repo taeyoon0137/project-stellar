@@ -52,9 +52,8 @@ impl fmt::Display for ScopeError {
             ScopeError::UnknownResource => f.write_str("정의되지 않은 resource입니다"),
             ScopeError::MalformedUri => f.write_str("URI 형식이 올바르지 않습니다"),
             ScopeError::ForeignDocument => f.write_str("승인된 프로젝트의 문서가 아닙니다"),
-            ScopeError::UndeclaredArgument { key } => {
-                write!(f, "선언되지 않은 tool 인자입니다: {key:?}")
-            }
+            // The key is client input, so the message stays fixed (ADR-0085).
+            ScopeError::UndeclaredArgument { .. } => f.write_str("선언되지 않은 tool 인자입니다"),
             ScopeError::ForeignProject => f.write_str("승인된 프로젝트 밖의 내용입니다"),
             ScopeError::ForeignSession => f.write_str("다른 세션의 내용입니다"),
         }
