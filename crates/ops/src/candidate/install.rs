@@ -104,33 +104,28 @@ pub fn install_driver(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(InstallError::Io(e)),
     };
+    // 손실 변환 문자열은 줄이 있는지 볼 때만 씁니다. 쓸 때는 UTF-8이 아닌 bytes도 그대로 둡니다.
     let text = existing
         .as_deref()
         .map(String::from_utf8_lossy)
-        .unwrap_or_default()
-        .into_owned();
+        .unwrap_or_default();
     let missing: Vec<String> = attributes_lines()
         .into_iter()
         .filter(|line| !text.lines().any(|l| l.trim() == line))
         .collect();
     let present = missing.is_empty();
     if !present {
-        let mut next = text.clone();
-        if !next.is_empty() && !next.ends_with('\n') {
-            next.push('\n');
+        let mut next = existing.clone().unwrap_or_default();
+        if !next.is_empty() && !next.ends_with(b"\n") {
+            next.push(b'\n');
         }
         for line in &missing {
-            next.push_str(line);
-            next.push('\n');
+            next.extend_from_slice(line.as_bytes());
+            next.push(b'\n');
         }
         let expected = existing.as_deref().map(ContentHash::compute);
-        source_file::write_checked(
-            &attributes_path,
-            next.as_bytes(),
-            expected,
-            MAX_ATTRIBUTES_BYTES,
-        )
-        .map_err(InstallError::Io)?;
+        source_file::write_checked(&attributes_path, &next, expected, MAX_ATTRIBUTES_BYTES)
+            .map_err(InstallError::Io)?;
     }
     Ok(InstallReport {
         config_changed: changed,
@@ -214,6 +209,18 @@ pub(crate) mod tests {
             2,
             "두 번째 실행은 config를 쓰지 않음"
         );
+    }
+
+    #[test]
+    fn install_keeps_attribute_bytes_that_are_not_utf8() {
+        let dir = TempDir::new("install-bytes");
+        scaffold_project(&dir.path);
+        let path = dir.path.join(".gitattributes");
+        let original = b"# caf\xe9\n* text=auto\n";
+        std::fs::write(&path, original).unwrap();
+        let git = FakeGit::default();
+        install_driver(&git, &dir.path, "stellar merge-driver %O %A %B %P").unwrap();
+        assert!(std::fs::read(&path).unwrap().starts_with(original));
     }
 
     #[test]
