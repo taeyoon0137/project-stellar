@@ -446,12 +446,8 @@ impl Generator<'_> {
                 matrix_finding("grid-column-start", "grid-placement", reason),
             );
         }
-        let rows = plan
-            .cells
-            .iter()
-            .map(|cell| cell.row as usize + 1)
-            .max()
-            .unwrap_or(0);
+        // 아래에서 track마다 `column(at:)`·`row(at:)`를 부르므로 빈 grid도 한 행을 냅니다(행이 없으면 열도 없음).
+        let rows = plan.rows.len().max(1);
         let columns = plan.columns.len();
         let mut names = Vec::new();
         for (position, cell) in plan.cells.iter().enumerate() {

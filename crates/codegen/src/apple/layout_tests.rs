@@ -222,6 +222,44 @@ pub(crate) fn layout_fixture() -> Fixture {
     }
 }
 
+/// 1 Frame(grid) 하나와 Text item(2부터)만 있는 fixture.
+pub(crate) fn grid_fixture(grid: LayoutStyle, items: Vec<LayoutStyle>) -> Fixture {
+    let mut root = LayoutNode::new(sid(1)).with_style(grid);
+    let mut nodes = Vec::new();
+    let mut view = vec![node(1, None, ElementKind::FRAME)];
+    let mut texts = BTreeMap::new();
+    for (order, style) in items.into_iter().enumerate() {
+        let id = order as u8 + 2;
+        root = root.with_child(sid(id), key(order as u32 + 1));
+        nodes.push(
+            LayoutNode::new(sid(id))
+                .with_style(style)
+                .with_content(text_content(20.0, 16.0)),
+        );
+        view.push(node(id, Some(1), ElementKind::TEXT));
+        texts.insert(sid(id), format!("item {id}"));
+    }
+    nodes.insert(0, root);
+    Fixture {
+        view: ViewModel {
+            nodes: view,
+            ..ViewModel::default()
+        },
+        layout: LayoutInput::new(sid(1), nodes),
+        texts,
+        ..layout_fixture()
+    }
+}
+
+/// `grid-column: <start> / span <span>; grid-row: <row>`.
+pub(crate) fn placed(start: i16, span: u16, row: i16) -> LayoutStyle {
+    css(|s| {
+        s.grid_column_start = GridLine::Line(start);
+        s.grid_column_end = GridLine::Span(span);
+        s.grid_row_start = GridLine::Line(row);
+    })
+}
+
 fn layout_codes(export: &AppleExport) -> BTreeSet<(u8, &'static str, &'static str)> {
     export
         .notes
@@ -364,6 +402,48 @@ fn layout_findings_follow_appkit_rules() {
     ));
     assert!(source.contains("grid.column(at: 0).width = 100"));
     assert!(source.contains("grid.row(at: 0).height = 40"));
+}
+
+#[test]
+fn grid_keeps_explicit_rows_and_reports_placements_the_target_cannot_hold() {
+    let fixed = |size: f32| TrackSize::length(len(size));
+    let grid = css(|s| {
+        s.display = Display::Grid;
+        s.grid_template_columns = vec![fixed(100.0), fixed(50.0)];
+        s.grid_template_rows = vec![fixed(10.0), fixed(20.0), fixed(30.0)];
+    });
+    let placement = (1, "grid-column-start", "grid-placement");
+    // item이 없는 명시 행도 냅니다. NSGridView는 없는 행에 `row(at:)`를 부르면 실행 중 멈춥니다.
+    let first_row = grid_fixture(grid.clone(), vec![placed(1, 1, 1)]);
+    let export = ui(&first_row, &fx::mac_profile(), AppleDialect::AppKit);
+    assert!(!layout_codes(&export).contains(&placement));
+    let empty = "NSGridCell.emptyContentView";
+    assert!(
+        export.source.contains(&format!(
+            "NSGridView(views: [[cell1, {empty}], [{empty}, {empty}], [{empty}, {empty}]])"
+        )),
+        "{}",
+        export.source
+    );
+    assert!(export.source.contains("grid.row(at: 2).height = 30"));
+    let export = ui(&first_row, &fx::ios_profile(), AppleDialect::SwiftUi);
+    assert_eq!(export.source.matches("GridRow {").count(), 3);
+    assert!(export
+        .source
+        .contains("Color.clear.frame(height: 30).gridCellUnsizedAxes(.horizontal)"));
+    // 겹치는 칸은 한 행의 열 수를 바꾸므로, 상한을 넘는 grid는 빈 칸이 너무 많아 문서 순서로 내고 진단합니다.
+    for items in [
+        vec![placed(1, 2, 1), placed(2, 1, 1)],
+        vec![placed(1, 65_534, 32_767)],
+    ] {
+        let fixture = grid_fixture(grid.clone(), items);
+        for (profile, dialect) in [
+            (fx::ios_profile(), AppleDialect::SwiftUi),
+            (fx::mac_profile(), AppleDialect::AppKit),
+        ] {
+            assert!(layout_codes(&ui(&fixture, &profile, dialect)).contains(&placement));
+        }
+    }
 }
 
 #[test]

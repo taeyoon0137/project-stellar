@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::tests::{compose, static_check, GOLDEN};
 use super::*;
-use crate::apple::layout_tests::layout_fixture;
+use crate::apple::layout_tests::{grid_fixture, layout_fixture, placed};
 use crate::apple::ui_tests::check_golden;
 use crate::fixture::{sid, Fixture};
 
@@ -133,4 +133,22 @@ fn layout_findings_follow_compose_rules() {
     // baseline row는 alignByBaseline.
     assert!(source.contains(".alignByBaseline()"));
     static_check(source);
+}
+
+#[test]
+fn zero_fr_columns_do_not_emit_a_weight() {
+    // `Modifier.weight`는 0보다 큰 값만 받고 아니면 실행 중 예외를 던집니다.
+    use stellar_core_types::value::FiniteF32;
+    use stellar_layout::style::{Display, LayoutStyle, TrackSize};
+    let grid = LayoutStyle {
+        display: Display::Grid,
+        grid_template_columns: vec![
+            TrackSize::fr(FiniteF32::ZERO),
+            TrackSize::fr(FiniteF32::new(1.0).expect("유한")),
+        ],
+        ..LayoutStyle::default()
+    };
+    let export = compose(&grid_fixture(grid, vec![placed(1, 1, 1), placed(2, 1, 1)]));
+    assert!(!export.source.contains("weight(0"), "{}", export.source);
+    static_check(&export.source);
 }

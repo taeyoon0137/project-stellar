@@ -20,7 +20,7 @@ use stellar_accessibility::node::{ActionKind, ActionTarget};
 use stellar_core_types::typed_value::TypedValue;
 use stellar_layout::style::{
     ContentAlignment, FlexWrap, ItemAlignment, LayoutStyle, LengthPercentageAuto, MaxSize,
-    Position, Size,
+    Position, Size, TrackSize,
 };
 use stellar_target_profile::builtin::properties as p;
 use stellar_target_profile::capability::{CapabilityStatus, CapabilitySubject};
@@ -765,12 +765,7 @@ impl Generator<'_> {
                     );
                 }
                 self.grid_tracks_findings(index, plan);
-                let rows = plan
-                    .cells
-                    .iter()
-                    .map(|cell| cell.row as usize + 1)
-                    .max()
-                    .unwrap_or(0);
+                let rows = plan.rows.len();
                 let columns = plan.columns.len();
                 let mut body = Vec::new();
                 let available = grid_available(self.apple);
@@ -795,14 +790,14 @@ impl Generator<'_> {
                         .collect();
                     for cell in row_cells {
                         while column < cell.column as usize {
-                            row_lines.extend(self.empty_cell(available));
+                            row_lines.extend(self.empty_cell(plan, row, column, available));
                             column += 1;
                         }
                         row_lines.extend(self.cell_lines(index, cell, plan, available));
                         column += cell.column_span as usize;
                     }
                     while column < columns {
-                        row_lines.extend(self.empty_cell(available));
+                        row_lines.extend(self.empty_cell(plan, row, column, available));
                         column += 1;
                     }
                     if available {
@@ -904,12 +899,47 @@ impl Generator<'_> {
         }
     }
 
-    fn empty_cell(&self, available: bool) -> Vec<String> {
-        if available {
-            vec!["Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])".to_string()]
-        } else {
-            vec!["Color.clear.frame(width: 0, height: 0)".to_string()]
+    /// 빈 칸. 고정 track의 크기를 정할 item이 없으면(그 열에 한 칸짜리 item이 없거나 그 행이 비었으면) 빈 칸이 정합니다.
+    fn empty_cell(
+        &self,
+        plan: &crate::apple::native::GridPlan,
+        row: usize,
+        column: usize,
+        available: bool,
+    ) -> Vec<String> {
+        let fixed = |track: &TrackSize| match track_kind(track) {
+            TrackKind::Fixed(size) => Some(size),
+            _ => None,
+        };
+        let sized_column = plan
+            .cells
+            .iter()
+            .any(|cell| cell.column as usize == column && cell.column_span == 1);
+        let sized_row = plan.cells.iter().any(|cell| cell.row as usize == row);
+        let width = fixed(&plan.columns[column]).filter(|_| !sized_column);
+        let height = fixed(&plan.rows[row]).filter(|_| !sized_row);
+        if !available {
+            return vec![format!(
+                "Color.clear.frame(width: {}, height: {})",
+                px(width.unwrap_or(0.0)),
+                px(height.unwrap_or(0.0))
+            )];
         }
+        let (frame, unsized_axes) = match (width, height) {
+            (None, None) => (String::new(), "[.horizontal, .vertical]"),
+            (Some(width), None) => (format!(".frame(width: {})", px(width)), ".vertical"),
+            (None, Some(height)) => (format!(".frame(height: {})", px(height)), ".horizontal"),
+            (Some(width), Some(height)) => {
+                return vec![format!(
+                    "Color.clear.frame(width: {}, height: {})",
+                    px(width),
+                    px(height)
+                )]
+            }
+        };
+        vec![format!(
+            "Color.clear{frame}.gridCellUnsizedAxes({unsized_axes})"
+        )]
     }
 
     fn cell_lines(
@@ -946,9 +976,11 @@ impl Generator<'_> {
                 fixed.push(format!("height: {}", px(height)));
             }
         }
+        // 고정·유연 frame이 칸을 채우므로 칸 안 위치는 item의 `gridCellAnchor`가 아니라 이 frame의 정렬이 정합니다.
+        let (parent, child) = (self.style(grid), self.style(cell.child));
         let (h, v) = (
-            item_edge(self.style(grid).justify_items),
-            item_edge(self.style(grid).align_items),
+            item_edge(justify_alignment(parent, child)),
+            item_edge(self_alignment(parent, child)),
         );
         let alignment = swiftui_alignment(h, v);
         if flexible {
