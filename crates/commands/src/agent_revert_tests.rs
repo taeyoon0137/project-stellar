@@ -98,6 +98,32 @@ fn context_edit_reverts_with_the_rest_of_the_batch() {
     assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
     run(&mut state, &plan);
     assert_eq!(state.model().context(), &baseline);
+
+    let rename = |name: &str| {
+        edit(ContextEdit::RenameKey {
+            key: sid(970),
+            name: name.into(),
+        })
+    };
+    let batch = apply(&mut state, 2, vec![rename("agent")]);
+    user(&mut state, rename("user"));
+    let plan = plan_revert(&state, &[&batch], &BTreeSet::new()).unwrap();
+    assert!(plan.commands.is_empty());
+    assert_eq!(plan.conflicts[0].kind, ConflictKind::ChangedLater);
+    assert!(!plan.conflicts[0].included);
+
+    // Undoing a created key would also delete what the user attached to it later.
+    let created = state.model().context().key(sid(970)).unwrap().clone();
+    let mut state = DocumentState::new(small_model());
+    let batch = apply(&mut state, 3, vec![edit(ContextEdit::CreateKey(created))]);
+    let require = ContextEdit::AddRequirement {
+        component: sid(990),
+        key: sid(970),
+    };
+    user(&mut state, edit(require));
+    let plan = plan_revert(&state, &[&batch], &BTreeSet::new()).unwrap();
+    assert!(plan.commands.is_empty());
+    assert_eq!(plan.conflicts[0].kind, ConflictKind::ChangedLater);
 }
 
 #[test]

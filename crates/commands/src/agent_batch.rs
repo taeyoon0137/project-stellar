@@ -22,13 +22,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hasher};
 
 use stellar_core_types::ids::StableId;
-use stellar_core_types::property::PropertyPath;
+use stellar_core_types::property::{PathSegment, PropertyPath};
+use stellar_document::context::provision::PROVISION_VALUE;
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{ModifierId, ModifierStack};
 use stellar_document::record_codec::encode_node_record;
 
 use crate::change::{node_keys, ChangeSet};
 use crate::codec::Writer;
+use crate::context::CONTEXT_KEY_PATH;
 use crate::property::read_property;
 use crate::transaction::{AppliedTransaction, CommandTransaction};
 
@@ -120,6 +122,27 @@ fn defines(model: &DocumentModel, id: StableId) -> bool {
             .any(|page| page.id == id || page.views.iter().any(|view| view.id == id))
 }
 
+/// Whether `path` addresses Component Context state, which lives outside node records.
+pub(crate) fn is_context_path(path: &PropertyPath) -> bool {
+    matches!(path.keys(), [CONTEXT_KEY_PATH | PROVISION_VALUE])
+}
+
+/// Context key, provision, or membership of a key in a requirement or Slot list.
+fn context_fingerprint(model: &DocumentModel, path: &PropertyPath) -> ValueFingerprint {
+    let (set, root) = (model.context(), path.root());
+    let value = match path.tail() {
+        Some(PathSegment::Key(id)) => {
+            let listed = |keys: &BTreeSet<StableId>| keys.iter().any(|key| key.to_string() == *id);
+            (listed(set.requirements(root)) || listed(set.slot_keys(root))).then(Vec::new)
+        }
+        _ if path.keys() == [PROVISION_VALUE] => set.provision(root).map(|p| p.encode()),
+        _ => set.key(root).map(|key| key.encode()),
+    };
+    value.map_or(ValueFingerprint::Absent, |value| {
+        ValueFingerprint::of("context", &[&path.to_canonical_bytes(), &value])
+    })
+}
+
 /// 지문 key 하나의 현재 값 지문. `owner`는 root가 node가 아닐 때(modifier 속성) 소유 node입니다.
 ///
 /// - node root, key 하나: 등록된 속성이면 그 값(부모·순서 포함), 아니면(layout longhand 등) node 레코드 전체.
@@ -131,6 +154,9 @@ pub fn fingerprint(
     path: &PropertyPath,
     owner: Option<StableId>,
 ) -> ValueFingerprint {
+    if is_context_path(path) {
+        return context_fingerprint(model, path);
+    }
     let root = path.root();
     if let Some(record) = model.record(root) {
         let [key] = path.keys() else {
