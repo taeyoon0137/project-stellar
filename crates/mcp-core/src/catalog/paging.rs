@@ -228,7 +228,24 @@ pub fn read_result(uri: &str, content: &JsonValue) -> JsonValue {
     )])
 }
 
-/// page resource URI의 query(`?cursor=..&limit=..`)를 해석합니다. 그 밖의 key·중복은 거부합니다.
+/// `%XX`를 풉니다. 잘못된 escape이거나 UTF-8이 아니면 `None`입니다.
+fn percent_decoded(value: &str) -> Option<String> {
+    let mut bytes = value.bytes();
+    let mut out = Vec::with_capacity(value.len());
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            out.push(byte);
+            continue;
+        }
+        let mut digit = || (bytes.next()? as char).to_digit(16);
+        let (high, low) = (digit()?, digit()?);
+        out.push((high * 16 + low) as u8);
+    }
+    String::from_utf8(out).ok()
+}
+
+/// page resource URI의 query(`?cursor=..&limit=..`)를 해석합니다. 그 밖의 key·중복은 거부합니다. cursor의 `:`는 URI
+/// template 확장(RFC 6570)이 `%3A`로 바꾸므로 percent encoding을 풀어 읽습니다.
 pub fn parse_page_query(uri: &str) -> Result<(String, PageRequest), PageError> {
     let (base, query) = match uri.split_once('?') {
         None => return Ok((uri.to_string(), PageRequest::default())),
@@ -239,7 +256,7 @@ pub fn parse_page_query(uri: &str) -> Result<(String, PageRequest), PageError> {
         let (key, value) = pair.split_once('=').ok_or(PageError::InvalidCursor)?;
         match key {
             "cursor" if request.cursor.is_none() && !value.is_empty() => {
-                request.cursor = Some(value.to_string());
+                request.cursor = Some(percent_decoded(value).ok_or(PageError::InvalidCursor)?);
             }
             "limit" if request.limit.is_none() => {
                 let canonical = !value.is_empty()
@@ -476,6 +493,15 @@ mod tests {
                     limit: Some(50)
                 }
             )
+        );
+        // URI template 확장(RFC 6570)이 바꾼 `:`도 같은 cursor입니다.
+        assert_eq!(
+            parse_page_query("stellar://documents/d?cursor=p1.3.d.g1%3Asha256%3Aab")
+                .unwrap()
+                .1
+                .cursor
+                .as_deref(),
+            Some("p1.3.d.g1:sha256:ab")
         );
         assert_eq!(
             parse_page_query("stellar://documents/d").unwrap().1,
