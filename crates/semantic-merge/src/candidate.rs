@@ -33,6 +33,7 @@ use std::fmt;
 
 use stellar_semantic_diff::change::{Position, SemanticChange};
 use stellar_semantic_diff::core_types::ids::StableId;
+use stellar_semantic_diff::core_types::property::PropertyKey;
 use stellar_semantic_diff::diff::diff;
 use stellar_semantic_diff::keys;
 use stellar_semantic_diff::snapshot::SemanticSnapshot;
@@ -40,7 +41,9 @@ use stellar_semantic_diff::validate::override_member;
 use stellar_semantic_diff::validate::{introduced_violations, SnapshotViolation};
 use stellar_semantic_diff::value::SemanticValue;
 
-use crate::merge::{mentions, merge};
+use crate::merge::{
+    listed, member_list_key, members_by_list, membership, mentions, merge, merge_member_order,
+};
 use crate::model::ConflictKind;
 use crate::model::{ConflictTarget, SideState};
 use crate::model::{MergeError, MergeInput, MergeResult, SemanticConflict};
@@ -371,6 +374,47 @@ impl Edit<'_> {
         self.set_unit(key, state)?;
         self.set_source(key, Some(source));
         Ok(())
+    }
+
+    /// `owner`의 정의 목록([`member_list_key`])을 C에 있는 소속 객체와 맞춥니다(SM-1). 지금 목록의 순서를 지키고,
+    /// 없어진 객체는 빼고, 빠진 소속 객체는 `sides` 목록에서 앞에 있던 객체 뒤에 넣습니다. 맞추지 않으면 해결한
+    /// 결과가 지운 객체를 가리키거나 받아들인 객체를 빠뜨려 쓰기 조건이 막습니다.
+    fn settle_list(
+        &mut self,
+        (owner, key): (StableId, PropertyKey),
+        sides: [Option<Side>; 2],
+        source: Source,
+    ) -> Result<(), ResolutionError> {
+        let snapshot = &self.candidate.snapshot;
+        let Some(object) = snapshot
+            .get(owner)
+            .filter(|object| member_list_key(object.kind()) == Some(key))
+        else {
+            return Ok(());
+        };
+        let path = object.path(&[key]);
+        let Some(current) = listed(snapshot, object, &path) else {
+            return Ok(());
+        };
+        let [a, b] = sides.map(|side| match side {
+            Some(side) => listed(side_snapshot(&self.candidate.input, side), object, &path),
+            None => Some(current),
+        });
+        let (Some(a), Some(b)) = (a, b) else {
+            return Ok(());
+        };
+        let members = members_by_list(snapshot)
+            .remove(&(owner, key))
+            .unwrap_or_default();
+        let (list, _) = merge_member_order(current, a, b, &members, true);
+        if current == list.as_slice() {
+            return Ok(());
+        }
+        self.place(
+            &(owner, ConflictTarget::Property(path)),
+            SideState::Value(Some(SemanticValue::Ids(list))),
+            source,
+        )
     }
 
     /// Property 삭제 쪽 해결(전용 종류 7·9) 뒤, C에서 목록에 없는 Property를 가리키는 사용을 지웁니다.
@@ -778,7 +822,34 @@ fn resolve(
             (state, source)
         }
     };
+    let listed_in = |edit: &Edit<'_>| edit.candidate.snapshot.get(key.0).and_then(membership);
+    let before = listed_in(edit);
     edit.place(key, state, source)?;
+    match &key.1 {
+        ConflictTarget::Object => {
+            let after = listed_in(edit);
+            let side = match source {
+                Source::Base => Some(Side::Base),
+                Source::A => Some(Side::Ours),
+                Source::B => Some(Side::Theirs),
+                Source::Auto | Source::Custom => None,
+            };
+            for list in before.into_iter().chain(after).collect::<BTreeSet<_>>() {
+                edit.settle_list(list, [None, side], source)?;
+            }
+        }
+        // 사용자가 직접 적은 목록(custom)은 고치지 않습니다. 맞지 않으면 쓰기 조건이 알립니다.
+        ConflictTarget::Property(path) if source != Source::Custom => {
+            if let [list] = path.keys() {
+                edit.settle_list(
+                    (key.0, *list),
+                    [Some(Side::Ours), Some(Side::Theirs)],
+                    source,
+                )?;
+            }
+        }
+        ConflictTarget::Property(_) | ConflictTarget::Position => {}
+    }
     if matches!(
         conflict.kind,
         ConflictKind::ComponentPropertyRemovedVsOverride | ConflictKind::DrillingChainBreak
@@ -792,7 +863,7 @@ fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::merge::tests::{base, edit, set};
+    use crate::merge::tests::{base, edit, pages, set};
     use crate::model::tests::text;
     use stellar_semantic_diff::keys;
 
@@ -813,5 +884,63 @@ mod tests {
         assert_eq!(candidate.input().ours, before_a);
         assert_ne!(candidate.snapshot(), &before_a);
         assert_ne!(candidate.snapshot(), &before_b);
+    }
+
+    /// 첫 conflict를 `resolution`으로 해결한 C가 쓰기 조건을 통과하고, 역 command가 원래 C를 되돌립니다.
+    fn resolved(
+        base: &SemanticSnapshot,
+        ours: &SemanticSnapshot,
+        theirs: &SemanticSnapshot,
+        resolution: Resolution,
+    ) -> SemanticSnapshot {
+        let mut candidate = CandidateSnapshot::build(MergeInput {
+            base: base.clone(),
+            ours: ours.clone(),
+            theirs: theirs.clone(),
+        })
+        .unwrap();
+        let original = candidate.clone();
+        let conflict = candidate.conflicts()[0].clone();
+        let inverse = candidate
+            .apply(&CandidateCommand::Resolve {
+                object: conflict.object,
+                target: conflict.target,
+                resolution,
+            })
+            .unwrap();
+        let merged = candidate.validate().unwrap().snapshot().clone();
+        candidate.apply(&inverse).unwrap();
+        assert_eq!(candidate, original);
+        merged
+    }
+
+    #[test]
+    fn deleting_a_conflicted_page_also_removes_it_from_the_page_list() {
+        let base = pages(&[(2, &[3]), (4, &[])]);
+        let ours = pages(&[(2, &[3])]);
+        let theirs = edit(&base, 4, |o| set(o, keys::DISPLAY_NAME, text("renamed")));
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseOurs),
+            ours
+        );
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseTheirs),
+            theirs
+        );
+    }
+
+    #[test]
+    fn choosing_one_page_order_keeps_the_page_the_other_side_added() {
+        let base = pages(&[(2, &[3]), (4, &[5]), (6, &[7])]);
+        let ours = pages(&[(4, &[5]), (2, &[3]), (6, &[7])]);
+        let theirs = pages(&[(50, &[51]), (2, &[3]), (6, &[7]), (4, &[5])]);
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseOurs),
+            pages(&[(50, &[51]), (4, &[5]), (2, &[3]), (6, &[7])])
+        );
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseTheirs),
+            theirs
+        );
     }
 }

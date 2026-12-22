@@ -219,7 +219,7 @@ fn same_new_value(a: &SemanticChange, b: &SemanticChange) -> bool {
 }
 
 /// owner 종류의 정의 목록 key: 문서의 페이지 목록, 페이지의 View 목록, 컴포넌트의 Slot 목록.
-fn member_list_key(kind: ObjectKind) -> Option<PropertyKey> {
+pub(crate) fn member_list_key(kind: ObjectKind) -> Option<PropertyKey> {
     match kind {
         ObjectKind::Document => Some(keys::DOCUMENT_PAGES),
         ObjectKind::Page => Some(keys::PAGE_VIEWS),
@@ -230,7 +230,7 @@ fn member_list_key(kind: ObjectKind) -> Option<PropertyKey> {
 
 /// 객체가 들어 있어야 하는 정의 목록 `(owner, 목록 key)`. semantic validator(XIV.5.3)의 소속 규칙과
 /// 같습니다: Page는 parent의 페이지 목록, View는 parent의 View 목록, Slot은 소유 컴포넌트의 Slot 목록.
-fn membership(object: &SemanticObject) -> Option<(StableId, PropertyKey)> {
+pub(crate) fn membership(object: &SemanticObject) -> Option<(StableId, PropertyKey)> {
     match (object.kind(), object.origin()) {
         (ObjectKind::Page, _) => object.parent().map(|p| (p, keys::DOCUMENT_PAGES)),
         (ObjectKind::View, _) => object.parent().map(|p| (p, keys::PAGE_VIEWS)),
@@ -249,7 +249,7 @@ fn is_member_list_path(kind: ObjectKind, path: &PropertyPath) -> bool {
 
 /// `snapshot`에서 `owner`와 같은 정체성 객체의 목록 값. 객체·속성이 없으면 빈 목록, Ids가 아닌 값이면
 /// `None`(정의 목록으로 병합하지 않고 원자 값으로 비교합니다).
-fn listed<'s>(
+pub(crate) fn listed<'s>(
     snapshot: &'s SemanticSnapshot,
     owner: &SemanticObject,
     path: &PropertyPath,
@@ -266,7 +266,7 @@ fn listed<'s>(
 }
 
 /// snapshot의 정의 목록별 소속 객체 `(owner, 목록 key) → 객체 집합`(객체를 한 번 순회).
-fn members_by_list(
+pub(crate) fn members_by_list(
     snapshot: &SemanticSnapshot,
 ) -> BTreeMap<(StableId, PropertyKey), BTreeSet<StableId>> {
     let mut out: BTreeMap<(StableId, PropertyKey), BTreeSet<StableId>> = BTreeMap::new();
@@ -314,7 +314,7 @@ fn anchored_runs(
 ///    순서로 둡니다.
 ///
 /// 정렬 집합·map만 쓰므로 비용은 목록 길이 합 n에 대해 O(n log n)입니다.
-fn merge_member_order(
+pub(crate) fn merge_member_order(
     base: &[StableId],
     ours: &[StableId],
     theirs: &[StableId],
@@ -1948,7 +1948,7 @@ pub(crate) mod tests {
 
     /// 문서 1의 정의 snapshot: `(페이지, [View])` 순서대로 페이지 목록·View 목록을 만들고, View `v`마다
     /// root Frame node `v + 100`을 둡니다.
-    fn pages(pages: &[(u64, &[u64])]) -> SemanticSnapshot {
+    pub(crate) fn pages(pages: &[(u64, &[u64])]) -> SemanticSnapshot {
         let document = sid(1);
         let origin = Origin::Document(document);
         let mut doc = SemanticObject::new(document, ObjectKind::Document, origin);
