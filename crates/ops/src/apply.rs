@@ -931,7 +931,7 @@ pub(crate) fn rejected_input(
 
 /// 적용 전 문서에서 잠긴 노드(또는 잠긴 조상 아래 노드)를 바꾼 결과의 첫 노드(D8).
 ///
-/// 그 노드의 레코드·modifier stack 변경, 삭제, 그 아래로의 삽입·이동을 거부합니다. 예외는 조상이 잠기지 않은
+/// 그 노드의 레코드·modifier stack·명시 layout 값 변경, 삭제, 그 아래로의 삽입·이동을 거부합니다. 예외는 조상이 잠기지 않은
 /// 노드의 `locked`만 바뀐 경우(잠금·잠금 해제 명령)입니다. 판정은 앱과 같은 `EditIntent::blocked_by`이며, 잠금
 /// 상태는 적용 전 레코드에서 `NodeLock::resolve`로 계산합니다(모델을 다시 만들지 않음). 적용 전 문서에 없던
 /// 노드(이번 transaction이 삽입한 노드)는 잠금 대상이 아니고, 그 부모만 검사합니다.
@@ -980,12 +980,18 @@ fn locked_change(
     }
     let old_stacks: HashMap<_, _> = before.modifier_stacks.iter().map(|s| (s.node, s)).collect();
     let new_stacks: HashMap<_, _> = after.modifier_stacks.iter().map(|s| (s.node, s)).collect();
+    let old_layouts: HashMap<_, _> = before.layout_records.iter().map(|r| (r.node, r)).collect();
+    let new_layouts: HashMap<_, _> = after.layout_records.iter().map(|r| (r.node, r)).collect();
     old_stacks
         .keys()
         .chain(new_stacks.keys())
+        .chain(old_layouts.keys())
+        .chain(new_layouts.keys())
         .copied()
         .find(|node| {
-            old_stacks.get(node) != new_stacks.get(node) && blocked(*node, EditIntent::Edit)
+            (old_stacks.get(node) != new_stacks.get(node)
+                || old_layouts.get(node) != new_layouts.get(node))
+                && blocked(*node, EditIntent::Edit)
         })
 }
 
@@ -1773,6 +1779,15 @@ mod tests {
         )
         .unwrap();
         let cases: Vec<(&str, Vec<CommandInput>, usize)> = vec![
+            (
+                "locked frame layout",
+                vec![CommandInput::SetLayoutProperty {
+                    node: t.p,
+                    property: "display".into(),
+                    value: "flex".into(),
+                }],
+                0,
+            ),
             ("잠긴 node 이름", vec![rename(t.p)], 0),
             (
                 "잠긴 조상 아래 손자 이름",
