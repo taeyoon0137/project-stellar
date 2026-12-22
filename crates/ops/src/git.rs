@@ -234,6 +234,14 @@ impl SourceUnit {
             ProjectFileClass::Stellar(StellarFileKind::Design)
                 if !path.starts_with(COMPONENTS_DIR.as_bytes()) =>
             {
+                // A document-wide stage must never select an independent Flow.
+                if path
+                    .strip_prefix(DESIGN_DIR.as_bytes())
+                    .and_then(|relative| std::str::from_utf8(relative).ok())
+                    .is_some_and(stellar_project::document_io::flow_source::is_flow_path)
+                {
+                    return Some(SourceUnit::File(GitPath::from_bytes(path)));
+                }
                 if let Some(component) = interface_component_path(path) {
                     return Some(SourceUnit::File(component));
                 }

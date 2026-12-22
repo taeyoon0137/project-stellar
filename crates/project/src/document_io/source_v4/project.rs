@@ -1662,6 +1662,15 @@ pub(crate) fn file_too_large(path: &str, len: u64) -> TextSourceError {
 /// 오류는 그 파일(합계 한도면 목록 순서로 처음 넘긴 파일) 경로와 `file-too-large` code를 붙입니다(ADR-0149 결정 5).
 /// AppleDouble 파일(`._` 이름과 그 머리)은 원본이 아니라 건너뜁니다.
 pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceError> {
+    read_matching(design, |_| true)
+}
+
+// All tracked sources count toward the project limit, including files owned by
+// another editor. Skip their contents before decoding or allocating strings.
+pub(crate) fn read_matching(
+    design: &Path,
+    include: impl Fn(&str) -> bool,
+) -> Result<BTreeMap<String, String>, TextSourceError> {
     if fs::symlink_metadata(design)?.file_type().is_symlink() {
         return Err(invalid("design 폴더가 symlink입니다"));
     }
@@ -1693,6 +1702,12 @@ pub fn read_dir(design: &Path) -> Result<BTreeMap<String, String>, TextSourceErr
     let mut budget = MAX_PROJECT_BYTES;
     let mut files = BTreeMap::new();
     for entry in entries {
+        if !include(&entry.relative) {
+            budget = budget
+                .checked_sub(entry.len)
+                .ok_or_else(|| invalid("Project size changed while reading sources"))?;
+            continue;
+        }
         // 목록 뒤에 파일이 커졌으면 storage의 크기 검사가 거부합니다.
         let limit = budget.min(MAX_INPUT_BYTES as u64);
         let bytes = source_file::read(&entry.path, limit)
@@ -1764,7 +1779,9 @@ pub fn check_write_sizes(
 
 /// 다중 파일 원본을 읽고 검증합니다.
 pub fn open_dir(design: &Path) -> Result<(TextProject, SpanTable), TextSourceError> {
-    let files = read_dir(design)?;
+    let files = read_matching(design, |path| {
+        !super::super::flow_source::is_flow_path(path)
+    })?;
     let project = decode(&files)?;
     Ok((project, spans(&files)))
 }

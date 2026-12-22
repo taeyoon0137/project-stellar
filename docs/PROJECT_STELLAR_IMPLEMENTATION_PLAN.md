@@ -3,7 +3,7 @@
 - 기준 아키텍처: `PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`
 - 기준일: 2026-06-23
 - 현재 진행 상황은 아래 WBS 표와 [작업 원장](../planning/task-status.yaml)에서 확인합니다.
-- 원자 작업 수: 1160개
+- 원자 작업 수: 1163개
 - 구현 Phase 수: 30개 (`I`\~`XXX`)
 - 초기 릴리스는 [기존 기술 게이트](#15-단계-완료-게이트 "초기 릴리스의 성능·보안·복구·패키징 조건")와 [에이전트 출시 전환](#agent-release "앱 내 에이전트, 외부 MCP와 스킬의 선행 작업")을 함께 적용합니다.
 - 작업 번호는 역사적 분류입니다. [제품 로드맵](roadmap/README.ko.md#scope "기능별 필수 사용 시점")에서 첫 출시와 후속 작업을 구분합니다.
@@ -567,6 +567,9 @@ V.10.8\~V.10.10은 2026-11-23에 text-source-codec lane이 임시 번호(TS-R2, 
 | V.10.8 | `[x]` | 컴포넌트·View 원본의 쓰기 버전을 v4로 올립니다(ADR-0077 결정 2, 명세 `docs/spec/text-source-v4.md`). 파일 키는 frame·payload·modifier metadata registry의 `name`을 조회해 쓰고 순서도 registry 순서이며, codec은 registry를 조회만 합니다. 값은 CSS 값 문법(`px`, `deg`, `color()`, `matrix()`, `transparent`)의 최단 왕복 표기만 받고, 묶음 `border`는 CSS longhand 열두 줄로 씁니다. 모든 node 종류와 modifier를 쓰고, View v1·v2와 컴포넌트 v1\~v3은 읽기 전용입니다. | `[DEV-MAC]` golden bytes 왕복, 모르는 키·값·비canonical 숫자·옛 버전 쓰기 거부, 리터럴이 아닌 override 값 쓰기 거부, golden의 registry 의존 키가 registry 조회로 채워짐, 비인접 줄 Git merge 깨끗·인접 줄 충돌. | V.10.2, IX.11.2, IX.11.3 |
 | V.10.9 | `[~]` | 글꼴·이미지 asset record와 문서별 Text style 표를 텍스트 asset catalog `design/assets/catalog.stellar.yaml` 하나로 옮기고, 다중 파일 원본의 문서·View는 catalog를 참조만 하게 합니다(ADR-0077 결정 1·3). catalog는 이미지 AssetRecord(출처 `none`·`project`·`external <지문> <이름>`), 등록 글꼴(ProjectFontRecord 필드·라이선스·글꼴 파일 AssetRecord), 문서별 Text style 표 전체를 담고, 여러 문서가 등록한 같은 글꼴은 file hash로 한 항목만 둡니다. 읽은 값은 binary record로 다시 인코딩해 원본 bytes와 같을 때만 받습니다. | `[DEV-MAC]` 이미지(외부 출처 포함)·글꼴·두 문서 style 표 정확 왕복, 참조 없는 글꼴·순서·모르는 field·버전 거부, 같은 hash 다른 record 거부, catalog를 포함한 다중 파일 corpus 왕복. | V.10.4, V.10.8 |
 | V.10.10 | `[~]` | node StableId에서 텍스트 원본 파일과 줄 범위를 찾는 core API(span table)와 CLI `stellar query <design 폴더> --source-span <node>`를 추가합니다(ADR-0077 결정 6). span은 codec이 쓴 텍스트나 디스크 bytes에서 최상위 `nodes` 목록 항목의 줄 범위(1부터, 끝 포함)이고 `$ref` 항목은 건너뜁니다. 없는 node는 종료 코드 66(`source-span-not-found`)입니다. UX WBS UX.7.5(원본 구획)의 코어 부분입니다. | `[DEV-MAC]` 디스크 `open_dir` span이 `encode` span과 같음, span이 가리키는 줄이 그 node 항목이고 그 안의 값이 `stellar query`의 generation 값과 같음. | V.10.4 |
+| V.10.11 | `[~]` | [2A.1 · 화면 없는 Flow의 파일 형식](roadmap/engine.ko.md#unit-2a-1 "한 PR 안에서 원본·저장·명령을 분리")을 `crates/project/src/document_io/`의 flow_source, mod, session, source_v4/project에서 구현합니다. 화면 원본 집합과 분리합니다. 기술 아키텍처 양쪽 판과 ADR-0173에 기록합니다. | `[DEV-MAC]` 화면 없이 두 호출자와 만료 문구 미정을 보존합니다. 문서 저장이 Flow를 삭제하지 않습니다. | V.10.1, V.10.8 |
+| V.10.12 | `[~]` | [2A.1 · Flow 저장과 Git 선택](roadmap/engine.ko.md#unit-2a-1 "한 정의만 저장하고 선택")을 `crates/ops/src/`의 flow_source, lib, git, candidate/session에서 구현합니다. | `[DEV-MAC]` 기존 해시와 맞을 때만 해당 파일을 쓰고 문서 선택이 Flow를 포함하지 않습니다. | V.10.1, XXIV.4.2 |
+| V.10.13 | `[~]` | [2A.1 · 화면 없는 Flow 명령](roadmap/engine.ko.md#unit-2a-1 "캐시 없이 명령으로 저장하고 다시 열기")을 `tools/stellar-cli/src/`의 flow_source, lib, cli와 한영 안내에서 제공합니다. roadmap의 engine·coverage 두 판에서 검증 범위를 기록합니다. | `[DEV-MAC]` 두 호출자가 같은 인증을 참조하고 각 취소 경로와 만료 문구 미정이 캐시 없는 재열기 뒤 유지됩니다. | XXIV.4.2, XXIV.4.3 |
 
 **Phase V 완료 조건:** 저장 fault matrix, migration golden test, 정상 세대 fallback을 통과합니다.
 

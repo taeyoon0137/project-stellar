@@ -102,6 +102,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "guides",
         "<경로> <문서 id> [--node <Frame id>]: 문서의 Frame 가이드·레이아웃 그리드(텍스트 원본 줄과 Frame 크기로 계산한 트랙)와 View 변수·Variant(값 문장·조건·진단)를 출력합니다(--node는 그 Frame만)",
     ),
+    ("flow-source", "list <project> | show <project> <id> | put <project> <source> [expected-hash]: read or save one Flow without a screen"),
     ("component-source", "create <폴더> <이름> <id> <root-id> | check <폴더> | resize <파일> <원본 hash> <너비> <높이> | set-fill <파일> <원본 hash> <none 또는 색 공간과 RGBA> | add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이> | delete <파일> <원본 hash>: 컴포넌트별 Free Frame 트리"),
     (
         "git",
@@ -255,6 +256,8 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         ("ci", crate::project_cmds::ci(rest))
     } else if command == "diff-summary" {
         ("diff-summary", crate::summary::run(rest))
+    } else if command == "flow-source" {
+        ("flow-source", crate::flow_source::run(rest))
     } else if command == "component-source" {
         ("component-source", crate::component_source::run(rest))
     } else if command == "git" {

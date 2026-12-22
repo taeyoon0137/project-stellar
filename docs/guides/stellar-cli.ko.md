@@ -72,6 +72,7 @@ cargo run -q -p stellar-cli -- --help
 | `diff-summary` | 없음 | `<base> <target> [--output <파일>] [--include-content]` | 요약 artifact |
 | `ci` | 없음 | `<경로>` | lockfile·문서·migration 검사 |
 | `apply` | 없음 | `<경로> <입력 파일 또는 -> [--dry-run]` | transaction 검증·저장 또는 diff |
+| `flow-source` | 없음 | `list <project>`, `show <project> <id>`, `put <project> <source> [expected-hash]` | [화면 없이 Flow 저장과 조회](#flow-source "기존 정의의 해시와 미정 상태") |
 | `component-source` | 없음 | `create <폴더> <이름> <id> <root-id>`, `check <폴더>`, `resize <파일> <원본 hash> <너비> <높이>`, `set-fill <파일> <원본 hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이>` | 컴포넌트별 파일 생성·라이브러리 재조립·root Frame 크기 수정·root Frame 채우기 수정·중첩 Free Frame 추가. [컴포넌트 원본 형식](../spec/component-source-v1.md "컴포넌트 파일의 구조와 편집 규칙") |
 | `text-source` | 없음 | `export <프로젝트> <새 파일>`, `check <파일>` | 단일 View 텍스트 원본 생성·읽기 전용 검사. [문법과 지원 범위](../spec/text-view-source-v1.md "단일 View 텍스트 형식과 제한") |
 | `export-web` | `export web` | `<경로> <문서 id> <View id> [--frame <Frame id>]` | 고정 Free Frame·Rectangle HTML+CSS·revision·진단. `--frame`은 View 안 Frame 하나의 subtree만 투영 |
@@ -128,6 +129,51 @@ root Frame·흐름 부모·숨긴 조상 처리는 앱과 다를 수 있습니�
   없습니다. 캔버스는 숨긴 조상이나 흐름 부모 아래 node의 이동도 거부하지만 `apply`는 거부하지 않습니다.
   잠긴 자손을 가진 subtree의 복제(`duplicate-subtree`)는 앱의 ⌘D·Option 드래그와 같이 허용합니다([ADR-0070 결정 5 잠금 규칙](../adr/ADR-0070-inspector-css-property-surface.md#decision "잠긴 자손이 있는 경우 복제와 삭제의 차이")).
   판정을 하나로 모으는 일은 [UX.3.11 잠금 판정 통합](../adr/ADR-0070-inspector-css-property-surface.md#개정2026-11-18-ux311 "편집 권한을 공통 함수로 판정한 개정 기록")이고, user command validator 거부([XIX.4.3 잠금 검사](../task-reports/XIX.4.3.md "잠긴 하위 트리의 사용자 명령 검증"))도 그 판정을 씁니다.
+
+<a id="flow-source"></a>
+
+### 화면 없는 Flow
+
+아직 화면이 없는 Stellar 프로젝트에서도 호출자가 정한 복귀 위치와 안내를 저장할 수 있습니다. 예를 들어 다음 가입 정의를 프로젝트 밖의 `signup.yaml`에 둡니다. `target`에는 공용 인증 Flow의 ID를 씁니다. 가상의 입력 이름만 사용합니다.
+
+```yaml
+format: stellar-flow
+schema_version: "1"
+id: 0195c530-3acd-7bc1-8414-c213f61cb952
+name: 가입
+feature: account
+entry: joinForm
+outcomes: {}
+calls:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb953
+    at: joinForm
+    target: 0195c530-3acd-7bc1-8414-c213f61cb951
+    input: {purpose: signUp}
+    on:
+      verified: {to: joinNext}
+      cancelled:
+        to: joinForm
+        retain: [alias]
+        notice: 가입 인증을 취소했습니다
+      expired:
+        to: joinForm
+        retain: [alias]
+        notice: ""
+        retry: same-call
+```
+
+```sh
+stellar flow-source put . ../signup.yaml
+stellar flow-source list .
+stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
+```
+
+`put`은 새 ID를 만들 때만 해시를 생략합니다. 수정할 때는 `show`의 `result.hash` 전체를 마지막 인자로 붙입니다. 저장된 파일이 달라졌다면 쓰기를 거부합니다. `show`는 저장된 원본만 읽습니다. 앱에서 편집 중인 내용은 포함하지 않습니다.
+
+- `outcomes`는 직접 내는 결과를 `completion` 또는 `failure`로 분류합니다. `cancelled`는 공통 실패입니다. 공용 정의에 직접 등록하지 않습니다.
+- `on`의 `notice: ""`는 문구 미정입니다. `notice`를 생략하면 안내가 없습니다. `retry: same-call`은 재시도 시 같은 호출 위치를 가리킵니다.
+- 인증 정의가 없으면 `issues`에 `missing-target`과 호출 ID가 남습니다. `not-directly-declared`는 직접 선언되지 않은 결과로, 전파 여부는 이 조회에서 판정하지 않습니다.
+- 로컬 CLI에만 제공됩니다. 앱 내 세션, MCP와 작업 스킬은 이 명령으로 권한을 얻지 않습니다.
 
 ### `help`
 

@@ -984,6 +984,7 @@ ProjectName/
 │   ├── pages/<page>/<view>.stellar.yaml
 │   ├── components/<name>-<hash12>.stellar.yaml
 │   ├── interfaces/<name>-<hash12>.stellar.yaml  # Optional
+│   ├── flows/<id>.stellar.yaml
 │   ├── tokens/<set>.stellar.yaml
 │   ├── assets/catalog.stellar.yaml
 │   └── context.stellar.yaml                     # Optional
@@ -999,6 +1000,8 @@ ProjectName/
 ```
 
 Recovery snapshots live outside the project folder in the operating system's Application Support or App Data directory.
+
+[Screenless Flow sources](guides/stellar-cli.md#flow-source "Save each Flow separately and resolve by ID") are optional. Definitions and call sites have distinct IDs. Document writes, deletion plans and document cache keys exclude these sources. An absent collection reads as empty. See the [Flow storage decision](adr/ADR-0173-flow-source.md "Restricted YAML and individual writes") for the internal format.
 
 ### 19.1 Projects and Git
 
