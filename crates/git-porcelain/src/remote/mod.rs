@@ -132,6 +132,8 @@ impl std::fmt::Debug for RemoteUrl {
 /// Git stderr처럼 URL이 섞인 임의 텍스트에도 씁니다. `scheme://` 뒤 authority(다음 `/`·공백·따옴표
 /// 전까지)에 `@`가 있으면 마지막 `@` 앞 전체를 가립니다. scp 형식(`git@host:path`)의 사용자 이름은
 /// 비밀이 아니므로 그대로 둡니다.
+///
+/// Drops the query of each URL because it can carry a token.
 pub fn redact_credentials(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -142,14 +144,30 @@ pub fn redact_credentials(text: &str) -> String {
             .find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '>' | ')'))
             .unwrap_or(tail.len());
         let authority = &tail[..end];
-        match authority.rfind('@') {
+        let host = match authority.rfind('@') {
             Some(at) => {
                 out.push_str("***");
-                out.push_str(&authority[at..]);
+                &authority[at..]
             }
-            None => out.push_str(authority),
-        }
+            None => authority,
+        };
+        let (host, query_in_host) = match host.split_once('?') {
+            Some((host, _)) => (host, true),
+            None => (host, false),
+        };
+        out.push_str(host);
         rest = &tail[end..];
+        let quoted = |c: char| c.is_whitespace() || matches!(c, '\'' | '"');
+        let url_end = rest.find(quoted).unwrap_or(rest.len());
+        let query = if query_in_host {
+            Some(0)
+        } else {
+            rest[..url_end].find('?')
+        };
+        if let Some(query) = query {
+            out.push_str(&rest[..query]);
+            rest = &rest[url_end..];
+        }
     }
     out.push_str(rest);
     out
@@ -303,10 +321,17 @@ mod tests {
 
     #[test]
     fn urls_are_sensitive_in_debug_and_redacted_for_display() {
-        let url = RemoteUrl::new("https://alice:ghp_SECRET123@github.com/acme/design.git");
+        let url =
+            RemoteUrl::new("https://alice:ghp_SECRET123@github.com/acme/design.git?token=PRIVATE");
         assert_eq!(format!("{url:?}"), "RemoteUrl(<redacted>)");
         assert_eq!(url.redacted(), "https://***@github.com/acme/design.git");
         assert!(!url.redacted().contains("SECRET"));
+        for host_query in [
+            "https://u@h.example?t=PRIVATE",
+            "https://h.example?t=a/PRIVATE",
+        ] {
+            assert!(!RemoteUrl::new(host_query).redacted().contains("PRIVATE"));
+        }
         let entry = RemoteEntry {
             name: "origin".into(),
             fetch_url: Some(url.clone()),
@@ -318,12 +343,13 @@ mod tests {
     #[test]
     fn redaction_handles_text_with_many_urls() {
         let text = "fatal: unable to access 'https://bob:tok@github.com/a/b.git/': x\n\
-                    also http://u@h.example:8080/p and ssh://git@github.com/a/b \
+                    also http://u@h.example:8080/p?token=PRIVATE and ssh://git@github.com/a/b \
                     git@github.com:a/b.git file:///tmp/x";
         let red = redact_credentials(text);
         assert!(!red.contains("bob") && !red.contains("tok"));
         assert!(red.contains("'https://***@github.com/a/b.git/'"));
         assert!(red.contains("http://***@h.example:8080/p"));
+        assert!(!red.contains("PRIVATE"));
         assert!(red.contains("ssh://***@github.com/a/b"));
         assert!(red.contains("git@github.com:a/b.git"));
         assert!(red.contains("file:///tmp/x"));
