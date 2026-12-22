@@ -189,9 +189,6 @@ impl Headless {
         }
         let cached = cache.as_mut().expect("snapshot을 열었음");
         let result = build(cached)?;
-        if json::write(&result).len() > crate::server::MAX_MESSAGE_BYTES - 1024 {
-            return Err(fail(Kind::TooLarge, "응답 크기 상한을 넘습니다"));
-        }
         if !self
             .project
             .snapshot_is_current(&cached.snapshot)
@@ -749,6 +746,16 @@ mod tests {
             served_call(crate::server::Server::headless(fx.backend()).with_response_limit(200));
         assert_eq!(structured_kind(&big), Some("too-large"));
         assert!(json::write(&big).len() < 1024, "대체 응답은 작음");
+
+        let limit = crate::server::MAX_MESSAGE_BYTES;
+        let result = crate::result::tool_success(JsonValue::object(vec![(
+            "png_base64",
+            JsonValue::string("A".repeat(limit / 2 - 256)),
+        )]));
+        let id = crate::jsonrpc::RequestId::String("png".into());
+        assert!(json::write(&crate::jsonrpc::response_ok(&id, result.clone())).len() < limit);
+        fx.backend().with_snapshot(|_| Ok(result)).unwrap();
+        assert_eq!(operations::MAX_PNG_RESPONSE_BYTES, 512 * 1024);
     }
 
     #[test]
