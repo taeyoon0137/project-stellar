@@ -2,7 +2,7 @@
 //! 묶어 나눠 반환합니다(ADR-0095).
 use std::collections::BTreeSet;
 
-use super::{count, invalid, opt_id, revision, snapshot_issues, CachedRead};
+use super::{count, id, invalid, opt_id, revision, snapshot_issues, CachedRead};
 use crate::catalog::paging::{self, PageRequest, PageSource};
 use crate::json::JsonValue as J;
 use crate::jsonrpc::RpcError;
@@ -21,6 +21,8 @@ pub(super) struct DiagnosticsPage {
     documents_checked: usize,
     total: usize,
     items: Vec<Diagnostic>,
+    /// 레코드를 읽지 못해 검사하지 못한 문서와 이유(CLI `diagnose`의 `unreadable`과 같음).
+    unreadable: Vec<(StableId, String)>,
     /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음 등, ADR-0152 결정 3).
     issues: Vec<SnapshotIssue>,
 }
@@ -65,6 +67,7 @@ impl DiagnosticsPage {
             documents_checked: collected.documents_checked,
             total: index.len(),
             items,
+            unreadable: collected.unreadable,
             issues: collected.issues,
         }
     }
@@ -87,6 +90,20 @@ impl PageSource for DiagnosticsPage {
         vec![
             ("documents_checked", count(self.documents_checked)),
             ("diagnostics_total", count(self.total)),
+            (
+                "unreadable",
+                J::Array(
+                    self.unreadable
+                        .iter()
+                        .map(|(document, message)| {
+                            J::object(vec![
+                                ("document", id(*document)),
+                                ("message", J::string(message)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("issues", snapshot_issues(&self.issues)),
         ]
     }
@@ -176,10 +193,13 @@ pub(super) fn page(
         request,
     )
     .map_err(|error| super::Failure::failure(&error))?;
-    if cached
-        .diagnostics
-        .as_ref()
-        .is_none_or(|page| page.filter != filter)
+    // 진단은 `.gitattributes`·`assets/`·library lock처럼 snapshot이 고정하지 않는 파일도 봅니다. 그래서 첫 page는 늘 다시
+    // 모으고, 이어 읽는 page만 같은 결과를 씁니다.
+    if request.cursor.is_none()
+        || cached
+            .diagnostics
+            .as_ref()
+            .is_none_or(|page| page.filter != filter)
     {
         cached.diagnostics = None;
         cached.diagnostics = Some(DiagnosticsPage::load(&cached.snapshot, filter));

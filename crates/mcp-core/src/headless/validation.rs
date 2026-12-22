@@ -6,7 +6,9 @@ use crate::jsonrpc::RpcError;
 use stellar_ops::core_types::ids::StableId;
 use stellar_ops::revision::ProjectRevision;
 use stellar_ops::snapshot::{IssueSeverity, ProjectSnapshot, SnapshotIssue};
-use stellar_ops::validate::{validate_snapshot_document, Finding, FindingSeverity};
+use stellar_ops::validate::{
+    validate_snapshot, validate_snapshot_document, Finding, FindingSeverity,
+};
 
 #[derive(Debug)]
 pub(super) struct FindingsPage {
@@ -26,17 +28,13 @@ fn cursor_key(document: Option<StableId>) -> String {
 
 impl FindingsPage {
     fn load(snapshot: &ProjectSnapshot, document: Option<StableId>) -> Self {
-        let mut documents_checked = 0;
-        let mut findings = Vec::new();
-        for definition in snapshot
-            .documents()
-            .iter()
-            .filter(|d| document.is_none_or(|id| id == d.id))
-        {
-            let checked = validate_snapshot_document(snapshot, definition.id);
-            documents_checked += 1;
-            findings.extend(checked.findings);
-        }
+        // 문서를 정하지 않으면 `stellar validate`와 같은 함수로 전체를 검증합니다(원본을 읽을 수 없으면 오류는 issues 하나).
+        let documents = match document {
+            None => validate_snapshot(snapshot).documents,
+            Some(id) => vec![validate_snapshot_document(snapshot, id)],
+        };
+        let documents_checked = documents.len();
+        let findings: Vec<Finding> = documents.into_iter().flat_map(|d| d.findings).collect();
         let errors = findings
             .iter()
             .filter(|f| f.severity == FindingSeverity::Error)
@@ -118,10 +116,12 @@ pub(super) fn page(
         request,
     )
     .map_err(|error| super::Failure::failure(&error))?;
-    if cached
-        .validation
-        .as_ref()
-        .is_none_or(|page| page.document != document)
+    // snapshot이 고정하지 않는 컴포넌트 원본도 보므로 첫 page는 늘 다시 검증하고, 이어 읽는 page만 같은 결과를 씁니다.
+    if request.cursor.is_none()
+        || cached
+            .validation
+            .as_ref()
+            .is_none_or(|page| page.document != document)
     {
         cached.validation = None;
         cached.validation = Some(FindingsPage::load(&cached.snapshot, document));
