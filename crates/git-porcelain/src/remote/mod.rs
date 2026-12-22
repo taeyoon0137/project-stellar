@@ -188,16 +188,6 @@ pub fn parse_remote_verbose(stdout: &[u8]) -> Result<Vec<RemoteEntry>, ParseFail
         if name.is_empty() || name.chars().any(char::is_whitespace) {
             return Err(bad("잘못된 remote 이름"));
         }
-        let (url, is_push) = if let Some(url) = rest.strip_suffix(" (fetch)") {
-            (url, false)
-        } else if let Some(url) = rest.strip_suffix(" (push)") {
-            (url, true)
-        } else {
-            return Err(bad("(fetch)/(push) 접미사 없음"));
-        };
-        if url.is_empty() {
-            return Err(bad("빈 URL"));
-        }
         let index = match remotes.iter().position(|r| r.name == name) {
             Some(i) => i,
             None => {
@@ -209,6 +199,25 @@ pub fn parse_remote_verbose(stdout: &[u8]) -> Result<Vec<RemoteEntry>, ParseFail
                 remotes.len() - 1
             }
         };
+        if rest.is_empty() {
+            // URL 없는 remote(`remote.<이름>.*`의 다른 설정만 있음)는 이름만 있는 줄입니다.
+            continue;
+        }
+        // partial clone의 fetch 줄은 ` [<filter>]`로 끝납니다(예: ` (fetch) [blob:none]`).
+        let rest = match rest.rsplit_once(" (fetch) [") {
+            Some((url, filter)) if filter.ends_with(']') => &rest[..url.len() + " (fetch)".len()],
+            _ => rest,
+        };
+        let (url, is_push) = if let Some(url) = rest.strip_suffix(" (fetch)") {
+            (url, false)
+        } else if let Some(url) = rest.strip_suffix(" (push)") {
+            (url, true)
+        } else {
+            return Err(bad("(fetch)/(push) 접미사 없음"));
+        };
+        if url.is_empty() {
+            return Err(bad("빈 URL"));
+        }
         let entry = &mut remotes[index];
         if is_push {
             entry.push_urls.push(RemoteUrl::new(url));
@@ -257,6 +266,24 @@ mod tests {
             "/Volumes/Backup/repos/my design.git"
         );
         assert!(parse_remote_verbose(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn partial_clone_filter_and_remote_without_url_are_accepted() {
+        // git 2.54의 `git remote -v` 출력: partial clone은 fetch 줄 끝에 filter를 붙이고, URL 없는 remote는 이름만 냅니다.
+        let out = b"origin\tfile:///srv/a (fetch) [blob:none]\n\
+                    origin\tfile:///srv/a (push)\n\
+                    spare\t\n\
+                    spare\thttps://p.example/x (push)\n";
+        let remotes = parse_remote_verbose(out).unwrap();
+        assert_eq!(remotes.len(), 2);
+        assert_eq!(
+            remotes[0].fetch_url.as_ref().unwrap().expose(),
+            "file:///srv/a"
+        );
+        assert_eq!(remotes[0].push_urls.len(), 1);
+        assert_eq!((&*remotes[1].name, &remotes[1].fetch_url), ("spare", &None));
+        assert_eq!(remotes[1].push_urls[0].expose(), "https://p.example/x");
     }
 
     #[test]
