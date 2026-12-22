@@ -121,7 +121,11 @@ pub fn pull(
         return Err(PullError::InvalidRequest("branch 이름"));
     }
     let remotes = list_remotes(git, worktree).map_err(RemoteError::from)?;
-    if !remotes.iter().any(|r| r.name == request.remote) {
+    // Without a URL, Git would treat the name as a repository path.
+    if !remotes
+        .iter()
+        .any(|r| r.name == request.remote && r.fetch_url.is_some())
+    {
         return Err(PullError::InvalidRequest("등록되지 않은 remote"));
     }
     let head_before = head(git, worktree)?;
@@ -332,6 +336,16 @@ mod tests {
             ));
             assert_eq!(fx.runner.spawn_count(), before);
             let mut unknown = request(PullStrategy::Merge);
+            git_ok(
+                &fx.runner,
+                &work,
+                ["config", "remote.spare.tagOpt", "--no-tags"],
+            );
+            unknown.remote = "spare".into();
+            assert!(matches!(
+                pull(&gate, &work, &unknown, &cancel),
+                Err(PullError::InvalidRequest(_))
+            ));
             unknown.remote = "elsewhere".into();
             assert!(matches!(
                 pull(&gate, &work, &unknown, &cancel),

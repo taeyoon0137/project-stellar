@@ -232,7 +232,11 @@ pub fn push(
     request: &PushRequest,
 ) -> Result<PushOutcome, PushError> {
     let remotes = list_remotes(git, worktree).map_err(RemoteError::from)?;
-    if !remotes.iter().any(|r| r.name == request.remote) {
+    // Without a URL, Git would treat the name as a repository path.
+    if !remotes
+        .iter()
+        .any(|r| r.name == request.remote && !r.push_urls.is_empty())
+    {
         return Err(PushError::UnknownRemote {
             name: request.remote.clone(),
         });
@@ -451,7 +455,12 @@ mod tests {
                 return;
             };
             let gate = GatedGitRunner::new(fx.runner.clone(), GitTrust::Trusted);
-            for remote in ["upstream", fx.bare.to_str().unwrap()] {
+            git_ok(
+                &fx.runner,
+                &fx.work,
+                ["config", "remote.spare.tagOpt", "--no-tags"],
+            );
+            for remote in ["upstream", fx.bare.to_str().unwrap(), "spare"] {
                 let request = PushRequest {
                     remote: remote.into(),
                     refspec: PushRefspec::branch("main").unwrap(),
