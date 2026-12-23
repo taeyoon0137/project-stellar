@@ -67,7 +67,7 @@ Run `stellar --help` to see command-specific options.
 | `help` | `--help`, `-h` | None | Plain-text help on stdout, exit code 0 |
 | `version` | `--version`, `-V` | None | JSON result on stdout |
 | `inspect` | None | `<path> [--structure]` | Project inspection, structure and revision |
-| `query` | None | `<path> <target>`, `<design-folder> --source-span <node-id>` | Queries for project, tree, node, tokens, components and individual definitions by component ID. `--source-span` [finds the source lines of a node](#query-source-span "File and line range of a node in the text source"). |
+| `query` | None | `<path> <target>`, `<design-folder> --source-span <node-id>` | Queries for project, tree, node, tokens, components, individual definitions by component ID and [places that use a component](#component-uses "Find where a component is used"). `--source-span` [finds the source lines of a node](#query-source-span "File and line range of a node in the text source"). |
 | `validate` | None | `<path>` | Validation of saved documents |
 | `diagnose` | None | `<path> [--kind <kind>]... [--severity info\|warning\|error] [--document <id>\|--project] [--source <id>] [--limit <n>] [--cursor <c>]` | One page of integrity diagnostics, filtered by kind, minimum severity, document or source. Finding diagnostics still exits with 0. |
 | `semantic-diff` | None | `<base> <target>` | Semantic differences, with [Flow changes](#flow-changes "Fields and errors of Flow changes") |
@@ -506,6 +506,34 @@ Fills, borders, corners and clipping retain their source values. A nested instan
 `bindings` lists the formulas stored on the node, or is `null`. `payload` keeps the stored values and does not apply those formulas.
 The CLI returns a complete definition. To page through headless MCP results, use the returned `next_cursor` as `cursor` on the same URI.
 If the project revision or the selected file’s `source_hash` changes, start over from the first page.
+
+<a id="component-uses"></a>
+
+### Find where a component is used
+
+Before you change a component, list the places that use it.
+
+```sh
+stellar query . component-uses 0195c530-3acd-7bc1-8414-c213f61cb965
+```
+
+```jsonl
+{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"stellar://component-uses/0195c530-3acd-7bc1-8414-c213f61cb965?limit=100"}}
+```
+
+`entries` lists the definition, then its public properties, then every instance placed directly in a document or in another component.
+
+| `kind` | Fields |
+|---|---|
+| `definition` | `name` and the root `node` |
+| `public-property` | `property` ID and its saved `declaration` |
+| `instance` | `node`, the `document` or `owner_component` that holds it, and `overrides` |
+
+- `file` and `line` give the place in `design/`. `line` is text.
+- An override that no longer fits has a `diagnostic`: `unknown-property`, `private-property`, `value-type-mismatch` or `nested-access`. It stays in the list so you can fix it.
+- Instances created by expanding another component are not listed.
+- The query needs text sources that match the saved project. If the local cache is newer than the sources, the query is refused.
+- The CLI returns every entry. MCP returns pages, and only in a headless session.
 
 ### Read diagnostics for saved documents
 

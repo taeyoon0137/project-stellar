@@ -20,6 +20,7 @@ mod resources_extra;
 mod validation;
 use std::cell::RefCell;
 
+use stellar_ops::component_uses::{component_uses, ComponentUses};
 use stellar_ops::core_types::ids::StableId;
 use stellar_ops::query::{project_structure, DocumentOutline, DocumentTree, ProjectStructure};
 use stellar_ops::revision::ProjectRevision;
@@ -53,6 +54,7 @@ struct CachedRead {
     comparison: Option<comparison::DiffPage>,
     components: Option<stellar_ops::component_source::ProjectComponents>,
     component: Option<stellar_ops::component_source::ComponentDetail>,
+    component_uses: Option<ComponentUses>,
 }
 
 impl Headless {
@@ -186,6 +188,7 @@ impl Headless {
                 comparison: None,
                 components: None,
                 component: None,
+                component_uses: None,
             });
         }
         let cached = cache.as_mut().expect("snapshot을 열었음");
@@ -232,6 +235,32 @@ impl Headless {
             "tokens" => resources_extra::read_tokens(cached),
             "target-profiles" => resources_extra::read_target_profiles(cached),
             "git-status" => resources_extra::read_git_summary(cached)?,
+            "component-uses" => {
+                let component = target
+                    .component
+                    .as_deref()
+                    .and_then(|id| id.parse().ok())
+                    .ok_or_else(|| invalid("컴포넌트 ID가 필요합니다"))?;
+                let (_, request) = paging::parse_page_query(uri).map_err(|e| e.failure())?;
+                if cached
+                    .component_uses
+                    .as_ref()
+                    .is_none_or(|uses| uses.component != component)
+                {
+                    cached.component_uses = component_uses(snapshot, component).map_err(|_| {
+                        fail(
+                            Kind::Unavailable,
+                            "컴포넌트 사용처를 읽을 수 없습니다. stellar query component-uses로 이유를 확인하세요",
+                        )
+                    })?;
+                }
+                let uses = cached
+                    .component_uses
+                    .as_ref()
+                    .filter(|uses| uses.component == component)
+                    .ok_or_else(|| fail(Kind::NotFound, "프로젝트에 없는 컴포넌트입니다"))?;
+                paging::build_page(uses, &request).map_err(|e| e.failure())?
+            }
             "component" => {
                 let component = target
                     .component
@@ -371,6 +400,42 @@ impl ProjectDocuments for Documents<'_> {
             .parse::<StableId>()
             .ok()
             .is_some_and(|id| self.0.documents().iter().any(|d| d.id == id))
+    }
+}
+
+impl PageSource for ComponentUses {
+    fn key(&self) -> String {
+        format!("component-uses-{}-{}", self.project, self.component)
+    }
+
+    fn revision_token(&self) -> String {
+        format!("{}-{}", self.revision, self.source_digest)
+    }
+
+    fn revision_json(&self) -> JsonValue {
+        revision(self.revision)
+    }
+
+    fn total(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn items_field(&self) -> &'static str {
+        "entries"
+    }
+
+    fn header(&self) -> Vec<(&'static str, JsonValue)> {
+        vec![
+            ("component", id(self.component)),
+            (
+                "source_digest",
+                JsonValue::string(self.source_digest.to_string()),
+            ),
+        ]
+    }
+
+    fn item(&self, index: usize) -> JsonValue {
+        JsonValue::from(&self.entries[index])
     }
 }
 

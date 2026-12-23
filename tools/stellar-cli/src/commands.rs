@@ -185,6 +185,7 @@ enum QueryPlan {
     Tokens,
     Components,
     Component(StableId),
+    ComponentUses(StableId),
 }
 
 fn no_extra(target: &str, rest: &[String]) -> Result<(), CliError> {
@@ -254,11 +255,25 @@ fn tree_plan(rest: &[String]) -> Result<QueryPlan, CliError> {
     })
 }
 
+fn unknown_component(id: StableId) -> CliError {
+    CliError::new(
+        crate::exit::ExitStatus::NoInput,
+        "unknown-component",
+        format!("프로젝트에 컴포넌트 {id}가 없습니다"),
+    )
+}
+
 fn query_plan(target: &str, rest: &[String]) -> Result<QueryPlan, CliError> {
     match target {
         "project" => no_extra(target, rest).map(|()| QueryPlan::Project),
         "tokens" => no_extra(target, rest).map(|()| QueryPlan::Tokens),
         "components" => no_extra(target, rest).map(|()| QueryPlan::Components),
+        "component-uses" => match rest {
+            [component] => Ok(QueryPlan::ComponentUses(parse_id(component, "컴포넌트")?)),
+            _ => Err(CliError::usage(
+                "query component-uses에는 <컴포넌트 id>가 필요합니다",
+            )),
+        },
         "component" => match rest {
             [component] => Ok(QueryPlan::Component(parse_id(component, "컴포넌트")?)),
             _ => Err(CliError::usage(
@@ -333,16 +348,27 @@ pub fn query(args: &[String]) -> Result<Success, CliError> {
             views::node_detail(&detail)
         }
         QueryPlan::Tokens => views::definition_set(&tokens(&snapshot)),
+        QueryPlan::ComponentUses(id) => {
+            let uses = stellar_ops::component_uses::component_uses(&snapshot, id)
+                .map_err(|err| crate::text_source::operation_error(&err))?
+                .ok_or_else(|| unknown_component(id))?;
+            JsonValue::object(vec![
+                ("revision", views::revision(uses.revision)),
+                ("component", views::id(id)),
+                (
+                    "source_digest",
+                    JsonValue::string(uses.source_digest.to_string()),
+                ),
+                (
+                    "entries",
+                    JsonValue::Array(uses.entries.iter().map(JsonValue::from).collect()),
+                ),
+            ])
+        }
         QueryPlan::Component(id) => {
             let detail = stellar_ops::component_source::detail(&snapshot, id)
                 .map_err(|err| crate::text_source::operation_error(&err))?
-                .ok_or_else(|| {
-                    CliError::new(
-                        crate::exit::ExitStatus::NoInput,
-                        "unknown-component",
-                        format!("프로젝트에 컴포넌트 {id}가 없습니다"),
-                    )
-                })?;
+                .ok_or_else(|| unknown_component(id))?;
             JsonValue::object(vec![
                 ("revision", views::revision(detail.revision)),
                 ("component", views::id(id)),

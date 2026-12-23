@@ -84,8 +84,13 @@ pub mod summary;
 /// opt-in 단일 View 텍스트 원본 export·읽기 전용 검사 (ADR-0059).
 pub mod text_source;
 
-/// Flow source reads and single-definition saves.
+/// Where a saved component and its public properties are used.
+pub mod component_uses;
+
+/// Flow changes by caller, call, result and field.
 pub mod flow_review;
+
+/// Flow source reads and single-definition saves.
 pub mod flow_source;
 
 /// 저장된 고정 Free Frame View 하나의 HTML+CSS 투영.
