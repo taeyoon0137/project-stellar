@@ -9,10 +9,12 @@ use std::time::Instant;
 use crate::blob_write::{WrittenCandidate, WrittenFileDelta};
 use crate::cancel::GitCancelToken;
 use crate::decode::GitPath;
+use crate::location::{absolute_path, output_lines};
 use crate::object::FileMode;
 use crate::ops::{require_success, GitOpError};
 use crate::runner::{argv, GitRunError};
 use crate::snapshot::index::read_index_snapshot_cancellable;
+use crate::snapshot::index_cache::REDIRECTING_ENV;
 use crate::snapshot::{IndexSnapshot, SnapshotEntry};
 use crate::trust::{GatedGitRunner, GatedRunError, GitTrust};
 
@@ -165,6 +167,45 @@ fn git_path(
         return Err(PublishError::Unsupported("Git 절대 경로 필요"));
     }
     Ok(path)
+}
+
+/// worktree root와 index 경로를 한 번에 묻습니다. 출력을 줄로 나눌 수 없으면 하나씩 묻습니다.
+fn index_location(
+    git: &GatedGitRunner,
+    worktree: &Path,
+    cancel: &GitCancelToken,
+) -> Result<(PathBuf, PathBuf), PublishError> {
+    let output = git.run_cancellable(
+        &argv([
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-path",
+            "index",
+        ]),
+        worktree,
+        cancel,
+    )?;
+    if output.success() {
+        if let Some([root, index]) = output_lines::<2>(&output.stdout) {
+            if let (Some(root), Some(index)) = (absolute_path(root), absolute_path(index)) {
+                return Ok((root, index));
+            }
+        }
+    }
+    let root = git_path(
+        git,
+        worktree,
+        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+        cancel,
+    )?;
+    let index = git_path(
+        git,
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        cancel,
+    )?;
+    Ok((root, index))
 }
 
 fn change_path(change: &WrittenFileDelta) -> &GitPath {
@@ -424,18 +465,7 @@ fn roll_back_unknown(
 ) -> PublishError {
     let cancel = GitCancelToken::new();
     let current = || -> Result<(PathBuf, Option<Vec<u8>>, IndexSnapshot), PublishError> {
-        let root = git_path(
-            git,
-            worktree,
-            &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-            &cancel,
-        )?;
-        let index = git_path(
-            git,
-            &root,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-            &cancel,
-        )?;
+        let (root, index) = index_location(git, worktree, &cancel)?;
         let bytes = index_bytes(&index)?;
         let snapshot = read_index_snapshot_cancellable(git, &root, &cancel)?;
         if index_bytes(&index)? != bytes {
@@ -477,12 +507,7 @@ fn publish_inner(
             "검증된 macOS lock 소유 확인 필요",
         ));
     }
-    for name in [
-        "GIT_INDEX_FILE",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-    ] {
+    for name in REDIRECTING_ENV {
         if runner.child_env_var(name).is_some() {
             return Err(PublishError::Unsupported(
                 "Git 저장소/index 환경 경로 재지정",
@@ -498,18 +523,7 @@ fn publish_inner(
     }
     let expected = expected_index(candidate)?;
     check_input_budget(candidate)?;
-    let root = git_path(
-        git,
-        worktree,
-        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-        cancel,
-    )?;
-    let index = git_path(
-        git,
-        &root,
-        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        cancel,
-    )?;
+    let (root, index) = index_location(git, worktree, cancel)?;
     let mut lock = index.as_os_str().to_os_string();
     lock.push(".lock");
     let lock = PathBuf::from(lock);

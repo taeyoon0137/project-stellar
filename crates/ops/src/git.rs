@@ -61,14 +61,13 @@ use stellar_git_porcelain::location::{locate_repository, LocationError, Reposito
 use stellar_git_porcelain::object::{FileModeKind, ObjectId};
 use stellar_git_porcelain::ops::GitOpError;
 use stellar_git_porcelain::remote::list_remotes;
-use stellar_git_porcelain::repo_status::{
-    read_in_progress_operations, read_repository_status, RepositoryStatus,
-};
+use stellar_git_porcelain::repo_status::{read_in_progress_operations, RepositoryStatus};
 pub use stellar_git_porcelain::repo_status::{
     HeadState, RepositoryStatus as GitRepositoryStatus, UpstreamState,
 };
 use stellar_git_porcelain::runner::{GitRunError, GitRunner};
 use stellar_git_porcelain::snapshot::index::read_index_snapshot_cancellable;
+use stellar_git_porcelain::snapshot::tree::{head_commit, read_tree_entries};
 use stellar_git_porcelain::snapshot::working_tree::{
     list_working_tree_files, read_working_tree_file, WorkingTreeFile, WorkingTreeFileKind,
 };
@@ -76,7 +75,7 @@ use stellar_git_porcelain::snapshot::{
     materialize_snapshot, read_index_snapshot, read_tree_snapshot, resolve_tree, IndexSnapshot,
     MaterializeError, ResolvedTree, SnapshotEntry, SnapshotError, SnapshotSource,
 };
-use stellar_git_porcelain::status::{read_status, StatusOptions};
+use stellar_git_porcelain::status::{read_status, BranchOid, StatusOptions, StatusReport};
 use stellar_git_porcelain::trust::{GatedGitRunner, GatedRunError, GitTrust};
 use stellar_project::document_io::component_source::read_project_library;
 use stellar_project::path_resolver::ExternalAccess;
@@ -1561,12 +1560,7 @@ impl GitSession {
     }
 
     fn head_commit(&self) -> Result<Option<ObjectId>, GitError> {
-        Ok(
-            match resolve_tree(&self.git, &self.root, &SnapshotSource::Head)? {
-                ResolvedTree::Unborn => None,
-                ResolvedTree::Tree { commit, .. } => commit,
-            },
-        )
+        Ok(head_commit(&self.git, &self.root)?)
     }
 }
 
@@ -1787,23 +1781,28 @@ impl GitSession {
     /// 계산 revision. 같은 HEAD·index·저장된 Stellar 파일·raw status면 같은 값입니다.
     /// 내용 hash로 이름 붙은 immutable 경로(옛 배치 `design/objects/`, `design/generations/`)는 경로만 넣습니다.
     pub fn revision(&self) -> Result<ContentHash, GitError> {
-        let report = read_status(&self.git, &self.root, StatusOptions::default())?;
-        let partition = partition_status(&report);
+        self.revision_from(&read_status(
+            &self.git,
+            &self.root,
+            StatusOptions::default(),
+        )?)
+    }
+
+    /// 읽은 status의 HEAD와 지금 index·저장된 파일로 revision을 계산합니다.
+    fn revision_from(&self, report: &StatusReport) -> Result<ContentHash, GitError> {
+        let partition = partition_status(report);
         let index = read_index_snapshot(&self.git, &self.root)?;
-        self.revision_of(self.head_commit()?, &index, &partition.raw)
+        self.revision_of(status_head(report), &index, &partition.raw)
     }
 
     fn revision_of(
         &self,
-        head: Option<ObjectId>,
+        head: Option<&ObjectId>,
         index: &IndexSnapshot,
         raw: &[RawFileStatus],
     ) -> Result<ContentHash, GitError> {
         let mut buf = b"stellar-git-status-revision/1".to_vec();
-        put(
-            &mut buf,
-            head.as_ref().map_or("", |h| h.as_str()).as_bytes(),
-        );
+        put(&mut buf, head.map_or("", |h| h.as_str()).as_bytes());
         for entry in &index.entries {
             put(&mut buf, entry.path.as_bytes());
             put(&mut buf, entry.mode.to_string().as_bytes());
@@ -1852,7 +1851,7 @@ impl GitSession {
         let partition = partition_status(&report);
         let stellar_files = stellar_file_statuses(&partition.stellar);
         let index = read_index_snapshot(&self.git, &self.root)?;
-        let head = self.head_commit()?;
+        let head = status_head(&report);
         let revision = self.revision_of(head, &index, &partition.raw)?;
         let missing_identity = match resolve_commit_identity(&self.git, &self.root) {
             Ok(missing) => missing,
@@ -1874,7 +1873,7 @@ impl GitSession {
             Some(cursor) => parse_cursor(cursor, &revision)?,
         };
         let semantic = self
-            .semantic_status(&index)
+            .semantic_status(head, &index)
             .map(|status| page(&status, offset, request.limit, &revision));
         Ok(GitStatusReport {
             revision,
@@ -1891,25 +1890,30 @@ impl GitSession {
     /// HEAD·index·작업 트리의 semantic 변경(ADR-0113 결정 6). index 항목이 HEAD tree와 같으면 HEAD 결과를 그대로 쓰고,
     /// 텍스트 원본은 원본 digest로 보관한 결과를 다시 씁니다(ADR-0153 결정 4). 그래서 편집 하나 뒤에는 바뀐 작업 트리만
     /// 해석합니다.
-    fn semantic_status(&self, index: &IndexSnapshot) -> Result<SemanticStatus, String> {
+    fn semantic_status(
+        &self,
+        head: Option<&ObjectId>,
+        index: &IndexSnapshot,
+    ) -> Result<SemanticStatus, String> {
         if index.has_conflicts() {
             return Err("index conflict가 있어 semantic status를 계산하지 않습니다".into());
         }
         let temp = self.temp().map_err(|e| e.to_string())?;
         let store = crate::snapshot_store::SemanticStore::user();
         let loader = SavedProjectLoader::for_materialized_snapshot();
-        let head = read_tree_snapshot(&self.git, &self.root, &SnapshotSource::Head)
-            .map_err(|e| e.to_string())?;
-        let head_semantic = match head.resolved {
-            ResolvedTree::Unborn => SemanticSnapshot::new(),
-            ResolvedTree::Tree { .. } => {
-                let tree = materialize_snapshot(&self.git, &self.root, &head.entries, temp.path())
+        let (head_entries, head_semantic) = match head {
+            None => (Vec::new(), SemanticSnapshot::new()),
+            Some(commit) => {
+                let entries =
+                    read_tree_entries(&self.git, &self.root, commit).map_err(|e| e.to_string())?;
+                let tree = materialize_snapshot(&self.git, &self.root, &entries, temp.path())
                     .map_err(|e| e.to_string())?;
-                cached_semantic_of(tree.root(), &loader, store.as_ref())
-                    .map_err(|e| format!("HEAD: {e}"))?
+                let semantic = cached_semantic_of(tree.root(), &loader, store.as_ref())
+                    .map_err(|e| format!("HEAD: {e}"))?;
+                (entries, semantic)
             }
         };
-        let index_semantic = if same_entries(&head.entries, &index.entries) {
+        let index_semantic = if same_entries(&head_entries, &index.entries) {
             head_semantic.clone()
         } else {
             let tree = materialize_snapshot(&self.git, &self.root, &index.entries, temp.path())
@@ -1924,6 +1928,14 @@ impl GitSession {
             &index_semantic,
             &working,
         ))
+    }
+}
+
+/// status가 읽은 HEAD commit(unborn이면 `None`).
+fn status_head(report: &StatusReport) -> Option<&ObjectId> {
+    match &report.branch.as_ref()?.oid {
+        BranchOid::Initial => None,
+        BranchOid::Commit(commit) => Some(commit),
     }
 }
 
@@ -2351,7 +2363,7 @@ impl GitSession {
                 b"",
             ),
         )))?;
-        let committed = read_tree_snapshot(&self.git, &self.root, &SnapshotSource::Head)?;
+        let committed = read_tree_entries(&self.git, &self.root, &head)?;
         let index = read_index_snapshot(&self.git, &self.root)?;
         // 경로 map으로 대조합니다. generation 묶음의 object가 수천 개여도 항목마다 전체를 훑지 않습니다.
         let by_path = |entries: &[SnapshotEntry]| -> BTreeMap<GitPath, SnapshotEntry> {
@@ -2360,7 +2372,7 @@ impl GitSession {
                 .map(|e| (e.path.clone(), e.clone()))
                 .collect()
         };
-        let tree = by_path(&committed.entries);
+        let tree = by_path(&committed);
         let now = by_path(&index.entries);
         let staged_remaining = tree
             .keys()
@@ -2370,7 +2382,10 @@ impl GitSession {
             .filter(|p| tree.get(*p) != now.get(*p))
             .count();
         let tree_matches_validated = tree == by_path(&validation.index.entries);
-        let repository = read_repository_status(&self.git, &self.root)?;
+        let report = read_status(&self.git, &self.root, StatusOptions::default())?;
+        let operations = read_in_progress_operations(&self.git, &self.root)?;
+        let repository = RepositoryStatus::from_report(&report, operations)
+            .map_err(|e| GitError::Op(GitOpError::Parse(e)))?;
         Ok(CommitOutcome {
             previous_head,
             head,
@@ -2378,7 +2393,7 @@ impl GitSession {
             staged_remaining,
             tree_matches_validated,
             warnings: validation.findings,
-            revision: self.revision()?,
+            revision: self.revision_from(&report)?,
         })
     }
 }

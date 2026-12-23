@@ -16,6 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::decode::path_from_git_bytes;
+use crate::location::{absolute_path, output_lines};
 use crate::object::ObjectId;
 use crate::ops::{failure_of, run_ok, GitOpError, ParseFailure};
 use crate::runner::argv;
@@ -261,25 +262,87 @@ fn git_path(git: &GatedGitRunner, worktree: &Path, name: &str) -> Result<PathBuf
         })
 }
 
+/// 진행 중 작업을 나타내는 경로(MERGE_HEAD·CHERRY_PICK_HEAD·REVERT_HEAD·rebase-merge·rebase-apply)를 한 번에 묻습니다.
+/// 출력을 줄로 나눌 수 없거나 저장소 설정에 ref 저장 방식(`extensions.refStorage`)이 있으면 `None`이고, 호출자가 하나씩
+/// 묻습니다. 그런 저장소는 ref를 Git dir의 파일로 두지 않을 수 있습니다.
+fn operation_paths(
+    git: &GatedGitRunner,
+    worktree: &Path,
+) -> Result<Option<[PathBuf; 5]>, GitOpError> {
+    let output = git.run(
+        &argv([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "MERGE_HEAD",
+            "--git-path",
+            "CHERRY_PICK_HEAD",
+            "--git-path",
+            "REVERT_HEAD",
+            "--git-path",
+            "rebase-merge",
+            "--git-path",
+            "rebase-apply",
+            "--git-path",
+            "config",
+        ]),
+        worktree,
+    )?;
+    if !output.success() {
+        return Ok(None);
+    }
+    let Some([paths @ .., config]) = output_lines::<6>(&output.stdout) else {
+        return Ok(None);
+    };
+    let default_refs = absolute_path(config)
+        .and_then(|config| std::fs::read(config).ok())
+        .is_some_and(|config| {
+            !config
+                .to_ascii_lowercase()
+                .windows(10)
+                .any(|w| w == b"refstorage")
+        });
+    if !default_refs {
+        return Ok(None);
+    }
+    let paths: Option<Vec<PathBuf>> = paths.into_iter().map(absolute_path).collect();
+    Ok(paths.and_then(|paths| paths.try_into().ok()))
+}
+
 /// 진행 중인 merge·cherry-pick·revert·rebase·am을 확인합니다(읽기 전용).
 pub fn read_in_progress_operations(
     git: &GatedGitRunner,
     worktree: &Path,
 ) -> Result<Vec<InProgressOperation>, GitOpError> {
+    let paths = operation_paths(git, worktree)?;
     let mut ops = Vec::new();
-    for (name, op) in [
+    for (i, (name, op)) in [
         ("MERGE_HEAD", InProgressOperation::Merge),
         ("CHERRY_PICK_HEAD", InProgressOperation::CherryPick),
         ("REVERT_HEAD", InProgressOperation::Revert),
-    ] {
-        if pseudo_ref_exists(git, worktree, name)? {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // 파일이 확실히 없을 때만 건너뜁니다. 있거나 확인하지 못하면 Git에 묻습니다.
+        let absent = paths.as_ref().is_some_and(|paths| {
+            std::fs::symlink_metadata(&paths[i])
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        });
+        if !absent && pseudo_ref_exists(git, worktree, name)? {
             ops.push(op);
         }
     }
-    if git_path(git, worktree, "rebase-merge")?.is_dir() {
+    let (merge, apply) = match paths {
+        Some([_, _, _, merge, apply]) => (merge, apply),
+        None => (
+            git_path(git, worktree, "rebase-merge")?,
+            git_path(git, worktree, "rebase-apply")?,
+        ),
+    };
+    if merge.is_dir() {
         ops.push(InProgressOperation::Rebase);
     }
-    let apply = git_path(git, worktree, "rebase-apply")?;
     if apply.is_dir() {
         ops.push(if apply.join("applying").exists() {
             InProgressOperation::ApplyMailbox

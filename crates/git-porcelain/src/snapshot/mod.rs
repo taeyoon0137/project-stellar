@@ -24,6 +24,7 @@ pub use tree::{read_tree_snapshot, resolve_tree, ResolvedTree, TreeSnapshot};
 
 /// Git index provider(XIV.2.5).
 pub mod index;
+pub(crate) mod index_cache;
 
 pub use index::{read_index_snapshot, IndexSnapshot, StagedEntry};
 

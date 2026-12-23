@@ -10,8 +10,9 @@
 //! - `--git-common-dir`: 저장소 공통 Git dir.
 //!
 //! 경로 질의에는 `--path-format=absolute`를 붙여 Git이 절대·canonical 경로를 출력하게 합니다.
-//! 질의마다 별도 실행해 stdout 전체(끝의 개행 1개 제외)가 정확히 한 값이 되게 하므로, 개행을
-//! 포함한 경로도 줄 단위 분해 없이 그대로 보존합니다. 모든 실행은 trust gate(XIV.1.1)를 거칩니다.
+//! 네 질의와 index 경로는 `rev-parse` 한 번으로 묻습니다. 출력이 질의 수만큼의 줄이 아니면(실패, 개행을 포함한 경로)
+//! 질의마다 따로 실행해 stdout 전체(끝의 개행 1개 제외)를 한 값으로 읽습니다. 그래서 개행을 포함한 경로도 그대로
+//! 보존하고 실패 종류도 구분합니다. 모든 실행은 trust gate(XIV.1.1)를 거칩니다.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -101,6 +102,9 @@ pub fn locate_repository(
     git: &GatedGitRunner,
     cwd: &Path,
 ) -> Result<RepositoryLocation, LocationError> {
+    if let Some(location) = locate_at_once(git, cwd)? {
+        return Ok(location);
+    }
     let inside = rev_parse(git, cwd, &["--is-inside-work-tree"]).map_err(|e| match e {
         LocationError::Git(failure) => LocationError::NotARepository(failure),
         other => other,
@@ -113,6 +117,65 @@ pub fn locate_repository(
     let git_dir = query_path(git, cwd, "--git-dir")?;
     let common_dir = query_path(git, cwd, "--git-common-dir")?;
 
+    Ok(location_of(worktree_root, git_dir, common_dir))
+}
+
+/// 한 번의 실행으로 위치를 읽고 index 경로를 실행기에 기록합니다. 출력을 줄로 나눌 수 없으면 `None`입니다.
+fn locate_at_once(
+    git: &GatedGitRunner,
+    cwd: &Path,
+) -> Result<Option<RepositoryLocation>, LocationError> {
+    let output = git
+        .run(
+            &argv([
+                "rev-parse",
+                "--path-format=absolute",
+                "--is-inside-work-tree",
+                "--show-toplevel",
+                "--git-dir",
+                "--git-common-dir",
+                "--git-path",
+                "index",
+            ]),
+            cwd,
+        )
+        .map_err(LocationError::Gate)?;
+    if !output.success() {
+        return Ok(None);
+    }
+    let Some([b"true", root, git_dir, common_dir, index]) = output_lines::<5>(&output.stdout)
+    else {
+        return Ok(None);
+    };
+    let (Some(root), Some(git_dir), Some(common_dir), Some(index)) = (
+        absolute_path(root),
+        absolute_path(git_dir),
+        absolute_path(common_dir),
+        absolute_path(index),
+    ) else {
+        return Ok(None);
+    };
+    let runner = git.runner().map_err(LocationError::Gate)?;
+    runner.index_cache().locate(runner, &root, index);
+    Ok(Some(location_of(root, git_dir, common_dir)))
+}
+
+/// 정확히 `N`줄(각 줄이 LF로 끝남)인 출력의 줄. 값에 개행이 있으면 줄 수가 달라 `None`입니다.
+pub(crate) fn output_lines<const N: usize>(stdout: &[u8]) -> Option<[&[u8]; N]> {
+    let lines: Vec<&[u8]> = stdout.strip_suffix(b"\n")?.split(|b| *b == b'\n').collect();
+    lines.try_into().ok()
+}
+
+/// 비어 있지 않은 절대 경로.
+pub(crate) fn absolute_path(raw: &[u8]) -> Option<PathBuf> {
+    path_from_git_bytes(raw).filter(|path| path.is_absolute())
+}
+
+fn location_of(
+    worktree_root: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+) -> RepositoryLocation {
     // `--path-format=absolute`는 canonical 경로이므로 그대로 비교합니다.
     let kind = if git_dir == common_dir {
         WorktreeKind::Main
@@ -120,13 +183,13 @@ pub fn locate_repository(
         WorktreeKind::Linked
     };
     let dot_git = dot_git_entry(&worktree_root);
-    Ok(RepositoryLocation {
+    RepositoryLocation {
         worktree_root,
         git_dir,
         common_dir,
         kind,
         dot_git,
-    })
+    }
 }
 
 /// `git rev-parse <flags>`를 실행해 성공 stdout을 반환합니다.

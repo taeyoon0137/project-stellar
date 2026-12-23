@@ -8,7 +8,8 @@
 //! - **stage 1·2·3**: 병합되지 않은(unmerged) 항목 → [`IndexSnapshot::unmerged`]. Index snapshot에
 //!   섞지 않고 별도 conflict provider(XIV.11)로 넘깁니다. unmerged 경로는 stage 0 목록에 없습니다.
 //!
-//! Git index가 staged 상태의 유일한 원본입니다. 이 provider는 index를 읽기만 합니다.
+//! Git index가 staged 상태의 유일한 원본입니다. 이 provider는 index를 읽기만 합니다. index 파일의 bytes가 앞서 읽은 때와
+//! 같으면 Git을 다시 실행하지 않습니다([`super::index_cache`]).
 
 use std::path::Path;
 
@@ -16,8 +17,8 @@ use super::SnapshotEntry;
 use crate::decode::{split_nul_terminated, GitPath};
 use crate::object::{FileMode, ObjectId};
 use crate::ops::{run_ok, GitOpError, ParseFailure};
-use crate::runner::argv;
-use crate::trust::GatedGitRunner;
+use crate::runner::{argv, GitOutput, GitRunError};
+use crate::trust::{GatedGitRunner, GatedRunError};
 
 const COMMAND: &str = "ls-files --stage -z";
 
@@ -111,12 +112,45 @@ pub fn read_index_snapshot(
     git: &GatedGitRunner,
     worktree: &Path,
 ) -> Result<IndexSnapshot, GitOpError> {
-    let output = run_ok(
-        git,
-        worktree,
-        &argv(["ls-files", "--stage", "-z", "--full-name", "--", ":/"]),
-    )?;
-    Ok(split_index_entries(parse_ls_files_stage(&output.stdout)?))
+    read_unless_same(git, worktree, || {
+        run_ok(
+            git,
+            worktree,
+            &argv(["ls-files", "--stage", "-z", "--full-name", "--", ":/"]),
+        )
+    })
+}
+
+/// `root`가 [`crate::location::locate_repository`]로 확인한 worktree root면 index를 읽습니다. 확인하지 않은 경로(하위
+/// 폴더 등)면 `None`입니다.
+pub fn read_located_index(
+    git: &GatedGitRunner,
+    root: &Path,
+) -> Result<Option<IndexSnapshot>, GitOpError> {
+    let runner = git.runner()?;
+    if !runner.index_cache().knows(runner, root) {
+        return Ok(None);
+    }
+    read_index_snapshot(git, root).map(Some)
+}
+
+/// index 파일이 앞서 읽은 때와 같으면 그 결과를, 아니면 `read`로 Git을 실행한 결과를 돌려줍니다.
+fn read_unless_same(
+    git: &GatedGitRunner,
+    worktree: &Path,
+    read: impl FnOnce() -> Result<GitOutput, GitOpError>,
+) -> Result<IndexSnapshot, GitOpError> {
+    let runner = git.runner()?;
+    let cache = runner.index_cache();
+    let before = cache.observe(runner, worktree);
+    if let Some(snapshot) = before.as_ref().and_then(|w| cache.get(worktree, w)) {
+        return Ok(snapshot);
+    }
+    let snapshot = split_index_entries(parse_ls_files_stage(&read()?.stdout)?);
+    if let Some(before) = before {
+        cache.put(runner, worktree, before, &snapshot);
+    }
+    Ok(snapshot)
 }
 
 /// 동일 provider를 취소 가능한 Git 읽기로 실행합니다.
@@ -125,10 +159,14 @@ pub fn read_index_snapshot_cancellable(
     worktree: &Path,
     cancel: &crate::cancel::GitCancelToken,
 ) -> Result<IndexSnapshot, GitOpError> {
-    let output = crate::ops::require_success(git.run_cancellable(
-        &argv(["ls-files", "--stage", "-z", "--full-name", "--", ":/"]),
-        worktree,
-        cancel,
-    )?)?;
-    Ok(split_index_entries(parse_ls_files_stage(&output.stdout)?))
+    if cancel.is_cancelled() {
+        return Err(GatedRunError::Run(GitRunError::Cancelled).into());
+    }
+    read_unless_same(git, worktree, || {
+        crate::ops::require_success(git.run_cancellable(
+            &argv(["ls-files", "--stage", "-z", "--full-name", "--", ":/"]),
+            worktree,
+            cancel,
+        )?)
+    })
 }
