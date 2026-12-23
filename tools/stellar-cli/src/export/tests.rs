@@ -231,6 +231,7 @@ const COMMAND_INVENTORY: &[&str] = &[
     "apply",
     "context",
     "guides",
+    "flow-source",
     "component-source",
     "git",
     "library",
@@ -244,7 +245,7 @@ const COMMAND_INVENTORY: &[&str] = &[
 #[test]
 fn no_command_imports_generated_code_back() {
     // XXII.5.3 완료 기준 "round-trip command 없음". 명령 목록은 inventory와 같아야 하고, 그 가운데 생성 코드를 읽어 문서로
-    // 되돌리는 명령은 없습니다. 파일을 입력으로 받는 명령(apply, css paste, text-source check)은 Stellar 형식만 받으므로
+    // 되돌리는 명령은 없습니다. 파일을 입력으로 받는 명령(apply, css paste, text-source check, flow-source put)은 Stellar 형식만 받으므로
     // 생성 파일을 주면 거부하고 문서를 바꾸지 않습니다.
     let names: Vec<&str> = COMMANDS.iter().map(|(name, _)| *name).collect();
     assert_eq!(
@@ -294,6 +295,7 @@ fn no_command_imports_generated_code_back() {
             vec!["apply", path, file],
             vec!["css", "paste", path, &document, &node, file],
             vec!["text-source", "check", file],
+            vec!["flow-source", "put", path, file],
         ] {
             let (code, _, _) = stellar(&args);
             // 인자는 맞아 입력 해석까지 갑니다(사용법 오류가 아님). 받지 못한 선언을 건너뛰는 css paste는 성공(0)일 수
