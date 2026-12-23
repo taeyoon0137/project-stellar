@@ -192,7 +192,3 @@ impl AgentWindow<'_> {
         self.agent.lease_outcomes.insert(lease, verdict);
     }
 }
-
-#[cfg(test)]
-#[path = "agent_wait_tests.rs"]
-mod tests;

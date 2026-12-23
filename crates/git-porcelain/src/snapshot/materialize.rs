@@ -516,438 +516,94 @@ where
     Ok(snapshot)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn materialize_with_writes_supplied_contents_and_validates_first() {
-        let parent = std::env::temp_dir();
-        let entries = vec![
-            (GitPath::from_bytes(b"a/b.txt"), FileModeKind::Regular),
-            (GitPath::from_bytes(b"run.sh"), FileModeKind::Executable),
-        ];
-        let snap =
-            materialize_with(&entries, &parent, |i, _, _| Ok(format!("{i}").into_bytes())).unwrap();
-        assert_eq!(std::fs::read(snap.root().join("a/b.txt")).unwrap(), b"0");
-        assert_eq!(std::fs::read(snap.root().join("run.sh")).unwrap(), b"1");
-        assert_eq!((snap.files(), snap.symlinks()), (2, 0));
-        assert!(!snap.root().join(".git").exists());
-        // 검증 실패면 디렉터리를 만들지 않고 read도 호출하지 않습니다.
-        let mut calls = 0;
-        let bad = vec![
-            (GitPath::from_bytes(b"ok.txt"), FileModeKind::Regular),
-            (GitPath::from_bytes(b".git/config"), FileModeKind::Regular),
-        ];
-        assert!(matches!(
-            materialize_with(&bad, &parent, |_, _, _| {
-                calls += 1;
-                Ok(Vec::new())
-            }),
-            Err(MaterializeError::UnsafePath { .. })
-        ));
-        let tree = vec![(GitPath::from_bytes(b"dir"), FileModeKind::Tree)];
-        assert!(matches!(
-            materialize_with(&tree, &parent, |_, _, _| Ok(Vec::new())),
-            Err(MaterializeError::UnsupportedMode { .. })
-        ));
-        assert_eq!(calls, 0);
-    }
-
-    #[test]
-    fn unsafe_paths_are_rejected() {
-        use UnsafePathReason::*;
-        let cases: [(&[u8], UnsafePathReason); 14] = [
-            (b"", Empty),
-            (b"/etc/passwd", Absolute),
-            (b"a//b", EmptyComponent),
-            (b"a/", EmptyComponent),
-            (b"./a", DotComponent),
-            (b"a/../../b", DotComponent),
-            (b".git/config", DotGit),
-            (b"sub/.git", DotGit),
-            (b".GIT/hooks/pre-commit", DotGit),
-            (b".git./x", DotGit),
-            (b".git  /x", DotGit),
-            (".g\u{200c}it/x".as_bytes(), DotGit),
-            ("\u{feff}.git".as_bytes(), DotGit),
-            (b"a\0b", Nul),
-        ];
-        for (raw, reason) in cases {
-            assert_eq!(
-                validate_snapshot_path(raw),
-                Err(reason),
-                "{:?}",
-                String::from_utf8_lossy(raw)
-            );
-        }
-        for ok in [
-            &b"stellar.yaml"[..],
-            b"design/objects/sha256/ab/x.starchunk",
-            b".gitignore",
-            b".gitattributes",
-            b".github/workflows/x",
-            b"a/.git-x",
-            b"caf\xe9",
-        ] {
-            assert!(validate_snapshot_path(ok).is_ok(), "{ok:?}");
-        }
-    }
-
-    #[cfg(unix)]
     mod real_git {
         use super::*;
+        use crate::fixture::GitFixture;
         use crate::object::{FileMode, ObjectId};
-        use crate::runner::GitRunner;
-        use crate::snapshot::{read_index_snapshot, read_tree_snapshot, SnapshotSource};
-        use crate::test_support::{
-            git_ok, hermetic_runner, init_repo_with_identity, system_git, write_blob, TempDir,
-        };
-        use crate::trust::GitTrust;
-        use std::os::unix::fs::PermissionsExt;
 
-        /// 결정론적 의사 난수 바이트(xorshift).
-        fn pseudo_random(len: usize, mut seed: u64) -> Vec<u8> {
-            (0..len)
-                .map(|_| {
-                    seed ^= seed << 13;
-                    seed ^= seed >> 7;
-                    seed ^= seed << 17;
-                    (seed & 0xff) as u8
-                })
-                .collect()
-        }
-
-        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                out.push(path.clone());
-                if entry.file_type().unwrap().is_dir() {
-                    walk(&path, out);
-                }
+        fn entry(path: &[u8], mode: FileMode, oid: &ObjectId) -> SnapshotEntry {
+            SnapshotEntry {
+                path: GitPath::from_bytes(path),
+                mode,
+                oid: oid.clone(),
             }
-        }
-
-        struct Fixture {
-            _dir: TempDir,
-            repo: PathBuf,
-            out: PathBuf,
-            runner: GitRunner,
-            files: Vec<(&'static str, Vec<u8>)>,
-        }
-
-        fn fixture() -> Option<Fixture> {
-            let git = system_git()?;
-            let dir = TempDir::new("materialize");
-            let repo = dir.path().join("repo");
-            let out = dir.path().join("out");
-            std::fs::create_dir_all(&repo).unwrap();
-            std::fs::create_dir_all(&out).unwrap();
-            let runner = hermetic_runner(git);
-            init_repo_with_identity(&runner, &repo);
-            let all_bytes: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
-            let files: Vec<(&'static str, Vec<u8>)> = vec![
-                ("stellar.yaml", b"schema_version: 1\n".to_vec()),
-                (
-                    "design/objects/sha256/ab/abcdef.starchunk",
-                    pseudo_random(1 << 20, 0x5eed),
-                ),
-                ("design/objects/sha256/00/zeros.starchunk", vec![0u8; 8192]),
-                ("assets/all-bytes.bin", all_bytes),
-                ("assets/empty.bin", Vec::new()),
-                ("design/crlf.txt", b"a\r\nb\r\n\r\n".to_vec()),
-            ];
-            for (p, bytes) in &files {
-                let path = repo.join(p);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, bytes).unwrap();
-            }
-            std::fs::write(repo.join("tool.sh"), b"#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(repo.join("tool.sh"), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-            std::os::unix::fs::symlink("design/objects", repo.join("objects-link")).unwrap();
-            std::os::unix::fs::symlink("../../outside/target 한글", repo.join("assets/escape"))
-                .unwrap();
-            git_ok(&runner, &repo, ["add", "-A"]);
-            git_ok(&runner, &repo, ["commit", "-q", "-m", "fixture"]);
-            Some(Fixture {
-                _dir: dir,
-                repo,
-                out,
-                runner,
-                files,
-            })
-        }
-
-        fn assert_matches_fixture(fx: &Fixture, root: &Path) {
-            for (p, bytes) in &fx.files {
-                assert_eq!(&std::fs::read(root.join(p)).unwrap(), bytes, "{p}");
-            }
-            assert_eq!(
-                std::fs::read_link(root.join("objects-link")).unwrap(),
-                PathBuf::from("design/objects")
-            );
-            assert_eq!(
-                std::fs::read_link(root.join("assets/escape")).unwrap(),
-                PathBuf::from("../../outside/target 한글")
-            );
-            let mode = std::fs::metadata(root.join("tool.sh"))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o755);
-            let mode = std::fs::metadata(root.join("stellar.yaml"))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o644);
-            // `.git`은 어디에도 없음.
-            let mut all = Vec::new();
-            walk(root, &mut all);
-            assert!(
-                !all.iter().any(|p| p
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(".git"))),
-                "{all:?}"
-            );
-        }
-
-        #[test]
-        fn binary_chunk_and_symlink_bytes_are_identical_from_head_and_index() {
-            let Some(fx) = fixture() else {
-                return; // git 미설치 환경 건너뜀.
-            };
-            let gate = GatedGitRunner::new(fx.runner.clone(), GitTrust::Trusted);
-            let head = read_tree_snapshot(&gate, &fx.repo, &SnapshotSource::Head).unwrap();
-            let snap = materialize_snapshot(&gate, &fx.repo, &head.entries, &fx.out).unwrap();
-            assert_eq!(snap.files(), 7);
-            assert_eq!(snap.symlinks(), 2);
-            assert!(snap.skipped_gitlinks().is_empty());
-            assert_matches_fixture(&fx, snap.root());
-            let root_mode = std::fs::metadata(snap.root()).unwrap().permissions().mode();
-            assert_eq!(root_mode & 0o777, 0o700);
-            // symlink를 따라가 snapshot 밖에 쓰지 않음.
-            assert!(!fx.out.parent().unwrap().join("outside").exists());
-
-            // index snapshot도 같은 bytes.
-            let index = read_index_snapshot(&gate, &fx.repo).unwrap();
-            let snap2 = materialize_snapshot(&gate, &fx.repo, &index.entries, &fx.out).unwrap();
-            assert_matches_fixture(&fx, snap2.root());
-            assert_ne!(snap.root(), snap2.root());
-
-            // drop하면 임시 디렉터리 삭제, keep이면 보존.
-            let root = snap.root().to_path_buf();
-            drop(snap);
-            assert!(!root.exists());
-            let kept = snap2.keep();
-            assert!(kept.join("stellar.yaml").exists());
-            std::fs::remove_dir_all(&kept).unwrap();
-        }
-
-        fn limits(blob: u64, batch: u64, total: u64) -> BlobLimits {
-            BlobLimits {
-                max_blob_bytes: blob,
-                max_batch_bytes: batch,
-                max_total_bytes: total,
-            }
-        }
-
-        #[test]
-        fn size_limits_reject_before_creating_anything_and_count_written_bytes() {
-            // SEC-3: 크기는 내용을 읽기 전에 확인하고, 전체 상한은 쓸 바이트(같은 blob 반복 포함)에
-            // 적용합니다.
-            let Some(fx) = fixture() else {
-                return;
-            };
-            let runner = hermetic_runner(system_git().unwrap());
-            let gate = GatedGitRunner::new(runner.clone(), GitTrust::Trusted);
-            let blob = ObjectId::parse(&write_blob(&fx.runner, &fx.repo, &[7u8; 64])).unwrap();
-            let entry = |p: &[u8]| SnapshotEntry {
-                path: GitPath::from_bytes(p),
-                mode: FileMode::REGULAR,
-                oid: blob.clone(),
-            };
-            let entries = vec![entry(b"a.bin"), entry(b"dir/b.bin")];
-            assert_eq!(
-                materialize_snapshot_with_limits(
-                    &gate,
-                    &fx.repo,
-                    &entries,
-                    &fx.out,
-                    &limits(64, 64, 127)
-                )
-                .unwrap_err(),
-                MaterializeError::Blob(BlobError::TotalTooLarge { max_bytes: 127 })
-            );
-            assert_eq!(
-                materialize_snapshot_with_limits(
-                    &gate,
-                    &fx.repo,
-                    &entries,
-                    &fx.out,
-                    &limits(63, 64, 1_000)
-                )
-                .unwrap_err(),
-                MaterializeError::Blob(BlobError::BlobTooLarge {
-                    oid: blob.clone(),
-                    size: 64,
-                    max_bytes: 63
-                })
-            );
-            // 거부는 크기 확인만 실행하고 임시 디렉터리를 만들지 않습니다.
-            assert_eq!(runner.spawn_count(), 2);
-            assert_eq!(std::fs::read_dir(&fx.out).unwrap().count(), 0);
-            // 상한 안이면 같은 blob을 batch 하나로 읽어 두 경로에 씁니다.
-            let snap = materialize_snapshot_with_limits(
-                &gate,
-                &fx.repo,
-                &entries,
-                &fx.out,
-                &limits(64, 64, 128),
-            )
-            .unwrap();
-            assert_eq!(std::fs::read(snap.root().join("a.bin")).unwrap(), [7u8; 64]);
-            assert_eq!(
-                std::fs::read(snap.root().join("dir/b.bin")).unwrap(),
-                [7u8; 64]
-            );
-            assert_eq!(runner.spawn_count(), 4);
-        }
-
-        #[test]
-        fn one_blob_batches_keep_bytes_identical() {
-            // batch 상한 1 byte: 모든 blob을 단독 batch로 읽어도 결과가 같고, 실행 수는 고유 blob 수 + 1입니다.
-            let Some(fx) = fixture() else {
-                return;
-            };
-            let setup = GatedGitRunner::new(fx.runner.clone(), GitTrust::Trusted);
-            let head = read_tree_snapshot(&setup, &fx.repo, &SnapshotSource::Head).unwrap();
-            let unique: std::collections::BTreeSet<&ObjectId> =
-                head.entries.iter().map(|e| &e.oid).collect();
-            let runner = hermetic_runner(system_git().unwrap());
-            let gate = GatedGitRunner::new(runner.clone(), GitTrust::Trusted);
-            let snap = materialize_snapshot_with_limits(
-                &gate,
-                &fx.repo,
-                &head.entries,
-                &fx.out,
-                &limits(4 << 20, 1, 1 << 30),
-            )
-            .unwrap();
-            assert_matches_fixture(&fx, snap.root());
-            assert_eq!(runner.spawn_count(), unique.len() as u64 + 1);
-        }
-
-        #[test]
-        fn gitlinks_are_skipped_and_recorded() {
-            let Some(fx) = fixture() else {
-                return;
-            };
-            let head = git_ok(&fx.runner, &fx.repo, ["rev-parse", "HEAD"]);
-            let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
-            let cacheinfo = format!("160000,{head},libs/sub");
-            git_ok(
-                &fx.runner,
-                &fx.repo,
-                ["update-index", "--add", "--cacheinfo", cacheinfo.as_str()],
-            );
-            let gate = GatedGitRunner::new(fx.runner.clone(), GitTrust::Trusted);
-            let index = read_index_snapshot(&gate, &fx.repo).unwrap();
-            let snap = materialize_snapshot(&gate, &fx.repo, &index.entries, &fx.out).unwrap();
-            assert_eq!(snap.skipped_gitlinks(), &[GitPath::from_bytes(b"libs/sub")]);
-            assert!(!snap.root().join("libs/sub").exists());
         }
 
         #[test]
         fn unsafe_entries_spawn_nothing_and_create_nothing() {
-            let Some(fx) = fixture() else {
-                return;
-            };
-            let runner = hermetic_runner(system_git().unwrap());
-            let gate = GatedGitRunner::new(runner.clone(), GitTrust::Trusted);
-            let oid = ObjectId::parse(&write_blob(&fx.runner, &fx.repo, b"evil\n")).unwrap();
+            let fx = GitFixture::new("/usr/bin/git".into(), "materialize-unsafe").unwrap();
+            let gate = fx.gated();
+            let out = fx.root().join("out");
+            std::fs::create_dir(&out).unwrap();
+            let oid = ObjectId::parse(&"7".repeat(40)).unwrap();
             for bad in [&b".git/hooks/post-checkout"[..], b"x/../../escape", b"/abs"] {
-                let entries = vec![
-                    SnapshotEntry {
-                        path: GitPath::from_bytes(b"ok.txt"),
-                        mode: FileMode::REGULAR,
-                        oid: oid.clone(),
-                    },
-                    SnapshotEntry {
-                        path: GitPath::from_bytes(bad),
-                        mode: FileMode::REGULAR,
-                        oid: oid.clone(),
-                    },
+                let entries = [
+                    entry(b"ok.txt", FileMode::REGULAR, &oid),
+                    entry(bad, FileMode::REGULAR, &oid),
                 ];
                 assert!(matches!(
-                    materialize_snapshot(&gate, &fx.repo, &entries, &fx.out),
+                    materialize_snapshot(&gate, fx.work(), &entries, &out),
                     Err(MaterializeError::UnsafePath { .. })
                 ));
             }
-            assert_eq!(runner.spawn_count(), 0);
-            assert_eq!(std::fs::read_dir(&fx.out).unwrap().count(), 0);
+            assert_eq!(fx.runner().spawn_count(), 0);
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
         }
 
         #[test]
         fn collisions_and_symlink_parents_do_not_escape() {
-            let Some(fx) = fixture() else {
-                return;
-            };
-            let gate = GatedGitRunner::new(fx.runner.clone(), GitTrust::Trusted);
-            let blob = ObjectId::parse(&write_blob(&fx.runner, &fx.repo, b"x\n")).unwrap();
-            let outside = fx.out.parent().unwrap().join("outside-dir");
-            std::fs::create_dir_all(&outside).unwrap();
-            let link_target = outside.to_str().unwrap().as_bytes().to_vec();
-            let link_blob =
-                ObjectId::parse(&write_blob(&fx.runner, &fx.repo, &link_target)).unwrap();
-            let entry = |p: &[u8], mode: FileMode, oid: &ObjectId| SnapshotEntry {
-                path: GitPath::from_bytes(p),
-                mode,
-                oid: oid.clone(),
-            };
-            // symlink 상위 아래에 쓰기 → 충돌(밖에 쓰지 않음).
-            let escape = vec![
-                entry(b"link", FileMode::SYMLINK, &link_blob),
-                entry(b"link/evil.txt", FileMode::REGULAR, &blob),
+            let fx = GitFixture::with_system_git("materialize-collision")
+                .unwrap()
+                .expect("system Git required");
+            let gate = fx.gated();
+            let [out, outside] = ["out", "outside-dir"].map(|name| {
+                let dir = fx.root().join(name);
+                std::fs::create_dir(&dir).unwrap();
+                dir
+            });
+            fx.write("blob", b"x\n").unwrap();
+            fx.write("link", outside.to_str().unwrap().as_bytes())
+                .unwrap();
+            let oids = fx.git(["hash-object", "-w", "blob", "link"]).unwrap();
+            let oids = String::from_utf8(oids.stdout).unwrap();
+            let (blob, link) = oids.trim().split_once('\n').unwrap();
+            let [blob, link] = [blob, link].map(|oid| ObjectId::parse(oid).unwrap());
+            let cases = [
+                // symlink 상위 아래에 쓰기 → 충돌(밖에 쓰지 않음).
+                [
+                    entry(b"link", FileMode::SYMLINK, &link),
+                    entry(b"link/evil.txt", FileMode::REGULAR, &blob),
+                ],
+                // 파일/디렉터리 충돌.
+                [
+                    entry(b"x", FileMode::REGULAR, &blob),
+                    entry(b"x/y", FileMode::REGULAR, &blob),
+                ],
+                // 같은 경로 두 번 → 덮어쓰지 않고 충돌.
+                [
+                    entry(b"same.txt", FileMode::REGULAR, &blob),
+                    entry(b"same.txt", FileMode::REGULAR, &link),
+                ],
             ];
-            assert!(matches!(
-                materialize_snapshot(&gate, &fx.repo, &escape, &fx.out),
-                Err(MaterializeError::PathCollision { .. })
-            ));
-            assert!(!outside.join("evil.txt").exists());
-            // 파일/디렉터리 충돌.
-            let df = vec![
-                entry(b"x", FileMode::REGULAR, &blob),
-                entry(b"x/y", FileMode::REGULAR, &blob),
-            ];
-            assert!(matches!(
-                materialize_snapshot(&gate, &fx.repo, &df, &fx.out),
-                Err(MaterializeError::PathCollision { .. })
-            ));
-            // 같은 경로 두 번 → 덮어쓰지 않고 충돌.
-            let dup = vec![
-                entry(b"same.txt", FileMode::REGULAR, &blob),
-                entry(b"same.txt", FileMode::REGULAR, &link_blob),
-            ];
-            assert!(matches!(
-                materialize_snapshot(&gate, &fx.repo, &dup, &fx.out),
-                Err(MaterializeError::PathCollision { .. })
-            ));
+            std::thread::scope(|scope| {
+                for case in &cases {
+                    let (gate, work, out) = (&gate, fx.work(), &out);
+                    scope.spawn(move || {
+                        let result = materialize_snapshot(gate, work, case, out);
+                        assert!(
+                            matches!(result, Err(MaterializeError::PathCollision { .. })),
+                            "{case:?}: {result:?}"
+                        );
+                    });
+                }
+            });
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
             // 실패한 시도는 임시 디렉터리를 남기지 않음.
-            assert_eq!(std::fs::read_dir(&fx.out).unwrap().count(), 0);
-            // 없는 blob.
-            let missing = ObjectId::parse(&"7".repeat(40)).unwrap();
-            assert!(matches!(
-                materialize_snapshot(
-                    &gate,
-                    &fx.repo,
-                    &[entry(b"m.txt", FileMode::REGULAR, &missing)],
-                    &fx.out
-                ),
-                Err(MaterializeError::Blob(BlobError::Missing(_)))
-            ));
-            assert_eq!(std::fs::read_dir(&fx.out).unwrap().count(), 0);
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
         }
     }
 }

@@ -339,7 +339,3 @@ impl AgentEditLeases {
         &self.coordinator
     }
 }
-
-#[cfg(test)]
-#[path = "lease_tests.rs"]
-mod tests;

@@ -197,28 +197,6 @@ impl Pieces {
         let len = slots.len() as u32;
         free.retain(|at| *at < len);
     }
-
-    /// 남아 있는 구간 수.
-    #[cfg(test)]
-    fn live(&self) -> usize {
-        self.slots.iter().flatten().count()
-    }
-
-    /// 남아 있는 구간이 담은 draw 후보 수(구간마다 자기 항목만 셈).
-    #[cfg(test)]
-    fn stored_slots(&self) -> usize {
-        self.slots
-            .iter()
-            .flatten()
-            .map(|piece| {
-                piece
-                    .items
-                    .iter()
-                    .filter(|item| matches!(item, Item::Slot(_)))
-                    .count()
-            })
-            .sum()
-    }
 }
 
 /// 바깥 효과 node subtree의 경계 결정.
@@ -740,18 +718,6 @@ impl FrameCompiler {
         }
     }
 
-    /// 남아 있는 구간 수(시험용).
-    #[cfg(test)]
-    pub(crate) fn live_pieces(&self) -> usize {
-        self.pieces.live()
-    }
-
-    /// 남아 있는 구간이 담은 draw 후보 수(시험용).
-    #[cfg(test)]
-    pub(crate) fn stored_slots(&self) -> usize {
-        self.pieces.stored_slots()
-    }
-
     /// 재사용 상태를 모두 버립니다(다음 compile은 전체 compile).
     pub fn reset(&mut self) {
         self.context = None;
@@ -762,6 +728,3 @@ impl FrameCompiler {
         self.last = None;
     }
 }
-
-#[cfg(test)]
-mod tests;

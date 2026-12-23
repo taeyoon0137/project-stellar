@@ -320,7 +320,3 @@ fn insertions_apart(
     }
     true
 }
-
-#[cfg(test)]
-#[path = "merge_lines_check_tests.rs"]
-mod tests;

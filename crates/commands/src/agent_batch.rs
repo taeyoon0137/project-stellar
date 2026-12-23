@@ -303,7 +303,3 @@ impl AgentBatchRecord {
         nodes
     }
 }
-
-#[cfg(test)]
-#[path = "agent_batch_tests.rs"]
-mod tests;

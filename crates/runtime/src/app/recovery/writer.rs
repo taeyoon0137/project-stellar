@@ -48,8 +48,8 @@ impl Queue {
         }
     }
 
-    fn due(&self) -> Option<Instant> {
-        Some((self.last? + DEBOUNCE).min(self.first? + MAX_DELAY))
+    fn due(&self, debounce: Duration) -> Option<Instant> {
+        Some((self.last? + debounce).min(self.first? + MAX_DELAY))
     }
 }
 
@@ -97,6 +97,8 @@ pub(in crate::app) struct CheckpointConfig {
     pub(in crate::app) sender: DocumentSender,
     /// runtime 종료가 기다릴 worker 수.
     pub(in crate::app) workers: RecoveryWorkers,
+    /// 마지막 편집 표식 뒤 기다리는 시간(기본 [`DEBOUNCE`]).
+    pub(in crate::app) debounce: Duration,
 }
 
 #[derive(Debug)]
@@ -162,6 +164,7 @@ impl WindowCheckpoint {
                 owner: window.window(),
                 session: self.session,
                 sender: config.sender.clone(),
+                debounce: config.debounce,
                 previous: self.previous.take(),
                 active: config.workers.enter(),
             };
@@ -201,6 +204,7 @@ struct Worker {
     owner: WindowSessionId,
     session: WindowSessionHandle,
     sender: DocumentSender,
+    debounce: Duration,
     previous: Option<(WindowSessionId, fs::File)>,
     active: WorkerGuard,
 }
@@ -215,7 +219,9 @@ impl Worker {
                 // 창 session이 닫혔으면 document thread에서 더 캡처할 수 없습니다.
                 None | Some(Mark::Capture) if q.closed => return None,
                 Some(Mark::Capture) => {
-                    let due = q.due().expect("Capture 표식에는 시각이 있습니다");
+                    let due = q
+                        .due(self.debounce)
+                        .expect("Capture 표식에는 시각이 있습니다");
                     let now = Instant::now();
                     if now >= due {
                         break;

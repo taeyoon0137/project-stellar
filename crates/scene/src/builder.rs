@@ -685,6 +685,3 @@ fn paint_stack(
         layer_blur: modifiers.layer_blur,
     }))
 }
-
-#[cfg(test)]
-mod tests;

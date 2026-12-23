@@ -4,12 +4,25 @@ version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+# 시험은 모두 `tests/main.rs` 프로그램 하나입니다(링크와 실행을 한 번으로 줄임).
+autotests = false
+
+[lib]
+name = "stellar_cli"
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "main"
+path = "tests/main.rs"
 
 # 사용자가 부르는 명령 이름은 `stellar`입니다(XXIV.4.1, ADR-0005 §2). package·library 이름은
 # `stellar-cli`로 유지하고 실행 파일 이름만 정합니다. 결과 JSON schema 식별자는 바꾸지 않습니다.
 [[bin]]
 name = "stellar"
 path = "src/main.rs"
+test = false
 
 # L1 headless 도구(XXIV.1.1): 앱 UI·GUI·네트워크 없이 L1 공용 library만 사용합니다.
 # 직접 의존은 stellar-ops·diagnostics뿐입니다(ADR-0005 §8, XXIV.4.3).

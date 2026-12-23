@@ -54,6 +54,3 @@ pub fn export_behavior(ir: &IrTree, sampler: Option<&dyn EasingSampler>) -> WebB
         state: lower_state_machines(ir),
     }
 }
-
-#[cfg(test)]
-mod tests;

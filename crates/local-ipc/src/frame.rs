@@ -358,7 +358,3 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> Result<(), FrameEr
         .and_then(|()| writer.flush())
         .map_err(|e| FrameError::Io(e.kind()))
 }
-
-#[cfg(test)]
-#[path = "frame_tests.rs"]
-mod tests;

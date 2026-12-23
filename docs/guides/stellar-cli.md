@@ -3,7 +3,7 @@
 **English** · [한국어](stellar-cli.ko.md "Korean edition of the Stellar CLI guide")
 
 This guide describes the current behavior of the headless `stellar` command (package `stellar-cli` in `tools/stellar-cli`) and the plans for it.
-The original `inspect` examples use [commit `993d7d0`](https://github.com/taeyoon0137/project-stellar/commit/993d7d0603b6ce857fec9d0032295dfe247bf95a "Revision used for the inspect examples"). The current command list and the fixed Frame HTML+CSS export path follow the code and CLI integration tests.
+The original `inspect` examples use [commit `993d7d0`](https://github.com/taeyoon0137/project-stellar/commit/993d7d0603b6ce857fec9d0032295dfe247bf95a "Revision used for the inspect examples"). The current command list and the fixed Frame HTML+CSS export path follow the code.
 The plans appear separately and draw on [ADR-0005 on tool layers](../adr/ADR-0005-agent-tool-layers.md "Responsibilities of the CLI, MCP and in-app agents") and [Phase XXIV of the implementation plan](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xxiv-로드맵--headless-cli와-git-driver "Implementation tasks for the headless CLI and Git driver").
 If the documentation and the code disagree, the code takes precedence.
 
@@ -53,8 +53,8 @@ cargo run -q -p stellar-cli -- --help
   or run the built executable at `target/debug/stellar` directly.
 - The macOS shell includes [installer logic](../../apps/macos/Stellar/StellarCommandInstaller.swift "Command installation in the macOS shell"). The examples below assume the command is already on your PATH. See [Distribution and installation](#distribution-and-installation "Plans for macOS distribution and command installation").
 - Arguments must be UTF-8. Invalid UTF-8 produces a usage error (64) without a panic.
-- The test in `tests/headless_help.rs` checks that help succeeds in an empty working directory with stdin closed
-  and all environment variables cleared, including HOME, PATH, DISPLAY and TMPDIR.
+- Help succeeds in an empty working directory with stdin closed and all environment variables cleared,
+  including HOME, PATH, DISPLAY and TMPDIR.
 
 ## Commands
 
@@ -213,7 +213,7 @@ A document-only save cannot write or delete independent Flow files. If conversio
 
 ### `help`
 
-- Writes plain-text help to stdout and exits with 0. The output must match the snapshot in `tools/stellar-cli/tests/fixtures/help.txt`.
+- Writes plain-text help to stdout and exits with 0. When the output changes, update `tools/stellar-cli/tests/fixtures/help.txt` to match. `cargo xtask validate-crate-graph` reads the command list from that file.
 - Help lists commands, the roles of stdout and stderr, and an exit code table.
 - An extra argument (`stellar help extra`) produces a usage error (64).
 - A failure to write to stdout returns 74 (`ioerr`).
@@ -431,7 +431,7 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
   The `export web` and `export styles` commands use the same paths as `export-web` and `export-styles` respectively. Both older names still work.
 - PNG and SVG share `stellar_ops::export_view::prepare_view` for preparation. It uses the app’s scene conversion, fixes the inputs and runs preflight diagnostics.
   PNG renders to a CPU target. SVG uses the export crate’s SVG writer. Both output formats use atomic writes by renaming a temporary file in the same directory.
-  Golden tests check that identical saved generations and options produce identical bytes.
+  Identical saved generations and options produce identical bytes. `render_writes_the_golden_svg_and_png` in `tools/stellar-cli/src/render/tests.rs` compares both formats with golden files.
 - Skipped nodes, such as Text without headless layout, cause failure unless you pass `--omit-skipped`.
   Preflight issues that require review cause failure unless you pass `--accept-issues`. Error codes differ only by the format prefix, as in `png-skipped-nodes` and `svg-skipped-nodes`.
 - The headless tool lacks a rasterizer for raster boundaries. A View with shadows, blur or a blend mode other than Normal fails with `png-unsupported` for PNG or `svg-rejected` for SVG.
@@ -497,7 +497,7 @@ Every key always appears in the order below. The schema rejects extra keys (`add
 
 Code 0 indicates success and 1 a domain failure. Codes 64 and above use the values from BSD `sysexits.h`
 (`tools/stellar-cli/src/exit.rs`). External scripts and CI rely on this public contract. Never change a value
-or reuse it for another purpose. The `exit_codes_are_golden` test pins the values and names.
+or reuse it for another purpose.
 
 | Code | `exit_name` | Help description | When current commands return it |
 |---|---|---|---|
@@ -541,9 +541,6 @@ or reuse it for another purpose. The `exit_codes_are_golden` test pins the value
 | `stellar.yaml` exceeds 1 MiB | 65 | `manifest-syntax` | `input-too-large` |
 | Invalid or disallowed YAML syntax | 65 | `manifest-syntax` | Loader error kind, such as `anchor` |
 | Schema error | 65 | `manifest-schema` | `schema` |
-
-`tools/stellar-cli/tests/fixtures/results/` contains golden output for the main cases in this table.
-`tests/output_fixtures.rs` compares stdout byte for byte.
 
 ## Examples
 
@@ -817,14 +814,14 @@ implementation details and numeric limits ([ADR-0005 §9 Implementation decision
   (`stellar-mcp`) calls the L1 library in process. Lower layers have no knowledge of higher layers.
 - `stellar` works directly on project files, the source of truth. CI and the merge driver must work without
   the app, so the running app is just one of several writers. The CLI runs independently of it.
-- [XXIV.4.7 on dependency checks](../task-reports/XXIV.4.7.md "Inventory of commands and transitive dependencies") adds an inventory test to ensure that `stellar` has no AI, MCP, model or agent commands
+- [XXIV.4.7 on dependency checks](../task-reports/XXIV.4.7.md "Inventory of commands and transitive dependencies") adds an inventory check to `cargo xtask validate-crate-graph` to ensure that `stellar` has no AI, MCP, model or agent commands
   and no direct or transitive dependencies on the corresponding crates.
 
 ### Command roadmap and scope
 
 | Command | Plan | WBS |
 |---|---|---|
-| `validate`, `semantic-diff`, `semantic-merge`, `migrate` | Previously planned commands that must pass the fixture corpus | [XXIV.1.3 Validation and merge](../task-reports/XXIV.1.3.md "Validation, comparison, merge and migration commands") |
+| `validate`, `semantic-diff`, `semantic-merge`, `migrate` | Previously planned commands | [XXIV.1.3 Validation and merge](../task-reports/XXIV.1.3.md "Validation, comparison, merge and migration commands") |
 | `render`/`export` | [Render images and export files](#render-images-and-export-files "Supported export commands and limitations") are implemented. Rasterization at raster boundaries and headless Text layout remain pending | [XXIV.1.4 Render and export](../task-reports/XXIV.1.4.md "Rendering and file export commands") |
 | Extended `inspect`, `query` | Return the project structure, document tree with cursor-based pagination, node properties, tokens and components as JSON with the revision. Keep existing `inspect` fields compatible and leave files unchanged | [XXIV.4.3 Project queries](../task-reports/XXIV.4.3.md "Querying project structure and node properties") |
 | `apply` | Read CommandTransaction JSON and a base revision from a file or stdin. Validate against a closed enum and write atomically by switching generations. Record the headless CLI as the writer in generation metadata. `--dry-run` outputs only a semantic diff | [XXIV.4.4 Applying edits](../task-reports/XXIV.4.4.md "Validating, saving and previewing edit requests") |
@@ -839,8 +836,8 @@ The output policy remains unchanged. stdout carries only JSON results and stderr
   the fixed Frame projection to HTML and CSS reuses codegen, accessibility and target-profile in ops ([ADR-0049 on code generation](../adr/ADR-0049-codegen-crate.md#decision "One-way code generation and the shared intermediate representation")).
   Dependencies on local-ipc, agent-protocol, mcp-core, agent-host and ffi remain prohibited.
 - [ADR-0020 on external dependencies](../adr/ADR-0020-agent-tool-dependencies.md "Approved dependencies for JSON input and output") approved `serde` and `serde_json` for `stellar` JSON I/O. Planned adoption tasks include [XXIV.4.3 Project queries](../task-reports/XXIV.4.3.md "Querying project structure and node properties")
-  and [XXIV.4.4 Applying edits](../task-reports/XXIV.4.4.md "Validating, saving and previewing edit requests"). The current internal JSON module (`src/json.rs`) uses no external crates. The `json_copy_sync`
-  test checks that its body matches the corresponding module in `stellar-mcp`.
+  and [XXIV.4.4 Applying edits](../task-reports/XXIV.4.4.md "Validating, saving and previewing edit requests"). The current internal JSON module (`src/json.rs`) uses no external crates. Keep its body
+  identical to `crates/mcp-core/src/json.rs` when you change either file.
 
 ### Writing while the app is running
 
@@ -899,7 +896,7 @@ The [initial macOS app requirements](../roadmap/acceptance.md#policy "In-app ses
 - `tools/stellar-cli/src/exit.rs` — exit codes
 - `tools/stellar-cli/src/json.rs` — strict JSON reader and writer
 - `tools/stellar-cli/schema/cli-result.v1.schema.json` — JSON Schema for the envelope
-- `tools/stellar-cli/tests/` — help snapshots, golden result fixtures and JSON copy consistency checks
+- `tools/stellar-cli/tests/` — edit results, Git operations, exports and the fixtures they use
 - [ADR-0005 — Three-layer agent tool architecture](../adr/ADR-0005-agent-tool-layers.md "Layer responsibilities and dependencies for agent tools")
 - [ADR-0020 — Approved external dependencies for the agent tool layers](../adr/ADR-0020-agent-tool-dependencies.md "External packages approved for agent tools")
 - [Phase XXIV of the implementation plan](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xxiv-로드맵--headless-cli와-git-driver "Implementation tasks for the headless CLI and Git driver")

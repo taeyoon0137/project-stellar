@@ -30,10 +30,8 @@ use stellar_storage::generation::current::read_current_pointer;
 use stellar_storage::hash::ContentHash;
 #[cfg(test)]
 mod lifecycle_tests;
-#[cfg(test)]
-mod tests;
 mod writer;
-pub(super) use writer::{CheckpointConfig, RecoveryWorkers, WindowCheckpoint};
+pub(super) use writer::{CheckpointConfig, RecoveryWorkers, WindowCheckpoint, DEBOUNCE};
 
 /// 앱이 표시한 한 후보. 동작은 같은 bytes hash인지 다시 검사한 뒤에만 적용합니다.
 #[derive(Debug, Clone, PartialEq, Eq)]

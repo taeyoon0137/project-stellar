@@ -8,3 +8,5 @@ xtask = "run --package xtask --"
 # 결정: ADR-0028 개정(2026-11-30, 시험 실행의 사용자 데이터 위치).
 [env]
 STELLAR_USER_DATA_DIR = { value = "target/test-user-data", relative = true }
+# 테스트가 디스크 강제 기록을 기다리지 않게 합니다. debug 빌드만 읽고, release 빌드에는 이 분기가 없습니다(ADR-0184).
+STELLAR_TEST_SKIP_SYNC = "1"

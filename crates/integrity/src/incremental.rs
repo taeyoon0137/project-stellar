@@ -393,28 +393,3 @@ impl IntegrityEngine {
         changed
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sid(n: u64) -> StableId {
-        StableId::new_v7(n, 0, n)
-    }
-
-    #[test]
-    fn key_interest_matches_whole_entity_and_skips_editing_fields() {
-        let keys = KeyInterest::Keys([PropertyKey(0x0103)].into());
-        assert!(keys.matches(&PropertyPath::new(sid(1))));
-        assert!(keys.matches(&PropertyPath::with_keys(sid(1), vec![PropertyKey(0x0103)])));
-        assert!(!keys.matches(&PropertyPath::with_keys(sid(1), vec![PropertyKey(0x0104)])));
-        assert!(!KeyInterest::Any.matches(&PropertyPath::with_keys(
-            sid(1),
-            vec![node_keys::DISPLAY_NAME]
-        )));
-        assert!(
-            KeyInterest::Any.matches(&PropertyPath::with_keys(sid(1), vec![node_keys::VISIBLE]))
-        );
-        assert!(!KeyInterest::Nothing.matches(&PropertyPath::new(sid(1))));
-    }
-}

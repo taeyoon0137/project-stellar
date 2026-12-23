@@ -35,11 +35,8 @@ stellar-agent-protocol = { path = "../agent-protocol" }
 stellar-local-ipc = { path = "../local-ipc" }
 
 [dev-dependencies]
-stellar-text = { path = "../text", features = ["test-support"] }
 # 테스트만 문서 semantic snapshot(VI.10.4 test-support)을 씁니다.
 stellar-document = { path = "../document", features = ["test-support"] }
-stellar-ops = { path = "../ops", features = ["test-support"] }
-stellar-git-porcelain = { path = "../git-porcelain", features = ["test-support"] }
 
 [lints]
 workspace = true

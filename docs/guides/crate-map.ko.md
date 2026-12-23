@@ -60,13 +60,13 @@
 | commands | `crates/commands` | document, core-types | core-types, document. dev: document`[test-support]` | 없음 |
 | history | `crates/history` | commands, core-types | commands, core-types. dev: commands`[test-support]` | 없음 |
 | bindings | `crates/bindings` | core-types, expressions | core-types, expressions | 없음 |
-| prototype | `crates/prototype` | core-types, expressions, document, bindings | core-types, expressions, document, bindings. dev: document`[test-support]` | 없음 |
-| integrity | `crates/integrity` | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile. dev: document`[test-support]`, commands`[test-support]` | 없음 |
+| prototype | `crates/prototype` | core-types, expressions, document, bindings | core-types, expressions, document, bindings | 없음 |
+| integrity | `crates/integrity` | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile | 없음 |
 | layout | `crates/layout` | core-types | core-types | 없음 |
 | text | `crates/text` | core-types | core-types | `harfrust =0.15.0`, `unicode-bidi =0.3.18`, `unicode-segmentation =1.13.3`, `unicode-linebreak =0.1.5` |
-| scene | `crates/scene` | core-types, document, commands, layout | core-types. 선택: document, commands, layout. dev: document`[test-support]`, commands, layout | 없음 |
+| scene | `crates/scene` | core-types, document, commands, layout | core-types. 선택: document, commands, layout. dev: document, commands, layout | 없음 |
 | renderer-core | `crates/renderer-core` | scene | scene | 없음 |
-| renderer-metal | `crates/renderer-metal` | renderer-core, export, scene, core-types | renderer-core, export, scene. dev: core-types | 없음 |
+| renderer-metal | `crates/renderer-metal` | renderer-core, export, scene, core-types | renderer-core, export, scene | 없음 |
 | renderer-d3d12 | `crates/renderer-d3d12` | renderer-core | renderer-core | 없음 |
 | export | `crates/export` | core-types, scene, renderer-core | core-types, scene, renderer-core | 없음 |
 | codegen | `crates/codegen` | core-types, target-profile, accessibility, layout | core-types, target-profile, accessibility, layout | 없음 |
@@ -74,27 +74,27 @@
 | assets | `crates/assets` | storage, core-types | core-types, storage | 없음 |
 | dependencies | `crates/dependencies` | core-types | core-types | 없음 |
 | git-porcelain | `crates/git-porcelain` | core-types | core-types | 없음 |
-| project | `crates/project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile. dev: document`[test-support]`, text`[test-support]` | `yaml-rust2 =0.11.0` |
-| semantic-diff | `crates/semantic-diff` | document, core-types | document, core-types. dev: document`[test-support]` | 없음 |
+| project | `crates/project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile. dev: document`[test-support]` | `yaml-rust2 =0.11.0` |
+| semantic-diff | `crates/semantic-diff` | document, core-types | document, core-types | 없음 |
 | semantic-merge | `crates/semantic-merge` | semantic-diff | semantic-diff | 없음 |
-| runtime | `crates/runtime` | core-types, document, commands, history, project, storage, assets, renderer-core, scene, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc | core-types, document, commands, history, project, storage, assets, renderer-core, scene`[document]`, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc. dev: document`[test-support]`, text`[test-support]`, ops`[test-support]`, git-porcelain`[test-support]` | 없음 |
+| runtime | `crates/runtime` | core-types, document, commands, history, project, storage, assets, renderer-core, scene, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc | core-types, document, commands, history, project, storage, assets, renderer-core, scene`[document]`, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc. dev: document`[test-support]` | 없음 |
 | ffi | `crates/ffi` | core-types, runtime | core-types, runtime | 없음 |
 | terminal | `crates/terminal` | core-types | core-types | 없음 |
 | plugin-host | `crates/plugin-host` | ops, project, storage, git-porcelain | ops, project, storage, git-porcelain. dev: ops`[test-support]` | 없음 |
-| parser-worker | `tools/stellar-parser-worker` | assets, text, export | assets, text, export. dev: text`[test-support]` | 없음 |
+| parser-worker | `tools/stellar-parser-worker` | assets, text, export | assets, text, export | 없음 |
 | local-ipc | `crates/local-ipc` | core-types | core-types | 없음 |
 | agent-protocol | `crates/agent-protocol` | core-types | core-types | 없음 |
-| agent-host | `crates/agent-host` | core-types, agent-protocol, local-ipc, diagnostics | agent-protocol, local-ipc. dev: diagnostics | 없음 |
-| agent-edit | `crates/agent-edit` | ops, agent-protocol | ops, agent-protocol. dev: ops`[test-support]` | 없음 |
-| ops | `crates/ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, diagnostics, git-porcelain, integrity, export, scene, assets, dependencies, parser-worker | project, document, commands, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene`[document]`, assets, dependencies, parser-worker. dev: document`[test-support]`, git-porcelain`[test-support]` | 없음 |
+| agent-host | `crates/agent-host` | core-types, agent-protocol, local-ipc, diagnostics | agent-protocol, local-ipc | 없음 |
+| agent-edit | `crates/agent-edit` | ops, agent-protocol | ops, agent-protocol | 없음 |
+| ops | `crates/ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, diagnostics, git-porcelain, integrity, export, scene, assets, dependencies, parser-worker | project, document, commands, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene`[document]`, assets, dependencies, parser-worker. dev: document`[test-support]` | 없음 |
 | cli | `tools/stellar-cli` | ops, diagnostics | ops, diagnostics. dev: ops`[test-support]` | 없음 |
-| mcp-core | `crates/mcp-core` | ops, agent-protocol, local-ipc, diagnostics | ops, local-ipc, agent-protocol. dev: ops`[test-support]` | 없음 |
-| mcp | `tools/stellar-mcp` | mcp-core, core-types, diagnostics, local-ipc | mcp-core. dev: mcp-core`[test-support]`, local-ipc | 없음 |
+| mcp-core | `crates/mcp-core` | ops, agent-protocol, local-ipc, diagnostics | ops, local-ipc, agent-protocol | 없음 |
+| mcp | `tools/stellar-mcp` | mcp-core, core-types, diagnostics, local-ipc | mcp-core. dev: mcp-core`[test-support]` | 없음 |
 | target-profile | `crates/target-profile` | core-types | core-types | 없음 |
 | accessibility | `crates/accessibility` | core-types | core-types | 없음 |
 | `xtask` | `tools/xtask` | 정책 밖 | storage, core-types, bench-fixtures, commands, diagnostics, document, history, layout, renderer-core, runtime, git-porcelain, scene, project, ops | `yaml-rust2 =0.11.0` |
-| bench-fixtures | `benchmarks/fixtures` | 정책 밖 | core-types, document, expressions, storage, project, layout, assets, scene, renderer-core, agent-host, local-ipc. dev: `xtask`, ops`[test-support]`, diagnostics, runtime, commands, renderer-metal(macOS만) | 없음 |
-| integration-tests | `tests/integration` | 정책 밖 | dev만: core-types, document`[test-support]`, commands`[test-support]`, history, storage, project, git-porcelain`[test-support]`, semantic-diff, semantic-merge, expressions`[test-support]`, renderer-core`[test-support]`, target-profile, bindings, prototype, layout, export, runtime, scene`[document]`, ops`[test-support]`, dependencies, diagnostics | 없음 |
+| bench-fixtures | `benchmarks/fixtures` | 정책 밖 | core-types, document, expressions, storage, project, layout, assets, scene, renderer-core, agent-host, local-ipc | 없음 |
+| integration-tests | `tests/integration` | 정책 밖 | dev만: core-types, document`[test-support]`, commands, storage, project, git-porcelain, layout, runtime, ops, dependencies | 없음 |
 
 테스트 fixture는 `test-support` feature로 엽니다. commands와 ops는 document의 feature를 전달하고,
 mcp-core와 plugin-host는 ops의 feature를 전달합니다. CLI·MCP의 통합 테스트는 dev 의존에서 이를 켭니다.
@@ -133,7 +133,7 @@ checker(`typecheck`)가 중심입니다. GUI 편집용 block·edge projection(`g
 의미(`eval`), bytecode compiler(`bytecode`)와 evaluator(`vm`), AST evaluator(`ast_eval`), 함수
 evaluator(`function_eval`), 환경 입력 key registry(`environment`)로 나뉩니다. `test_support` module은
 기본값이 꺼진 `test-support` feature나 unit test에서만 빌드되며, renderer-core와 따로 보관하는 Display P3 ↔
-sRGB 행렬을 통합 테스트 대조용으로 다시 내보냅니다. 허용 직접 의존과 실제 의존은 core-types입니다. 주요 ADR은
+sRGB 행렬을 다시 내보냅니다. 한쪽을 고칠 때는 두 사본을 같게 유지합니다. 허용 직접 의존과 실제 의존은 core-types입니다. 주요 ADR은
 환경 입력 key registry와 `os_version` 인코딩을 정한 [ADR-0026 · 바인딩과 환경 키](../adr/ADR-0026-binding-storage-and-environment-registry.md "바인딩과 환경 키 결정 확인하기")입니다.
 
 ### stellar-document
@@ -266,7 +266,7 @@ interface(`image_decode`), asset placeholder(`placeholder`), thread 역할 표�
 benchmark용 present queue 깊이·dropped stale frame 지표(`present_metrics`)와 surface 출력 색공간 협상·gamut
 경고·HDR 미지원 상태(`output_color`)도 이 crate에 있습니다. 내부 module `digest`는 결정론적 digest입니다.
 `test_support` module은 기본값이 꺼진 `test-support` feature나 unit test에서만 빌드되며, expressions와 따로
-보관하는 Display P3 ↔ sRGB 행렬을 통합 테스트 대조용으로 다시 내보냅니다. 허용 직접 의존과 실제 의존은 scene
+보관하는 Display P3 ↔ sRGB 행렬을 다시 내보냅니다. 한쪽을 고칠 때는 두 사본을 같게 유지합니다. 허용 직접 의존과 실제 의존은 scene
 하나입니다. runtime이 이 crate의 thread 역할 표시를 runtime thread에 bind합니다([ADR-0013 · 런타임 스레드](../adr/ADR-0013-app-runtime-crate.md "런타임 스레드 결정 확인하기")).
 
 ### stellar-renderer-metal
@@ -282,9 +282,9 @@ encoding(`encode`), frame CPU timestamp trace(`trace`), GPU timestamp query(`tim
 예산(`events`), backend 구현(`backend`)이 있습니다. 공개 module `offscreen_target`은 PNG 내보내기용
 Metal target입니다. 그 밖의 공개 API는 `MetalBackend`(`with_layer`로 셸의 CAMetalLayer를
 받거나 `headless`로 external texture에만 그림), `MemoryUsage`, `MetalEvent`, `ShaderError`, `LayerOptions`,
-`SurfaceStats`, `MetalFrameTrace`, timing 상수, backend 식별자 `BACKEND = "metal"`입니다. 테스트([XI.8.1 · Metal 초기화](../task-reports/XI.8.1.md "Metal 초기화 작업 보고서 확인하기")\~[XI.8.7 · Metal 오류 처리](../task-reports/XI.8.7.md "Metal 오류 처리 작업 보고서 확인하기"))는
-실제 Metal device에서 돌고, device가 없으면 실패하며 `STELLAR_ALLOW_MISSING_METAL=1`일 때만 건너뜁니다. 허용 직접
-의존은 renderer-core, export, scene, core-types입니다. 앞의 셋은 일반 의존이고 core-types는 테스트에서만 씁니다. 외부
+`SurfaceStats`, `MetalFrameTrace`, timing 상수, backend 식별자 `BACKEND = "metal"`입니다. 구현 기록은 [XI.8.1 · Metal 초기화](../task-reports/XI.8.1.md "Metal 초기화 작업 보고서 확인하기")\~[XI.8.7 · Metal 오류 처리](../task-reports/XI.8.7.md "Metal 오류 처리 작업 보고서 확인하기")입니다.
+Metal device에서 실행하는 자동 테스트는 없습니다. 허용 직접
+의존은 renderer-core, export, scene, core-types입니다. 앞의 셋은 일반 의존이고 core-types는 dev 의존입니다. 외부
 의존은 없습니다. 대상 플랫폼은 [ADR-0006 · Windows 지원 보류](../adr/ADR-0006-windows-support-deferred.md "Windows 지원 보류 결정 확인하기")에 따라 macOS입니다.
 
 ### stellar-renderer-d3d12
@@ -369,8 +369,7 @@ gate(`trust`), 위치
 판별(`location`), capability probe(`capability`), conflict 수집과 virtual snapshot(`conflict`,
 `conflict_snapshot`), snapshot provider(`snapshot`), Git LFS 감지(`lfs`)이고, 로드맵 기능으로 고급 Git
 core API(`advanced`)와 Merge Composer(`composer`)가 있습니다. `fixture` module은 `test-support` feature
-뒤의 Git 통합 fixture harness이고, `corpus`(unix 테스트 빌드 전용)는 특수 경로·mode·LFS pointer·손상
-프로젝트 Git corpus입니다. 허용 직접 의존과 실제 의존은 core-types입니다. Windows 설치
+뒤의 Git 통합 fixture harness입니다. 허용 직접 의존과 실제 의존은 core-types입니다. Windows 설치
 어댑터는 [ADR-0006 · Windows 지원 보류](../adr/ADR-0006-windows-support-deferred.md "Windows 지원 보류 결정 확인하기")에 따라 유지되는 Windows 지향 코드입니다.
 
 ### stellar-project
@@ -449,8 +448,8 @@ adapter(`input_macos`), coalescing 입력 대기열(`input_queue`, 용량 `INPUT
 child process 상태(`state`), 창별 다중 세션 registry(`registry`), 신뢰된 프로젝트에서만 시작하게 하는
 capability token(`capability`), 실행 요청과 프로세스 경계(`launch`), 행·열 크기(`size`), 셸
 설정(`shell`), header metadata(`header`), macOS 전용 POSIX PTY 실행기(`pty`)입니다. 세션·출력·프로세스
-상태는 메모리에만 두고 저장·복구 snapshot에 넣지 않으며, 저장소·프로젝트·문서·직렬화 crate에 의존하지
-않는다는 점을 테스트로 고정합니다. 허용 직접 의존과 실제 의존은 core-types이고, 주요 ADR은 [ADR-0019 · 로드맵과 벤치마크 crate](../adr/ADR-0019-roadmap-crates.md "로드맵과 벤치마크 crate 결정 확인하기")
+상태는 메모리에만 두고 저장·복구 snapshot에 넣지 않으며, 저장소·프로젝트·문서·직렬화 crate에 의존하면
+`cargo xtask validate-crate-graph`가 거부합니다. 허용 직접 의존과 실제 의존은 core-types이고, 주요 ADR은 [ADR-0019 · 로드맵과 벤치마크 crate](../adr/ADR-0019-roadmap-crates.md "로드맵과 벤치마크 crate 결정 확인하기")
 입니다.
 
 ### stellar-plugin-host
@@ -533,8 +532,8 @@ HTML+CSS로 내보냅니다. `apply`는 변경 전 미리보기를 지원합니�
 실행 시 전체 명령과 사용법은 `stellar --help`에서 확인합니다.
 
 CLI는 결과 envelope를 stdout에, 사람이 읽는 진단을 stderr에 씁니다. 엄격한 JSON 구현은
-`tools/stellar-cli/src/json.rs`와 `crates/mcp-core/src/json.rs`에 두며 `json_copy_sync` 테스트가
-두 본문이 같은지 검사합니다. L1에서 L2 MCP·IPC로 향하는 의존은 crate graph가 차단합니다([ADR-0005 · 에이전트 도구 계층](../adr/ADR-0005-agent-tool-layers.md "에이전트 도구 계층 결정 확인하기")).
+`tools/stellar-cli/src/json.rs`와 `crates/mcp-core/src/json.rs`에 둡니다. 한쪽을 고칠 때는
+두 본문을 같게 유지합니다. L1에서 L2 MCP·IPC로 향하는 의존은 crate graph가 차단합니다([ADR-0005 · 에이전트 도구 계층](../adr/ADR-0005-agent-tool-layers.md "에이전트 도구 계층 결정 확인하기")).
 
 ### stellar-mcp-core와 stellar-mcp
 
@@ -547,7 +546,7 @@ headless와 resource catalog는 `crates/mcp-core`에 있습니다. 실행 파일
 `--headless --project <절대 경로>`는 신뢰 등록된 프로젝트 루트 하나로 고정합니다. 이 모드에서 클라이언트는
 resource 목록·template을 조회하고 프로젝트 구조와 문서 트리를 읽을 수 있습니다. 문서 페이지는
 revision과 cursor로 이어 읽고, 쓰기 도구 목록은 비어 있습니다. 실제 stdio 요청·응답 검증은
-`tools/stellar-mcp/tests/headless_read.rs`에 있습니다([ADR-0005 · 에이전트 도구 계층](../adr/ADR-0005-agent-tool-layers.md "에이전트 도구 계층 결정 확인하기"), [XIX.9.3 · 앱 없는 읽기](../task-reports/XIX.9.3.md "앱 없는 읽기 작업 보고서 확인하기")).
+`tools/stellar-mcp/tests/headless_tools.rs`에 있습니다([ADR-0005 · 에이전트 도구 계층](../adr/ADR-0005-agent-tool-layers.md "에이전트 도구 계층 결정 확인하기"), [XIX.9.3 · 앱 없는 읽기](../task-reports/XIX.9.3.md "앱 없는 읽기 작업 보고서 확인하기")).
 
 ## Target Profile과 접근성
 
@@ -566,7 +565,7 @@ upgrade 적용과 undo(`apply`)입니다.
 - `spec`·`manifest`가 `target_profiles`와 `default_target_profile` 키의 형식을 정합니다. project crate가
   target-profile에 의존하며 이 모델로 두 키를 읽고 씁니다(`docs/spec/stellar-format.md` [§14.5 · 프로젝트 매니페스트](../spec/stellar-format.md#145-stellaryaml "프로젝트 매니페스트 파일 형식 확인하기"), [ADR-0159 · Target Profile 형식](../adr/ADR-0159-small-storage-fixes.md "Target Profile 형식 결정 확인하기")).
 - `environment`는 crate graph상 expressions를 쓸 수 없어 [ADR-0026 · 바인딩과 환경 키](../adr/ADR-0026-binding-storage-and-environment-registry.md "바인딩과 환경 키 결정 확인하기") 환경 key registry의 profile key 1\~3과
-  `platform` enum 번호를 지역 상수로 복제합니다. 통합 테스트 `constant_copies`가 두 사본을 대조합니다.
+  `platform` enum 번호를 지역 상수로 복제합니다. 한쪽을 고칠 때는 두 사본을 같게 유지합니다.
 
 허용 직접 의존과 실제 의존은 core-types입니다.
 
@@ -594,7 +593,7 @@ contract의 role·state·action 매핑(`control`), label 누락·잘못된 중�
 방향 정책(`crate_graph`), ADR 보호 경로 정책(`adr_policy`), 의존성 승인 검사(`dependencies`), 커밋
 제목 검사(`commit_message`), PR 본문 검사(`pr_body`), 버전 검사(`versions`), FFI 헤더 생성(`ffi_header`),
 chunk 크기 측정(`chunk_bench`), migration fixture runner(`migration_fixtures`), storage fixture 검사
-(`storage_fixtures`), 기준 커밋 대비 ADR 보호 경로·커밋 제목 검사와 workspace fmt·clippy·test·doctest 통합
+(`storage_fixtures`), 기준 커밋 대비 ADR 보호 경로·커밋 제목 검사와 workspace fmt·clippy·test 통합
 검증(`check_core`), command schema 생성(`command_schema`), 입력 재생(`replay`), 파일 형식 conformance
 (`conformance`), release 검사(`release_inventory`, `release_checklist`, `release_streaming`)와 이 검사가 쓰는
 소스 lexer(`rust_source`), 명령 dispatch(`commands`),
@@ -617,29 +616,20 @@ asset provider(`asset_provider`), chunk split 계획 요약(`split`), content ha
 생성 CLI(`cli`)가 있습니다. 실행
 파일은 `cargo run -p stellar-bench-fixtures --release -- <fixture>`로 요약 JSON을 출력합니다. 일반 의존은
 core-types, document, expressions, storage, project, layout, assets, scene, renderer-core, agent-host, local-ipc입니다.
-벤치마크와 테스트는 dev 의존으로 xtask, ops(`test-support`), diagnostics, runtime, commands를 쓰고 macOS에서는
-renderer-metal도 씁니다. crate graph 정책 검사 대상은 아닙니다. 주요 ADR은 [ADR-0019 · 로드맵과 벤치마크 crate](../adr/ADR-0019-roadmap-crates.md "로드맵과 벤치마크 crate 결정 확인하기")입니다.
+crate graph 정책 검사 대상은 아닙니다. 주요 ADR은 [ADR-0019 · 로드맵과 벤치마크 crate](../adr/ADR-0019-roadmap-crates.md "로드맵과 벤치마크 crate 결정 확인하기")입니다.
 
 ### stellar-integration-tests
 
 `tests/integration`은 여러 crate를 잇는 종단 시나리오 테스트 전용 crate입니다([ADR-0019 · 로드맵과 벤치마크 crate](../adr/ADR-0019-roadmap-crates.md "로드맵과 벤치마크 crate 결정 확인하기")와 같은 개발용
 crate 원칙). 제품 crate는 이 crate에 의존하지 않고, 테스트는 crate의 `tests/` 아래에 둡니다.
 
-- 시나리오는 프로젝트, Git, 외부 library, Component Context, prototype, binding, 종단 사용자 흐름을 다룹니다. 현재
-  파일은 [테스트 디렉터리](../../tests/integration/tests/ "통합 테스트 파일과 공용 helper")에서 확인합니다. 공용 helper는 `tests/common/`과
-  `*_common/` 디렉터리에 있습니다. `tests/git_common/mod.rs`는 git-porcelain fixture harness를 사용합니다.
-- 상수 사본 대조: `constant_copies`. crate graph상 서로 의존할 수 없는 crate가 따로 보관하는 같은 계약 값이
-  같은지 검사합니다. 대상은 환경 key registry의 target-profile 사본과 expressions 원본, Display P3 ↔ sRGB
-  행렬의 expressions·renderer-core 사본입니다.
-- 알려진 결함을 재현하는 테스트 하나는 `#[ignore]`입니다. `chunk_layout`의
-  `product_serializer_splits_views_over_approved_threshold`([V.6.4 · 청크 분할 계획](../task-reports/V.6.4.md "청크 분할 계획 작업 보고서 확인하기") 보고서 "남은 위험")입니다. [SM-1 · 페이지·View 병합](../task-reports/XIV.10.6.md#sm-1-해소-2026-11-14 "페이지·View 병합 수정 기록 확인하기") 재현 테스트
-  `git_semantic_merge`의 `independent_page_and_view_insertions_merge_cleanly`는 수정 후 기본 실행 대상입니다.
+- 시나리오는 프로젝트 생성과 다시 열기, 비정상 종료 복구, 한 프로젝트의 두 창, Git 신뢰, 외부 library, 레이아웃의 기본 스타일을 다룹니다. 현재
+  파일은 [테스트 디렉터리](../../tests/integration/tests/ "통합 테스트 파일과 공용 helper")에서 확인합니다. 모든 시나리오는 시험 프로그램 하나(`tests/main.rs`)로
+  실행하고, 공용 helper는 `*_common/` 디렉터리에 있습니다.
 
-`[dependencies]`는 비어 있고, `[dev-dependencies]`에 core-types, document(`test-support`),
-commands(`test-support`), history, storage, project, git-porcelain(`test-support`), semantic-diff,
-semantic-merge, expressions(`test-support`), renderer-core(`test-support`), target-profile,
-bindings, prototype, layout, export, runtime, scene(`document`), ops(`test-support`), dependencies, diagnostics가
-있습니다. crate graph 정책 검사 대상은 아닙니다.
+`[dependencies]`는 비어 있고, `[dev-dependencies]`에 core-types, document(`test-support`), commands,
+storage, project, git-porcelain, layout, runtime, ops, dependencies가 있습니다. crate graph 정책 검사 대상은
+아닙니다.
 
 ## 관련 문서
 

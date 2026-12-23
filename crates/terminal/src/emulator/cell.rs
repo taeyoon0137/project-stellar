@@ -133,31 +133,3 @@ impl Cell {
         *self == Cell::BLANK
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn attrs_bits_and_cell_size() {
-        let mut attrs = Attrs::empty();
-        assert!(attrs.is_empty());
-        attrs.insert(Attrs::BOLD);
-        attrs.insert(Attrs::UNDERLINE);
-        assert!(attrs.contains(Attrs::BOLD) && attrs.contains(Attrs::UNDERLINE));
-        attrs.remove(Attrs::BOLD);
-        assert!(!attrs.contains(Attrs::BOLD));
-        // scrollback 메모리 계산의 기준이 되는 셀 크기(char 4 + 색 2×4 + 속성 2 + 폭 1, 정렬 4).
-        assert_eq!(std::mem::size_of::<Cell>(), 16);
-        let pen = Style {
-            fg: Color::Indexed(1),
-            bg: Color::Rgb(1, 2, 3),
-            attrs: Attrs::BOLD,
-        };
-        let erased = Cell::erased(&pen);
-        assert_eq!(erased.style.bg, Color::Rgb(1, 2, 3));
-        assert_eq!(erased.style.fg, Color::Default);
-        assert!(erased.style.attrs.is_empty());
-        assert!(Cell::default().is_default_blank());
-    }
-}

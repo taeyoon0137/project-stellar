@@ -935,6 +935,3 @@ impl Drop for WorkerPool {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

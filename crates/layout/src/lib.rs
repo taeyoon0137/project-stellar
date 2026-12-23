@@ -75,8 +75,9 @@ pub mod bench;
 /// 문서 원천을 Fragment flatten한 layout tree view (X.1.2).
 pub mod view;
 
-/// 레이아웃 적합성 fixture corpus (X.11.1).
-pub mod corpus;
+/// 테스트 전용 레이아웃 fixture 생성기 (X.11.1).
+#[cfg(test)]
+mod corpus;
 
 /// canonical bytes writer/reader (crate 내부).
 mod codec;

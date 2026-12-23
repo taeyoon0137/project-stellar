@@ -1187,6 +1187,3 @@ mod cache;
 
 pub(crate) use cache::AddrBuild;
 pub use cache::{CompileReuse, FrameCompiler};
-
-#[cfg(test)]
-pub(crate) mod tests;

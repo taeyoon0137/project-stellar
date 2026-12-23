@@ -236,6 +236,3 @@ impl CanvasCache {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

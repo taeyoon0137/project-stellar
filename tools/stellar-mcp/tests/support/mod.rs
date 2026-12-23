@@ -2,23 +2,51 @@
 //!
 //! 프로젝트·신뢰 저장소·HOME은 모두 임시 폴더입니다. 실제 `stellar-mcp` 실행 파일을 `--headless`로 띄우고
 //! 한 줄 JSON-RPC로 대화합니다.
-#![allow(dead_code, unused_imports)]
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use stellar_mcp::json::{self, JsonLimits, JsonValue as J};
 use stellar_mcp::server::MAX_MESSAGE_BYTES;
-pub use stellar_mcp::test_support::{
-    file_digest, large_document, project_id, save_documents, scaffold_project, FileTrustStore,
+pub use stellar_mcp::test_support::file_digest;
+use stellar_mcp::test_support::{
+    large_document, project_id, save_text_document, scaffold_project, FileTrustStore,
     ProjectIdentity, TempDir,
 };
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_stellar-mcp");
 pub const STRUCTURE: &str = "stellar://project/structure";
+
+/// 시험할 `stellar-mcp`. cargo는 macOS에서 `cargo test`마다 `target/debug`의 실행 파일을 새로 복사하고, 새 파일은 첫 실행 때
+/// 시스템 검사로 0.5초 넘게 멈춥니다. 그래서 다시 빌드하기 전까지(크기·수정 시각이 같으면) 복사본 하나를 계속 씁니다.
+pub fn bin() -> &'static Path {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let built = Path::new(env!("CARGO_BIN_EXE_stellar-mcp"));
+        let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stellar-mcp");
+        let stamp = |path: &Path| {
+            let meta = std::fs::metadata(path).ok()?;
+            Some((meta.len(), meta.modified().ok()?))
+        };
+        if stamp(&kept) != stamp(built) {
+            let fresh = kept.with_extension(std::process::id().to_string());
+            std::fs::copy(built, &fresh).unwrap();
+            std::fs::rename(&fresh, &kept).unwrap();
+        }
+        kept
+    })
+}
+
+/// child를 하나씩 띄웁니다. macOS에서는 pipe 생성과 close-on-exec 설정 사이에 다른 thread가 띄운 child가 그 fd를
+/// 물려받아 EOF가 늦어질 수 있습니다.
+pub fn spawn(command: &mut Command) -> Child {
+    static SPAWN: Mutex<()> = Mutex::new(());
+    let _one = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+    command.spawn().unwrap()
+}
 
 pub struct Fixture {
     pub temp: TempDir,
@@ -77,9 +105,9 @@ impl Fixture {
     }
 
     /// 고정 identity·hook 없는 Git을 프로젝트에서 실행합니다.
-    pub fn git(&self, args: &[&str]) -> String {
-        let output = self
-            .command("git", &[])
+    fn git(&self, args: &[&str]) {
+        let mut command = self.command("git", &[]);
+        command
             .current_dir(&self.project)
             .args([
                 "-c",
@@ -90,21 +118,23 @@ impl Fixture {
                 "core.hooksPath=/dev/null",
                 "-c",
                 "commit.gpgsign=false",
+                "-c",
+                "maintenance.auto=false",
             ])
             .args(args)
-            .output()
-            .unwrap();
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let output = spawn(&mut command).wait_with_output().unwrap();
         assert!(
             output.status.success(),
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     pub fn launch(&self) -> Client {
         Client::new(self.command(
-            BIN,
+            bin(),
             &["--headless", "--project", self.project.to_str().unwrap()],
         ))
     }
@@ -119,12 +149,12 @@ pub struct Client {
 
 impl Client {
     pub fn new(mut command: Command) -> Self {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = spawn(
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        );
         let input = child.stdin.take();
         let output = child.stdout.take().unwrap();
         let (send, replies) = mpsc::channel();
@@ -143,26 +173,12 @@ impl Client {
         }
     }
 
-    pub fn send(&mut self, value: J) {
+    fn send(&mut self, value: J) {
         writeln!(self.input.as_mut().unwrap(), "{}", json::write(&value)).unwrap();
     }
 
-    /// 준비한 frame bytes를 그대로 보냅니다(응답을 기다리지 않음).
-    pub fn send_raw(&mut self, bytes: &[u8]) {
-        self.input.as_mut().unwrap().write_all(bytes).unwrap();
-    }
-
-    /// 다음 응답 한 줄.
-    pub fn next_reply(&mut self) -> J {
-        let line = self
-            .replies
-            .recv_timeout(Duration::from_secs(30))
-            .expect("stdio 응답 timeout");
-        json::parse(&line, JsonLimits::default()).unwrap()
-    }
-
     /// 응답 원문 한 줄.
-    pub fn raw_call(&mut self, method: &str, params: J) -> String {
+    fn raw_call(&mut self, method: &str, params: J) -> String {
         self.id += 1;
         self.send(J::object(vec![
             ("jsonrpc", J::string("2.0")),
@@ -236,7 +252,7 @@ impl Client {
                 break;
             }
             assert!(Instant::now() < end, "EOF 종료 timeout");
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }
@@ -319,13 +335,24 @@ pub fn resource_body(reply: &J) -> J {
     .unwrap()
 }
 
-/// 문서 하나(Frame root + 그룹 Frame + Fragment)를 텍스트 원본(Git 원본)과 Git 밖 chunk cache로 저장하고(ADR-0122)
-/// Git 저장소로 만든 뒤 첫 commit을 합니다.
-pub fn committed_project(fx: &Fixture, nodes: usize) -> stellar_mcp::test_support::FixtureDocument {
-    let document = large_document(nodes);
-    stellar_mcp::test_support::save_text_document(&fx.project, &document);
-    fx.git(&["init", "-q", "-b", "main"]);
+/// 문서 하나(Frame root + 그룹 Frame + Fragment)를 텍스트 원본(Git 원본)과 Git 밖 chunk cache로 저장합니다(ADR-0122).
+pub fn saved_project(fx: &Fixture, nodes: usize) {
+    save_text_document(&fx.project, &large_document(nodes));
+}
+
+/// [`saved_project`]를 Git 저장소로 만든 뒤 첫 commit을 합니다. `git init`이 만들 최소 파일은 직접 씁니다.
+pub fn committed_project(fx: &Fixture, nodes: usize) {
+    saved_project(fx, nodes);
+    let git = fx.project.join(".git");
+    for dir in ["objects", "refs/heads"] {
+        std::fs::create_dir_all(git.join(dir)).unwrap();
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+    )
+    .unwrap();
     fx.git(&["add", "-A"]);
     fx.git(&["commit", "-qm", "base"]);
-    document
 }

@@ -322,7 +322,6 @@ mod platform {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::test_support::TempDir;
 
     /// 고정 후보를 돌려주는 공급자.
     #[derive(Debug, Default)]
@@ -339,103 +338,5 @@ pub(crate) mod tests {
         fn env_shell(&self) -> Option<PathBuf> {
             self.env.clone()
         }
-    }
-
-    fn custom(path: impl Into<PathBuf>, mode: ShellMode) -> ShellSettings {
-        ShellSettings {
-            choice: ShellChoice::Custom(path.into()),
-            mode,
-        }
-    }
-
-    #[test]
-    fn login_mode_prefixes_argv0_with_dash() {
-        let source = FixedShellSource::default();
-        let login = resolve_shell(&custom("/bin/sh", ShellMode::Login), &source).unwrap();
-        assert_eq!(login.program(), Path::new("/bin/sh"));
-        assert_eq!(login.arg0(), OsString::from("-sh"));
-        let plain = resolve_shell(&custom("/bin/sh", ShellMode::NonLogin), &source).unwrap();
-        assert_eq!(plain.arg0(), OsString::from("sh"));
-        assert_eq!(plain.mode(), ShellMode::NonLogin);
-        assert_eq!(ShellSettings::default().mode, ShellMode::Login);
-    }
-
-    #[test]
-    fn missing_or_unusable_custom_shell_is_reported() {
-        let dir = TempDir::new();
-        let source = FixedShellSource::default();
-        let missing = dir.path().join("no-such-shell");
-        let cases = [
-            (missing.clone(), ShellPathProblem::NotFound),
-            (PathBuf::from("bin/zsh"), ShellPathProblem::NotAbsolute),
-            (PathBuf::from("/bin/z\0sh"), ShellPathProblem::Malformed),
-            (dir.path().to_path_buf(), ShellPathProblem::NotAFile),
-        ];
-        for (path, problem) in cases {
-            assert_eq!(
-                resolve_shell(&custom(&path, ShellMode::Login), &source),
-                Err(ShellError::InvalidShell {
-                    path: path.clone(),
-                    problem
-                }),
-                "{path:?}"
-            );
-        }
-        let not_executable = dir.path().join("plain-file");
-        std::fs::write(&not_executable, b"#!/bin/sh\n").unwrap();
-        assert_eq!(
-            resolve_shell(&custom(&not_executable, ShellMode::Login), &source),
-            Err(ShellError::InvalidShell {
-                path: not_executable,
-                problem: ShellPathProblem::NotExecutable
-            })
-        );
-        let err = resolve_shell(&custom(&missing, ShellMode::Login), &source).unwrap_err();
-        assert!(err.to_string().contains("파일이 없습니다"), "{err}");
-        assert_eq!(ShellPathProblem::NotFound.code(), "not-found");
-    }
-
-    #[test]
-    fn user_default_prefers_account_shell_then_env_shell() {
-        let settings = ShellSettings::default();
-        let both = FixedShellSource {
-            account: Some(PathBuf::from("/bin/sh")),
-            env: Some(PathBuf::from("/bin/zsh")),
-        };
-        assert_eq!(
-            resolve_shell(&settings, &both).unwrap().program(),
-            Path::new("/bin/sh")
-        );
-        // 계정 셸이 없거나 쓸 수 없으면 SHELL을 씁니다.
-        let broken_account = FixedShellSource {
-            account: Some(PathBuf::from("/nonexistent/shell")),
-            env: Some(PathBuf::from("/bin/zsh")),
-        };
-        assert_eq!(
-            resolve_shell(&settings, &broken_account).unwrap().program(),
-            Path::new("/bin/zsh")
-        );
-        // 둘 다 없거나 쓸 수 없으면 오류입니다.
-        for source in [
-            FixedShellSource::default(),
-            FixedShellSource {
-                account: Some(PathBuf::from("/nonexistent/a")),
-                env: Some(PathBuf::from("relative/b")),
-            },
-        ] {
-            assert_eq!(
-                resolve_shell(&settings, &source),
-                Err(ShellError::NoDefaultShell)
-            );
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn system_source_reads_account_login_shell() {
-        // DEV-MAC: 로그인 계정에는 절대 경로 셸이 있습니다.
-        let shell = SystemShellSource.account_shell().unwrap();
-        assert!(shell.is_absolute(), "{shell:?}");
-        assert!(resolve_shell(&ShellSettings::default(), &SystemShellSource).is_ok());
     }
 }

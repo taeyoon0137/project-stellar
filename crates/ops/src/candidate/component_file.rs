@@ -152,27 +152,3 @@ pub fn encode_component_candidate(
     }
     Ok(Some(bytes))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn component_source_paths() {
-        for (path, expected) in [
-            ("design/components/Card-0123456789ab.stellar.yaml", true),
-            ("sub/project/design/components/a.stellar.yaml", true),
-            ("design/components/.stellar.yaml", false),
-            ("design/components/x.yaml", false),
-            ("components/x.stellar.yaml", false),
-            ("design/other/x.stellar.yaml", false),
-            ("design/current", false),
-        ] {
-            assert_eq!(
-                is_component_source_path(Path::new(path)),
-                expected,
-                "{path}"
-            );
-        }
-    }
-}

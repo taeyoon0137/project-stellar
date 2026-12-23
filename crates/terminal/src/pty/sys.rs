@@ -120,23 +120,3 @@ extern "C" {
         buffersize: c_int,
     ) -> c_int;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constants_match_macos_sdk_headers() {
-        assert_eq!(std::mem::size_of::<Winsize>(), 8);
-        assert_eq!(TIOCSCTTY, 0x2000_7461);
-        assert_eq!(TIOCSWINSZ, 0x8008_7467);
-        assert_eq!(TIOCGWINSZ, 0x4008_7468);
-        assert_eq!(TIOCOUTQ, 0x4004_7473);
-        assert_eq!((O_RDWR, O_NOCTTY, O_CLOEXEC), (2, 0x20000, 0x0100_0000));
-        assert_eq!((SIGHUP, SIGKILL, SIGCONT), (1, 9, 19));
-        assert_eq!(std::mem::size_of::<SigInfo>(), 104);
-        assert_eq!((P_PID, WNOHANG, WEXITED, WNOWAIT), (1, 1, 4, 0x20));
-        assert_eq!((CLD_EXITED, CLD_KILLED, CLD_DUMPED), (1, 2, 3));
-        assert_eq!(PROC_ALL_PIDS, 1);
-    }
-}

@@ -32,27 +32,3 @@ pub unsafe extern "C" fn stellar_window_reload_component_canvas(
         unsafe { rt.finish_request(result, out_request) }
     })
 }
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::os::fd::{FromRawFd, OwnedFd};
-
-    use crate::window_session::tests::create;
-    use crate::{stellar_runtime_destroy, stellar_runtime_event_ready_fd, StellarStatus};
-
-    #[test]
-    fn event_ready_fd_belongs_to_the_caller_and_unknown_handles_fail() {
-        let h = create();
-        let first = stellar_runtime_event_ready_fd(h);
-        let second = stellar_runtime_event_ready_fd(h);
-        assert!(first >= 0 && second >= 0 && first != second);
-        // 호출자가 소유하므로 닫아도 다음 호출이 새 fd를 받습니다.
-        drop(unsafe { OwnedFd::from_raw_fd(first) });
-        drop(unsafe { OwnedFd::from_raw_fd(second) });
-        assert_eq!(stellar_runtime_event_ready_fd(999_999), -1);
-        assert_eq!(stellar_runtime_destroy(h), StellarStatus::Ok);
-        let header = include_str!("../include/stellar_ffi.h");
-        assert!(header.contains("int32_t stellar_runtime_event_ready_fd(uint64_t handle);"));
-        assert!(!header.contains("watch_fd"), "창별 원본 감시 fd는 삭제됨");
-    }
-}

@@ -33,30 +33,3 @@ pub(crate) fn debug_assert_tiles<'a>(
         "{what} 범위가 텍스트를 순서대로 빈틈없이 나누지 않습니다(텍스트 {len} byte)"
     );
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tiles_accepts_only_ordered_gapless_cover() {
-        assert!(tiles(&[0..2, 2..5, 5..6], 6));
-        assert!(tiles(&[], 0));
-        // 빈 범위는 위치만 맞으면 허용합니다.
-        assert!(tiles(&[0..2, 2..2, 2..3], 3));
-        // 순서 뒤바뀜, 빈틈, 겹침, 뒤집힌 범위, 끝 미달·초과, 빈 목록에 비어 있지 않은 텍스트.
-        assert!(!tiles(&[2..5, 0..2], 5));
-        assert!(!tiles(&[0..2, 3..5], 5));
-        assert!(!tiles(&[0..3, 2..5], 5));
-        // 끝이 시작보다 앞인 범위(뒤로 돌아가 끝이 len과 맞아도 거부).
-        #[allow(clippy::reversed_empty_ranges)]
-        let reversed = [0..2, 2..1];
-        assert!(!tiles(&reversed, 1));
-        let one = |range: Range<usize>, len: usize| tiles(std::iter::once(&range), len);
-        assert!(one(0..3, 3));
-        assert!(!one(0..2, 3));
-        assert!(!one(0..4, 3));
-        assert!(!one(1..3, 3));
-        assert!(!tiles(&[], 1));
-    }
-}

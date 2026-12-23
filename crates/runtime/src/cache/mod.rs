@@ -21,9 +21,6 @@
 /// 문서 썸네일 cache (XVI.5.3).
 pub mod thumbnail;
 
-#[cfg(test)]
-mod tests;
-
 use std::time::{Duration, Instant};
 
 use stellar_renderer_core::cache::{

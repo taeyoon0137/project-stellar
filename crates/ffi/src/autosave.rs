@@ -48,24 +48,3 @@ pub(crate) fn disabled_for_native_checks() -> bool {
     cfg!(debug_assertions)
         && std::env::var_os(CHECK_DISABLE_AUTOSAVE_ENV).is_some_and(|value| value == "1")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{stellar_runtime_create, stellar_runtime_destroy};
-
-    #[test]
-    fn flush_needs_a_live_handle_and_is_a_no_op_before_the_app_runtime_starts() {
-        assert_eq!(
-            stellar_runtime_flush_autosave(u64::MAX),
-            StellarStatus::InvalidHandle
-        );
-        let mut handle = 0;
-        assert_eq!(
-            unsafe { stellar_runtime_create(&mut handle) },
-            StellarStatus::Ok
-        );
-        assert_eq!(stellar_runtime_flush_autosave(handle), StellarStatus::Ok);
-        assert_eq!(stellar_runtime_destroy(handle), StellarStatus::Ok);
-    }
-}

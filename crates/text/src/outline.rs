@@ -119,37 +119,3 @@ impl FontFace {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn same_face_outline_scales_and_empty_glyph_has_no_ink() {
-        let face = FontFace::from_bytes(crate::test_fonts::outline_test_font(), 0).unwrap();
-        let id = face.nominal_glyph('A').unwrap();
-        let draw = |size| {
-            face.glyph_outline(id, FontSize::from_px(size).unwrap())
-                .unwrap()
-        };
-        let small = draw(20);
-        assert_eq!(small, draw(20));
-        assert!(small.iter().any(
-            |cmd| matches!(cmd, OutlineElement::Quad(c, to) if c.y() == -10. && to.x() == 10.)
-        ));
-        assert!(draw(40).iter().any(
-            |cmd| matches!(cmd, OutlineElement::Quad(c, to) if c.y() == -20. && to.x() == 20.)
-        ));
-        assert!(face
-            .glyph_outline(
-                face.nominal_glyph(' ').unwrap(),
-                FontSize::from_px(20).unwrap()
-            )
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            face.glyph_outline(GlyphId::new(404), FontSize::from_px(20).unwrap()),
-            Err(OutlineError::Unavailable)
-        );
-    }
-}

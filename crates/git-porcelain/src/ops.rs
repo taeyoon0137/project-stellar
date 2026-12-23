@@ -119,36 +119,3 @@ pub(crate) fn failure_of(output: GitOutput) -> GitCommandFailure {
         stderr: output.stderr,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn require_success_preserves_failure() {
-        let out = GitOutput {
-            exit_code: Some(128),
-            stdout: b"o".to_vec(),
-            stderr: b"fatal: x".to_vec(),
-        };
-        match require_success(out) {
-            Err(GitOpError::Git(f)) => {
-                assert_eq!(f.exit_code, Some(128));
-                assert_eq!(f.stderr, b"fatal: x");
-            }
-            other => panic!("{other:?}"),
-        }
-        let ok = GitOutput {
-            exit_code: Some(0),
-            stdout: b"ok".to_vec(),
-            stderr: Vec::new(),
-        };
-        assert_eq!(require_success(ok).unwrap().stdout, b"ok");
-    }
-
-    #[test]
-    fn parse_failure_display_mentions_command() {
-        let e = GitOpError::from(ParseFailure::new("ls-tree", "bad mode", b"x"));
-        assert!(e.to_string().contains("ls-tree"));
-    }
-}

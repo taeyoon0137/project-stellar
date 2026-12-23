@@ -65,6 +65,25 @@ pub const SPLIT_FILE_BYTES: usize = MAX_INPUT_BYTES;
 pub const SPLIT_FRAME_BYTES: usize = 64 * 1024;
 /// 묶음(part) 파일 하나의 평균 크기 목표(ADR-0147 결정 2). 형제 하나가 새 묶음을 시작할 확률이 `크기 / 이 값`입니다.
 pub const PART_TARGET_BYTES: usize = 256 * 1024;
+/// 파일을 나누는 크기 세 가지. 제품은 언제나 [`SplitLimits::PRODUCT`]이고, 시험만 작은 문서로 같은 분할을 만들려고 줄입니다.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SplitLimits {
+    /// [`SPLIT_FILE_BYTES`].
+    pub(super) file: usize,
+    /// [`SPLIT_FRAME_BYTES`].
+    pub(super) frame: usize,
+    /// [`PART_TARGET_BYTES`].
+    pub(super) part_target: usize,
+}
+
+impl SplitLimits {
+    pub(super) const PRODUCT: SplitLimits = SplitLimits {
+        file: SPLIT_FILE_BYTES,
+        frame: SPLIT_FRAME_BYTES,
+        part_target: PART_TARGET_BYTES,
+    };
+}
+
 /// 다중 파일 원본 전체 크기 상한(`design/` 아래 모든 `.stellar.yaml` bytes 합). 읽기와 쓰기가 같은 값을 씁니다
 /// (ADR-0148).
 pub const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
@@ -244,6 +263,7 @@ pub(super) struct ViewLayout<'a> {
         &'a BTreeMap<StableId, Vec<&'a stellar_document::binding_record::BindingRecord>>,
     /// node → `nodes:` 아래 그 node 항목 하나만 담은 문서의 bytes.
     pub(super) sizes: BTreeMap<StableId, usize>,
+    pub(super) limits: SplitLimits,
 }
 
 impl ViewLayout<'_> {
@@ -274,7 +294,7 @@ impl ViewLayout<'_> {
         view_path: &str,
         header_bytes: usize,
     ) -> Result<ViewPlan, TextSourceError> {
-        let limit = SPLIT_FILE_BYTES - FILE_MARGIN;
+        let limit = self.limits.file - FILE_MARGIN;
         if header_bytes >= limit {
             return Err(unsupported(format!(
                 "{view_path}: View 파일 머리(View 변수·Variant)가 약 {header_bytes} bytes로 1 MiB 파일 상한을 넘습니다"
@@ -292,7 +312,7 @@ impl ViewLayout<'_> {
             .filter(|id| {
                 **id != view_root
                     && matches!(self.records[*id].payload, NodePayload::Frame(_))
-                    && subtree[*id] >= SPLIT_FRAME_BYTES
+                    && subtree[*id] >= self.limits.frame
             })
             .copied()
             .collect();
@@ -314,7 +334,7 @@ impl ViewLayout<'_> {
             };
             let mut bytes = self.sizes[id] + kids[id].iter().map(share).sum::<usize>();
             if bytes > budget && !kids[id].is_empty() {
-                let groups = partition(&kids[id], share, limit);
+                let groups = partition(&kids[id], share, limit, self.limits.part_target);
                 bytes = self.sizes[id] + groups.len() * REF_BYTES;
                 parts.insert(*id, groups);
             }
@@ -575,15 +595,15 @@ fn part_file_name(owner: &NodeRecord, groups: &[Vec<StableId>], index: usize) ->
 const PART_BOUNDARY_DOMAIN: &[u8] = b"stellar/part-boundary/v1\0";
 
 /// 자식 `id`(몫 `bytes`)가 새 묶음을 시작하는지. `PART_BOUNDARY_DOMAIN`과 StableId 16 bytes를 이은 SHA-256의 앞
-/// 8 bytes를 big-endian 수 `u`로 읽어 `u / 2^64 < bytes / PART_TARGET_BYTES`이면 시작합니다. 그 자식의 StableId와
+/// 8 bytes를 big-endian 수 `u`로 읽어 `u / 2^64 < bytes / part_target`이면 시작합니다. 그 자식의 StableId와
 /// 크기만 보므로 다른 형제의 편집이 경계를 옮기지 않습니다.
-fn starts_part(id: StableId, bytes: usize) -> bool {
+fn starts_part(id: StableId, bytes: usize, part_target: usize) -> bool {
     let mut input = PART_BOUNDARY_DOMAIN.to_vec();
     input.extend_from_slice(&id.to_bytes());
     let digest = ContentHash::compute(&input);
     let mut head = [0u8; 8];
     head.copy_from_slice(&digest.digest()[..8]);
-    let point = u128::from(u64::from_be_bytes(head)) * (PART_TARGET_BYTES as u128);
+    let point = u128::from(u64::from_be_bytes(head)) * (part_target as u128);
     point < (bytes as u128) << 64
 }
 
@@ -593,13 +613,14 @@ fn partition(
     children: &[StableId],
     bytes: impl Fn(&StableId) -> usize,
     limit: usize,
+    part_target: usize,
 ) -> Vec<Vec<StableId>> {
     let mut groups = Vec::new();
     let mut current = Vec::new();
     let mut total = 0;
     for child in children {
         let size = bytes(child);
-        if !current.is_empty() && (starts_part(*child, size) || total + size > limit) {
+        if !current.is_empty() && (starts_part(*child, size, part_target) || total + size > limit) {
             groups.push(std::mem::take(&mut current));
             total = 0;
         }

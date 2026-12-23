@@ -733,6 +733,3 @@ impl ConfirmedExport {
         self.omitted_fonts.contains(&font)
     }
 }
-
-#[cfg(test)]
-mod tests;

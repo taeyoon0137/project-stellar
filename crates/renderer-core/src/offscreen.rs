@@ -357,6 +357,3 @@ pub fn plan_subtree_boundaries(
     }
     decisions
 }
-
-#[cfg(test)]
-mod tests;

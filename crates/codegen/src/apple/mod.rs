@@ -53,9 +53,6 @@ pub mod context;
 pub mod native_input;
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 pub(crate) mod ui_tests;
 
 #[cfg(test)]

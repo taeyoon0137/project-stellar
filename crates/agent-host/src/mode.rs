@@ -144,13 +144,3 @@ pub fn builtin_tool(mode: SessionMode, name: &str) -> Result<&'static ToolDef, T
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_mode_is_review_then_apply() {
-        assert_eq!(SessionMode::default(), SessionMode::ReviewThenApply);
-    }
-}

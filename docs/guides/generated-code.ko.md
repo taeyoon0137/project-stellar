@@ -50,7 +50,6 @@ stellar:generated 이 파일은 Stellar가 생성합니다. 직접 고친 내용
 
 ## 확인 방법
 
-- `tools/stellar-cli/src/export/tests.rs`의 `no_command_imports_generated_code_back`: 명령 목록에 생성 코드 가져오기
-  명령이 없고, 생성 파일을 `stellar apply` 입력으로 주면 거부하며 문서가 바뀌지 않습니다.
-- `crates/ops/src/export_files/tests.rs`의 `every_generated_file_starts_with_the_one_way_notice`: 모든 대상의 생성 파일
-  머리에 경고가 있습니다.
+- `stellar --help`가 모든 명령을 보여 줍니다. 생성 코드를 가져오는 명령은 없습니다.
+- `crates/ops/src/export_web/tests.rs`의 `identifiers_are_escaped_and_selectors_point_at_ids`: 생성한 모든 웹 파일에 경고가
+  있습니다.

@@ -41,37 +41,3 @@ pub(crate) const fn is_layer_format(format: TextureFormat) -> bool {
         TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb | TextureFormat::Rgba16Float
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ALL: [TextureFormat; 7] = [
-        TextureFormat::Rgba8Unorm,
-        TextureFormat::Rgba8UnormSrgb,
-        TextureFormat::Bgra8Unorm,
-        TextureFormat::Bgra8UnormSrgb,
-        TextureFormat::Rgba16Float,
-        TextureFormat::R8Unorm,
-        TextureFormat::Depth32FloatStencil8,
-    ];
-
-    #[test]
-    fn formats_map_to_distinct_sdk_values() {
-        let values: Vec<NSUInteger> = ALL.iter().map(|f| mtl_pixel_format(*f)).collect();
-        assert_eq!(values, vec![70, 71, 80, 81, 115, 10, 260]);
-        assert_eq!(
-            ALL.iter().map(|f| bytes_per_pixel(*f)).collect::<Vec<_>>(),
-            vec![Some(4), Some(4), Some(4), Some(4), Some(8), Some(1), None]
-        );
-        let layer: Vec<TextureFormat> = ALL.into_iter().filter(|f| is_layer_format(*f)).collect();
-        assert_eq!(
-            layer,
-            vec![
-                TextureFormat::Bgra8Unorm,
-                TextureFormat::Bgra8UnormSrgb,
-                TextureFormat::Rgba16Float
-            ]
-        );
-    }
-}

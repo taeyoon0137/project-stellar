@@ -347,6 +347,3 @@ fn write_files(kind: &str, args: &[String]) -> Result<Success, CliError> {
         diagnostics,
     })
 }
-
-#[cfg(test)]
-mod tests;

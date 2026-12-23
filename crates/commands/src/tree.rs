@@ -3,21 +3,12 @@
 //! [`DocumentModel`]의 공개 조회 API만으로 부모·깊이·자식·사용 중 id를 조회합니다. 자식·inbound 참조·영속 id
 //! 공간은 [`DocumentModel`]이 편집과 함께 증분 유지하는 index(부모별 형제 집합, [`DocumentModel::references`],
 //! 영속 id 소유 수)를 그대로 읽으므로, command 검증이 호출마다 문서 전체를 훑지 않습니다(ADR-0108 결정 1).
-//! 문서 전체에서 같은 결과를 다시 만드는 함수(`ChildIndex::rebuild`, `reference_index`, `id_owners`)는 증분
-//! index와 비교하는 test oracle로만 남깁니다.
-
-#[cfg(test)]
-use std::collections::BTreeMap;
 
 use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
-#[cfg(test)]
-use stellar_document::frame::Clipping;
 use stellar_document::model::DocumentModel;
 use stellar_document::node_kind::NodeKind;
 use stellar_document::records::NodePayload;
-#[cfg(test)]
-use stellar_document::reference_index::ReferenceIndex;
 
 /// node의 부모. 바깥 `None`은 node 없음, 안쪽 `None`은 View root.
 pub(crate) fn parent_of(model: &DocumentModel, id: StableId) -> Option<Option<StableId>> {
@@ -70,7 +61,6 @@ pub(crate) fn node_ids(model: &DocumentModel) -> Vec<StableId> {
 ///
 /// [`DocumentModel`]이 편집과 함께 증분 유지하는 부모별 형제 index(`children_in_order`)를 읽는 view입니다.
 /// 만들 때 문서를 훑지 않으므로(O(1)) command 검증에서 호출마다 만들어도 비용이 문서 크기에 비례하지 않습니다.
-/// 같은 표를 문서 전체에서 다시 만드는 `ChildIndex::rebuild`는 test oracle입니다.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChildIndex<'a> {
     model: &'a DocumentModel,
@@ -97,61 +87,6 @@ impl<'a> ChildIndex<'a> {
         }
         out
     }
-
-    /// 모델 전체를 한 번 훑어 부모 → 자식 표를 다시 만듭니다(O(N), test oracle).
-    #[cfg(test)]
-    pub(crate) fn rebuild(model: &DocumentModel) -> BTreeMap<StableId, Vec<StableId>> {
-        let mut grouped: BTreeMap<StableId, Vec<(OrderKey, StableId)>> = BTreeMap::new();
-        for handle in model.columns().iter_live() {
-            let Some(fields) = model.columns().get(handle) else {
-                continue;
-            };
-            let Some(parent) = fields.parent.and_then(|p| model.stable_id(p)) else {
-                continue;
-            };
-            grouped
-                .entry(parent)
-                .or_default()
-                .push((fields.order_key, fields.stable_id));
-        }
-        grouped
-            .into_iter()
-            .map(|(parent, mut kids)| {
-                kids.sort();
-                (parent, kids.into_iter().map(|(_, id)| id).collect())
-            })
-            .collect()
-    }
-}
-
-/// 문서의 참조 index(VI.2.5)를 문서 전체에서 다시 만듭니다: Frame clip 대상, modifier 참조(VI.9.4, 비활성 포함),
-/// 인스턴스가 참조하는 컴포넌트 정의. 간선은 참조를 가진 node → 대상입니다. NIL clip 참조는 제외합니다.
-///
-/// command 검증은 모델이 증분 유지하는 [`DocumentModel::references`]를 쓰고, 이 함수는 두 index가 같은지 확인하는
-/// test oracle입니다.
-#[cfg(test)]
-pub(crate) fn reference_index(model: &DocumentModel) -> ReferenceIndex {
-    let mut index = ReferenceIndex::new();
-    for id in node_ids(model) {
-        if let Some(NodePayload::Frame(frame)) = model.payload(id) {
-            if let Clipping::Path(target) = frame.clipping {
-                if target.id() != StableId::NIL {
-                    index.add_reference(id, target.id());
-                }
-            }
-        }
-        if let Some(NodePayload::ComponentInstance(instance)) = model.payload(id) {
-            index.add_reference(id, instance.component().id());
-        }
-        if let Some(stack) = model.modifier_stack(id) {
-            for entry in stack.entries() {
-                for target in entry.payload.referenced_nodes() {
-                    index.add_reference(id, target);
-                }
-            }
-        }
-    }
-    index
 }
 
 /// path payload의 point·handle id.
@@ -184,69 +119,4 @@ pub(crate) fn id_use(model: &DocumentModel, id: StableId) -> Option<IdUse> {
         return Some(IdUse::Node(payload.kind()));
     }
     model.contains_persistent_id(id).then_some(IdUse::Other)
-}
-
-/// 문서 안 영속 id의 종류(test oracle의 분류).
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IdOwner {
-    /// 문서·페이지·View 정의.
-    Definition,
-    /// 문서 typography resource.
-    Typography,
-    /// node.
-    Node(NodeKind),
-    /// modifier.
-    Modifier,
-    /// path point·handle.
-    PathElement,
-}
-
-#[cfg(test)]
-impl IdOwner {
-    /// command 검증이 보는 구분.
-    pub(crate) fn id_use(self) -> IdUse {
-        match self {
-            IdOwner::Node(kind) => IdUse::Node(kind),
-            _ => IdUse::Other,
-        }
-    }
-}
-
-/// 문서 안 모든 영속 id와 그 종류를 문서 전체에서 다시 만듭니다(O(N), test oracle). 같은 id를 둘 이상이 쓰면
-/// node를 우선합니다([`id_use`]와 같은 규칙).
-#[cfg(test)]
-pub(crate) fn id_owners(model: &DocumentModel) -> BTreeMap<StableId, IdOwner> {
-    let mut out = BTreeMap::new();
-    let definition = model.definition();
-    out.insert(definition.id, IdOwner::Definition);
-    for id in definition.text_styles.typography.keys() {
-        out.insert(*id, IdOwner::Typography);
-    }
-    for page in &definition.pages {
-        out.insert(page.id, IdOwner::Definition);
-        for view in &page.views {
-            out.insert(view.id, IdOwner::Definition);
-        }
-    }
-    let ids = node_ids(model);
-    for &id in &ids {
-        let Some(payload) = model.payload(id) else {
-            continue;
-        };
-        for element in path_element_ids(payload) {
-            out.insert(element, IdOwner::PathElement);
-        }
-        if let Some(stack) = model.modifier_stack(id) {
-            for entry in stack.entries() {
-                out.insert(entry.id.stable_id(), IdOwner::Modifier);
-            }
-        }
-    }
-    for id in ids {
-        if let Some(payload) = model.payload(id) {
-            out.insert(id, IdOwner::Node(payload.kind()));
-        }
-    }
-    out
 }

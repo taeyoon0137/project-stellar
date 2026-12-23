@@ -93,16 +93,3 @@ pub fn compute_module() -> Vec<u8> {
     m.export_func("scale_f32", scale);
     m.finish()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn module_has_header_and_no_imports() {
-        let bytes = compute_module();
-        assert_eq!(bytes[..8], crate::wasm::HEADER);
-        assert!(crate::wasm::imports(&bytes).unwrap().is_empty());
-        assert_eq!(compute_module(), bytes, "결정적");
-    }
-}

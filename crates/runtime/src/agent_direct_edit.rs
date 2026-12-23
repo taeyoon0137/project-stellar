@@ -99,7 +99,3 @@ impl AppRuntime {
         self.with_agent_edit(window, |agent| agent.agent().direct_edit_warning())
     }
 }
-
-#[cfg(test)]
-#[path = "agent_direct_edit_tests.rs"]
-mod tests;

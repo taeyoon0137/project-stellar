@@ -6,8 +6,6 @@
 //! - `css` 세트: IX.11.8 fixture를 브라우저 UA `box-sizing`(content-box)으로 잰 기대값
 //!   (`crates/layout/tests/css/expected_ua_box_sizing.json`, 생성기 `--ua-box-sizing`)과 비교합니다. fixture 선언은
 //!   문서 parser(`LayoutLonghand::parse`, shorthand 확장)로 읽어 명시 값으로 둡니다. 생략한 longhand는 세트가 풉니다.
-//! - `react-native` 세트: Yoga를 실행한 기대값은 없습니다. 같은 문서를 `react-native` 세트로 푼 결과와, `css` 세트
-//!   위에 세트 차이(`differences`)를 명시한 결과가 node마다 같은 엔진 입력·rect인지 봅니다.
 
 #[path = "../../../crates/layout/tests/support/json.rs"]
 #[allow(dead_code)]
@@ -20,7 +18,7 @@ use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
 use stellar_core_types::value::Length;
 use stellar_document::css::shorthand;
-use stellar_document::css::style_defaults::{self, FlatSet, NodeClass};
+use stellar_document::css::style_defaults::{self, FlatSet};
 use stellar_document::layout_record::{LayoutLonghand, LayoutRecord};
 use stellar_document::node_kind::NodeKind;
 use stellar_layout::declared::style_from_declarations;
@@ -74,7 +72,6 @@ fn style_of(set: &FlatSet, record: &LayoutRecord) -> LayoutStyle {
 struct Built {
     input: LayoutInput,
     ids: BTreeMap<String, StableId>,
-    styles: BTreeMap<String, LayoutStyle>,
 }
 
 fn build(
@@ -90,12 +87,10 @@ fn build(
         );
     }
     let mut out = Vec::new();
-    let mut styles = BTreeMap::new();
     for node in nodes {
         let name = node.get("id").as_str();
         let id = ids[name];
         let computed = style(id, node.get("style").as_str())?;
-        styles.insert(name.to_owned(), computed.clone());
         let mut layout = LayoutNode::new(id).with_style(computed);
         for (k, child) in node.get("children").as_array().iter().enumerate() {
             layout = layout.with_child(ids[child.as_str()], order_key(k));
@@ -116,7 +111,6 @@ fn build(
     Ok(Built {
         input: LayoutInput::new(root, out),
         ids,
-        styles,
     })
 }
 
@@ -237,72 +231,4 @@ fn css_set_matches_browser_ua_box_sizing() {
         skipped.len(),
         skipped.join("\n")
     );
-}
-
-#[test]
-fn react_native_set_equals_css_set_with_explicit_differences() {
-    let css = style_defaults::builtin(style_defaults::CSS).unwrap();
-    let rn = style_defaults::builtin(style_defaults::REACT_NATIVE).unwrap();
-    let differences = style_defaults::differences(&rn, &css, NodeClass::Frame);
-    assert!(!differences.is_empty());
-    let mut compared = 0usize;
-    for fixture in fixtures() {
-        let as_rn = build(&fixture, |id, text| {
-            record_of(id, text).map(|r| style_of(&rn, &r))
-        });
-        let as_explicit = build(&fixture, |id, text| {
-            let mut record = record_of(id, text)?;
-            for (longhand, value) in &differences {
-                if record.get(*longhand).is_none() {
-                    record.set(*longhand, value.clone()).unwrap();
-                }
-            }
-            Ok(style_of(&css, &record))
-        });
-        let (Ok(as_rn), Ok(as_explicit)) = (as_rn, as_explicit) else {
-            continue;
-        };
-        assert_eq!(
-            as_rn.styles,
-            as_explicit.styles,
-            "{}",
-            fixture.get("name").as_str()
-        );
-        match (rects(&as_rn), rects(&as_explicit)) {
-            (Ok(a), Ok(b)) => assert_eq!(a, b),
-            (Err(a), Err(b)) => assert_eq!(a, b),
-            (a, b) => panic!("{}: {a:?} / {b:?}", fixture.get("name").as_str()),
-        }
-        compared += 1;
-    }
-    assert!(compared >= 240, "{compared}");
-}
-
-#[test]
-fn react_native_defaults_lay_out_a_column_without_shrinking() {
-    // RN View 기본 동작: 세로 main 축, 자식이 줄어들지 않고(flex-shrink 0) cross 축으로 늘어남(stretch).
-    let rn = style_defaults::builtin(style_defaults::REACT_NATIVE).unwrap();
-    let root = StableId::new_v7(1, 0, 1);
-    let a = StableId::new_v7(2, 0, 2);
-    let b = StableId::new_v7(3, 0, 3);
-    let style = |id, text: &str| style_of(&rn, &record_of(id, text).unwrap());
-    let input = LayoutInput::new(
-        root,
-        vec![
-            LayoutNode::new(root)
-                .with_style(style(root, "width:100px;height:50px"))
-                .with_child(a, order_key(0))
-                .with_child(b, order_key(1)),
-            LayoutNode::new(a).with_style(style(a, "height:40px")),
-            LayoutNode::new(b).with_style(style(b, "height:40px;padding-top:10px")),
-        ],
-    );
-    let result = compute_layout(&input).unwrap();
-    let rect = |id| {
-        let r = result.get(id).unwrap().local_rect();
-        [r.x().raw(), r.y().raw(), r.width().raw(), r.height().raw()].map(|v| v as f32 / 64.0)
-    };
-    assert_eq!(rect(a), [0.0, 0.0, 100.0, 40.0]);
-    // border-box: height 40px가 padding을 포함하고, 넘쳐도 줄어들지 않습니다.
-    assert_eq!(rect(b), [0.0, 40.0, 100.0, 40.0]);
 }

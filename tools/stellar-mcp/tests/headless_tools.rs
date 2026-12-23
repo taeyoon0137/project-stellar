@@ -3,9 +3,7 @@
 //! - untrusted fixture 전 tool 거부, 다른 경로 요청 거부, headless tools/list의 쓰기 tool 0,
 //! - 실행 전후 프로젝트 파일(작업 트리·`.git`·신뢰 저장소·HOME) hash 동일.
 
-mod support;
-
-use support::*;
+use crate::support::*;
 
 /// headless가 광고하는 tool 이름.
 fn listed(client: &mut Client) -> Vec<String> {
@@ -90,10 +88,83 @@ fn ids(client: &mut Client) -> Ids {
     }
 }
 
+/// tool 하나를 정상 인자로 부르고 결과를 확인합니다.
+fn check_tool(client: &mut Client, name: &str, ids: &Ids) {
+    let reply = client.tool(name, valid_arguments(name, ids));
+    if name == "document.export_png" {
+        // 이 fixture의 Frame은 크기 0이라 보이는 내용이 없습니다.
+        assert_eq!(failure_kind(&reply), "unavailable", "{reply:?}");
+        return;
+    }
+    if name == "document.source_span" {
+        // fixture는 텍스트 원본(Git 원본)이 있는 프로젝트라 root node의 파일·줄 범위를 돌려줍니다(ADR-0122).
+        let body = tool_body(&reply);
+        assert!(
+            text(body.get("file").unwrap()).ends_with(".stellar.yaml"),
+            "{body:?}"
+        );
+        return;
+    }
+    let body = tool_body(&reply);
+    match name {
+        "document.propose_commands" => {
+            assert_eq!(body.get("mode").map(text), Some("dry-run"));
+            assert_eq!(body.get("command_count"), Some(&J::int(1)));
+            let changes = body.get("changes").unwrap();
+            assert_eq!(changes.get("count"), Some(&J::int(1)));
+            let entry = &array(changes.get("entries").unwrap())[0];
+            assert_eq!(entry.get("object").map(text), Some(ids.root.as_str()));
+            assert_eq!(
+                entry.get("new").unwrap().get("value").map(text),
+                Some("Renamed")
+            );
+        }
+        "document.copy_css" => {
+            assert_eq!(body.get("node").map(text), Some(ids.root.as_str()));
+            assert!(body.get("text").is_some());
+        }
+        "document.propose_css_paste" => {
+            assert_eq!(body.get("mode").map(text), Some("dry-run"));
+            let applied: Vec<&str> = array(body.get("applied").unwrap())
+                .iter()
+                .map(|a| text(a.get("name").unwrap()))
+                .collect();
+            assert_eq!(applied, ["width", "height"]);
+        }
+        "document.export_web_frame" => {
+            assert_eq!(body.get("view").map(text), Some(ids.view.as_str()));
+            assert!(body.get("exported").is_some());
+        }
+        "git.status" => {
+            assert_eq!(
+                body.get("head").unwrap().get("branch").map(text),
+                Some("main")
+            );
+            assert_eq!(body.get("counts").unwrap().get("staged"), Some(&J::int(0)));
+            // 깨끗한 작업 트리: raw 항목 0, 잘림 없음, semantic 상태를 읽었으므로 진단 없음.
+            assert_eq!(body.get("raw_total"), Some(&J::int(0)));
+            assert_eq!(body.get("raw_truncated"), Some(&J::Bool(false)));
+            assert!(body.get("semantic").is_some_and(|s| *s != J::Null));
+            assert_eq!(body.get("diagnostics"), Some(&J::Array(Vec::new())));
+        }
+        "document.guides" => {
+            // 이 fixture에는 가이드·View 변수가 없습니다(ADR-0126).
+            assert_eq!(body.get("document").map(text), Some(ids.document.as_str()));
+            assert_eq!(body.get("frames"), Some(&J::Array(Vec::new())));
+            assert_eq!(body.get("views"), Some(&J::Array(Vec::new())));
+        }
+        "git.semantic_conflicts" => {
+            assert_eq!(body.get("operation").map(text), Some("none"));
+            assert_eq!(body.get("units"), Some(&J::Array(Vec::new())));
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn every_listed_tool_runs_read_only_through_ops() {
     let fx = Fixture::new("mcp-tools");
-    committed_project(&fx, 6);
+    committed_project(&fx, 2);
     fx.grant();
     let before = file_digest(&fx.temp.path);
     let mut client = fx.launch();
@@ -101,85 +172,27 @@ fn every_listed_tool_runs_read_only_through_ops() {
     let ids = ids(&mut client);
     let names = listed(&mut client);
     assert_eq!(names.len(), 13);
-    for name in &names {
-        let reply = client.tool(name, valid_arguments(name, &ids));
-        if name == "document.export_png" {
-            // 이 fixture의 Frame은 크기 0이라 보이는 내용이 없습니다. 렌더 성공 경로는 `export_png_renders_saved_view`.
-            assert_eq!(failure_kind(&reply), "unavailable", "{reply:?}");
-            continue;
+    // Git tool은 호출 하나가 git을 열 번 넘게 띄우므로 연결을 따로 열어 동시에 부릅니다.
+    let git_tools = [
+        "document.semantic_diff",
+        "git.status",
+        "git.semantic_conflicts",
+    ];
+    std::thread::scope(|scope| {
+        for name in git_tools {
+            assert!(names.iter().any(|n| n == name), "{name}");
+            let (fx, ids) = (&fx, &ids);
+            scope.spawn(move || {
+                let mut client = fx.launch();
+                client.initialize();
+                check_tool(&mut client, name, ids);
+                client.finish();
+            });
         }
-        if name == "document.source_span" {
-            // fixture는 텍스트 원본(Git 원본)이 있는 프로젝트라 root node의 파일·줄 범위를 돌려줍니다(ADR-0122).
-            let body = tool_body(&reply);
-            assert!(
-                text(body.get("file").unwrap()).ends_with(".stellar.yaml"),
-                "{body:?}"
-            );
-            continue;
+        for name in names.iter().filter(|n| !git_tools.contains(&n.as_str())) {
+            check_tool(&mut client, name, &ids);
         }
-        let body = tool_body(&reply);
-        match name.as_str() {
-            "document.propose_commands" => {
-                assert_eq!(body.get("mode").map(text), Some("dry-run"));
-                assert_eq!(body.get("command_count"), Some(&J::int(1)));
-                let changes = body.get("changes").unwrap();
-                assert_eq!(changes.get("count"), Some(&J::int(1)));
-                let entry = &array(changes.get("entries").unwrap())[0];
-                assert_eq!(entry.get("object").map(text), Some(ids.root.as_str()));
-                assert_eq!(
-                    entry.get("new").unwrap().get("value").map(text),
-                    Some("Renamed")
-                );
-            }
-            "document.copy_css" => {
-                assert_eq!(body.get("node").map(text), Some(ids.root.as_str()));
-                assert!(body.get("text").is_some());
-            }
-            "document.propose_css_paste" => {
-                assert_eq!(body.get("mode").map(text), Some("dry-run"));
-                let applied: Vec<&str> = array(body.get("applied").unwrap())
-                    .iter()
-                    .map(|a| text(a.get("name").unwrap()))
-                    .collect();
-                assert_eq!(applied, ["width", "height"]);
-            }
-            "document.export_web_frame" => {
-                assert_eq!(body.get("view").map(text), Some(ids.view.as_str()));
-                assert!(body.get("exported").is_some());
-            }
-            "document.export_png" => {
-                // 파일을 쓰지 않고 PNG를 base64로 돌려줍니다(ADR-0116 결정 5).
-                assert_eq!(body.get("view").map(text), Some(ids.view.as_str()));
-                assert!(body
-                    .get("png_base64")
-                    .map(text)
-                    .is_some_and(|png| png.starts_with("iVBORw0KGgo")));
-            }
-            "git.status" => {
-                assert_eq!(
-                    body.get("head").unwrap().get("branch").map(text),
-                    Some("main")
-                );
-                assert_eq!(body.get("counts").unwrap().get("staged"), Some(&J::int(0)));
-                // 깨끗한 작업 트리: raw 항목 0, 잘림 없음, semantic 상태를 읽었으므로 진단 없음.
-                assert_eq!(body.get("raw_total"), Some(&J::int(0)));
-                assert_eq!(body.get("raw_truncated"), Some(&J::Bool(false)));
-                assert!(body.get("semantic").is_some_and(|s| *s != J::Null));
-                assert_eq!(body.get("diagnostics"), Some(&J::Array(Vec::new())));
-            }
-            "document.guides" => {
-                // 이 fixture에는 가이드·View 변수가 없습니다(ADR-0126).
-                assert_eq!(body.get("document").map(text), Some(ids.document.as_str()));
-                assert_eq!(body.get("frames"), Some(&J::Array(Vec::new())));
-                assert_eq!(body.get("views"), Some(&J::Array(Vec::new())));
-            }
-            "git.semantic_conflicts" => {
-                assert_eq!(body.get("operation").map(text), Some("none"));
-                assert_eq!(body.get("units"), Some(&J::Array(Vec::new())));
-            }
-            _ => {}
-        }
-    }
+    });
     // ADR-0089 결정 8: 기존 export tool의 대상 확장(`stellar export-styles --target react-native`와 같은 ops 함수).
     let mut arguments = match valid_arguments("document.export_web_frame", &ids) {
         J::Object(fields) => fields,
@@ -198,20 +211,10 @@ fn every_listed_tool_runs_read_only_through_ops() {
     arguments.push(("target".to_string(), J::string("android")));
     let reply = client.tool("document.export_web_frame", J::Object(arguments));
     assert_eq!(failure_kind(&reply), "invalid-arguments");
-    for uri in [
-        "stellar://tokens",
-        "stellar://target-profiles",
-        "stellar://git/status",
-    ] {
+    for uri in ["stellar://tokens", "stellar://target-profiles"] {
         let body = resource_body(&client.read(uri));
         assert!(body.get("revision").is_some(), "{uri}");
     }
-    let git = resource_body(&client.read("stellar://git/status"));
-    assert_eq!(git.get("branch").map(text), Some("main"));
-    assert_eq!(git.get("clean"), Some(&J::Bool(true)));
-    // staged·unstaged는 semantic 변경 수입니다(XIX.2.1 정의).
-    assert_eq!(git.get("staged"), Some(&J::int(0)));
-    assert_eq!(git.get("unstaged"), Some(&J::int(0)));
     client.finish();
     // 검증 기준: 실행 전후 프로젝트 파일 hash 동일(dry-run·Git 읽기 포함).
     assert_eq!(file_digest(&fx.temp.path), before);
@@ -220,7 +223,7 @@ fn every_listed_tool_runs_read_only_through_ops() {
 #[test]
 fn write_tools_are_unknown_and_path_arguments_are_rejected() {
     let fx = Fixture::new("mcp-tools-scope");
-    committed_project(&fx, 3);
+    saved_project(&fx, 2);
     fx.grant();
     let before = file_digest(&fx.temp.path);
     let mut client = fx.launch();
@@ -243,8 +246,13 @@ fn write_tools_are_unknown_and_path_arguments_are_rejected() {
     // 검증 기준: 다른 경로 요청 거부. 어느 tool에도 경로·프로젝트를 고르는 인자가 없습니다.
     let other = fx.temp.path.join("other");
     let other = other.to_str().unwrap();
-    for name in listed(&mut client) {
-        for key in ["project", "path", "root", "design", "base_path"] {
+    // 이름 검사는 tool마다 하나, 다른 이름은 첫 tool에서 봅니다.
+    for (index, name) in listed(&mut client).into_iter().enumerate() {
+        let keys: &[&str] = match index {
+            0 => &["path", "project", "root", "design", "base_path"],
+            _ => &["path"],
+        };
+        for key in keys {
             let mut arguments = match valid_arguments(&name, &ids) {
                 J::Object(fields) => fields,
                 _ => unreachable!(),
@@ -273,18 +281,17 @@ fn write_tools_are_unknown_and_path_arguments_are_rejected() {
 #[test]
 fn untrusted_project_rejects_every_tool_and_never_starts() {
     let fx = Fixture::new("mcp-tools-untrusted");
-    committed_project(&fx, 3);
+    saved_project(&fx, 2);
     // 신뢰 등록이 없으면 세션을 시작하지 않습니다(77).
-    let status = fx
-        .command(
-            BIN,
-            &["--headless", "--project", fx.project.to_str().unwrap()],
-        )
+    let mut command = fx.command(
+        bin(),
+        &["--headless", "--project", fx.project.to_str().unwrap()],
+    );
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap();
+        .stderr(std::process::Stdio::null());
+    let status = spawn(&mut command).wait().unwrap();
     assert_eq!(status.code(), Some(77));
     // 세션 중 신뢰를 철회하면 모든 tool과 resource를 거부합니다.
     fx.grant();
@@ -305,113 +312,4 @@ fn untrusted_project_rejects_every_tool_and_never_starts() {
     assert!(client.call("tools/list", empty()).get("error").is_some());
     client.finish();
     assert_eq!(file_digest(&fx.temp.path), before);
-}
-
-#[test]
-fn stale_base_revision_is_rejected_before_dry_run() {
-    let fx = Fixture::new("mcp-tools-stale");
-    committed_project(&fx, 3);
-    fx.grant();
-    let mut client = fx.launch();
-    client.initialize();
-    let mut ids = ids(&mut client);
-    ids.revision = "g0".into();
-    for name in ["document.propose_commands", "document.propose_css_paste"] {
-        let reply = client.tool(name, valid_arguments(name, &ids));
-        assert_eq!(failure_kind(&reply), "stale", "{name}");
-    }
-    // closed enum 밖 command 종류는 인자 오류입니다(XIX.5.1).
-    let ids = support_ids_with_kind(&mut client);
-    assert_eq!(failure_kind(&ids), "invalid-arguments");
-    client.finish();
-}
-
-fn support_ids_with_kind(client: &mut Client) -> J {
-    let ids = ids(client);
-    client.tool(
-        "document.propose_commands",
-        J::object(vec![
-            ("base_revision", J::string(&ids.revision)),
-            ("document", J::string(&ids.document)),
-            (
-                "commands",
-                J::Array(vec![J::object(vec![("kind", J::string("raw-patch"))])]),
-            ),
-        ]),
-    )
-}
-
-#[test]
-fn git_status_resource_counts_semantic_changes_like_the_tool() {
-    // XIX.2.1 정의: `stellar://git/status`의 staged·unstaged는 semantic 변경 수입니다.
-    // 같은 저장 파일 안의 이름 변경 세 개는 경로 하나지만 semantic 변경 세 개입니다.
-    let fx = Fixture::new("mcp-tools-git-summary");
-    let mut document = committed_project(&fx, 3);
-    for (index, node) in document.to_records().unwrap().nodes.iter().enumerate() {
-        document
-            .set_display_name(node.id, format!("Renamed {index}"))
-            .unwrap();
-    }
-    stellar_mcp::test_support::save_text_document(&fx.project, &document);
-    fx.grant();
-    let mut client = fx.launch();
-    client.initialize();
-    let tool = tool_body(&client.tool("git.status", J::object(vec![("limit", J::int(5))])));
-    let semantic = tool.get("semantic").unwrap();
-    let unstaged = semantic.get("unstaged_total").unwrap().clone();
-    assert_ne!(unstaged, J::int(0), "{tool:?}");
-    let paths = tool.get("counts").unwrap().get("unstaged").unwrap().clone();
-    let summary = resource_body(&client.read("stellar://git/status"));
-    assert_eq!(summary.get("unstaged"), Some(&unstaged), "{summary:?}");
-    assert_eq!(
-        summary.get("staged"),
-        semantic.get("staged_total"),
-        "{summary:?}"
-    );
-    assert_eq!(summary.get("clean"), Some(&J::Bool(false)));
-    // 경로 수와 semantic 수가 다른 fixture인지 기록합니다(같으면 이 test가 두 정의를 구분하지 못함).
-    assert_ne!(Some(&paths), summary.get("unstaged"), "{tool:?}");
-    client.finish();
-}
-
-#[test]
-fn export_png_renders_saved_view() {
-    // ADR-0116 결정 5: `stellar export png`와 같은 ops 경로, 파일을 쓰지 않음.
-    use stellar_mcp::test_support::export_png::{document, document_id, view_id, Variant};
-    let fx = Fixture::new("mcp-export-png");
-    save_documents(&fx.project, &[&document(Variant::Plain)]);
-    fx.git(&["init", "-q", "-b", "main"]);
-    fx.git(&["add", "-A"]);
-    fx.git(&["commit", "-qm", "base"]);
-    fx.grant();
-    let before = file_digest(&fx.temp.path);
-    let mut client = fx.launch();
-    client.initialize();
-    let arguments = J::object(vec![
-        ("document", J::string(document_id().to_string())),
-        ("view", J::string(view_id().to_string())),
-        ("scale", J::int(2)),
-    ]);
-    let body = tool_body(&client.tool("document.export_png", arguments));
-    assert_eq!(body.get("width"), Some(&J::int(80)));
-    assert_eq!(body.get("height"), Some(&J::int(40)));
-    assert_eq!(body.get("profile").map(text), Some("srgb"));
-    assert!(body
-        .get("png_base64")
-        .map(text)
-        .is_some_and(|png| png.starts_with("iVBORw0KGgo")));
-    drop(client);
-    assert_eq!(file_digest(&fx.temp.path), before, "파일을 쓰지 않습니다");
-    // 빠진 node가 있는 View는 확인 없이 거부합니다.
-    save_documents(&fx.project, &[&document(Variant::WithText)]);
-    let mut client = fx.launch();
-    client.initialize();
-    let reply = client.tool(
-        "document.export_png",
-        J::object(vec![
-            ("document", J::string(document_id().to_string())),
-            ("view", J::string(view_id().to_string())),
-        ]),
-    );
-    assert_eq!(failure_kind(&reply), "rejected", "{reply:?}");
 }

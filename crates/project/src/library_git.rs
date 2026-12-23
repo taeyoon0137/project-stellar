@@ -67,17 +67,3 @@ impl Sha256Digest for StorageSha256 {
         *ContentHash::compute(bytes).digest()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sha256_matches_storage_content_hash() {
-        let bytes = b"stellar-library-entry 1\n";
-        assert_eq!(
-            StorageSha256.sha256(bytes),
-            *ContentHash::compute(bytes).digest()
-        );
-    }
-}

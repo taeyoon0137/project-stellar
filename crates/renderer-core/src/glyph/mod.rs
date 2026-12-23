@@ -598,6 +598,3 @@ pub trait GlyphAtlas {
     /// placement가 아직 유효한지(page가 비워지지 않았는지) 확인합니다.
     fn is_valid(&self, placement: &AtlasPlacement) -> bool;
 }
-
-#[cfg(test)]
-mod tests;

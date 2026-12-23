@@ -343,6 +343,3 @@ impl AppRuntime {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

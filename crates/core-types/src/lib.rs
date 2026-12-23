@@ -5,6 +5,9 @@
 /// 안정 식별자·런타임 식별자 (III.1).
 pub mod ids;
 
+/// 디스크까지 기록 (ADR-0184).
+pub mod durable;
+
 /// 구조화 오류 타입 (II.3.1).
 pub mod error;
 

@@ -1,0 +1,6 @@
+schema_version: "1"
+project:
+  id: "01a2a197-408c-7c0c-ba5c-71f722c75338"
+  name: "새 프로젝트"
+target_profiles: []
+dependencies: {}

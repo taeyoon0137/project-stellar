@@ -114,8 +114,7 @@ Fill·Stroke, Stroke 뒤 Fill, Opacity·그 밖의 활성 modifier는 오류입�
 색공간·straight RGBA·부분 투명 경고·부모 Frame border 보정·숨김·선택 View 범위·숫자 한계는
 기존 Frame과 같습니다. 실제 renderer처럼 누적 affine의 역변환이 없는 Rectangle은 거부합니다.
 
-저장된 프로젝트를 여는 실제 CLI fixture는 modifier 순서·비활성·무채우기·색·반경·변환·실패·
-선택 밖 subtree·프로젝트 바이트 불변을 검사합니다. snapshot은 이후 modifier를 저장해도 고정됩니다.
+snapshot은 이후 modifier를 저장해도 고정됩니다.
 변환된 실효 반경에서 모서리의 안티앨리어싱은 브라우저와 캔버스에 따라 달라질 수 있습니다. 둥근
 Rectangle은 node ID를 포함한 `browser-rectangle-curve` 경고를 반환합니다. 직각 Rectangle에는
 이 경고를 반환하지 않으며, 경고만으로 HTML 출력을 실패시키지 않습니다.
@@ -160,8 +159,10 @@ capability registry·저장 형식이 아니며 `CodegenSources`의 없는 layou
 cargo test -p stellar-codegen -p stellar-ops -p stellar-cli
 ```
 
-테스트는 실제 View를 저장하고 실제 `stellar` subprocess에서 HTML golden·반복 stdout/stderr·
-revision·선택 범위·실패·프로젝트와 Git index/refs/objects 바이트 불변을 검사합니다. 별도 snapshot 테스트는
-다른 저장 이후에도 이전 revision이 고정되는지와 root 이동만 바꿔도 HTML이 같음을 확인합니다.
+`crates/codegen/src/web/tests.rs`의 `site_profile_maps_to_golden_html_and_passes_static_check`는 접근성 의미의 HTML을 golden과
+비교합니다. `crates/ops/src/export_web/tests.rs`의 `identifiers_are_escaped_and_selectors_point_at_ids`는 이름과 텍스트의
+escape를 확인합니다. `tools/stellar-cli/tests/export_styles.rs`의 `two_sets_by_two_targets_match_goldens_and_leave_project_bytes_unchanged`는
+저장한 View를 실제 `stellar export-web`으로 내보내 `css-layout-html` 결과를 golden과 비교하고, 반복 출력과 프로젝트 바이트가
+그대로인지 확인합니다.
 브라우저 표시는 자동 검사하지 않습니다. 확인할 때는 위 [입력과 실행](#입력과-실행)대로 만든 `view.html`을
 위 기준의 Chromium에서 열고, 같은 View를 앱 캔버스와 나란히 비교합니다.

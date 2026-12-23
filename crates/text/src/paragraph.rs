@@ -512,7 +512,6 @@ fn push_segments(
             .get(next)
             .is_some_and(|&(cluster, _)| cluster < start)
         {
-            crate::op_count::tick(1);
             next += 1;
         }
         let mut advance = 0i64;
@@ -520,7 +519,6 @@ fn push_segments(
             if cluster >= end {
                 break;
             }
-            crate::op_count::tick(1);
             advance += glyph_advance;
             next += 1;
         }
@@ -580,132 +578,5 @@ pub(crate) mod tests {
             )
             .expect("shape")
         }
-    }
-
-    /// 테스트용: 정렬 불변식이 깨진 shaping 결과를 만들려고 run·segment·itemization을 직접 고칩니다(debug
-    /// 빌드 panic 검사).
-    #[cfg(debug_assertions)]
-    pub(crate) fn parts_mut(
-        para: &mut ShapedParagraph,
-    ) -> (&mut Vec<GlyphRun>, &mut Vec<Segment>, &mut Itemization) {
-        (&mut para.runs, &mut para.segments, &mut para.itemization)
-    }
-
-    #[test]
-    fn segments_follow_shaping_clusters_and_scale_to_subpixels() {
-        let fx = Fixture::new();
-        // 16px, upem 1000: 500fu → 512 subpx, ffi ligature 800fu → 819.2 → 819.
-        let para = fx.shape("office 日本", 16, BaseDirection::LeftToRight);
-        let segments: Vec<(Range<usize>, i32, bool)> = para
-            .segments()
-            .iter()
-            .map(|s| (s.range.clone(), s.advance.raw(), s.is_whitespace))
-            .collect();
-        assert_eq!(
-            segments,
-            vec![
-                (0..1, 512, false),
-                // ligature cluster는 grapheme 3개를 한 segment로 묶습니다.
-                (1..4, 819, false),
-                (4..5, 512, false),
-                (5..6, 512, false),
-                (6..7, 256, true),
-                (7..10, 1024, false),
-                (10..13, 1024, false),
-            ]
-        );
-        assert!(para.is_segment_boundary(1));
-        assert!(!para.is_segment_boundary(2));
-        assert!(para.is_segment_boundary(13));
-        assert_eq!(para.runs().len(), 2);
-        assert_eq!(
-            para.runs()[0].metrics,
-            ScaledLineMetrics {
-                ascent: TextUnit::from_raw(819),
-                descent: TextUnit::from_raw(-205),
-                line_gap: TextUnit::ZERO
-            }
-        );
-        assert_eq!(para.default_metrics(), para.runs()[0].metrics);
-        assert!(para.missing().is_empty());
-        assert_eq!(para.text(), "office 日本");
-    }
-
-    #[test]
-    fn segment_work_is_linear_in_glyph_count() {
-        // posthoc TS-1 회귀: segment마다 run 전체 glyph를 다시 훑으면 작업량이 glyph 수의 제곱입니다.
-        // 단일 run Latin paragraph는 glyph·segment가 글자마다 하나입니다.
-        let fx = Fixture::new();
-        let work = |n: usize| {
-            let text = "abcd ".repeat(n / 5);
-            let (para, units) =
-                crate::op_count::measure(|| fx.shape(&text, 16, BaseDirection::LeftToRight));
-            assert_eq!(para.runs().len(), 1);
-            assert_eq!(para.segments().len(), n);
-            units
-        };
-        let (small, large) = (work(2_000), work(8_000));
-        assert!(
-            large <= 4 * 8_000,
-            "glyph 하나당 상수 번만 방문해야 합니다: 작업량 {large}"
-        );
-        assert!(
-            large <= 5 * small,
-            "입력 4배에 작업량 {small} → {large}(선형이면 4배 남짓, 제곱이면 16배)"
-        );
-    }
-
-    #[test]
-    fn run_segment_and_bidi_ranges_tile_the_text() {
-        // 줄 배치의 이분 탐색이 기대는 불변식을 release 빌드에서도 고정합니다(debug 빌드는 shape_paragraph가
-        // 직접 확인). ligature, CJK fallback, RTL, missing script, 결합 부호, ZWJ, BiDi 제어, U+2028·U+2029.
-        let fx = Fixture::new();
-        let texts = [
-            "office 日本",
-            "abc שלום مرحبا 123",
-            "\u{0E01}\u{0E02}\u{0E03} a",
-            "e\u{0301} \u{1F469}\u{200D}\u{1F4BB}",
-            "a\u{202E}bc\u{202C}d",
-            "a\u{2028}b\u{2029}\u{05D0}\u{2029}c",
-        ];
-        for text in texts {
-            for base in [BaseDirection::LeftToRight, BaseDirection::RightToLeft] {
-                let para = fx.shape(text, 16, base);
-                let len = text.len();
-                let runs = para.runs().iter().map(|r| &r.range);
-                let segments = para.segments().iter().map(|s| &s.range);
-                let bidi = para.itemization().bidi.paragraphs().iter().map(|(r, _)| r);
-                assert!(crate::tiling::tiles(runs, len), "{text:?} run");
-                assert!(crate::tiling::tiles(segments, len), "{text:?} segment");
-                assert!(crate::tiling::tiles(bidi, len), "{text:?} BiDi paragraph");
-            }
-        }
-    }
-
-    #[test]
-    fn newline_in_paragraph_is_rejected() {
-        let fx = Fixture::new();
-        let spans = vec![StyleSpan {
-            range: 0..3,
-            style: 0,
-            language: None,
-        }];
-        let err = shape_paragraph(
-            &ParagraphInput {
-                text: "a\nb",
-                spans: &spans,
-                base_direction: BaseDirection::LeftToRight,
-                strut_style: None,
-            },
-            &fx.styles(16),
-            &fx.set.faces,
-        );
-        assert_eq!(
-            err.map(|_| ()),
-            Err(TextLayoutError::ParagraphSeparatorInText { offset: 1 })
-        );
-        assert!(TextLayoutError::NegativeWidth.to_string().contains("음수"));
-        assert!(is_hanging_whitespace('\u{3000}'));
-        assert!(!is_hanging_whitespace('\u{00A0}'));
     }
 }

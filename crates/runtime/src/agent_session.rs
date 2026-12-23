@@ -375,7 +375,3 @@ impl AgentWindow<'_> {
         report
     }
 }
-
-#[cfg(test)]
-#[path = "agent_session_tests.rs"]
-mod tests;

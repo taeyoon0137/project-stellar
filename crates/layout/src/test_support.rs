@@ -4,7 +4,6 @@ use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
 use stellar_core_types::value::{FiniteF32, Length};
 
-use crate::rounding::LayoutUnit;
 use crate::style::{LayoutStyle, Size};
 
 /// 결정적 테스트 StableId.
@@ -21,11 +20,6 @@ pub(crate) fn key(n: u32) -> OrderKey {
 /// 테스트 길이.
 pub(crate) fn len(px: f32) -> Length {
     Length::new(px).expect("테스트 길이는 유한")
-}
-
-/// 정수 px.
-pub(crate) fn px(value: i32) -> LayoutUnit {
-    LayoutUnit::from_px_int(value).expect("테스트 px 범위")
 }
 
 /// 생략값에서 `f`로 바꾼 style.

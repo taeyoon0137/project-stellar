@@ -1,6 +1,6 @@
 // SDK WASM 경로 실행 검사와 benchmark (XXI.3.1~XXI.3.3, ADR-0140 결정 2~4).
 //
-// `node sdk/plugin/tests/wasm-runtime.mjs <compute.wasm>`. Rust test(`crates/plugin-host/tests/sdk_wasm.rs`)가 실행하고
+// `node sdk/plugin/tests/wasm-runtime.mjs <compute.wasm>`. SDK나 loader를 바꿀 때 직접 실행하고
 // 마지막 줄 `RESULT <json>`의 측정값을 예산과 비교합니다. 실패는 예외로 끝납니다.
 import { readFileSync } from "node:fs";
 import { instantiateWasm, packageUrl, WasmLoadError } from "../wasm.js";

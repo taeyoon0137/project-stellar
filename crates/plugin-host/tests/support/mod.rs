@@ -1,10 +1,5 @@
 //! 통합 test 공용 fixture: 임시 신뢰 프로젝트와 모든 권한을 선언한 개발 모드 플러그인.
 
-#![allow(dead_code)]
-
-pub mod js;
-pub mod process;
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -23,15 +18,15 @@ use stellar_plugin_host::HOST_API_VERSION;
 pub const PLUGIN_ID: &str = "com.example.all";
 
 pub struct Fixture {
-    pub temp: TempDir,
+    _temp: TempDir,
     pub project: PathBuf,
-    pub data: PathBuf,
+    data: PathBuf,
     pub locks: PathBuf,
-    pub package: PathBuf,
+    package: PathBuf,
 }
 
 /// 고정 응답 network port.
-pub struct FakeNetwork;
+struct FakeNetwork;
 
 impl NetworkPort for FakeNetwork {
     fn get(&self, url: &str) -> Result<(u16, String), String> {
@@ -67,7 +62,7 @@ impl Fixture {
         .unwrap();
         std::fs::write(package.join("ui/index.html"), "<!doctype html>").unwrap();
         Fixture {
-            temp,
+            _temp: temp,
             project,
             data,
             locks,
@@ -75,12 +70,12 @@ impl Fixture {
         }
     }
 
-    pub fn plugin(&self) -> AdmittedPlugin {
+    fn plugin(&self) -> AdmittedPlugin {
         let package = PluginPackage::open(&self.package, HOST_API_VERSION).unwrap();
         admit(package, LoadPolicy::development(), &NoSignatureRegistry).unwrap()
     }
 
-    pub fn config(&self) -> HostConfig {
+    fn config(&self) -> HostConfig {
         HostConfig {
             lock: LockPolicy::Required {
                 dir: self.locks.clone(),
@@ -98,33 +93,6 @@ impl Fixture {
             &granted,
             self.config(),
         )
-    }
-
-    /// 실제 Git 저장소로 바꿉니다(scaffold의 빈 `.git` 대신).
-    pub fn git_init(&self) -> bool {
-        let _ = std::fs::remove_dir_all(self.project.join(".git"));
-        std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&self.project)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-}
-
-/// test가 직접 움직이는 시계.
-#[derive(Default)]
-pub struct ManualClock(std::sync::Mutex<std::time::Duration>);
-
-impl ManualClock {
-    pub fn advance(&self, by: std::time::Duration) {
-        *self.0.lock().unwrap() += by;
-    }
-}
-
-impl stellar_plugin_host::session::Clock for ManualClock {
-    fn now(&self) -> std::time::Duration {
-        *self.0.lock().unwrap()
     }
 }
 

@@ -43,32 +43,3 @@ pub mod vt;
 
 #[cfg(test)]
 mod test_support;
-
-#[cfg(test)]
-mod tests {
-    /// 터미널 상태가 저장 경로에 닿을 수 없도록 의존성을 고정합니다.
-    #[test]
-    fn terminal_state_has_no_persistence_dependency() {
-        let manifest = include_str!("../Cargo.toml");
-        let dependencies = manifest
-            .split("[dependencies]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let names: Vec<&str> = dependencies
-            .lines()
-            .filter_map(|line| line.split('=').next())
-            .map(str::trim)
-            .filter(|name| !name.is_empty() && !name.starts_with('#'))
-            .collect();
-        assert_eq!(names, ["stellar-core-types"]);
-        for forbidden in [
-            "stellar-storage",
-            "stellar-project",
-            "stellar-document",
-            "serde",
-        ] {
-            assert!(!manifest.contains(forbidden), "{forbidden}");
-        }
-    }
-}

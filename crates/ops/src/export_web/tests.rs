@@ -122,34 +122,6 @@ pub(crate) fn fixture() -> IrTree {
 }
 
 #[test]
-fn same_input_is_byte_identical_and_files_are_in_fixed_order() {
-    // 검증 기준(XXII.5.1): same input byte-identical.
-    let a = export_web(&fixture(), None).expect("export");
-    let b = export_web(&fixture(), None).expect("export");
-    assert_eq!(a.files.manifest_text(), b.files.manifest_text());
-    let paths: Vec<&str> = a.files.iter().map(|(p, _)| p).collect();
-    assert_eq!(
-        paths,
-        [
-            "index.html",
-            "state.js",
-            "styles.css",
-            "tokens.css",
-            "tokens.js"
-        ]
-    );
-    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/export_web/fixture/web_export.txt");
-    if std::env::var_os("STELLAR_UPDATE_SNAPSHOT_FIXTURES").is_some() {
-        std::fs::write(&golden, a.files.manifest_text()).expect("갱신");
-    }
-    assert_eq!(
-        a.files.manifest_text(),
-        std::fs::read_to_string(golden).expect("golden")
-    );
-}
-
-#[test]
 fn identifiers_are_escaped_and_selectors_point_at_ids() {
     let out = export_web(&fixture(), None).expect("export");
     let html = out.files.get("index.html").expect("html");

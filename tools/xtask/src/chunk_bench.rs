@@ -7,7 +7,7 @@
 //! **결론은 자동 선택하지 않습니다** — 임계치 확정(V.6.4)의 ADR 입력 자료입니다.
 //!
 //! Git delta는 chunk를 Git이 담던 옛 배치(ADR-0122 이전)의 값입니다. 지금 chunk는 Git 밖 cache라 이 값은 현재
-//! 저장소 크기와 무관합니다. 텍스트 원본 열기·저장은 `stellar-bench-fixtures`의 `text_source_benchmark`가 잽니다.
+//! 저장소 크기와 무관합니다.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -269,58 +269,4 @@ pub fn run_bench(repo_root: &Path, output: Option<&Path>) -> Result<PathBuf, Str
     }
     std::fs::write(&out_path, report).map_err(|e| e.to_string())?;
     Ok(out_path)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_report_stays_out_of_tracked_docs() {
-        // ADR-0158: 기본 보고서 위치는 Git 추적 밖 target/이고 저장소 문서를 덮어쓰지 않습니다.
-        let root = Path::new("/repo");
-        assert_eq!(
-            default_output(root),
-            Path::new("/repo/target/chunk-size-benchmark.md")
-        );
-        assert!(!default_output(root).starts_with(root.join("docs")));
-    }
-
-    #[test]
-    fn dataset_is_deterministic() {
-        assert_eq!(synthetic_dataset(), synthetic_dataset());
-        assert_eq!(synthetic_dataset().len(), DATASET_LEN);
-    }
-
-    #[test]
-    fn chunking_covers_dataset_exactly() {
-        let data = synthetic_dataset();
-        for (size, _) in CANDIDATES {
-            let chunks = chunk_dataset(&data, size);
-            let total: usize = chunks.iter().map(|(_, p)| p.len()).sum();
-            assert_eq!(total, data.len());
-            assert_eq!(chunks.len(), data.len().div_ceil(size));
-        }
-    }
-
-    #[test]
-    fn report_contains_all_candidates_and_no_conclusion() {
-        let results: Vec<CandidateResult> = CANDIDATES
-            .iter()
-            .map(|(size, label)| CandidateResult {
-                label,
-                chunk_size: *size,
-                chunk_count: 1,
-                save_ms: 1.0,
-                load_ms: 2.0,
-                rewrite_bytes: 3,
-                git_delta_bytes: 4,
-            })
-            .collect();
-        let report = render_report(&results);
-        for (_, label) in CANDIDATES {
-            assert!(report.contains(label));
-        }
-        assert!(report.contains("결론을 포함하지 않습니다"));
-    }
 }

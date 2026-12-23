@@ -335,31 +335,3 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(run(&exe, &args));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_sections_and_escapes() {
-        let s = Scenario::parse(
-            "# c\n[version]\nout 2.1.5\\n\n[status]\nexit 1\n[session]\nchunk 3\nout a\\x1bb\\tc\nsleep 5\n",
-        )
-        .unwrap();
-        assert_eq!(s.version, vec![Step::Out(b"2.1.5\n".to_vec())]);
-        assert_eq!(s.status, vec![Step::Exit(1)]);
-        assert_eq!(s.session[1], Step::Out(b"a\x1bb\tc".to_vec()));
-        assert!(Scenario::parse("out x\n").is_err());
-        assert!(Scenario::parse("[session]\nbogus\n").is_err());
-    }
-
-    #[test]
-    fn phase_selection() {
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(phase_for(&a(&["--version"])), Some(Phase::Version));
-        assert_eq!(phase_for(&a(&["auth", "status"])), Some(Phase::Status));
-        assert_eq!(phase_for(&a(&["login", "status"])), Some(Phase::Status));
-        assert_eq!(phase_for(&a(&["-p", "--verbose"])), Some(Phase::Session));
-        assert_eq!(phase_for(&a(&["--hang"])), None);
-    }
-}

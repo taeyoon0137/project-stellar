@@ -1,30 +1,102 @@
 //! 제품 열기 경로의 외부 library 부분 열기 진단 종단 시험 (XV.5.5·XXV.2.1, ADR-0127 결정 1·2).
 //!
-//! fixture(`library_common::product`): 사용 프로젝트가 ds·chips를 lock하고, 제품 OS 기본 library cache에는 ds만 있습니다.
+//! fixture([`product_project`]): 사용 프로젝트가 ds·chips를 lock하고, 제품 OS 기본 library cache에는 ds만 있습니다.
 //! 창 session 열기(`ProjectWindowSession::load`)와 CLI `stellar diagnose`·MCP `document.diagnostics`가 같이 쓰는 진단 수집
 //! (`diagnose_snapshot`)이 Git·network 없이 ds를 로드하고 chips를 library resource unavailable 진단 하나로 진단 index에
 //! 싣는지, 프로젝트 문서는 그대로 열리는지 확인합니다.
 
-#![cfg(unix)] // Windows 경로는 보류 상태라 검증하지 않습니다(ADR-0006).
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-mod e2e_common;
-mod library_common;
-
-use e2e_common::TempDir;
-use library_common::product::*;
-use library_common::*;
+use stellar_core_types::ids::WindowSessionId;
+use stellar_core_types::reference::ComponentRef;
+use stellar_dependencies::content_hash::ContentHashText;
 use stellar_dependencies::library_load::UnavailableReason;
+use stellar_document::component::definition::ComponentLibrary;
+use stellar_document::component::instance::ComponentInstancePayload;
+use stellar_document::context::fixtures::SceneBuilder;
 use stellar_ops::integrity::diagnose_snapshot;
 use stellar_ops::integrity::diagnostic::{DiagnosticKind, Severity};
+use stellar_ops::library::LibraryCache;
+use stellar_ops::lock::APP_DATA_DIR;
 use stellar_ops::snapshot::open_snapshot;
+use stellar_project::identity::ProjectIdentity;
+use stellar_project::trust_store::os_user_data_base;
+use stellar_runtime::window_session::ProjectWindowSession;
+
+use crate::e2e_common::TempDir;
+use crate::library_common::*;
+
+/// fixture StableId 공간.
+const SPACE: u64 = 6;
+/// ds library id 번호.
+const DS_ID: u64 = 61;
+/// chips library id 번호.
+const CHIPS_ID: u64 = 62;
+
+/// 사용 프로젝트를 제품 창 session 열기 경로로 엽니다.
+fn open_window(project: &Path) -> ProjectWindowSession {
+    let snapshot = open_snapshot(project).unwrap();
+    let identity = ProjectIdentity::new(snapshot.project_id(), project).unwrap();
+    ProjectWindowSession::load(identity, WindowSessionId::from_stable_id(sid(SPACE, 999))).unwrap()
+}
+
+/// ds Card의 instance 하나가 있고 ds·chips를 lock한 사용 프로젝트. 제품 기본 cache(시험 HOME)에는 ds만 받습니다.
+fn product_project(dir: &TempDir) -> PathBuf {
+    let card = sid(SPACE, 1);
+    let mut libraries = Libraries::default();
+    let ds = libraries.release(
+        "ds",
+        library_id(DS_ID),
+        "v1",
+        component(card, sid(SPACE, 2), "Card"),
+    );
+    let chips = libraries.release("chips", library_id(CHIPS_ID), "v1", ComponentLibrary::new());
+
+    let project = dir.path.join("app-project");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    let dependencies = [
+        ("ds", library_id(DS_ID), "v1"),
+        ("chips", library_id(CHIPS_ID), "v1"),
+    ];
+    std::fs::write(
+        project.join("stellar.yaml"),
+        manifest_text(1, library_id(93), "사용 프로젝트", &dependencies),
+    )
+    .unwrap();
+    let document = SceneBuilder::new(
+        sid(SPACE, 900),
+        sid(SPACE, 901),
+        sid(SPACE, 902),
+        sid(SPACE, 903),
+    )
+    .instance(
+        sid(SPACE, 100),
+        sid(SPACE, 903),
+        ComponentInstancePayload::new(ComponentRef::new(card)),
+    )
+    .build();
+    for (path, text) in design_files(document, ComponentLibrary::new()) {
+        let path = project.join("design").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    let app_data = os_user_data_base().expect("시험 HOME").join(APP_DATA_DIR);
+    let mut cache = LibraryCache::create_in_app_data(&app_data).unwrap();
+    let (ds_hash, _) = libraries.materialize(&mut cache, "ds", &ds);
+    let never_fetched = ContentHashText::from_sha256_digest([7; 32]);
+    libraries.lock(
+        &project,
+        &BTreeMap::from([(ds, ds_hash), (chips, never_fetched)]),
+    );
+    project
+}
 
 #[test]
 fn window_and_headless_open_report_the_same_missing_library_diagnostic() {
     let dir = TempDir::new("library-product-open");
-    let Some(project) = product_project(&dir) else {
-        eprintln!("시스템 Git 없음: 건너뜀");
-        return;
-    };
+    let project = product_project(&dir);
 
     // CLI·MCP 진단 수집: 프로젝트 문서는 열리고 library 진단은 chips 하나입니다.
     let snapshot = open_snapshot(&project).unwrap();

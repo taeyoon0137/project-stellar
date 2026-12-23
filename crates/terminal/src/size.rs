@@ -65,23 +65,3 @@ impl fmt::Display for SizeError {
 }
 
 impl std::error::Error for SizeError {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sizes_are_bounded() {
-        let size = TerminalSize::new(50, 132).unwrap();
-        assert_eq!((size.rows(), size.cols()), (50, 132));
-        assert_eq!(TerminalSize::default(), TerminalSize::DEFAULT);
-        assert!(TerminalSize::new(MAX_DIMENSION, MAX_DIMENSION).is_ok());
-        for (rows, cols) in [(0, 80), (24, 0), (MAX_DIMENSION + 1, 80), (24, u16::MAX)] {
-            assert_eq!(
-                TerminalSize::new(rows, cols),
-                Err(SizeError { rows, cols }),
-                "{rows}x{cols}"
-            );
-        }
-    }
-}

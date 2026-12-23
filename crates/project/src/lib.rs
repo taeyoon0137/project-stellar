@@ -75,6 +75,8 @@ pub mod cache;
 pub mod cache_convert;
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod test_git;
 
 /// 새 프로젝트·정의·노드에 사용할 UUIDv7.
 pub mod new_ids;

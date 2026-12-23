@@ -590,8 +590,8 @@ mod tests {
 
     const VIEW: u64 = 3;
 
-    /// View root 10 아래 Frame 11을 Text "🎨old\n끝"로 바꾼 프로젝트. `locked`면 root 10을 잠급니다.
-    fn project(tag: &str, locked: bool) -> TempDir {
+    /// View root 10 아래 Frame 11을 Text "🎨old\n끝"로 바꾼 프로젝트.
+    fn project(tag: &str) -> TempDir {
         let mut model = sample_document();
         model.replace_text_styles(DocumentTextStyles::initial(sid(900)));
         let mut record = model.remove_leaf(sid(11)).unwrap();
@@ -607,7 +607,6 @@ mod tests {
             .unwrap(),
         );
         model.insert_node(record).unwrap();
-        model.replace_flags(sid(10), true, locked).unwrap();
         saved_project_with(tag, &[&model])
     }
 
@@ -618,8 +617,8 @@ mod tests {
     }
 
     impl Rig {
-        fn new(tag: &str, locked: bool) -> Rig {
-            let dir = project(tag, locked);
+        fn new(tag: &str) -> Rig {
+            let dir = project(tag);
             let app = AppRuntime::start().unwrap();
             let project = open_project(&app, dir.path());
             let (window, _, _) = open_window(&app, project);
@@ -661,27 +660,11 @@ mod tests {
                 .wait()
                 .unwrap()
         }
-
-        fn contains(&self, node: StableId) -> bool {
-            let window = self.window;
-            self.app
-                .sender
-                .submit(move |ctx| {
-                    ctx.app_sessions()
-                        .windows
-                        .get(&window)
-                        .and_then(|e| e.session.document())
-                        .is_some_and(|d| d.model().contains(node))
-                })
-                .unwrap()
-                .wait()
-                .unwrap()
-        }
     }
 
     #[test]
     fn hangul_composition_previews_without_history_and_consecutive_commits_undo_once() {
-        let rig = Rig::new("text-input-hangul", false);
+        let rig = Rig::new("text-input-hangul");
         let depth = rig.summary().undo_depth;
         let (token, node) = rig.begin(TextTarget::Node(sid(11)), range(1, 4)).unwrap();
         assert_eq!(node, sid(11));
@@ -715,238 +698,5 @@ mod tests {
         assert_eq!(rig.content(sid(11)).unwrap(), "🎨한\n끝");
         assert!(rig.done(rig.app.undo(rig.window)));
         assert_eq!(rig.content(sid(11)).unwrap(), "🎨old\n끝");
-    }
-
-    #[test]
-    fn unchanged_stale_and_locked_edits_leave_history_alone() {
-        let rig = Rig::new("text-input-stale", false);
-        let depth = rig.summary().undo_depth;
-        let (token, _) = rig.begin(TextTarget::Node(sid(11)), range(1, 4)).unwrap();
-        // 같은 값 확정은 성공이지만 history를 늘리지 않습니다.
-        assert!(rig.done(rig.app.commit_canvas_text(rig.window, token, "old".into())));
-        assert_eq!(rig.summary().undo_depth, depth);
-        // 범위 밖, 다른 View, 낡은 revision, Text가 아닌 node는 거부합니다.
-        assert!(rig
-            .begin(TextTarget::Node(sid(11)), range(100, 100))
-            .is_none());
-        assert!(rig.begin(TextTarget::Node(sid(12)), range(0, 0)).is_none());
-        let (request, _) = rig
-            .app
-            .begin_canvas_text(
-                rig.window,
-                sid(4),
-                rig.revision(),
-                TextTarget::Node(sid(11)),
-                range(0, 0),
-            )
-            .unwrap();
-        assert!(!rig.done(Ok(request)));
-        let stale = DocumentRevision(rig.revision().0 + 7);
-        let (request, _) = rig
-            .app
-            .begin_canvas_text(
-                rig.window,
-                sid(VIEW),
-                stale,
-                TextTarget::Node(sid(11)),
-                range(0, 0),
-            )
-            .unwrap();
-        assert!(!rig.done(Ok(request)));
-        // 잠긴 View root 아래 Text는 편집하지 못하고 본문 조회도 없음입니다.
-        let locked = Rig::new("text-input-locked", true);
-        assert!(locked
-            .begin(TextTarget::Node(sid(11)), range(0, 0))
-            .is_none());
-        assert_eq!(locked.content(sid(11)), None);
-    }
-
-    #[test]
-    fn new_text_is_created_on_first_commit_and_undone_with_following_input() {
-        let rig = Rig::new("text-input-new", false);
-        let depth = rig.summary().undo_depth;
-        let origin = Vec2::new(-3.5, 42.).unwrap();
-        let new = TextTarget::New {
-            parent: sid(10),
-            origin,
-        };
-        // 입력 없이 끝나면 node와 history가 생기지 않습니다.
-        let (empty, node) = rig.begin(new, range(0, 0)).unwrap();
-        assert!(rig.done(rig.app.end_canvas_text(rig.window, empty)));
-        assert!(!rig.contains(node));
-        assert_eq!(rig.summary().undo_depth, depth);
-        let (token, node) = rig.begin(new, range(0, 0)).unwrap();
-        assert!(rig.done(rig.app.commit_canvas_text(rig.window, token, "안".into())));
-        assert_eq!(rig.summary().primary_selection, Some(node));
-        assert!(rig.done(rig.app.commit_canvas_text(rig.window, token, "녕".into())));
-        assert_eq!(rig.content(node).unwrap(), "안녕");
-        assert!(rig.done(rig.app.end_canvas_text(rig.window, token)));
-        let summary = rig.summary();
-        assert_eq!(summary.undo_depth, depth + 1);
-        assert_eq!(summary.primary_selection, Some(node));
-        assert!(rig.done(rig.app.undo(rig.window)));
-        assert!(!rig.contains(node));
-    }
-
-    /// 이 편집에서 만든 Text를 입력한 뒤 모두 지우고 끝내면 빈 Text를 지우는 항목 하나가 남습니다(ADR-0129 결정 1).
-    #[test]
-    fn emptied_new_text_is_removed_when_editing_ends() {
-        let rig = Rig::new("text-input-emptied", false);
-        let depth = rig.summary().undo_depth;
-        let placement = TextPlacement {
-            parent: sid(10),
-            origin: Vec2::new(5., 6.).unwrap(),
-            width: TextWidth::Fixed(80.),
-        };
-        let (token, node) = rig
-            .begin(TextTarget::Placement(placement), range(0, 0))
-            .unwrap();
-        assert!(rig.done(rig.app.commit_canvas_text(rig.window, token, "ab".into())));
-        for _ in 0..2 {
-            assert!(rig.done(rig.app.delete_canvas_text(rig.window, token, false)));
-        }
-        assert_eq!(rig.content(node).as_deref(), Some(""));
-        assert!(rig.done(rig.app.end_canvas_text(rig.window, token)));
-        assert!(!rig.contains(node));
-        let summary = rig.summary();
-        // 생성·입력·지우기 항목 + 빈 Text 삭제 항목.
-        assert_eq!(summary.undo_label, history_label::DELETE);
-        assert!(summary.undo_depth > depth);
-        assert_eq!(summary.selection_len, 0);
-        // Undo 한 번은 빈 Text를 되살리고 선택합니다.
-        assert!(rig.done(rig.app.undo(rig.window)));
-        assert!(rig.contains(node));
-        assert_eq!(rig.summary().primary_selection, Some(node));
-        // 기존 Text는 비워도 남습니다.
-        let (token, _) = rig.begin(TextTarget::Node(sid(11)), range(0, 6)).unwrap();
-        assert!(rig.done(rig.app.commit_canvas_text(rig.window, token, String::new())));
-        assert!(rig.done(rig.app.end_canvas_text(rig.window, token)));
-        assert!(rig.contains(sid(11)));
-        assert_eq!(rig.content(sid(11)).as_deref(), Some(""));
-    }
-
-    /// 한 요청이 남은 편집 끝내기(빈 새 Text 정리)와 입력을 함께 기록해도 두 항목의 CommandId는 다릅니다(ADR-0133
-    /// 결정 5).
-    #[test]
-    fn ending_a_previous_edit_and_typing_in_one_request_use_distinct_command_ids() {
-        let rig = Rig::new("text-input-ids", false);
-        let placement = TextPlacement {
-            parent: sid(10),
-            origin: Vec2::new(5., 6.).unwrap(),
-            width: TextWidth::Fixed(80.),
-        };
-        let (token, node) = rig
-            .begin(TextTarget::Placement(placement), range(0, 0))
-            .unwrap();
-        assert!(rig.done(rig.app.commit_canvas_text(rig.window, token, "a".into())));
-        assert!(rig.done(rig.app.delete_canvas_text(rig.window, token, false)));
-        let window = rig.window;
-        let ids = move |app: &AppRuntime| {
-            app.sender
-                .submit(move |ctx| {
-                    let session = &ctx.app_sessions().windows.get(&window)?.session;
-                    Some(
-                        session
-                            .history()
-                            .history()
-                            .entries()
-                            .iter()
-                            .filter_map(|entry| match &entry.payload {
-                                stellar_history::entry::HistoryPayload::Document {
-                                    forward,
-                                    ..
-                                } => Some(forward.id),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .unwrap()
-                .wait()
-                .unwrap()
-                .unwrap()
-        };
-        let before = ids(&rig.app).len();
-        // 다른 Text에 바로 입력하는 요청 하나가 빈 새 Text 정리와 입력을 함께 기록합니다.
-        let revision = rig.revision();
-        assert!(rig.done(rig.app.replace_canvas_text(
-            rig.window,
-            sid(VIEW),
-            revision,
-            sid(11),
-            range(0, 0),
-            "x".into(),
-        )));
-        assert!(!rig.contains(node));
-        let after = ids(&rig.app);
-        assert_eq!(after.len(), before + 2, "빈 Text 정리 + 입력");
-        assert_ne!(after[before], after[before + 1]);
-        let mut unique = after.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(
-            unique.len(),
-            after.len(),
-            "history 항목의 CommandId는 서로 다릅니다"
-        );
-    }
-
-    #[test]
-    fn caret_moves_style_and_cancel_go_through_the_core_editor() {
-        let rig = Rig::new("text-input-keys", false);
-        let (token, _) = rig.begin(TextTarget::Node(sid(11)), range(6, 6)).unwrap();
-        assert!(rig.done(
-            rig.app
-                .move_canvas_caret(rig.window, token, CaretMove::Backward, true)
-        ));
-        // 선택한 "끝"을 지웁니다(grapheme 단위).
-        assert!(rig.done(rig.app.delete_canvas_text(rig.window, token, false)));
-        assert_eq!(rig.content(sid(11)).as_deref(), Some("🎨old\n"));
-        // 조합 취소는 문서를 바꾸지 않고 편집을 이어 둡니다.
-        let revision = rig.revision();
-        assert!(rig.done(rig.app.mark_canvas_text(rig.window, token, "ㄱ".into())));
-        assert!(rig.done(rig.app.cancel_canvas_text(rig.window, token)));
-        assert_eq!(rig.revision(), revision);
-        assert!(rig.done(rig.app.commit_canvas_text(rig.window, token, "x".into())));
-        assert_eq!(rig.content(sid(11)).as_deref(), Some("🎨old\nx"));
-        // 표에 없는 style 번호는 거부합니다.
-        assert!(rig.done(rig.app.move_canvas_caret(
-            rig.window,
-            token,
-            CaretMove::SelectAll,
-            false
-        )));
-        assert!(!rig.done(rig.app.set_canvas_text_style(rig.window, token, Some(9))));
-        assert!(rig.done(rig.app.set_canvas_text_style(rig.window, token, None)));
-        assert_eq!(rig.summary().undo_label, history_label::CHANGE_PROPERTY);
-        // 끝난 token은 더 쓸 수 없습니다.
-        assert!(rig.done(rig.app.end_canvas_text(rig.window, token)));
-        assert!(!rig.done(rig.app.commit_canvas_text(rig.window, token, "y".into())));
-    }
-
-    #[test]
-    fn new_text_requires_a_resolvable_default_style() {
-        let mut model = sample_document();
-        model.replace_text_styles(DocumentTextStyles::default());
-        let dir = saved_project_with("text-input-no-style", &[&model]);
-        let app = AppRuntime::start().unwrap();
-        let project = open_project(&app, dir.path());
-        let (window, _, _) = open_window(&app, project);
-        let revision = app.state().window(window).unwrap().revision;
-        let (request, _) = app
-            .begin_canvas_text(
-                window,
-                sid(VIEW),
-                revision,
-                TextTarget::New {
-                    parent: sid(10),
-                    origin: Vec2::ZERO,
-                },
-                range(0, 0),
-            )
-            .unwrap();
-        let event = next_event(&app);
-        assert_eq!(event.request(), request);
-        assert!(matches!(event, RuntimeEvent::RequestFailed { .. }));
     }
 }

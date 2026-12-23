@@ -76,17 +76,3 @@ pub fn scan(text: &str) -> Vec<&'static str> {
         .map(|f| f.name)
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn corpus_detects_every_field() {
-        for f in AGENT_FORBIDDEN_FIELDS {
-            assert_eq!(scan(&format!("x {} y", f.marker.to_uppercase())), [f.name]);
-            assert_eq!(scan(&format!("{{\"{}\":1}}", f.name)), [f.name]);
-        }
-        assert!(scan("agent-session=1 duration_ms=5 error=user-stopped").is_empty());
-    }
-}

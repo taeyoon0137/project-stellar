@@ -334,8 +334,6 @@ impl PixelGrid {
 
     /// 두 footprint가 canvas 안에서 양의 넓이로 겹치면 참입니다.
     fn overlaps(&self, a: Option<PixelRect>, b: &PixelRect) -> bool {
-        #[cfg(test)]
-        tests::count_overlap_test();
         a.and_then(|a| a.intersection(b))
             .and_then(|both| both.intersection(&self.canvas))
             .is_some()
@@ -981,6 +979,3 @@ impl<'a> Arena<'a> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

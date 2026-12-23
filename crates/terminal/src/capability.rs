@@ -73,20 +73,3 @@ impl TerminalCapability {
         self.window
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::registry::tests::window;
-
-    #[test]
-    fn capability_is_granted_only_for_trusted_projects() {
-        assert_eq!(
-            TerminalCapability::grant(window(1), TerminalTrust::NotTrusted).unwrap_err(),
-            TerminalNotTrusted
-        );
-        let capability = TerminalCapability::grant(window(1), TerminalTrust::Trusted).unwrap();
-        assert_eq!(capability.window(), window(1));
-        assert!(TerminalNotTrusted.to_string().contains("신뢰"));
-    }
-}

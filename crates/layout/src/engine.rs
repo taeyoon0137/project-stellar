@@ -1304,6 +1304,3 @@ pub(crate) fn content_rect(
         LayoutSize::new(width, height).expect("비음수"),
     ))
 }
-
-#[cfg(test)]
-mod tests;

@@ -14,6 +14,7 @@ unicode-segmentation = "=1.13.3"
 unicode-linebreak = "=0.1.5"
 
 [features]
+# 켜는 코드는 없습니다. 다른 crate의 manifest가 이 이름을 켜고 있어 남깁니다.
 test-support = []
 
 [lints]

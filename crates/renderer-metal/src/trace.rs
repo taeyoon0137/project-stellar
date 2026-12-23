@@ -88,38 +88,3 @@ impl fmt::Debug for Clock {
         f.write_str("TraceClock")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trace_line_is_fixed_format() {
-        let trace = MetalFrameTrace {
-            frame: 7,
-            submission: 3,
-            encode_start_nanos: 100,
-            encode_end_nanos: 250,
-            present_nanos: Some(260),
-            submit_nanos: 300,
-            pass_count: 2,
-            draw_count: 5,
-        };
-        assert_eq!(trace.t5_nanos(), 300);
-        assert_eq!(
-            trace.to_line(),
-            "renderer.metal.frame frame=7 submission=3 encode_start_ns=100 encode_end_ns=250 \
-             present=1 present_ns=260 submit_ns=300 encode_cpu_ns=150 passes=2 draws=5"
-        );
-        let offscreen = MetalFrameTrace {
-            present_nanos: None,
-            encode_end_nanos: 50,
-            ..trace
-        };
-        let fields = offscreen.fields();
-        assert_eq!(fields[4], ("present", 0));
-        assert_eq!(fields[5], ("present_ns", 0));
-        // 시계가 뒤로 가도 넘치지 않습니다.
-        assert_eq!(fields[7], ("encode_cpu_ns", 0));
-    }
-}

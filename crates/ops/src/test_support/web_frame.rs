@@ -6,13 +6,11 @@ use stellar_document::frame::{Border, Clipping, CornerRadius, FramePayload};
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{ModifierId, ModifierKind, ModifierStack};
 use stellar_document::records::{NodePayload, NodeRecord};
-use stellar_document::text::TextPayload;
 
 use crate::core_types::{
     color::{Color, ColorSpace},
     ids::StableId,
     order_key::OrderKey,
-    reference::NodeRef,
     value::{Size2, Transform2D},
 };
 
@@ -147,118 +145,6 @@ pub fn document() -> DocumentModel {
                 payload,
             })
             .unwrap();
-    }
-    model
-}
-
-/// View B의 node 21만 미지원으로 바꿉니다. 다른 View는 계속 내보낼 수 있어야 합니다.
-pub fn unsupported(case: &str) -> DocumentModel {
-    let mut model = document();
-    let NodePayload::Frame(mut frame) = model.payload(id(21)).unwrap().clone() else {
-        unreachable!()
-    };
-    match case {
-        "layout" => frame.layout_mode = Some(id(99)),
-        "clip" => frame.clipping = Clipping::Path(NodeRef::new(id(99))),
-        "fractional-border" => {
-            frame.border = Some(Border::new(color(ColorSpace::Srgb, [1.0; 4]), 0.5).unwrap())
-        }
-        "oversize-border" => {
-            frame.border = Some(Border::new(color(ColorSpace::Srgb, [1.0; 4]), 11.0).unwrap())
-        }
-        "range" => frame.size = Size2::new(2_000_000.0, 20.0).unwrap(),
-        "amplified-size-rounding" => {
-            frame.size = Size2::new(10.005, 2.0).unwrap();
-            frame.transform = Transform2D::new(0.0, 128.0, -128.0, 0.0, 100.0, 25.0).unwrap();
-        }
-        "matrix-range" => {
-            frame.transform = Transform2D::new(1025.0, 0.0, 0.0, 1.0, 0.0, 0.0).unwrap();
-        }
-        "world-range" => {
-            frame.transform = Transform2D::new(1.0, 0.0, 0.0, 1.0, 900_000.0, 0.0).unwrap();
-        }
-        "modifier" => {
-            let mut stack = ModifierStack::new(id(21));
-            stack
-                .push_back(ModifierId::new(id(90)), ModifierKind::Opacity)
-                .unwrap();
-            model.set_modifier_stack(stack).unwrap();
-        }
-        "text" | "hidden-text" => {
-            let mut record = model.remove_leaf(id(21)).unwrap();
-            record.payload = NodePayload::Text(TextPayload::empty(0));
-            record.visible = case != "hidden-text";
-            model.insert_node(record).unwrap();
-            return model;
-        }
-        _ => panic!("unknown fixture {case}"),
-    }
-    model
-        .set_payload(id(21), NodePayload::Frame(frame))
-        .unwrap();
-    model
-}
-
-/// 실제 저장·CLI Rectangle 검증. 기본 Frame fixture의 leaf만 교체합니다.
-pub fn rectangle(case: &str) -> DocumentModel {
-    use stellar_document::modifier::ModifierPayload;
-    use stellar_document::shape::{RectangleParams, ShapeGeometry};
-    let mut model = document();
-    let mut record = model.remove_leaf(id(21)).unwrap();
-    record.payload = NodePayload::Shape(ShapeGeometry::Rectangle(RectangleParams {
-        size: Size2::new(40.0, 20.0).unwrap(),
-        corner_radius: if case == "square" {
-            CornerRadius::ZERO
-        } else {
-            CornerRadius::new(40.0, 20.0, 10.0, 0.0).unwrap()
-        },
-    }));
-    record.visible = case != "hidden-unsupported";
-    model.insert_node(record).unwrap();
-    let mut stack = ModifierStack::new(id(21));
-    let mut payloads = vec![
-        ModifierPayload::Transform(Transform2D::new(1., 0., 0., 1., 10., 12.).unwrap()),
-        ModifierPayload::Transform(Transform2D::new(0., 1., -1., 0., 100., 25.).unwrap()),
-        ModifierPayload::Fill {
-            color: color(ColorSpace::DisplayP3, [1.2, -0.1, 0.3, 0.25]),
-        },
-    ];
-    match case {
-        "supported" | "disabled" | "no-stack" | "square" => {}
-        "after-fill" => payloads.swap(1, 2),
-        "double-fill" => payloads.push(payloads[2].clone()),
-        "unsupported" | "hidden-unsupported" => {
-            payloads.push(ModifierPayload::default_for(ModifierKind::Opacity))
-        }
-        // 캔버스는 Fill 뒤 Stroke를 그리지만 웹 출력은 거부합니다.
-        "stroke" => payloads.push(ModifierPayload::Stroke {
-            color: color(ColorSpace::Srgb, [0.0, 0.0, 0.0, 1.0]),
-            width: crate::core_types::value::FiniteF32::new(2.0).unwrap(),
-        }),
-        "singular" => {
-            payloads[0] =
-                ModifierPayload::Transform(Transform2D::new(0., 0., 0., 1., 0., 0.).unwrap())
-        }
-        "range" => {
-            payloads[0] = ModifierPayload::Transform(
-                Transform2D::new(1., 0., 0., 1., 0., 2_000_000.).unwrap(),
-            )
-        }
-        _ => panic!("unknown Rectangle fixture {case}"),
-    }
-    if case == "disabled" {
-        payloads.push(ModifierPayload::default_for(ModifierKind::Blur));
-    }
-    for (index, payload) in payloads.into_iter().enumerate() {
-        let modifier = ModifierId::new(id(90 + index as u64));
-        stack.push_back(modifier, payload.kind()).unwrap();
-        stack.set_payload(modifier, payload).unwrap();
-        if case == "disabled" && index == 3 {
-            stack.set_enabled(modifier, false).unwrap();
-        }
-    }
-    if case != "no-stack" {
-        model.set_modifier_stack(stack).unwrap();
     }
     model
 }

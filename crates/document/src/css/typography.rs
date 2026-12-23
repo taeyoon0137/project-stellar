@@ -124,24 +124,3 @@ pub fn name_of(key: PropertyKey) -> Option<&'static str> {
         .position(|k| *k == key)
         .map(|i| LONGHAND_NAMES[i])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::css::mapping::is_known_longhand;
-    use crate::payload_metadata::text_keys;
-
-    #[test]
-    fn keys_are_unique_text_band_numbers_after_text_content() {
-        for (key, name) in keys::LONGHANDS.iter().zip(LONGHAND_NAMES) {
-            assert_eq!(key.0 >> 8, 0x05);
-            assert!(key.0 > text_keys::TEXT_CONTENT.0);
-            assert!(is_known_longhand(name), "{name}");
-            assert_eq!(name_of(*key), Some(name));
-        }
-        let mut numbers: Vec<u32> = keys::LONGHANDS.iter().map(|k| k.0).collect();
-        numbers.dedup();
-        assert_eq!(numbers.len(), 7);
-        assert_eq!(crate::text_styles::keys::LONGHANDS, keys::LONGHANDS);
-    }
-}

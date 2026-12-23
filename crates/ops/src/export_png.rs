@@ -178,6 +178,3 @@ pub mod view;
 /// PNG 내보내기 테스트 fixture(`test-support`).
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture;
-
-#[cfg(test)]
-mod tests;

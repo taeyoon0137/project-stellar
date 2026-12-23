@@ -323,7 +323,3 @@ impl BindingWorld for ContextBindingWorld<'_> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "context_tests.rs"]
-mod tests;

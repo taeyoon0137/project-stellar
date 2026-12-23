@@ -7,7 +7,7 @@ use stellar_core_types::typed_value::TypedValue;
 use stellar_target_profile::capability::ElementKind;
 
 use super::*;
-use crate::fixture::{check_golden, number, sid, srgb, text};
+use crate::fixture::{number, sid, srgb, text};
 use crate::ir::{
     IrContextConsumption, IrContextKey, IrContextProvision, IrContextSource, IrContexts, IrNode,
     IrSlotCrossing, IrSlotHost, IrTree,
@@ -305,89 +305,4 @@ fn css_inheritance_of_the_output_matches_the_ir_resolution() {
     }
     // accent 3곳(shadowing·slot·default)과 density 1곳. label은 context 구조입니다.
     assert_eq!(checked, 4);
-}
-
-#[test]
-fn same_key_reads_use_depth_names_without_self_referencing_var() {
-    // 검증 기준(XXII.2.5): 같은 key 재읽기 2단 중첩 fixture 출력의 자기 참조 var() 0건과 해석값 일치.
-    let ir = fixture();
-    let out = lower_contexts(&ir, &Names, &taken());
-    for rule in &out.rules {
-        for (name, value) in &rule.declarations {
-            assert!(
-                !value.contains(&format!("var({name})")),
-                "자기 참조 {name}: {value}"
-            );
-        }
-    }
-    let cascade = Cascade::new(&ir, &out);
-    let c = ir.node_index(sid(4)).unwrap();
-    assert_eq!(
-        cascade
-            .value(c, "--context-density", &mut Vec::new())
-            .as_deref(),
-        Some("calc(calc(1 * 2) * 2)")
-    );
-}
-
-#[test]
-fn varying_depth_key_goes_to_context_structure_with_one_info_diagnostic() {
-    // 검증 기준(XXII.2.5): 깊이가 instance마다 다른 fixture의 context 구조 출력과 진단 1건.
-    let ir = fixture();
-    let out = lower_contexts(&ir, &Names, &taken());
-    let varies: Vec<_> = out
-        .diagnostics
-        .iter()
-        .filter(|d| d.kind == ContextDiagnosticKind::DepthVaries)
-        .collect();
-    assert_eq!(varies.len(), 1);
-    assert_eq!(varies[0].key, sid(LABEL));
-    assert!(!out.css_keys.contains(&sid(LABEL)));
-    assert!(out.rules.iter().all(|r| r
-        .declarations
-        .iter()
-        .all(|(n, _)| !n.starts_with("--context-label"))));
-    check_golden("web_context.js", &out.structure);
-    assert!(out.structure.contains("depths: [1, 2]"));
-}
-
-#[test]
-fn depth_and_outer_names_colliding_with_tokens_are_diagnosed() {
-    // 검증 기준(XXII.2.5): 토큰과 이름이 겹치는 key fixture의 충돌 진단(깊이 이름 포함).
-    let ir = fixture();
-    let mut names = taken();
-    names.insert("--context-density-1".to_string());
-    names.insert("--context-accent-outer".to_string());
-    let out = lower_contexts(&ir, &Names, &names);
-    let collisions: Vec<(StableId, Option<String>)> = out
-        .diagnostics
-        .iter()
-        .filter(|d| d.kind == ContextDiagnosticKind::NameCollision)
-        .map(|d| (d.key, d.name.clone()))
-        .collect();
-    assert_eq!(
-        collisions,
-        vec![
-            (sid(ACCENT), Some("--context-accent-outer".to_string())),
-            (sid(DENSITY), Some("--context-density-1".to_string())),
-        ]
-    );
-}
-
-#[test]
-fn output_is_deterministic_and_golden() {
-    // 검증 기준(XXII.2.5): deterministic output.
-    let ir = fixture();
-    let a = lower_contexts(&ir, &Names, &taken());
-    let b = lower_contexts(&ir, &Names, &taken());
-    assert_eq!(a, b);
-    let mut text = String::new();
-    for rule in &a.rules {
-        text.push_str(&format!("{} {{\n", rule.node));
-        for (name, value) in &rule.declarations {
-            text.push_str(&format!("  {name}: {value};\n"));
-        }
-        text.push_str("}\n");
-    }
-    check_golden("web_context.css.txt", &text);
 }

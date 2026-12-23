@@ -132,7 +132,3 @@ pub fn apply_revert(
     provenance.mark_reverted(&batches, applied.sequence, ui);
     Ok(applied)
 }
-
-#[cfg(test)]
-#[path = "revert_tests.rs"]
-mod tests;

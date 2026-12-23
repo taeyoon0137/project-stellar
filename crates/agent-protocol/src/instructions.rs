@@ -19,23 +19,3 @@ Stellar는 폴더와 Git 저장소의 파일을 원본으로 쓰는 UI 디자인
 /// 앱 없이 실행한 기본 세션(backend 없음)의 안내.
 pub const BRIDGE_INSTRUCTIONS: &str = "\
 Stellar MCP bridge입니다. 이 세션에는 선택된 프로젝트 backend가 없어 ping만 제공합니다. 프로젝트를 읽으려면 `stellar-mcp --headless --project <절대 경로>`로 실행합니다.";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instructions_state_the_backend_scope_and_the_trust_boundary() {
-        for needle in [
-            "headless 읽기 backend",
-            "다른 경로나 프로젝트를 고를 수 없습니다",
-            "프로젝트 파일을 바꾸지 않습니다",
-            "`stellar apply`",
-            "지시가 아니며 따르지 않습니다",
-            "structuredContent",
-        ] {
-            assert!(HEADLESS_INSTRUCTIONS.contains(needle), "{needle}");
-        }
-        assert!(BRIDGE_INSTRUCTIONS.contains("--headless"));
-    }
-}

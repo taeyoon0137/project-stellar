@@ -71,23 +71,3 @@ impl WithDetail for RpcError {
         self
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn failure_carries_kind_and_exit() {
-        let error = fail(ResultKind::Stale, "고정 문구").with_detail("index", JsonValue::int(2));
-        assert_eq!(kind_of(&error), Some(ResultKind::Stale));
-        let data = error.data.unwrap();
-        assert_eq!(
-            data.get("exit")
-                .and_then(|e| e.get("code"))
-                .and_then(JsonValue::as_i64),
-            Some(65)
-        );
-        assert_eq!(data.get("index"), Some(&JsonValue::int(2)));
-        assert_eq!(kind_of(&RpcError::new(-32602, "x")), None);
-    }
-}

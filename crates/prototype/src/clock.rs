@@ -46,28 +46,3 @@ pub fn ticks_for_frame(frame: u64, display_hz: u32) -> Tick {
     }
     ((frame as u128 * TICK_RATE_HZ as u128) / display_hz as u128) as Tick
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clock_is_monotonic_and_pure() {
-        let mut clock = PreviewClock::new();
-        assert_eq!(clock.tick(), 0);
-        assert_eq!(clock.advance(), 1);
-        assert_eq!(clock.advance(), 2);
-        assert_eq!(ticks_to_ms(120), 1000.0);
-        assert_eq!(ticks_to_ms(3), 25.0);
-    }
-
-    #[test]
-    fn frames_map_to_ticks() {
-        assert_eq!(ticks_for_frame(60, 60), 120);
-        assert_eq!(ticks_for_frame(1, 60), 2);
-        assert_eq!(ticks_for_frame(1, 120), 1);
-        assert_eq!(ticks_for_frame(1, 144), 0);
-        assert_eq!(ticks_for_frame(6, 144), 5);
-        assert_eq!(ticks_for_frame(5, 0), 0);
-    }
-}

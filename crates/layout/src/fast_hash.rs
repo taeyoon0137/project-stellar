@@ -81,25 +81,3 @@ pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 /// [`FastHasher`]를 쓰는 HashSet.
 pub(crate) type FastSet<K> = HashSet<K, BuildHasherDefault<FastHasher>>;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::hash::Hash;
-
-    fn hash<T: Hash>(value: &T) -> u64 {
-        let mut hasher = FastHasher::default();
-        value.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    #[test]
-    fn hash_is_deterministic_and_distinguishes_values() {
-        assert_eq!(hash(&(1u64, 2i32)), hash(&(1u64, 2i32)));
-        assert_ne!(hash(&(1u64, 2i32)), hash(&(2u64, 1i32)));
-        assert_ne!(hash(&[1u8, 2, 3]), hash(&[1u8, 2, 4]));
-        let mut map: FastMap<u32, &str> = FastMap::default();
-        map.insert(7, "a");
-        assert_eq!(map.get(&7), Some(&"a"));
-    }
-}

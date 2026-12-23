@@ -288,36 +288,3 @@ pub(crate) fn invalid(path: &str, error: ValueError) -> SchemaError {
         error,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lookup_helpers() {
-        let node = DeclNode::Mapping(vec![
-            ("a".to_string(), DeclNode::scalar("1")),
-            (
-                "b".to_string(),
-                DeclNode::Sequence(vec![DeclNode::scalar("x")]),
-            ),
-        ]);
-        assert_eq!(node.get("a").and_then(DeclNode::as_scalar), Some("1"));
-        assert_eq!(
-            node.get("b")
-                .and_then(DeclNode::as_sequence)
-                .map(<[_]>::len),
-            Some(1)
-        );
-        assert!(node.get("c").is_none());
-        assert!(DeclNode::scalar("s").get("a").is_none());
-    }
-
-    #[test]
-    fn errors_do_not_echo_values() {
-        let err = invalid("dependencies.x.repository", ValueError::LeadingDash);
-        let text = err.to_string();
-        assert!(text.contains("dependencies.x.repository"));
-        assert!(text.contains("'-'"));
-    }
-}

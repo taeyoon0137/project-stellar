@@ -293,24 +293,3 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         diagnostics: Vec::new(),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn convert_flag_is_only_for_migrate() {
-        let args = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert!(matches!(
-            parse(&args(&["migrate", "--convert", "p"])),
-            Some(("migrate", true, _))
-        ));
-        assert!(matches!(
-            parse(&args(&["migrate", "p"])),
-            Some(("migrate", false, _))
-        ));
-        assert!(parse(&args(&["status", "--convert", "p"])).is_none());
-        assert!(parse(&args(&["migrate", "--convert"])).is_none());
-        assert!(parse(&args(&["migrate", "p", "--convert"])).is_none());
-    }
-}

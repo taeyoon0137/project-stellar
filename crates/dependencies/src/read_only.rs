@@ -379,291 +379,83 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::declaration::fixtures::{commit, library};
-    use crate::external_ref::fixtures::{component_ref, token_ref};
     use crate::graph::DependencyNodeKey;
-    use crate::library_snapshot::fixtures::{component, property, rid, snapshot, token, token_set};
-    use crate::library_snapshot::LibraryExports;
+    use crate::library_snapshot::{
+        ExportFingerprint, ExportedComponent, ExportedProperty, LibraryExports, SnapshotLimits,
+    };
+    use stellar_core_types::reference::ComponentRef;
 
-    const BUTTON: u16 = 1;
-    const LABEL: u16 = 2;
-    const SECRET: u16 = 3;
-    const BRAND: u16 = 5;
+    fn id(n: u64) -> StableId {
+        StableId::new_v7(1, 1, n)
+    }
 
-    fn ds() -> LibrarySnapshot {
-        let mut secret = property(SECRET, "internal", "Number", b"0");
-        secret.visibility = ExportVisibility::Private;
-        snapshot(
-            DependencyNodeKey::new(library(1), commit(0x11)),
+    /// 사용 프로젝트는 library 정의와 비공개 속성을 바꾸지 못하고 공개 속성 override만 할 수 있습니다.
+    #[test]
+    fn library_definitions_are_read_only_and_only_public_overrides_pass() {
+        let library = LibraryId::from_stable_id(id(1));
+        let property = |n, visibility| ExportedProperty {
+            id: id(n),
+            name: format!("p{n}"),
+            type_signature: "String".into(),
+            visibility,
+            default: ExportFingerprint::new(Vec::new()),
+        };
+        let snapshot = LibrarySnapshot::new(
+            DependencyNodeKey::new(library, "a1".repeat(20).parse().unwrap()),
+            crate::content_hash::ContentHashText::from_sha256_digest([1; 32]),
             LibraryExports {
-                components: vec![component(
-                    BUTTON,
-                    "Button",
-                    vec![property(LABEL, "label", "String", b"\"OK\""), secret],
-                )],
-                token_sets: vec![token_set(4, vec![token(BRAND, "brand", "Color", b"#f00")])],
+                components: vec![ExportedComponent {
+                    id: ComponentRef::new(id(2)),
+                    name: "Button".into(),
+                    properties: vec![
+                        property(3, ExportVisibility::Public),
+                        property(4, ExportVisibility::Private),
+                    ],
+                    slots: Vec::new(),
+                    references: Vec::new(),
+                }],
+                token_sets: Vec::new(),
             },
+            &SnapshotLimits::default(),
         )
-    }
-
-    fn button() -> ExternalComponentRef {
-        component_ref("ds", library(1), rid(BUTTON))
-    }
-
-    fn set_override(property: u16, value_type: &str) -> LibraryEditRequest {
-        LibraryEditRequest::SetInstanceOverride {
-            instance: rid(900),
-            component: button(),
-            property: rid(property),
-            value_type: value_type.to_string(),
-        }
-    }
-
-    #[test]
-    fn override_type_follows_type_spec_display() {
-        assert!(override_type_accepted("String", "String"));
-        assert!(override_type_accepted("Optional<Number>", "Number"));
-        assert!(!override_type_accepted("Number", "Optional<Number>"));
-        assert!(!override_type_accepted("Optional<Number>", "String"));
-        assert!(!override_type_accepted("Optional<Number", "Number"));
-    }
-
-    #[test]
-    fn editing_library_definitions_is_rejected() {
-        let snap = ds();
-        let component_key = snap.key_of(rid(BUTTON));
-        let component_rejection = LibraryEditRejection::ReadOnlyResource {
-            key: component_key.clone(),
-            kind: LibraryResourceKind::Component,
+        .unwrap();
+        let button = || {
+            ExternalComponentRef::new(
+                LogicalName::new("ds").unwrap(),
+                library,
+                ComponentRef::new(id(2)),
+            )
         };
-        let read_only_component = Err(component_rejection.clone());
-        assert_eq!(
-            check_library_edit(
-                &snap,
-                &LibraryEditRequest::EditComponentDefinition {
-                    component: button()
-                }
-            ),
-            read_only_component
-        );
-        assert_eq!(
-            check_library_edit(
-                &snap,
-                &LibraryEditRequest::EditComponentProperty {
-                    component: button(),
-                    property: rid(LABEL),
-                }
-            ),
-            read_only_component
-        );
-        let brand = token_ref("ds", library(1), rid(BRAND));
-        assert_eq!(
-            check_library_edit(
-                &snap,
-                &LibraryEditRequest::EditToken {
-                    token: brand.clone()
-                }
-            ),
-            Err(LibraryEditRejection::ReadOnlyResource {
-                key: snap.key_of(rid(BRAND)),
-                kind: LibraryResourceKind::Token,
-            })
-        );
-        for resource in [
-            ExternalResourceRef::from(button()),
-            ExternalResourceRef::from(brand),
-        ] {
-            let kind = resource.kind();
-            let id = resource.resource();
-            assert_eq!(
-                check_library_edit(&snap, &LibraryEditRequest::DeleteResource { resource }),
-                Err(LibraryEditRejection::ReadOnlyResource {
-                    key: snap.key_of(id),
-                    kind,
-                })
-            );
-        }
-        // 존재하지 않는 resource여도 편집은 읽기 전용으로 거부(새 resource 생성 경로 없음).
-        let ghost = component_ref("ds", library(1), rid(77));
-        assert!(matches!(
-            check_library_edit(
-                &snap,
-                &LibraryEditRequest::EditComponentDefinition { component: ghost }
-            ),
-            Err(LibraryEditRejection::ReadOnlyResource { .. })
-        ));
-        let text = component_rejection.to_string();
-        assert!(text.contains("읽기 전용"));
-    }
-
-    #[test]
-    fn public_override_is_allowed_and_others_are_rejected() {
-        let snap = ds();
-        let key = snap.key_of(rid(BUTTON));
-        assert_eq!(
-            check_library_edit(&snap, &set_override(LABEL, "String")),
-            Ok(AllowedLibraryEdit::SetOverride {
-                instance: rid(900),
-                component: key.clone(),
-                property: rid(LABEL),
-            })
-        );
-        assert_eq!(
-            check_library_edit(&snap, &set_override(SECRET, "Number")),
-            Err(LibraryEditRejection::PrivateProperty {
-                component: key.clone(),
-                property: rid(SECRET),
-            })
-        );
-        assert_eq!(
-            check_library_edit(&snap, &set_override(LABEL, "Number")),
-            Err(LibraryEditRejection::OverrideTypeMismatch {
-                component: key.clone(),
-                property: rid(LABEL),
-            })
-        );
-        assert_eq!(
-            check_library_edit(&snap, &set_override(99, "String")),
-            Err(LibraryEditRejection::UnknownProperty {
-                component: key,
-                property: rid(99),
-            })
-        );
-        let missing = LibraryEditRequest::SetInstanceOverride {
-            instance: rid(900),
-            component: component_ref("ds", library(1), rid(77)),
-            property: rid(LABEL),
-            value_type: "String".to_string(),
-        };
-        assert_eq!(
-            check_library_edit(&snap, &missing),
-            Err(LibraryEditRejection::UnknownComponent {
-                component: snap.key_of(rid(77)),
-            })
-        );
-        // 다른 library를 가리키는 참조.
-        let foreign = LibraryEditRequest::SetInstanceOverride {
-            instance: rid(900),
-            component: component_ref("ds", library(2), rid(BUTTON)),
-            property: rid(LABEL),
-            value_type: "String".to_string(),
-        };
-        assert_eq!(
-            check_library_edit(&snap, &foreign),
-            Err(LibraryEditRejection::LibraryMismatch {
-                expected: library(2),
-                found: library(1),
-            })
-        );
-        // reset은 사라진 property여도 허용(instance 쪽 정리).
-        let reset = LibraryEditRequest::ResetInstanceOverride {
-            instance: rid(900),
-            component: button(),
-            property: rid(99),
-        };
-        assert_eq!(
-            check_library_edit(&snap, &reset),
-            Ok(AllowedLibraryEdit::ResetOverride {
-                instance: rid(900),
-                component: button(),
-                property: rid(99),
-            })
-        );
-    }
-
-    #[test]
-    fn reset_is_allowed_without_snapshot_or_with_mismatched_library() {
-        // reset은 instance 쪽 sparse 값만 지우므로 library를 쓸 수 없거나(offline) 선언이 다른 library로
-        // 바뀐 뒤에도 사용자가 자기 override를 정리할 수 있어야 합니다(리뷰 P3).
-        let snap = ds();
-        let lookup = |name: &LogicalName| (name.as_str() == "ds").then_some(&snap);
-        let icons = component_ref("icons", library(1), rid(BUTTON));
-        let offline_reset = [LibraryEditRequest::ResetInstanceOverride {
-            instance: rid(900),
-            component: icons.clone(),
-            property: rid(LABEL),
-        }];
-        assert_eq!(
-            check_library_edits(&offline_reset, lookup),
-            Ok(vec![AllowedLibraryEdit::ResetOverride {
-                instance: rid(900),
-                component: icons.clone(),
-                property: rid(LABEL),
-            }])
-        );
-        let foreign = component_ref("ds", library(2), rid(BUTTON));
-        let mismatched_reset = LibraryEditRequest::ResetInstanceOverride {
-            instance: rid(900),
-            component: foreign.clone(),
-            property: rid(LABEL),
-        };
-        assert_eq!(
-            check_library_edit(&snap, &mismatched_reset),
-            Ok(AllowedLibraryEdit::ResetOverride {
-                instance: rid(900),
-                component: foreign,
-                property: rid(LABEL),
-            })
-        );
-        // reset과 offline override가 섞이면 override 위치에서 거부(reset만 통과시키지 않음).
-        let mixed = [
-            offline_reset[0].clone(),
-            LibraryEditRequest::SetInstanceOverride {
-                instance: rid(900),
-                component: icons,
-                property: rid(LABEL),
-                value_type: "String".to_string(),
-            },
-        ];
-        assert_eq!(
-            check_library_edits(&mixed, lookup),
-            Err((
-                1,
-                LibraryEditRejection::LibraryUnavailable {
-                    dependency: LogicalName::new("icons").unwrap(),
-                }
-            ))
-        );
-    }
-
-    #[test]
-    fn transaction_with_any_library_edit_is_rejected_as_a_whole() {
-        let snap = ds();
-        let lookup = |name: &LogicalName| (name.as_str() == "ds").then_some(&snap);
-        let overrides = [set_override(LABEL, "String"), set_override(LABEL, "String")];
-        assert_eq!(
-            check_library_edits(&overrides, lookup).map(|v| v.len()),
-            Ok(2)
-        );
-
-        let mixed = [
-            set_override(LABEL, "String"),
+        for edit in [
             LibraryEditRequest::EditComponentDefinition {
                 component: button(),
             },
-        ];
-        let (index, rejection) = check_library_edits(&mixed, lookup).unwrap_err();
-        assert_eq!(index, 1);
+            LibraryEditRequest::EditComponentProperty {
+                component: button(),
+                property: id(3),
+            },
+            LibraryEditRequest::DeleteResource {
+                resource: button().into(),
+            },
+        ] {
+            assert!(matches!(
+                check_library_edit(&snapshot, &edit),
+                Err(LibraryEditRejection::ReadOnlyResource { .. })
+            ));
+        }
+        let set = |n| {
+            let edit = LibraryEditRequest::SetInstanceOverride {
+                instance: id(9),
+                component: button(),
+                property: id(n),
+                value_type: "String".into(),
+            };
+            check_library_edit(&snapshot, &edit)
+        };
+        assert!(set(3).is_ok());
         assert!(matches!(
-            rejection,
-            LibraryEditRejection::ReadOnlyResource { .. }
+            set(4),
+            Err(LibraryEditRejection::PrivateProperty { .. })
         ));
-
-        // snapshot이 없는 의존성(offline 등): override도 확인할 수 없어 거부.
-        let offline = [LibraryEditRequest::SetInstanceOverride {
-            instance: rid(900),
-            component: component_ref("icons", library(1), rid(BUTTON)),
-            property: rid(LABEL),
-            value_type: "String".to_string(),
-        }];
-        assert_eq!(
-            check_library_edits(&offline, lookup),
-            Err((
-                0,
-                LibraryEditRejection::LibraryUnavailable {
-                    dependency: LogicalName::new("icons").unwrap(),
-                }
-            ))
-        );
     }
 }

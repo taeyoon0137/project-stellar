@@ -19,6 +19,3 @@ pub mod target;
 
 /// Merge Composer 결과 적용(XXIII.3.3·XXIII.3.4).
 pub mod composer;
-
-#[cfg(test)]
-mod tests;

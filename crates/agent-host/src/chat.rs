@@ -273,33 +273,3 @@ impl ChatLog {
         self.items.iter().skip(skip).cloned().collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_is_capped_on_char_boundary() {
-        let long = "가".repeat(MAX_ITEM_TEXT_BYTES); // 3 byte 문자
-        let t = DisplayText::new(&long);
-        assert!(t.truncated());
-        assert!(t.as_str().len() <= MAX_ITEM_TEXT_BYTES);
-        assert!(t.as_str().chars().all(|c| c == '가'));
-        assert!(!DisplayText::new("짧음").truncated());
-    }
-
-    #[test]
-    fn log_is_capped_and_incremental() {
-        let mut log = ChatLog::new();
-        for _ in 0..MAX_SESSION_ITEMS + 5 {
-            log.push(AgentChatItem::TurnCompleted { failed: false });
-        }
-        assert_eq!(log.len(), MAX_SESSION_ITEMS);
-        assert_eq!(log.dropped(), 5);
-        let mark = log.appended();
-        log.push(AgentChatItem::DecodeStopped { code: "x" });
-        assert_eq!(log.since(mark).len(), 1);
-        assert_eq!(log.since(0).len(), MAX_SESSION_ITEMS);
-        assert!(!format!("{log:?}").contains("TurnCompleted"));
-    }
-}

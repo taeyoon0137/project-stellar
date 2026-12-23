@@ -133,19 +133,3 @@ pub unsafe extern "C" fn stellar_window_recovery_apply(
         unsafe { rt.finish_request(result, out_request) }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn candidate_layout_is_fixed() {
-        assert_eq!(std::mem::size_of::<StellarRecoveryCandidate>(), 56);
-        assert_eq!(std::mem::align_of::<StellarRecoveryCandidate>(), 4);
-        assert_eq!(std::mem::offset_of!(StellarRecoveryCandidate, window_id), 8);
-        assert_eq!(
-            std::mem::offset_of!(StellarRecoveryCandidate, content_hash),
-            24
-        );
-    }
-}

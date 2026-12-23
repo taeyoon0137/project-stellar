@@ -291,8 +291,8 @@ id[8]  = (id[8] & 0x3f) | 0x80    # variant 10
 chunk 파일은 `header ‖ payload`입니다. SHA-256이면 header는 99 byte(24 + 4 + 71)입니다.
 압축 필드는 없습니다. 압축을 도입하면 format version을 올려야 합니다(ADR-0010).
 
-golden header(kind `ChunkKindCode(1)`, payload `test`; `storage::chunk::envelope` 테스트
-`golden_header_bytes_are_fixed`):
+golden header(kind `ChunkKindCode(1)`, payload `test`; conformance corpus의
+`binary/chunk_golden_test.hex`):
 
 ```text
 5354415243484e4b 01000000 01000000 0400000000000000 47000000
@@ -815,8 +815,7 @@ lock entry 형식은 이 모델 하나입니다(ADR-0021).
 | YAML 매핑의 모르는 키 | — | `UnknownKey`로 거부 | `project::manifest`, `project::lock` |
 | known field의 정의되지 않은 값(예: AssetRecord source kind 3) | — | 명시 오류로 거부(보존하지 않음) | `assets::record` |
 
-- 결정론: 보존 정책을 쓰는 형식은 decode → encode 결과가 원래 bytes와 같아야 합니다(`assets::record`
-  테스트). 건너뛰기 정책은 다시 쓰면 그 field가 사라집니다.
+- 결정론: 보존 정책을 쓰는 형식은 decode → encode 결과가 원래 bytes와 같아야 합니다(`assets::record`). 건너뛰기 정책은 다시 쓰면 그 field가 사라집니다.
 - 모르는 tag는 정렬·중복 검사에서 아는 tag와 똑같이 다룹니다.
 - **현재 구현**: chunk kind 해석은 열기 경로에서 쓰이지 않습니다(§7). 앱에서 배치한 PNG 하나의 `asset-metadata`는 schema 1이며, 논리 ChunkId는 노드의 AssetRef ID와 같은 16바이트이고 payload는 아래 canonical AssetRecord입니다. media type은 `image/png`, 외부 source metadata는 생략합니다. 원본 pixels는 `assets/<prefix>/<content hash>.png`의 PNG bytes에 있습니다. 같은 내용은 기존 에셋 저장소가 재사용합니다. 저장 시 세대가 문서와 에셋 record를 함께 참조하며 CLI/Git으로 다른 폴더에 옮겨도 외부 원본이 필요하지 않습니다.
 
@@ -882,7 +881,7 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
    따라야 하므로 step이 payload를 바꾸지 않으면 그 값도 그대로 둡니다. 내용이 같은 chunk는 다시 쓰지 않습니다.
 4. 원본 파일은 바꾸지 않습니다. pointer 교체 전에 실패하면 원본 current가 유지됩니다.
 5. Git commit을 만들지 않습니다. noop v1→v2 뒤 Git 변화는 `design/current` 수정과 새 manifest 파일
-   추가뿐입니다(`crates/storage/tests/migration_git_fixture.rs`).
+   추가뿐입니다.
 
 ### 16.5 migration golden fixture
 
@@ -892,23 +891,20 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
 
 ## 부록 A. 근거·fixture 대응표
 
+`.hex`와 `.yaml` 이름은 [`conformance/`](conformance/)의 파일이며 `cargo xtask conformance`가 검사합니다.
+
 | 절 | 고정하는 fixture·테스트 |
 |---|---|
-| §3 | `docs/fixtures/storage/canonical-primitives.yaml`(`cargo xtask validate-storage-fixtures`, `storage::canonical::encode` 테스트), `crates/storage/tests/fuzz_corpus/chunk_canonical/stream_*.hex` |
-| §4 | `storage::hash` 테스트(FIPS 180-4 vector), `envelope_uppercase_hash.hex`, `*_multibyte_*.hex` |
-| §5.1 | `core-types::ids` 테스트 |
-| §5.3 | `project::document_io::serialize` 테스트 |
-| §6 | `golden_header_bytes_are_fixed`, `chunk_golden_test.hex`, `chunk_view_tree.hex`, `envelope_bad_version.hex` |
-| §7 | `storage::chunk::kinds`·`kind_registry` 테스트 |
-| §8 | `storage::chunk::pointer`·`remap` 테스트, `pointer_hash_multibyte_4byte.hex` |
+| §3 | `docs/fixtures/storage/canonical-primitives.yaml`(`cargo xtask validate-storage-fixtures`) |
+| §4 | `envelope_uppercase_hash.hex`, `*_multibyte_*.hex` |
+| §6 | `chunk_golden_test.hex`, `chunk_view_tree.hex`, `envelope_bad_version.hex` |
+| §8 | `pointer_valid.hex`, `pointer_hash_multibyte_4byte.hex` |
 | §9.1 | `view_tree_minimal.hex`, `view_tree_duplicate_root.hex` |
-| §9.2, §9.3 | `crates/project/tests/document_serialize.rs`, `document_round_trip.rs`(schema 2), `project::document_io::source_v4::context` 테스트(schema 3), conformance corpus `document_manifest_*.hex`(payload만, pointer schema 없음) |
-| §10 | `manifest_minimal.hex`, `manifest_misordered_pointers.hex`, `storage::generation::manifest` 테스트 |
+| §9.2, §9.3 | `document_manifest_*.hex`(payload만, pointer schema 없음) |
+| §10 | `manifest_minimal.hex`, `manifest_misordered_pointers.hex` |
 | §11 | `text_current_pointer.hex`, `text_hash_multibyte_2byte.hex` |
-| §12, §13 | `storage::generation::{loader, scanner, open, lazy}`·`storage::save` 테스트(fault matrix 22개 지점) |
-| §14 | `project::yaml` 테스트, `crates/project/tests/fuzz_corpus/restricted_yaml/*.yaml` |
-| §15 | `storage::canonical::decode` 테스트, `stream_fields_unknown_mandatory.hex`, `assets::record` 테스트 |
-| §16 | `storage::migration` 테스트, `cargo xtask test-migrations`, `migration_git_fixture.rs` |
+| §14 | `yaml/*.yaml`, `crates/project/src/yaml/loader.rs`의 `rejects_top_level_duplicate_key`·`deep_block_nesting_is_rejected_without_stack_overflow` |
+| §16 | `cargo xtask test-migrations` |
 
 ## 부록 B. 기술 아키텍처 문서와의 차이
 

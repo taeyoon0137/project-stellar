@@ -245,6 +245,3 @@ pub fn batch_frame(plan: &FramePlan, surface: TargetInfo) -> Vec<PassBatches> {
 pub fn batch_count(batches: &[PassBatches]) -> usize {
     batches.iter().map(|pass| pass.batches.len()).sum()
 }
-
-#[cfg(test)]
-mod tests;

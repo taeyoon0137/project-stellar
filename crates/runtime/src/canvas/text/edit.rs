@@ -875,7 +875,3 @@ impl CanvasTextEditor {
         matches!(self.target, Target::Node { created: true })
     }
 }
-
-#[cfg(test)]
-#[path = "edit_tests.rs"]
-mod tests;

@@ -267,6 +267,3 @@ impl FrameScheduler {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

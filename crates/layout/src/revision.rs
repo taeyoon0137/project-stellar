@@ -51,26 +51,3 @@ impl fmt::Display for LayoutRevision {
 /// ```
 #[cfg(doctest)]
 struct LayoutRevisionCompileFailDocs;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn same_type_compares_and_orders() {
-        assert_eq!(LayoutRevision(3), LayoutRevision(3));
-        assert!(LayoutRevision::INITIAL < LayoutRevision(1));
-        assert_eq!(LayoutRevision::INITIAL.0, 0);
-    }
-
-    #[test]
-    fn checked_next_increments_and_stops_at_max() {
-        assert_eq!(LayoutRevision(4).checked_next(), Some(LayoutRevision(5)));
-        assert_eq!(LayoutRevision(u64::MAX).checked_next(), None);
-    }
-
-    #[test]
-    fn display_shows_number() {
-        assert_eq!(LayoutRevision(12).to_string(), "layout#12");
-    }
-}

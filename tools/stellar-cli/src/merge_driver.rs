@@ -581,34 +581,3 @@ fn drive(args: &[String]) -> Result<Success, CliError> {
         .with_context(path.clone())),
     }
 }
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    #[test]
-    fn conflict_records_require_an_effective_ignore_rule() {
-        let root = std::env::temp_dir().join(format!("stellar-ignore-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("stellar.yaml"), "").unwrap();
-        let dir = root.join(MERGE_RECORD_DIR);
-        fs::create_dir_all(&dir).unwrap();
-        let ignore = dir.join(".gitignore");
-        let path = root.join("design/example");
-        let target = dir.join("design__example.json");
-        for rules in ["", "*\n!*.json\n"] {
-            fs::write(&ignore, rules).unwrap();
-            assert!(record_conflicts(&path, &JsonValue::Null).is_err());
-            assert!(!target.exists());
-            assert_eq!(fs::read_to_string(&ignore).unwrap(), rules);
-        }
-        fs::write(&ignore, "*\n").unwrap();
-        record_conflicts(&path, &JsonValue::Null).unwrap();
-        assert!(target.is_file());
-        clear_record(&path);
-        assert!(!target.exists());
-        fs::remove_dir_all(root).unwrap();
-    }
-}

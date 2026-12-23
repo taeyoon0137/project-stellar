@@ -1003,7 +1003,3 @@ fn write_imports(
         manifest_written: bytes.is_some(),
     })
 }
-
-#[cfg(test)]
-#[path = "library_materialize_tests.rs"]
-mod tests;

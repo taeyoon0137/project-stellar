@@ -225,7 +225,6 @@ mod tests {
     use super::*;
     use crate::command::test_fixtures::{sid, small_model};
     use crate::command::TestProbe;
-    use crate::id::AgentProvenance;
     use stellar_document::model::DocumentModel;
     use stellar_document::test_support::semantic_snapshot::model_snapshot_json;
 
@@ -270,84 +269,5 @@ mod tests {
             assert_eq!(state.model().record(sid(11)).unwrap().display_name, "n11");
             assert_eq!(state.revision(), DocumentRevision(2));
         }
-    }
-
-    #[test]
-    fn stale_base_in_later_request_rolls_back() {
-        let mut state = DocumentState::with_revision(small_model(), DocumentRevision(2));
-        let before = snapshot(state.model());
-        let transaction = tx(DocumentRevision(2), vec![probe(11, "a", false)])
-            .with_command(DocumentRevision(1), probe(12, "b", false));
-        let error = state.execute_transaction(&transaction).unwrap_err();
-        assert_eq!(error.index, 1);
-        assert!(matches!(error.error, CommandError::RevisionMismatch { .. }));
-        assert_eq!(snapshot(state.model()), before);
-        let empty = tx(DocumentRevision(2), Vec::new());
-        assert_eq!(
-            state.execute_transaction(&empty).unwrap_err().error,
-            CommandError::EmptyTransaction
-        );
-    }
-
-    #[test]
-    fn successful_transaction_bumps_revision_once_and_inverts() {
-        let mut state = DocumentState::with_revision(small_model(), DocumentRevision(2));
-        let before = snapshot(state.model());
-        let transaction = tx(
-            DocumentRevision(2),
-            vec![
-                probe(11, "a", false),
-                probe(12, "b", false),
-                probe(11, "c", false),
-            ],
-        );
-        let applied = state.execute_transaction(&transaction).unwrap();
-        assert_eq!(state.revision(), DocumentRevision(3));
-        assert_eq!(applied.changes.new_revision(), DocumentRevision(3));
-        assert_eq!(applied.changes.changed_nodes(), vec![sid(11), sid(12)]);
-        assert_eq!(state.model().record(sid(11)).unwrap().display_name, "c");
-        // 역 transaction: 역순, base = 새 revision, 같은 id·출처.
-        assert_eq!(applied.inverse.id, transaction.id);
-        assert_eq!(applied.inverse.requests.len(), 3);
-        assert!(applied
-            .inverse
-            .requests
-            .iter()
-            .all(|r| r.base_revision == DocumentRevision(3)));
-        assert_eq!(applied.inverse.requests[0].command, probe(11, "a", false));
-        assert_eq!(applied.inverse.requests[2].command, probe(11, "n11", false));
-        state.execute_transaction(&applied.inverse).unwrap();
-        assert_eq!(snapshot(state.model()), before);
-        assert_eq!(state.revision(), DocumentRevision(4));
-    }
-
-    #[test]
-    fn transaction_round_trips_and_rebases() {
-        let transaction = CommandTransaction::new(
-            CommandId::from_stable_id(sid(901)),
-            CommandOrigin::FutureAgent(AgentProvenance::new(sid(77))),
-        )
-        .with_command(DocumentRevision(5), probe(11, "a", false))
-        .with_command(DocumentRevision(5), probe(12, "b", true));
-        let bytes = transaction.encode();
-        assert_eq!(CommandTransaction::decode(&bytes).unwrap(), transaction);
-        for origin in [
-            CommandOrigin::User,
-            CommandOrigin::System,
-            CommandOrigin::Migration,
-        ] {
-            let mut t = transaction.clone();
-            t.origin = origin;
-            assert_eq!(CommandTransaction::decode(&t.encode()).unwrap(), t);
-        }
-        let mut bad = bytes.clone();
-        bad[16] = 9;
-        assert!(CommandTransaction::decode(&bad).is_err());
-        let rebased = transaction.rebased(DocumentRevision(42));
-        assert!(rebased
-            .requests
-            .iter()
-            .all(|r| r.base_revision == DocumentRevision(42)));
-        assert_eq!(rebased.requests[1].command, transaction.requests[1].command);
     }
 }

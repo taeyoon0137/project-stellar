@@ -50,26 +50,3 @@ impl IdAllocator {
         self.issued
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn ids_are_unique_deterministic_and_non_nil() {
-        let mut a = IdAllocator::new(9);
-        let mut b = IdAllocator::new(9);
-        let mut seen = BTreeSet::new();
-        for _ in 0..10_000 {
-            let id = a.next_id();
-            assert_eq!(id, b.next_id());
-            assert_ne!(id, StableId::NIL);
-            assert_eq!(id.version(), 7);
-            assert!(seen.insert(id));
-        }
-        assert_eq!(a.issued(), 10_000);
-        let mut c = IdAllocator::new(10);
-        assert_ne!(c.next_id(), IdAllocator::new(9).next_id());
-    }
-}

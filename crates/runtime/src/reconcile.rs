@@ -196,6 +196,3 @@ pub(crate) fn merge_window(
         Err(e) => unsupported(e.to_string()),
     }
 }
-
-#[cfg(test)]
-mod tests;

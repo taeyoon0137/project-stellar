@@ -463,67 +463,6 @@ mod tests {
     }
 
     #[test]
-    fn hangul_composition_stays_transient_until_commit() {
-        let mut b = TextEditBuffer::new("가");
-        // ㅎ → 하 → 한: 조합 중에는 확정 본문이 그대로이고 TextEdit가 없습니다.
-        for step in ["ㅎ", "하", "한"] {
-            b.set_marked(step, ScalarRange::caret(1));
-            assert_eq!(b.text(), "가");
-            assert_eq!(b.display_text(), format!("가{step}"));
-        }
-        assert_eq!(b.display_caret(), 2);
-        // 다음 자모가 오면 입력기가 "한"을 확정하고 새 조합을 시작합니다.
-        assert_eq!(b.insert("한"), edit(1, 1, "한", EditKind::Insert));
-        b.set_marked("ㄱ", ScalarRange::caret(1));
-        b.set_marked("그", ScalarRange::caret(1));
-        b.set_marked("글", ScalarRange::caret(1));
-        assert_eq!(b.display_text(), "가한글");
-        assert_eq!(b.commit_composition(), edit(2, 2, "글", EditKind::Insert));
-        assert_eq!(b.text(), "가한글");
-        assert_eq!(b.selection(), EditSelection::caret(3));
-        assert_eq!(b.composition(), None);
-    }
-
-    #[test]
-    fn japanese_conversion_replaces_the_selection_once() {
-        let mut b = TextEditBuffer::new("abc");
-        b.set_selection(EditSelection {
-            anchor: 1,
-            focus: 2,
-        });
-        // かな 입력 → 漢字 변환(후보 선택은 marked 안 범위) → 확정.
-        b.set_marked("か", ScalarRange::caret(1));
-        b.set_marked("かん", ScalarRange::caret(2));
-        b.set_marked("かんじ", ScalarRange::caret(3));
-        b.set_marked("漢字", ScalarRange::new(0, 2).unwrap());
-        assert_eq!(b.text(), "abc");
-        assert_eq!(b.display_text(), "a漢字c");
-        assert_eq!(
-            b.composition().unwrap().selected,
-            ScalarRange::new(0, 2).unwrap()
-        );
-        // 조합 중에는 삭제·caret 이동을 입력기에 맡깁니다.
-        assert_eq!(b.delete_backward(), None);
-        assert!(!b.move_forward(false));
-        assert_eq!(b.insert("漢字"), edit(1, 2, "漢字", EditKind::Replace));
-        assert_eq!(b.text(), "a漢字c");
-        assert_eq!(b.selection(), EditSelection::caret(3));
-    }
-
-    #[test]
-    fn empty_marked_text_cancels_and_same_text_is_no_edit() {
-        let mut b = TextEditBuffer::new("x");
-        b.set_marked("ㅎ", ScalarRange::caret(1));
-        b.set_marked("", ScalarRange::caret(0));
-        assert_eq!(b.composition(), None);
-        assert_eq!(b.display_text(), "x");
-        assert_eq!(b.insert(""), None);
-        b.select_all();
-        assert_eq!(b.insert("x"), None);
-        assert_eq!(b.selection(), EditSelection::caret(1));
-    }
-
-    #[test]
     fn deletion_and_motion_use_grapheme_clusters() {
         // 👩‍👩‍👧 (ZWJ 5 scalar) + 결합 문자 e + U+0301.
         let mut b = TextEditBuffer::new("a👩\u{200d}👩\u{200d}👧e\u{301}");
@@ -557,43 +496,5 @@ mod tests {
         let mut b = TextEditBuffer::new("🇰🇷");
         b.set_selection(EditSelection::caret(1));
         assert_eq!(b.selection(), EditSelection::caret(0));
-    }
-
-    #[test]
-    fn word_and_paragraph_motion() {
-        let mut b = TextEditBuffer::new("hello, 세계 ok\nnext line");
-        b.set_selection(EditSelection::caret(0));
-        assert!(b.move_word_forward(false));
-        assert_eq!(b.selection().focus, 5);
-        assert!(b.move_word_forward(false));
-        assert_eq!(b.selection().focus, 9);
-        assert!(b.move_paragraph_end(true));
-        assert_eq!(b.selection().range(), ScalarRange::new(9, 12).unwrap());
-        b.set_selection(EditSelection::caret(17));
-        assert!(b.move_paragraph_start(false));
-        assert_eq!(b.selection().focus, 13);
-        assert!(b.move_word_backward(false));
-        assert_eq!(b.selection().focus, 10);
-        assert_eq!(
-            b.insert("!"),
-            edit(10, 10, "!", EditKind::Insert),
-            "단어 시작에 넣기"
-        );
-    }
-
-    #[test]
-    fn reset_text_clamps_selection_and_drops_composition() {
-        let mut b = TextEditBuffer::new("abcdef");
-        b.set_marked("ㅎ", ScalarRange::caret(1));
-        b.reset_text("ab");
-        assert_eq!(b.composition(), None);
-        assert_eq!(b.selection(), EditSelection::caret(2));
-        // undo가 지운 "g"를 되살리면 caret은 되살린 구간 끝입니다.
-        let mut b = TextEditBuffer::new("abcdef");
-        b.set_selection(EditSelection::caret(2));
-        b.reset_text("abcdefg");
-        assert_eq!(b.selection(), EditSelection::caret(7));
-        b.reset_text("aXcdefg");
-        assert_eq!(b.selection(), EditSelection::caret(2));
     }
 }

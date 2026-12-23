@@ -585,7 +585,3 @@ fn merge_text_file_semantic(
         None => FileMergeOutcome::Deleted,
     })
 }
-
-#[cfg(test)]
-#[path = "merge_text_tests.rs"]
-mod tests;

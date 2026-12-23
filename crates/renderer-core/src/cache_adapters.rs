@@ -456,6 +456,3 @@ impl BudgetedCache for BudgetedGlyphAtlas {
         before.saturating_sub(self.atlas.memory_bytes())
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

@@ -170,7 +170,3 @@ impl AgentHistorySink for WindowAgentHistory<'_> {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "agent_tests.rs"]
-mod tests;

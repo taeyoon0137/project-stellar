@@ -574,6 +574,3 @@ pub fn with_oom_retry<T>(
         retries += 1;
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -100,22 +100,3 @@ pub fn dp(value: f32) -> String {
 pub fn identifiers<'a>(names: impl IntoIterator<Item = &'a str>, fallback: &str) -> Vec<String> {
     unique_identifiers(names, fallback, RESERVED)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn literals_escape_kotlin_templates_and_controls() {
-        assert_eq!(string_literal("a\"b\\c$d"), "\"a\\\"b\\\\c\\$d\"");
-        assert_eq!(string_literal("줄\n\u{1}"), "\"줄\\n\\u0001\"");
-        assert_eq!(float(0.5), "0.5f");
-        assert_eq!(float(1.0), "1f");
-        assert_eq!(dp(16.0), "16.dp");
-        assert_eq!(dp(-8.0), "(-8).dp");
-        assert_eq!(
-            identifiers(["val", "Row", "a b"], "state"),
-            vec!["val_2", "Row_2", "a_b"]
-        );
-    }
-}

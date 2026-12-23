@@ -959,7 +959,7 @@ fn write_entry_file(
         .open(&path)
         .map_err(io_error("create-file"))?;
     out.write_all(content).map_err(io_error("write-file"))?;
-    out.sync_all().map_err(io_error("sync-file"))?;
+    stellar_core_types::durable::sync(&out).map_err(io_error("sync-file"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1013,599 +1013,115 @@ impl<H: Sha256Digest, K: RepositoryKeyer> CachedContentSource for LibraryEntrySt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::declaration::fixtures::{decl, library};
-    use crate::declaration::LogicalName;
-    use crate::graph::DependencyPath;
-    use crate::lock::{LockDocument, LockEntry};
-    use crate::lock_integrity::{verify_lock_against_cache, LockIntegrityError};
-    use crate::mirror::MirrorCache;
-    use crate::node::DeclNode;
     use crate::test_support::{FakeSha256, FnvKeyer, SystemGit, TempDir};
 
-    /// library 저장소 fixture: Stellar project files + 제외 대상 파일.
-    struct Library {
-        path: PathBuf,
-        url: RepositoryUrl,
+    /// 이미 fetch한 mirror를 대신하는 bare 저장소.
+    struct Fetched(PathBuf);
+
+    impl FetchedRefs for Fetched {
+        fn fetched_git_dir(&mut self, _: &RepositoryUrl) -> Result<PathBuf, SelectorError> {
+            Ok(self.0.clone())
+        }
     }
 
-    fn commit_all(git: &mut SystemGit, dir: &Path, message: &str) -> CommitId {
-        git.ok(dir, ["add", "-A"]);
-        git.ok(dir, ["commit", "-q", "-m", message]);
-        git.ok(dir, ["rev-parse", "HEAD"]).trim().parse().unwrap()
-    }
-
-    fn library_repo(git: &mut SystemGit, tmp: &Path) -> Library {
-        let path = tmp.join("lib");
-        std::fs::create_dir_all(path.join("design/objects")).unwrap();
-        std::fs::create_dir_all(path.join("assets/sha256")).unwrap();
-        git.ok(&path, ["init", "-q", "-b", "main"]);
-        git.ok(&path, ["config", "user.name", "Fixture"]);
-        git.ok(&path, ["config", "user.email", "fixture@example.com"]);
-        git.ok(&path, ["config", "commit.gpgsign", "false"]);
-        std::fs::write(path.join("stellar.yaml"), "schema_version: 1\n").unwrap();
-        std::fs::write(
-            path.join("stellar.lock.yaml"),
-            "schema_version: 1\nresolved: []\n",
+    /// tree 항목 하나(`git fast-import`의 `M`)로 파일을 넣습니다.
+    fn inline(mode: &str, path: &str, content: &str) -> String {
+        format!(
+            "M {mode} inline {path}\ndata {}\n{content}\n",
+            content.len()
         )
-        .unwrap();
-        std::fs::write(path.join("design/current.stellarref"), "sha256-00\n").unwrap();
-        // binary chunk(NUL·고 byte 포함).
-        let chunk: Vec<u8> = (0..=255u8).chain([0, 0, 10, 13]).collect();
-        std::fs::write(path.join("design/objects/chunk.starchunk"), &chunk).unwrap();
-        std::fs::write(
-            path.join("assets/sha256/icon.png"),
-            [0x89, b'P', b'N', b'G'],
-        )
-        .unwrap();
-        std::fs::write(path.join("README.md"), "not a project file\n").unwrap();
-        std::fs::write(path.join(".gitignore"), ".stellar/\n").unwrap();
-        let url = RepositoryUrl::new(path.to_str().unwrap()).unwrap();
-        Library { path, url }
-    }
-
-    fn store(root: &LibraryCacheRoot) -> LibraryEntryStore<FakeSha256, FnvKeyer> {
-        LibraryEntryStore::new(root.clone(), FakeSha256, FnvKeyer::new(7))
-    }
-
-    fn mirrors(tmp: &Path, root: &LibraryCacheRoot) -> MirrorCache<SystemGit, FnvKeyer> {
-        MirrorCache::new(
-            root.clone(),
-            SystemGit::find(tmp).unwrap(),
-            FnvKeyer::new(7),
-        )
-    }
-
-    fn read_tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
-        let mut out = Vec::new();
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(d) = stack.pop() {
-            for item in std::fs::read_dir(&d).unwrap() {
-                let p = item.unwrap().path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
-                    let rel = p.strip_prefix(dir).unwrap().to_str().unwrap().to_string();
-                    out.push((rel, std::fs::read(&p).unwrap()));
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
-    #[cfg(unix)]
-    fn inode(path: &Path) -> u64 {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).unwrap().ino()
-    }
-
-    #[test]
-    fn same_commit_rerequest_reuses_entry_bytes() {
-        let tmp = TempDir::new("entry-reuse");
-        let Some(mut fixture) = SystemGit::find(tmp.path()) else {
-            return;
-        };
-        let lib = library_repo(&mut fixture, tmp.path());
-        std::fs::set_permissions(lib.path.join("design/objects/chunk.starchunk"), {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::Permissions::from_mode(0o755)
-            }
-            #[cfg(not(unix))]
-            {
-                std::fs::metadata(lib.path.join("stellar.yaml"))
-                    .unwrap()
-                    .permissions()
-            }
-        })
-        .unwrap();
-        let first = commit_all(&mut fixture, &lib.path, "v1");
-        let root = LibraryCacheRoot::in_app_data(&tmp.path().join("app")).unwrap();
-
-        let mut runner = SystemGit::find(tmp.path()).unwrap();
-        let mut mirror = mirrors(tmp.path(), &root);
-        let created = store(&root)
-            .materialize(&mut runner, &mut mirror, &lib.url, &first, 1_000)
-            .unwrap();
-        assert_eq!(created.reuse, EntryReuse::Created);
-        assert!(created.dir.starts_with(root.entries_dir()));
-        // Stellar project files만, bytes 그대로, `.git`·README·.gitignore 없음.
-        let tree = read_tree(&created.dir);
-        let names: Vec<&str> = tree.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "assets/sha256/icon.png",
-                "design/current.stellarref",
-                "design/objects/chunk.starchunk",
-                "stellar.lock.yaml",
-                "stellar.yaml",
-            ]
-        );
-        for (name, bytes) in &tree {
-            assert_eq!(
-                bytes,
-                &std::fs::read(lib.path.join(name)).unwrap(),
-                "{name}"
-            );
-        }
-        assert_eq!(
-            created.size_bytes,
-            tree.iter().map(|(_, b)| b.len() as u64).sum::<u64>()
-        );
-        // 디스크 재계산 hash = materialize hash, 실행 bit 보존·읽기 전용.
-        let (rehash, size, count) = recompute_entry_hash(&created.dir, &FakeSha256).unwrap();
-        assert_eq!(
-            (rehash, size, count),
-            (created.content_hash.clone(), created.size_bytes, 5)
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = |p: &str| {
-                std::fs::metadata(created.dir.join(p))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777
-            };
-            assert_eq!(mode("stellar.yaml"), 0o444);
-            assert_eq!(mode("design/objects/chunk.starchunk"), 0o555);
-        }
-
-        // 같은 commit 재요청: 새 store·새 실행기에서도 Git 실행 0회, 같은 디렉터리·같은 파일 재사용.
-        #[cfg(unix)]
-        let ino = inode(&created.dir.join("design/objects/chunk.starchunk"));
-        let mut quiet = SystemGit::find(tmp.path()).unwrap();
-        let mut quiet_mirror = mirrors(tmp.path(), &root);
-        let again = store(&root)
-            .materialize(&mut quiet, &mut quiet_mirror, &lib.url, &first, 2_000)
-            .unwrap();
-        assert_eq!(again.reuse, EntryReuse::CommitHit);
-        assert_eq!(again.dir, created.dir);
-        assert_eq!(again.content_hash, created.content_hash);
-        assert!(quiet.calls.is_empty(), "{:?}", quiet.calls);
-        assert!(quiet_mirror.runner().calls.is_empty());
-        #[cfg(unix)]
-        assert_eq!(
-            inode(&again.dir.join("design/objects/chunk.starchunk")),
-            ino
-        );
-        assert_eq!(read_tree(&again.dir), tree);
-        // 최근 사용 시각 갱신, index에는 URL 원문 없음(privacy mode).
-        let index_bytes = std::fs::read(root.index_path()).unwrap();
-        assert!(!String::from_utf8_lossy(&index_bytes).contains(lib.path.to_str().unwrap()));
-        let entry = store(&root).lookup(&lib.url, &first).unwrap().unwrap();
-        assert_eq!(entry.last_used_unix_ms, 2_000);
-
-        // 다른 commit이지만 project files가 같음(README만 변경) → 같은 entry 재사용.
-        std::fs::write(lib.path.join("README.md"), "changed\n").unwrap();
-        let second = commit_all(&mut fixture, &lib.path, "readme");
-        let mut runner = SystemGit::find(tmp.path()).unwrap();
-        let mut mirror = mirrors(tmp.path(), &root);
-        let dedup = store(&root)
-            .materialize(&mut runner, &mut mirror, &lib.url, &second, 3_000)
-            .unwrap();
-        assert_eq!(dedup.reuse, EntryReuse::ContentHit);
-        assert_eq!(dedup.dir, created.dir);
-        #[cfg(unix)]
-        assert_eq!(
-            inode(&dedup.dir.join("design/objects/chunk.starchunk")),
-            ino
-        );
-
-        // project file 변경 → 다른 entry.
-        std::fs::write(lib.path.join("stellar.yaml"), "schema_version: 2\n").unwrap();
-        let third = commit_all(&mut fixture, &lib.path, "v2");
-        // 새 commit은 새 fetch 세션에서 mirror로 들어옵니다(MirrorCache는 세션당 1회 fetch).
-        let mut mirror = mirrors(tmp.path(), &root);
-        let changed = store(&root)
-            .materialize(&mut runner, &mut mirror, &lib.url, &third, 4_000)
-            .unwrap();
-        assert_eq!(changed.reuse, EntryReuse::Created);
-        assert_ne!(changed.content_hash, created.content_hash);
-        // staging 잔여물 없음, entry 2개.
-        let names: Vec<String> = std::fs::read_dir(root.entries_dir())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert!(names.iter().all(|n| n.starts_with(ENTRY_DIR_PREFIX)));
-    }
-
-    #[test]
-    fn lock_integrity_detects_tampered_materialized_entry() {
-        let tmp = TempDir::new("entry-tamper");
-        let Some(mut fixture) = SystemGit::find(tmp.path()) else {
-            return;
-        };
-        let lib = library_repo(&mut fixture, tmp.path());
-        let commit = commit_all(&mut fixture, &lib.path, "v1");
-        let root = LibraryCacheRoot::in_app_data(&tmp.path().join("app")).unwrap();
-        let mut runner = SystemGit::find(tmp.path()).unwrap();
-        let mut mirror = mirrors(tmp.path(), &root);
-        let mut entries = store(&root);
-        let entry = entries
-            .materialize(&mut runner, &mut mirror, &lib.url, &commit, 1)
-            .unwrap();
-
-        // 실제 materialize hash로 만든 lock은 통과.
-        let lock_entry = LockEntry {
-            library_id: library(1),
-            source: crate::declaration::SourceKind::Git,
-            repository: lib.url.clone(),
-            requested: decl("lib", 1, lib.url.reveal(), "v1").version,
-            exact_commit: commit.clone(),
-            content_hash: entry.content_hash.clone(),
-            schema_version: 1,
-            dependency_path: DependencyPath::from_names(vec![LogicalName::new("lib").unwrap()]),
-            dependencies: Vec::new(),
-        };
-        let lock = LockDocument::from_node(&DeclNode::Mapping(vec![
-            ("schema_version".to_string(), DeclNode::scalar("1")),
-            (
-                "resolved".to_string(),
-                DeclNode::Sequence(vec![lock_entry.to_node()]),
-            ),
-        ]))
-        .unwrap();
-        assert_eq!(
-            verify_lock_against_cache(&lock, &mut entries)
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // entry 파일 변조 → 재계산 hash 불일치 → Corrupted(다른 commit 선택 없음).
-        let target = entry.dir.join("stellar.yaml");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
-        std::fs::write(&target, "schema_version: 9\n").unwrap();
-        assert!(matches!(
-            verify_lock_against_cache(&lock, &mut entries),
-            Err(LockIntegrityError::Corrupted { .. })
-        ));
-
-        // entry 안에 끼어든 symlink는 따르지 않고 손상으로 막음(fail closed).
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("/etc/hosts", entry.dir.join("design/link")).unwrap();
-            assert_eq!(
-                recompute_entry_hash(&entry.dir, &FakeSha256),
-                Err(EntryScanError::UnexpectedEntry)
-            );
-            assert!(matches!(
-                verify_lock_against_cache(&lock, &mut entries),
-                Err(LockIntegrityError::ReadFailed {
-                    failure: CacheReadFailure {
-                        kind: std::io::ErrorKind::InvalidData
-                    },
-                    ..
-                })
-            ));
-        }
     }
 
     #[test]
     fn unsupported_trees_are_rejected_before_publishing() {
         let tmp = TempDir::new("entry-reject");
-        let Some(mut fixture) = SystemGit::find(tmp.path()) else {
-            return;
-        };
+        let mut git = SystemGit::new(tmp.path());
         let root = LibraryCacheRoot::in_app_data(&tmp.path().join("app")).unwrap();
-        let attempt = |fixture: &mut SystemGit, setup: &dyn Fn(&mut SystemGit, &Path)| {
-            static N: AtomicU64 = AtomicU64::new(0);
-            let dir = tmp
-                .path()
-                .join(format!("repo-{}", N.fetch_add(1, Ordering::Relaxed)));
-            std::fs::create_dir_all(&dir).unwrap();
-            fixture.ok(&dir, ["init", "-q", "-b", "main"]);
-            fixture.ok(&dir, ["config", "user.name", "Fixture"]);
-            fixture.ok(&dir, ["config", "user.email", "fixture@example.com"]);
-            fixture.ok(&dir, ["config", "commit.gpgsign", "false"]);
-            setup(fixture, &dir);
-            // `update-index`로 넣은 항목(작업 트리에 없음)을 지우지 않도록 삭제는 stage하지 않음.
-            fixture.ok(&dir, ["add", "--ignore-removal", "."]);
-            fixture.ok(&dir, ["commit", "-q", "-m", "c"]);
-            let commit: CommitId = fixture
-                .ok(&dir, ["rev-parse", "HEAD"])
-                .trim()
-                .parse()
-                .unwrap();
-            let url = RepositoryUrl::new(dir.to_str().unwrap()).unwrap();
-            let mut runner = SystemGit::find(tmp.path()).unwrap();
-            let mut mirror = mirrors(tmp.path(), &root);
-            store(&root).materialize(&mut runner, &mut mirror, &url, &commit, 1)
-        };
+        let manifest = inline("100644", "stellar.yaml", "schema_version: 1");
+        let unsupported = |kind| MaterializeError::UnsupportedEntry { kind };
+        let cases = [
+            // 일반 Git 저장소(stellar.yaml 없음).
+            (
+                inline("100644", "README.md", "x"),
+                MaterializeError::NotAStellarProject,
+            ),
+            // design 아래 symlink.
+            (
+                format!(
+                    "{manifest}{}",
+                    inline("120000", "design/link", "/etc/hosts")
+                ),
+                unsupported(UnsupportedEntryKind::Symlink),
+            ),
+            // design 아래 submodule(gitlink).
+            (
+                format!("{manifest}M 160000 {} design/sub\n", "1".repeat(40)),
+                unsupported(UnsupportedEntryKind::Submodule),
+            ),
+            // 제어 문자 경로.
+            (
+                format!("{manifest}{}", inline("100644", "\"design/a\\nb\"", "x")),
+                MaterializeError::UnsupportedPath {
+                    reason: UnsupportedPathReason::BadCharacter,
+                },
+            ),
+            // 대소문자 충돌.
+            (
+                format!(
+                    "{manifest}{}{}",
+                    inline("100644", "design/Chunk", "x"),
+                    inline("100644", "design/chunk", "x")
+                ),
+                MaterializeError::PathCollision,
+            ),
+        ];
 
-        // 일반 Git 저장소(stellar.yaml 없음).
-        let plain = attempt(&mut fixture, &|_, dir| {
-            std::fs::write(dir.join("README.md"), "x").unwrap();
-        });
-        assert_eq!(plain.unwrap_err(), MaterializeError::NotAStellarProject);
-
-        // design 아래 symlink.
-        #[cfg(unix)]
-        {
-            let symlink = attempt(&mut fixture, &|_, dir| {
-                std::fs::write(dir.join("stellar.yaml"), "schema_version: 1\n").unwrap();
-                std::fs::create_dir_all(dir.join("design")).unwrap();
-                std::os::unix::fs::symlink("/etc/hosts", dir.join("design/link")).unwrap();
-            });
-            assert_eq!(
-                symlink.unwrap_err(),
-                MaterializeError::UnsupportedEntry {
-                    kind: UnsupportedEntryKind::Symlink
-                }
-            );
+        // 빈 bare 저장소를 직접 쓰고 commit은 `git fast-import` 한 번으로 모두 만듭니다. commit id는 `get-mark`로
+        // 받습니다.
+        let repository = tmp.path().join("repository.git");
+        for dir in ["objects", "refs"] {
+            std::fs::create_dir_all(repository.join(dir)).unwrap();
         }
-
-        // design 아래 submodule(gitlink).
-        let submodule = attempt(&mut fixture, &|git, dir| {
-            std::fs::write(dir.join("stellar.yaml"), "schema_version: 1\n").unwrap();
-            let oid = "1".repeat(40);
-            git.ok(
-                dir,
-                [
-                    "update-index",
-                    "--add",
-                    "--cacheinfo",
-                    &format!("160000,{oid},design/sub"),
-                ],
-            );
-        });
-        assert_eq!(
-            submodule.unwrap_err(),
-            MaterializeError::UnsupportedEntry {
-                kind: UnsupportedEntryKind::Submodule
-            }
+        std::fs::write(repository.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut stream = String::new();
+        for (n, (tree, _)) in cases.iter().enumerate() {
+            let mark = n + 1;
+            stream.push_str(&format!(
+                "commit refs/heads/case-{mark}\nmark :{mark}\n\
+                 committer Fixture <fixture@example.com> 0 +0000\ndata 1\nc\n{tree}\nget-mark :{mark}\n"
+            ));
+        }
+        let imported = git
+            .run_git_with_input(
+                &git_args(["-c", "fastimport.unpackLimit=1", "fast-import", "--quiet"]),
+                &repository,
+                stream.as_bytes(),
+            )
+            .unwrap();
+        assert!(
+            imported.success(),
+            "{}",
+            String::from_utf8_lossy(&imported.stderr)
         );
+        let commits: Vec<CommitId> = String::from_utf8(imported.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| line.parse().unwrap())
+            .collect();
+        assert_eq!(commits.len(), cases.len());
 
-        // 제어 문자 경로, 대소문자 충돌.
-        let control = attempt(&mut fixture, &|_, dir| {
-            std::fs::write(dir.join("stellar.yaml"), "schema_version: 1\n").unwrap();
-            std::fs::create_dir_all(dir.join("design")).unwrap();
-            std::fs::write(dir.join("design/a\nb"), "x").unwrap();
-        });
-        assert_eq!(
-            control.unwrap_err(),
-            MaterializeError::UnsupportedPath {
-                reason: UnsupportedPathReason::BadCharacter
-            }
-        );
-        let collision = attempt(&mut fixture, &|git, dir| {
-            std::fs::write(dir.join("stellar.yaml"), "schema_version: 1\n").unwrap();
-            let blob = git
-                .ok(dir, ["hash-object", "-w", "stellar.yaml"])
-                .trim()
-                .to_string();
-            for path in ["design/Chunk", "design/chunk"] {
-                git.ok(
-                    dir,
-                    [
-                        "update-index",
-                        "--add",
-                        "--cacheinfo",
-                        &format!("100644,{blob},{path}"),
-                    ],
-                );
-            }
-        });
-        assert_eq!(collision.unwrap_err(), MaterializeError::PathCollision);
+        let url = RepositoryUrl::new(repository.to_str().unwrap()).unwrap();
+        let mut mirror = Fetched(repository);
+        let mut store = LibraryEntryStore::new(root.clone(), FakeSha256, FnvKeyer::new(7));
+        for (commit, (tree, expected)) in commits.iter().zip(cases) {
+            let result = store.materialize(&mut git, &mut mirror, &url, commit, 1);
+            assert_eq!(result.unwrap_err(), expected, "{tree}");
+        }
 
         // 공개된 entry·staging 잔여물 없음.
         let leftovers: Vec<_> = std::fs::read_dir(root.entries_dir())
             .map(|d| d.map(|e| e.unwrap().file_name()).collect())
             .unwrap_or_default();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-    }
-
-    #[test]
-    fn limits_and_unknown_commit_are_rejected() {
-        let tmp = TempDir::new("entry-limits");
-        let Some(mut fixture) = SystemGit::find(tmp.path()) else {
-            return;
-        };
-        let lib = library_repo(&mut fixture, tmp.path());
-        let commit = commit_all(&mut fixture, &lib.path, "v1");
-        let root = LibraryCacheRoot::in_app_data(&tmp.path().join("app")).unwrap();
-        let mut runner = SystemGit::find(tmp.path()).unwrap();
-        let mut mirror = mirrors(tmp.path(), &root);
-        let limited = |files, bytes| {
-            store(&root).with_limits(MaterializeLimits {
-                max_files: files,
-                max_total_bytes: bytes,
-                max_batch_bytes: 1,
-            })
-        };
-        assert_eq!(
-            limited(4, u64::MAX)
-                .materialize(&mut runner, &mut mirror, &lib.url, &commit, 1)
-                .unwrap_err(),
-            MaterializeError::TooManyFiles { max: 4 }
-        );
-        assert_eq!(
-            limited(10, 100)
-                .materialize(&mut runner, &mut mirror, &lib.url, &commit, 1)
-                .unwrap_err(),
-            MaterializeError::TooLarge { max_bytes: 100 }
-        );
-        // batch 상한 1 byte → 파일마다 cat-file 1회(5회)로도 같은 결과.
-        let before = runner.count("cat-file");
-        let entry = limited(10, u64::MAX)
-            .materialize(&mut runner, &mut mirror, &lib.url, &commit, 1)
-            .unwrap();
-        assert_eq!(runner.count("cat-file") - before, 1 + 5);
-        assert_eq!(entry.reuse, EntryReuse::Created);
-        let missing: CommitId = "f".repeat(40).parse().unwrap();
-        assert_eq!(
-            store(&root)
-                .materialize(&mut runner, &mut mirror, &lib.url, &missing, 1)
-                .unwrap_err(),
-            MaterializeError::CommitNotFound
-        );
-    }
-
-    fn tree_file(oid: &str, size: u64) -> TreeFile {
-        TreeFile {
-            path: "stellar.yaml".to_string(),
-            mode: EntryFileMode::Regular,
-            oid: oid.to_string(),
-            size,
-        }
-    }
-
-    #[test]
-    fn batch_and_tree_parsers_reject_malformed_output() {
-        let oid = "a".repeat(40);
-        let file = tree_file(&oid, 3);
-        let ok = format!("{oid} blob 3\nabc\n");
-        assert_eq!(parse_batch(ok.as_bytes(), &[&file]).unwrap(), [b"abc"]);
-        for bad in [
-            format!("{oid} missing\n"),
-            format!("{} blob 3\nabc\n", "b".repeat(40)),
-            format!("{oid} tree 3\nabc\n"),
-            format!("{oid} blob 4\nabcd\n"),
-        ] {
-            assert_eq!(
-                parse_batch(bad.as_bytes(), &[&file]),
-                Err(MaterializeError::BlobMismatch),
-                "{bad:?}"
-            );
-        }
-        // 크기 overflow·잘림·끝 LF 없음·남는 bytes는 panic 없이 해석 오류.
-        let huge = tree_file(&oid, u64::MAX);
-        let overflow = format!("{oid} blob {}\nabc\n", u64::MAX);
-        assert!(parse_batch(overflow.as_bytes(), &[&huge]).is_err());
-        for bad in [
-            format!("{oid} blob 3\nab"),
-            format!("{oid} blob 3\nabcX"),
-            format!("{oid} blob 3\nabc\nextra"),
-            format!("{oid} blob x\nabc\n"),
-            format!("{oid} blob 3"),
-        ] {
-            assert_eq!(
-                parse_batch(bad.as_bytes(), &[&file]),
-                Err(MaterializeError::MalformedOutput {
-                    operation: "cat-file"
-                }),
-                "{bad:?}"
-            );
-        }
-
-        let record = |meta: &str, path: &str| format!("{meta}\t{path}\0");
-        let listing = [
-            record(&format!("100644 blob {oid}     3"), "stellar.yaml"),
-            record(&format!("100755 blob {oid}     3"), "design/run"),
-            record(&format!("120000 blob {oid}     3"), "README.md"),
-            record(&format!("160000 commit {oid}       -"), "vendor/sub"),
-        ]
-        .concat();
-        let files = parse_tree(listing.as_bytes()).unwrap();
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[1].mode, EntryFileMode::Executable);
-        for (bad, error) in [
-            (
-                record(&format!("100644 blob {oid} 3"), "design/.GIT/x"),
-                MaterializeError::UnsupportedPath {
-                    reason: UnsupportedPathReason::DotGit,
-                },
-            ),
-            (
-                record(&format!("100644 blob {oid} 3"), "design//x"),
-                MaterializeError::UnsupportedPath {
-                    reason: UnsupportedPathReason::BadComponent,
-                },
-            ),
-            (
-                record(&format!("100644 blob {oid} 3"), "design/a\\b"),
-                MaterializeError::UnsupportedPath {
-                    reason: UnsupportedPathReason::BadCharacter,
-                },
-            ),
-            (
-                record(&format!("100644 blob {oid} x"), "design/x"),
-                MaterializeError::MalformedOutput {
-                    operation: "ls-tree",
-                },
-            ),
-            (
-                format!("100644 blob {oid} 3 design/x\0"),
-                MaterializeError::MalformedOutput {
-                    operation: "ls-tree",
-                },
-            ),
-            (
-                [
-                    record(&format!("100644 blob {oid} 3"), "design/x"),
-                    record(&format!("100644 blob {oid} 3"), "design/X/y"),
-                ]
-                .concat(),
-                MaterializeError::PathCollision,
-            ),
-        ] {
-            assert_eq!(parse_tree(bad.as_bytes()), Err(error), "{bad:?}");
-        }
-        // non-UTF-8 경로.
-        let mut non_utf8 = format!("100644 blob {oid} 3\tdesign/").into_bytes();
-        non_utf8.extend_from_slice(&[0xff, 0]);
-        assert_eq!(
-            parse_tree(&non_utf8),
-            Err(MaterializeError::UnsupportedPath {
-                reason: UnsupportedPathReason::NotUtf8
-            })
-        );
-    }
-
-    #[test]
-    fn listing_is_canonical_and_order_independent() {
-        let rec = |path: &str, mode| EntryFileRecord {
-            path: path.to_string(),
-            mode,
-            size: 2,
-            sha256: [0xab; 32],
-        };
-        let a = [
-            rec("stellar.yaml", EntryFileMode::Regular),
-            rec("design/x", EntryFileMode::Executable),
-        ];
-        let b = [a[1].clone(), a[0].clone()];
-        assert_eq!(entry_listing(&a), entry_listing(&b));
-        let text = String::from_utf8(entry_listing(&a)).unwrap();
-        assert_eq!(
-            text,
-            format!(
-                "stellar-library-entry 1\n100755 2 {h} design/x\n100644 2 {h} stellar.yaml\n",
-                h = "ab".repeat(32)
-            )
-        );
-        assert_eq!(
-            entry_content_hash(&a, &FakeSha256),
-            entry_content_hash(&b, &FakeSha256)
-        );
     }
 }

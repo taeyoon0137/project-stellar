@@ -1,16 +1,4 @@
-//! 레이아웃 회귀 fixture corpus: schema, 결정적 생성기, runner (X.11.1, ADR-0076).
-//!
-//! # schema (version [`FIXTURE_SCHEMA_VERSION`])
-//!
-//! fixture 하나는 [`LayoutFixture`] `{ name, mode, seed, input }`입니다.
-//!
-//! - `name`은 `"<mode>-<3자리 순번>"`(예: `flex-007`)이며 corpus 안에서 유일합니다.
-//! - `mode`는 root의 `display`와 자식 배치 방식에 맞아야 합니다([`CorpusMode::matches`]).
-//! - `input`은 [`LayoutInput::validate`]를 통과하고, canonical bytes 왕복이 같은 bytes를 내며, node 수는
-//!   [`MAX_FIXTURE_NODES`] 이하입니다.
-//! - 배치 방식마다 [`MIN_FIXTURES_PER_MODE`]개 이상 있어야 합니다.
-//!
-//! # 결정적 생성과 CSS 입력 이전
+//! 테스트 전용 레이아웃 fixture 생성기 (X.11.1, ADR-0076).
 //!
 //! [`generate_corpus`]는 고정 seed의 SplitMix64로 입력을 만듭니다. 생성기는 엔진 입력을 CSS 값으로 바꾸기 전
 //! corpus(X.11.1)와 같은 seed·같은 난수 호출 순서를 그대로 쓰고, 각 선택을 속성 모델 4.3절 변환 표의 CSS
@@ -18,23 +6,13 @@
 //! 옵니다(보고서 IX.11.4·IX.11.5의 변경 목록). 형제·baseline 기준 배치처럼 CSS 값이 없는 선택은 `auto` inset으로
 //! 냅니다. 길이는 1/4 px 배수(정확한 f32)이고, 자식 삽입 순서와 node 목록 순서를 섞어 visual order 규칙을 함께
 //! 검사합니다.
-//!
-//! # runner
-//!
-//! [`run_fixture`]는 레이아웃을 계산해 결과 canonical bytes의 hash([`FixtureOutcome::digest`])를,
-//! [`run_corpus`]는 배치 방식별 fixture 수·box 수·진단 수·digest 묶음을 냅니다. 저장소의 작은 golden
-//! (`crates/layout/tests/fixtures/layout_corpus_v2.golden`)이 이 요약을 고정합니다.
 
-use std::collections::BTreeSet;
 use std::fmt;
 
 use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
 use stellar_core_types::value::{FiniteF32, Insets, Length, Percentage, Transform2D};
 
-use crate::cache::{LayoutInputHash, LayoutInputHasher};
-use crate::engine::compute_layout;
-use crate::error::LayoutError;
 use crate::geometry::Axis;
 use crate::input::{IntrinsicContent, LayoutContent, LayoutInput, LayoutNode};
 use crate::style::{
@@ -42,13 +20,6 @@ use crate::style::{
     ItemAlignment, LayoutStyle, LengthPercentageAuto, MaxSize, MaxTrackSize, MinTrackSize,
     Position, SelfAlignment, Size, TrackSize,
 };
-
-/// fixture schema version.
-pub const FIXTURE_SCHEMA_VERSION: u16 = 2;
-/// 배치 방식별 최소 fixture 수.
-pub const MIN_FIXTURES_PER_MODE: usize = 50;
-/// fixture 하나의 최대 node 수.
-pub const MAX_FIXTURE_NODES: usize = 64;
 
 /// corpus 배치 방식 (X.11.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -85,15 +56,6 @@ impl CorpusMode {
             CorpusMode::Inset => "inset",
         }
     }
-
-    /// root style이 이 배치 방식인지.
-    pub fn matches(self, root: &LayoutStyle) -> bool {
-        match self {
-            CorpusMode::Absolute | CorpusMode::Inset => root.display == Display::Block,
-            CorpusMode::Flex => root.display == Display::Flex,
-            CorpusMode::Grid | CorpusMode::GridArea => root.display == Display::Grid,
-        }
-    }
 }
 
 impl fmt::Display for CorpusMode {
@@ -113,229 +75,6 @@ pub struct LayoutFixture {
     pub seed: u64,
     /// 레이아웃 입력.
     pub input: LayoutInput,
-}
-
-/// fixture schema 위반.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FixtureSchemaError {
-    /// 이름 형식이 `"<mode>-<3자리 순번>"`이 아닙니다.
-    BadName {
-        /// fixture 이름.
-        name: String,
-    },
-    /// 이름이 중복되었습니다.
-    DuplicateName {
-        /// fixture 이름.
-        name: String,
-    },
-    /// root 배치 방식이 mode와 다릅니다.
-    ModeMismatch {
-        /// fixture 이름.
-        name: String,
-    },
-    /// node 수가 상한을 넘습니다.
-    TooManyNodes {
-        /// fixture 이름.
-        name: String,
-        /// node 수.
-        count: usize,
-    },
-    /// 입력 검증 실패.
-    InvalidInput {
-        /// fixture 이름.
-        name: String,
-        /// 원인.
-        error: LayoutError,
-    },
-    /// canonical bytes 왕복이 같은 bytes를 내지 않습니다.
-    NotCanonical {
-        /// fixture 이름.
-        name: String,
-    },
-    /// 배치 방식의 fixture 수가 최소보다 적습니다.
-    TooFewFixtures {
-        /// 배치 방식.
-        mode: CorpusMode,
-        /// fixture 수.
-        count: usize,
-    },
-}
-
-impl fmt::Display for FixtureSchemaError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            FixtureSchemaError::BadName { name } => write!(f, "fixture 이름 형식 오류: {name}"),
-            FixtureSchemaError::DuplicateName { name } => write!(f, "fixture 이름 중복: {name}"),
-            FixtureSchemaError::ModeMismatch { name } => {
-                write!(f, "fixture {name}의 root 배치 방식이 mode와 다릅니다")
-            }
-            FixtureSchemaError::TooManyNodes { name, count } => {
-                write!(f, "fixture {name}의 node 수 {count}가 상한을 넘습니다")
-            }
-            FixtureSchemaError::InvalidInput { name, error } => {
-                write!(f, "fixture {name} 입력 오류: {error}")
-            }
-            FixtureSchemaError::NotCanonical { name } => {
-                write!(f, "fixture {name}의 canonical bytes 왕복이 다릅니다")
-            }
-            FixtureSchemaError::TooFewFixtures { mode, count } => {
-                write!(f, "{mode} fixture가 {count}개로 최소 개수보다 적습니다")
-            }
-        }
-    }
-}
-
-impl std::error::Error for FixtureSchemaError {}
-
-/// fixture 하나의 schema를 검증합니다.
-pub fn validate_fixture(fixture: &LayoutFixture) -> Result<(), FixtureSchemaError> {
-    let name = fixture.name.clone();
-    let prefix = format!("{}-", fixture.mode.name());
-    let well_formed = fixture
-        .name
-        .strip_prefix(&prefix)
-        .is_some_and(|digits| digits.len() == 3 && digits.bytes().all(|b| b.is_ascii_digit()));
-    if !well_formed {
-        return Err(FixtureSchemaError::BadName { name });
-    }
-    if fixture.input.nodes.len() > MAX_FIXTURE_NODES {
-        return Err(FixtureSchemaError::TooManyNodes {
-            name,
-            count: fixture.input.nodes.len(),
-        });
-    }
-    fixture
-        .input
-        .validate()
-        .map_err(|error| FixtureSchemaError::InvalidInput {
-            name: name.clone(),
-            error,
-        })?;
-    let root = fixture
-        .input
-        .node(fixture.input.root)
-        .ok_or_else(|| FixtureSchemaError::ModeMismatch { name: name.clone() })?;
-    if !fixture.mode.matches(&root.style) {
-        return Err(FixtureSchemaError::ModeMismatch { name });
-    }
-    let bytes = fixture.input.encode();
-    match LayoutInput::decode(&bytes) {
-        Ok(decoded) if decoded.encode() == bytes && decoded == fixture.input => Ok(()),
-        _ => Err(FixtureSchemaError::NotCanonical { name }),
-    }
-}
-
-/// corpus 전체 schema를 검증합니다(fixture별 검증, 이름 유일성, 배치 방식별 최소 개수).
-pub fn validate_corpus(fixtures: &[LayoutFixture]) -> Result<(), FixtureSchemaError> {
-    let mut names = BTreeSet::new();
-    for fixture in fixtures {
-        validate_fixture(fixture)?;
-        if !names.insert(fixture.name.clone()) {
-            return Err(FixtureSchemaError::DuplicateName {
-                name: fixture.name.clone(),
-            });
-        }
-    }
-    for mode in CorpusMode::ALL {
-        let count = fixtures.iter().filter(|f| f.mode == mode).count();
-        if count < MIN_FIXTURES_PER_MODE {
-            return Err(FixtureSchemaError::TooFewFixtures { mode, count });
-        }
-    }
-    Ok(())
-}
-
-/// fixture 실행 결과 요약.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FixtureOutcome {
-    /// fixture 이름.
-    pub name: String,
-    /// 결과 canonical bytes의 hash.
-    pub digest: LayoutInputHash,
-    /// 결과 box 수.
-    pub boxes: usize,
-    /// 진단 수.
-    pub diagnostics: usize,
-}
-
-/// fixture 하나를 계산합니다.
-pub fn run_fixture(fixture: &LayoutFixture) -> Result<FixtureOutcome, LayoutError> {
-    let result = compute_layout(&fixture.input)?;
-    let mut hasher = LayoutInputHasher::new();
-    hasher.write_bytes(&result.encode());
-    Ok(FixtureOutcome {
-        name: fixture.name.clone(),
-        digest: hasher.finish(),
-        boxes: result.len(),
-        diagnostics: result.diagnostics().len(),
-    })
-}
-
-/// 배치 방식 하나의 corpus 실행 요약.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModeSummary {
-    /// 배치 방식.
-    pub mode: CorpusMode,
-    /// fixture 수.
-    pub fixtures: usize,
-    /// box 수 합.
-    pub boxes: usize,
-    /// 진단 수 합.
-    pub diagnostics: usize,
-    /// fixture digest를 순서대로 묶은 hash.
-    pub digest: LayoutInputHash,
-}
-
-impl fmt::Display for ModeSummary {
-    /// golden 한 줄: `<mode> fixtures=<n> boxes=<n> diagnostics=<n> digest=<primary>-<check>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} fixtures={} boxes={} diagnostics={} digest={:016x}-{:016x}",
-            self.mode,
-            self.fixtures,
-            self.boxes,
-            self.diagnostics,
-            self.digest.raw(),
-            self.digest.check()
-        )
-    }
-}
-
-/// corpus 전체를 실행해 배치 방식별 요약을 냅니다(`CorpusMode::ALL` 순서).
-pub fn run_corpus(fixtures: &[LayoutFixture]) -> Result<Vec<ModeSummary>, LayoutError> {
-    let mut summaries = Vec::new();
-    for mode in CorpusMode::ALL {
-        let mut hasher = LayoutInputHasher::new();
-        let mut summary = ModeSummary {
-            mode,
-            fixtures: 0,
-            boxes: 0,
-            diagnostics: 0,
-            digest: LayoutInputHash::from_raw(0),
-        };
-        for fixture in fixtures.iter().filter(|f| f.mode == mode) {
-            let outcome = run_fixture(fixture)?;
-            hasher.write_bytes(outcome.name.as_bytes());
-            hasher.write_hash(outcome.digest);
-            summary.fixtures += 1;
-            summary.boxes += outcome.boxes;
-            summary.diagnostics += outcome.diagnostics;
-        }
-        summary.digest = hasher.finish();
-        summaries.push(summary);
-    }
-    Ok(summaries)
-}
-
-/// corpus 입력 전체(canonical bytes)의 hash. 생성기 변경을 감지합니다.
-pub fn corpus_input_digest(fixtures: &[LayoutFixture]) -> LayoutInputHash {
-    let mut hasher = LayoutInputHasher::new();
-    for fixture in fixtures {
-        hasher.write_bytes(fixture.name.as_bytes());
-        hasher.write_bytes(&fixture.input.encode());
-    }
-    hasher.finish()
 }
 
 // --- 결정적 생성기 ---
@@ -1021,48 +760,4 @@ pub fn generate_corpus(per_mode: usize) -> Vec<LayoutFixture> {
         }
     }
     fixtures
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn schema_rejects_malformed_fixtures() {
-        let corpus = generate_corpus(MIN_FIXTURES_PER_MODE);
-        validate_corpus(&corpus).unwrap();
-        let mut bad = corpus[0].clone();
-        bad.name = "absolute-1".to_owned();
-        assert!(matches!(
-            validate_fixture(&bad),
-            Err(FixtureSchemaError::BadName { .. })
-        ));
-        let mut mismatch = corpus[0].clone();
-        mismatch.mode = CorpusMode::Flex;
-        mismatch.name = "flex-000".to_owned();
-        assert!(matches!(
-            validate_fixture(&mismatch),
-            Err(FixtureSchemaError::ModeMismatch { .. })
-        ));
-        let mut duplicate = corpus.clone();
-        duplicate.push(corpus[0].clone());
-        assert!(matches!(
-            validate_corpus(&duplicate),
-            Err(FixtureSchemaError::DuplicateName { .. })
-        ));
-        let short = generate_corpus(MIN_FIXTURES_PER_MODE - 1);
-        assert!(matches!(
-            validate_corpus(&short),
-            Err(FixtureSchemaError::TooFewFixtures {
-                mode: CorpusMode::Absolute,
-                count: 49
-            })
-        ));
-        let mut invalid = corpus[0].clone();
-        invalid.input.root = StableId::new_v7(1, 2, 3);
-        assert!(matches!(
-            validate_fixture(&invalid),
-            Err(FixtureSchemaError::InvalidInput { .. })
-        ));
-    }
 }

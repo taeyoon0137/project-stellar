@@ -655,7 +655,3 @@ pub fn plan_slot_take_out(
         }],
     )
 }
-
-#[cfg(test)]
-#[path = "instance_tests.rs"]
-mod tests;

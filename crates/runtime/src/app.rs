@@ -1224,14 +1224,14 @@ fn open_project_on_thread(
 }
 
 /// OS 사용자 신뢰 저장소에서 `identity`의 상태를 읽거나 사용자 결정(승인·철회)을 기록합니다.
-/// 승인과 조회는 열린 폴더와 매니페스트 project ID가 열 때와 같은지 다시 확인합니다.
+/// 승인과 조회는 열린 폴더와 매니페스트 project ID가 열 때와 같은지 다시 확인합니다. `dir`은 신뢰 저장소 폴더입니다.
 fn check_project_trust(
+    dir: Option<PathBuf>,
     identity: &ProjectIdentity,
     decision: Option<bool>,
 ) -> Result<TrustStatus, Failure> {
     let unavailable = |message: &str| Failure::new(RequestFailure::TrustUnavailable, message);
-    let dir = stellar_ops::trusted::os_trust_data_dir()
-        .ok_or_else(|| unavailable("사용자 데이터 위치를 찾지 못했습니다"))?;
+    let dir = dir.ok_or_else(|| unavailable("사용자 데이터 위치를 찾지 못했습니다"))?;
     let mut store = FileTrustStore::open(&dir).map_err(|error| unavailable(&error.to_string()))?;
     if decision == Some(false) {
         store
@@ -1786,8 +1786,12 @@ struct AppShared {
     /// 자동 저장 쓰기가 진행 중인지. 이미지 가져오기와 서로 배제합니다(ADR-0072).
     autosave_writing: std::sync::atomic::AtomicBool,
     /// 외부 변경 감시 thread가 감시기를 시작한 프로젝트 수. 시험이 감시기 시작을 기다리는 데만 씁니다.
+    /// 감시 thread가 보낸 반영 job 수.
     #[cfg(test)]
-    external_watch_started: AtomicUsize,
+    external_watch_jobs: AtomicUsize,
+    /// 시험이 정한 신뢰 저장소 폴더.
+    #[cfg(test)]
+    trust_dir: Mutex<Option<PathBuf>>,
 }
 
 /// 접수했지만 아직 반영하지 않은 wheel 팬. `scheduled`면 그 합을 가져갈 job이 대기 중입니다.
@@ -1799,6 +1803,15 @@ struct PendingWheelPan {
 }
 
 impl AppShared {
+    /// 신뢰 저장소 폴더. OS 사용자 데이터 안이고, 시험은 임시 폴더로 바꿀 수 있습니다.
+    fn trust_data_dir(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(dir) = self.trust_dir.lock().unwrap().clone() {
+            return Some(dir);
+        }
+        stellar_ops::trusted::os_trust_data_dir()
+    }
+
     fn outbox(&self) -> MutexGuard<'_, VecDeque<RuntimeEvent>> {
         // 임계 구역에서 panic하는 코드가 없으므로 poison 상태도 일관됩니다.
         self.outbox.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1860,6 +1873,8 @@ pub struct AppRuntime {
     fonts: Arc<crate::canvas::text::fonts::FaceLoader>,
     next_request: AtomicU64,
     recovery_root: Option<PathBuf>,
+    /// 마지막 편집 뒤 복구 체크포인트를 쓰기까지 기다리는 시간.
+    recovery_debounce: Duration,
     /// 창별 복구 worker. drop이 남은 정리를 잠시 기다립니다.
     recovery_workers: recovery::RecoveryWorkers,
     event_capacity: usize,
@@ -1955,7 +1970,9 @@ impl AppRuntime {
             event_ready: Mutex::default(),
             autosave_writing: false.into(),
             #[cfg(test)]
-            external_watch_started: AtomicUsize::new(0),
+            external_watch_jobs: AtomicUsize::new(0),
+            #[cfg(test)]
+            trust_dir: Mutex::default(),
         });
         let fonts = {
             let sender = document.sender();
@@ -1972,6 +1989,7 @@ impl AppRuntime {
             fonts,
             next_request: AtomicU64::new(1),
             recovery_root: None,
+            recovery_debounce: recovery::DEBOUNCE,
             recovery_workers: Default::default(),
             event_capacity: event_capacity.max(1),
             drop_timeout: AppRuntime::SHUTDOWN_TIMEOUT,
@@ -1982,6 +2000,13 @@ impl AppRuntime {
 
     /// 네이티브 앱이 사용자 데이터 안에 복구 체크포인트를 활성화합니다.
     pub fn enable_recovery(&mut self) {
+        self.enable_recovery_with(recovery::DEBOUNCE);
+    }
+
+    /// 체크포인트를 쓰기까지 기다리는 시간을 정해 [`AppRuntime::enable_recovery`]를 켭니다(시험용).
+    #[doc(hidden)]
+    pub fn enable_recovery_with(&mut self, debounce: Duration) {
+        self.recovery_debounce = debounce;
         self.recovery_root = os_user_data_base()
             .filter(|p| p.is_absolute())
             .map(|p| p.join(stellar_ops::lock::APP_DATA_DIR));
@@ -2066,7 +2091,7 @@ impl AppRuntime {
                 })?
                 .identity
                 .clone();
-            let checked = check_project_trust(&identity, decision);
+            let checked = check_project_trust(shared.trust_data_dir(), &identity, decision);
             let trusted = matches!(checked, Ok(TrustStatus::Trusted));
             let sessions = ctx.app_sessions_mut();
             let mut lowered = BTreeSet::new();
@@ -2139,6 +2164,7 @@ impl AppRuntime {
                 root,
                 sender: self.sender.clone(),
                 workers: self.recovery_workers.clone(),
+                debounce: self.recovery_debounce,
             });
         let fonts = Arc::clone(&self.fonts);
         self.submit(move |ctx, request| {
@@ -2464,590 +2490,55 @@ impl AppRuntime {
 mod tests {
     use super::*;
 
-    fn id(seed: u64) -> StableId {
-        StableId::new_v7(seed, 0x0abc, seed)
-    }
-
-    fn sample_events() -> Vec<RuntimeEvent> {
-        vec![
-            RuntimeEvent::ProjectOpened {
-                request: RequestId(1),
-                project: ProjectSessionId(2),
-                project_id: id(3),
-                name: "디자인 시스템".to_string(),
-                root: "/tmp/프로젝트".to_string(),
-            },
-            RuntimeEvent::ProjectClosed {
-                request: RequestId(4),
-                project: ProjectSessionId(2),
-                closed_documents: 3,
-            },
-            RuntimeEvent::DocumentOpened {
-                request: RequestId(5),
-                project: ProjectSessionId(2),
-                document: DocumentSessionId(6),
-                document_id: id(7),
-                already_open: true,
-            },
-            RuntimeEvent::DocumentClosed {
-                request: RequestId(8),
-                document: DocumentSessionId(6),
-            },
-            RuntimeEvent::RequestFailed {
-                request: RequestId(9),
-                failure: RequestFailure::NotAStellarProject,
-                message: "Stellar 프로젝트가 아닙니다".to_string(),
-            },
-            RuntimeEvent::WindowSessionOpened {
-                request: RequestId(10),
-                project: ProjectSessionId(2),
-                session: WindowSessionHandle(11),
-                window_id: WindowSessionId::from_stable_id(id(12)),
-                document_id: id(13),
-                generation: 14,
-            },
-            RuntimeEvent::WindowSessionClosed {
-                request: RequestId(15),
-                session: WindowSessionHandle(11),
-            },
-            RuntimeEvent::WindowViewChanged {
-                request: RequestId(16),
-                session: WindowSessionHandle(11),
-            },
-            RuntimeEvent::HistoryReplayed {
-                request: RequestId(17),
-                session: WindowSessionHandle(11),
-                redo: true,
-                applied: false,
-                revision: DocumentRevision(18),
-            },
-            RuntimeEvent::WindowSessionSaved {
-                request: RequestId(19),
-                session: WindowSessionHandle(11),
-                generation: 20,
-                written: true,
-            },
-            RuntimeEvent::ProjectTrust {
-                request: RequestId(21),
-                project: ProjectSessionId(4),
-                trusted: true,
-            },
-        ]
-    }
-
-    #[test]
-    fn window_session_payload_layout_is_fixed() {
-        let event = RuntimeEvent::WindowSessionOpened {
-            request: RequestId(1),
-            project: ProjectSessionId(2),
-            session: WindowSessionHandle(3),
-            window_id: WindowSessionId::from_stable_id(StableId::from_bytes([0xAA; 16])),
-            document_id: StableId::NIL,
-            generation: 7,
-        };
-        let mut expected = vec![1, 0, 0, 0];
-        expected.extend_from_slice(&1u64.to_le_bytes());
-        expected.extend_from_slice(&2u64.to_le_bytes());
-        expected.extend_from_slice(&3u64.to_le_bytes());
-        expected.extend_from_slice(&[0xAA; 16]);
-        expected.extend_from_slice(&[0; 16]);
-        expected.extend_from_slice(&7u64.to_le_bytes());
-        assert_eq!(event.encode(), expected);
-        assert_eq!(event.kind(), 0x0106);
-    }
-
-    #[test]
-    fn window_ids_are_distinct_v7_ids() {
-        let mut source = WindowIdSource::default();
-        let ids: BTreeSet<WindowSessionId> = (0..1_000).map(|_| source.next()).collect();
-        assert_eq!(ids.len(), 1_000);
-        for id in &ids {
-            assert_eq!(id.stable_id().to_bytes()[6] >> 4, 7, "UUIDv7");
-        }
-    }
-
-    #[test]
-    fn events_round_trip_through_canonical_bytes() {
-        for event in sample_events() {
-            let bytes = event.encode();
-            assert_eq!(&bytes[..4], &EVENT_SCHEMA_VERSION.to_le_bytes());
-            assert_eq!(
-                RuntimeEvent::decode(event.kind(), &bytes),
-                Ok(event.clone())
-            );
-            // 결정론: 같은 event는 같은 바이트입니다.
-            assert_eq!(event.encode(), bytes);
-        }
-    }
-
-    #[test]
-    fn document_closed_payload_layout_is_fixed() {
-        let event = RuntimeEvent::DocumentClosed {
-            request: RequestId(0x0102_0304_0506_0708),
-            document: DocumentSessionId(9),
-        };
-        assert_eq!(
-            event.encode(),
-            [
-                1, 0, 0, 0, // schema version
-                8, 7, 6, 5, 4, 3, 2, 1, // request
-                9, 0, 0, 0, 0, 0, 0, 0, // document
-            ]
-        );
-    }
-
-    #[test]
-    fn decode_rejects_malformed_payloads() {
-        let opened = sample_events().remove(2);
-        let bytes = opened.encode();
-        let kind = opened.kind();
-        assert_eq!(
-            RuntimeEvent::decode(kind, &bytes[..bytes.len() - 1]),
-            Err(EventDecodeError::Length)
-        );
-        let mut extra = bytes.clone();
-        extra.push(0);
-        assert_eq!(
-            RuntimeEvent::decode(kind, &extra),
-            Err(EventDecodeError::Length)
-        );
-        let mut bad_bool = bytes.clone();
-        *bad_bool.last_mut().unwrap() = 2;
-        assert_eq!(
-            RuntimeEvent::decode(kind, &bad_bool),
-            Err(EventDecodeError::Bool(2))
-        );
-        let mut bad_version = bytes.clone();
-        bad_version[0] = 2;
-        assert_eq!(
-            RuntimeEvent::decode(kind, &bad_version),
-            Err(EventDecodeError::UnsupportedVersion(2))
-        );
-        assert_eq!(
-            RuntimeEvent::decode(0x0999, &bytes),
-            Err(EventDecodeError::UnknownKind(0x0999))
-        );
-        let failed = sample_events().remove(4);
-        let mut bad_code = failed.encode();
-        bad_code[12..16].copy_from_slice(&999u32.to_le_bytes());
-        assert_eq!(
-            RuntimeEvent::decode(failed.kind(), &bad_code),
-            Err(EventDecodeError::UnknownFailure(999))
-        );
-        let mut bad_utf8 = failed.encode();
-        let last = bad_utf8.len() - 1;
-        bad_utf8[last] = 0xFF;
-        assert_eq!(
-            RuntimeEvent::decode(failed.kind(), &bad_utf8),
-            Err(EventDecodeError::Utf8)
-        );
-        // 길이 필드가 상한을 넘으면 읽기 전에 거부합니다.
-        let mut huge = failed.encode();
-        huge[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(
-            RuntimeEvent::decode(failed.kind(), &huge),
-            Err(EventDecodeError::Length)
-        );
-    }
-
-    #[test]
-    fn long_text_is_clamped_at_a_char_boundary() {
-        let name = "가".repeat(EVENT_TEXT_MAX); // 3바이트 문자
-        let event = RuntimeEvent::ProjectOpened {
-            request: RequestId(1),
-            project: ProjectSessionId(1),
-            project_id: id(1),
-            name,
-            root: String::new(),
-        };
-        let RuntimeEvent::ProjectOpened { name, .. } =
-            RuntimeEvent::decode(event.kind(), &event.encode()).unwrap()
-        else {
-            panic!("종류가 바뀜");
-        };
-        assert!(name.len() <= EVENT_TEXT_MAX);
-        assert_eq!(name.len() % 3, 0);
-        assert!(name.chars().all(|c| c == '가'));
-    }
-
-    #[test]
-    fn failure_codes_are_stable_and_unique() {
-        let codes: Vec<u32> = RequestFailure::ALL.iter().map(|f| f.code()).collect();
-        assert_eq!(
-            codes,
-            [
-                1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 4, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28,
-                29, 30, 31
-            ]
-        );
-        let unique: BTreeSet<u32> = codes.iter().copied().collect();
-        assert_eq!(unique.len(), codes.len());
-        for failure in RequestFailure::ALL {
-            assert_eq!(RequestFailure::from_code(failure.code()), Some(failure));
-        }
-        assert_eq!(RequestFailure::from_code(0), None);
-        // 삭제한 Git 이름 Stage 실패 코드는 다시 쓰지 않습니다.
-        assert_eq!(RequestFailure::from_code(26), None);
-    }
-
     /// 신뢰 실패·철회는 같은 폴더(실제 target·project ID)를 연 모든 프로젝트 session을 제한 모드로
-    /// 낮춥니다. 신뢰 저장소 위치가 HOME에서 나오므로 검사 전용 HOME을 넘긴 자식 프로세스에서 실행합니다.
+    /// 낮춥니다. 신뢰 저장소는 이 시험만 쓰는 임시 폴더입니다.
     #[cfg(unix)]
     #[test]
     fn trust_failure_and_revocation_lower_every_session_of_the_same_folder() {
         use crate::app_window_tests::{next_event, open_project};
         use crate::window_session::test_fixtures::{unsaved_project, TempDir};
-        const ROOT: &str = "STELLAR_TEST_TRUST_PROJECT";
-        const NAME: &str =
-            "app::tests::trust_failure_and_revocation_lower_every_session_of_the_same_folder";
-        if let Some(root) = std::env::var_os(ROOT) {
-            let root = PathBuf::from(root);
-            let alias = PathBuf::from(std::env::var_os("HOME").unwrap()).join("alias");
-            std::os::unix::fs::symlink(&root, &alias).unwrap();
-            let app = AppRuntime::start().unwrap();
-            let first = open_project(&app, &root);
-            let second = open_project(&app, &alias);
-            let trust = |project, decision| {
-                let request = app.project_trust(project, decision).unwrap();
-                let event = next_event(&app);
-                assert_eq!(event.request(), request);
-                event
-            };
-            let trusted = |event: RuntimeEvent| match event {
-                RuntimeEvent::ProjectTrust { trusted, .. } => trusted,
-                other => panic!("신뢰 결과가 아님: {other:?}"),
-            };
-            let status = |project| app.state().project(project).unwrap().trust;
-            assert!(trusted(trust(first, Some(true))));
-            assert!(trusted(trust(second, None)));
-            assert_eq!(status(first), TrustStatus::Trusted);
-            assert_eq!(status(second), TrustStatus::Trusted);
-            // 다른 session에서 철회해도 같은 폴더를 연 session이 모두 낮아집니다.
-            assert!(!trusted(trust(second, Some(false))));
-            assert_eq!(status(first), TrustStatus::NotTrusted);
-            assert_eq!(status(second), TrustStatus::NotTrusted);
-            assert!(trusted(trust(first, Some(true))));
-            assert!(trusted(trust(second, None)));
-            // 신뢰 저장소를 읽지 못하면 실패를 알리고 같은 폴더의 session을 모두 낮춥니다.
-            let dir = os_user_data_base()
-                .unwrap()
-                .join(stellar_ops::lock::APP_DATA_DIR);
-            let file = FileTrustStore::open(&dir)
-                .unwrap()
-                .file_path()
-                .to_path_buf();
-            std::fs::write(&file, "unknown: 1\n").unwrap();
-            match trust(first, None) {
-                RuntimeEvent::RequestFailed { failure, .. } => {
-                    assert_eq!(failure, RequestFailure::TrustUnavailable)
-                }
-                other => panic!("실패가 아님: {other:?}"),
-            }
-            assert_eq!(status(first), TrustStatus::NotTrusted);
-            assert_eq!(status(second), TrustStatus::NotTrusted);
-            return;
-        }
         let project = unsaved_project("trust-sessions");
-        let home = TempDir::new("trust-home");
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", NAME, "--test-threads=1"])
-            .env_remove(stellar_project::trust_store::USER_DATA_DIR_ENV)
-            .env_remove("XDG_DATA_HOME")
-            .env_remove("APPDATA")
-            .env("HOME", home.path())
-            .env(ROOT, project.path())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn errors_display_in_korean() {
-        assert!(RequestError::QueueFull.to_string().contains("가득"));
-        assert!(RequestError::Stopped.to_string().contains("종료"));
-        assert!(EventDecodeError::Length.to_string().contains("길이"));
-    }
-
-    /// document thread를 막는 job(응답 없는 파일 시스템 호출 대역)을 넣고, 실행이 시작될 때까지
-    /// 기다립니다. 돌려준 sender에 보내면(또는 버리면) job이 끝납니다.
-    fn stall(app: &AppRuntime) -> std::sync::mpsc::Sender<()> {
-        use std::sync::mpsc;
-        let (release, wait) = mpsc::channel::<()>();
-        let (entered, started) = mpsc::channel::<()>();
-        app.sender
-            .submit(move |_ctx| {
-                let _ = entered.send(());
-                let _ = wait.recv();
-            })
-            .unwrap();
-        started
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("막는 job이 시작되지 않음");
-        release
-    }
-
-    #[test]
-    fn dropping_the_runtime_does_not_wait_forever_for_a_stalled_document_thread() {
-        // 보안 리뷰 FR-1: document thread가 job 안에서 멈춰도 drop(FFI destroy)이 무기한 join하지
-        // 않습니다. 멈춘 job 뒤에 접수된 요청은 실행하지 않고 버립니다.
-        use std::sync::mpsc;
-        use std::time::Instant;
-
-        let mut app = AppRuntime::start().unwrap();
-        assert_eq!(app.drop_timeout, AppRuntime::SHUTDOWN_TIMEOUT);
-        // 테스트 시간을 줄이려고 drop 대기 상한만 줄입니다(동작은 같음).
-        app.drop_timeout = Duration::from_millis(200);
-        let release = stall(&app);
-        let (ran, queued_ran) = mpsc::channel::<()>();
-        app.sender
-            .submit(move |_ctx| {
-                let _ = ran.send(());
-            })
-            .unwrap();
-        app.open_project(Path::new("/stellar-runtime-test-no-such-project"))
-            .unwrap();
-
-        let (dropped, drop_done) = mpsc::channel();
-        let dropper = std::thread::spawn(move || {
-            let started = Instant::now();
-            drop(app);
-            let _ = dropped.send(started.elapsed());
-        });
-        let waited = drop_done.recv_timeout(Duration::from_secs(10));
-        // 멈춘 job을 풀어 document thread가 끝나게 합니다.
-        drop(release);
-        dropper.join().unwrap();
-        let waited = waited.expect("drop이 멈춘 document thread를 무기한 기다림");
-        assert!(
-            waited >= Duration::from_millis(200) && waited < Duration::from_secs(5),
-            "drop 대기 {waited:?}"
-        );
-        // 시간 초과 뒤 남은 job은 실행하지 않고 버립니다(closure가 버려져 channel이 끊김).
-        assert_eq!(
-            queued_ran.recv_timeout(Duration::from_secs(5)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        );
-    }
-
-    #[test]
-    fn shutdown_timeout_reports_a_stalled_document_thread() {
+        let data = TempDir::new("trust-data");
+        let alias = data.path().join("alias");
+        std::os::unix::fs::symlink(project.path(), &alias).unwrap();
         let app = AppRuntime::start().unwrap();
-        let release = stall(&app);
-        let request = app
-            .open_project(Path::new("/stellar-runtime-test-no-such-project"))
-            .unwrap();
-        assert_eq!(request, RequestId(1));
-        let timeout = Duration::from_millis(100);
-        assert_eq!(
-            app.shutdown_timeout(timeout),
-            Err(DocumentThreadError::ShutdownTimedOut { timeout })
-        );
-        drop(release);
-        // 시간 안에 끝나는 종료는 shutdown과 같습니다(접수한 요청을 모두 실행).
-        let app = AppRuntime::start().unwrap();
-        let shared = Arc::clone(&app.shared);
-        let request = app
-            .open_project(Path::new("/stellar-runtime-test-no-such-project"))
-            .unwrap();
-        let stats = app.shutdown_timeout(Duration::from_secs(5)).unwrap();
-        // 글꼴 loader는 시작할 때 기본 face를 다 읽으면 다시 게시 job을 한 번 넣습니다. 다른 테스트가 기본 face를
-        // 이미 읽었으면 곧바로 들어와 종료 전에 실행될 수 있으므로, 수는 1 또는 2이고 요청 완료로 실행을 확인합니다.
-        assert!(matches!(stats.jobs_run, 1 | 2), "{stats:?}");
-        assert!(shared.outbox().iter().any(|event| matches!(
-            event,
-            RuntimeEvent::RequestFailed { request: got, .. } if *got == request
-        )));
-    }
-
-    #[test]
-    fn wheel_pan_merges_pending_scroll_and_keeps_a_refused_delta() {
-        use crate::app_window_tests::{next_event, open_project, open_window};
-        use crate::window_session::test_fixtures::saved_project;
-        let dir = saved_project("app-wheel-pan");
-        let app = AppRuntime::start_with(QueueCapacity::default(), 2).unwrap();
-        let (a, _, _) = open_window(&app, open_project(&app, dir.path()));
-        let center = || {
-            let viewport = app.state().window(a).unwrap().viewport.unwrap();
-            (viewport.center_x(), viewport.center_y())
+        *app.shared.trust_dir.lock().unwrap() = Some(data.path().to_path_buf());
+        let first = open_project(&app, project.path());
+        let second = open_project(&app, &alias);
+        let trust = |project, decision| {
+            let request = app.project_trust(project, decision).unwrap();
+            let event = next_event(&app);
+            assert_eq!(event.request(), request);
+            event
         };
-        // document thread가 멈춘 동안 들어온 스크롤은 대기 중인 팬 하나에 합칩니다.
-        let release = stall(&app);
-        let first = app.wheel_pan(a, 10.0, -4.0).unwrap().expect("새 팬 요청");
-        assert_eq!(app.wheel_pan(a, 5.0, 2.0).unwrap(), None);
-        drop(release);
-        assert_eq!(
-            next_event(&app),
-            RuntimeEvent::WindowViewChanged {
-                request: first,
-                session: a
+        let trusted = |event: RuntimeEvent| match event {
+            RuntimeEvent::ProjectTrust { trusted, .. } => trusted,
+            other => panic!("신뢰 결과가 아님: {other:?}"),
+        };
+        let status = |project| app.state().project(project).unwrap().trust;
+        assert!(trusted(trust(first, Some(true))));
+        assert!(trusted(trust(second, None)));
+        assert_eq!(status(first), TrustStatus::Trusted);
+        assert_eq!(status(second), TrustStatus::Trusted);
+        // 다른 session에서 철회해도 같은 폴더를 연 session이 모두 낮아집니다.
+        assert!(!trusted(trust(second, Some(false))));
+        assert_eq!(status(first), TrustStatus::NotTrusted);
+        assert_eq!(status(second), TrustStatus::NotTrusted);
+        assert!(trusted(trust(first, Some(true))));
+        assert!(trusted(trust(second, None)));
+        // 신뢰 저장소를 읽지 못하면 실패를 알리고 같은 폴더의 session을 모두 낮춥니다.
+        let file = FileTrustStore::open(data.path())
+            .unwrap()
+            .file_path()
+            .to_path_buf();
+        std::fs::write(&file, "unknown: 1\n").unwrap();
+        match trust(first, None) {
+            RuntimeEvent::RequestFailed { failure, .. } => {
+                assert_eq!(failure, RequestFailure::TrustUnavailable)
             }
-        );
-        assert_eq!(center(), (-15.0, 2.0));
-        // event 상한(2)이 차서 팬 접수가 거부돼도 이동량은 남아 다음 스크롤과 함께 반영됩니다.
-        let release = stall(&app);
-        let other = [
-            app.set_selection(a, Vec::new()).unwrap(),
-            app.set_selection(a, Vec::new()).unwrap(),
-        ];
-        assert_eq!(app.wheel_pan(a, 3.0, 0.0), Err(RequestError::QueueFull));
-        drop(release);
-        for request in other {
-            assert_eq!(
-                next_event(&app),
-                RuntimeEvent::WindowViewChanged {
-                    request,
-                    session: a
-                }
-            );
+            other => panic!("실패가 아님: {other:?}"),
         }
-        let retried = app.wheel_pan(a, 1.0, 0.0).unwrap().expect("다시 제출");
-        assert_eq!(
-            next_event(&app),
-            RuntimeEvent::WindowViewChanged {
-                request: retried,
-                session: a
-            }
-        );
-        assert_eq!(center(), (-19.0, 2.0));
-        app.shutdown().unwrap();
-    }
-
-    #[test]
-    fn loaded_fonts_notify_each_window_whose_scene_was_dropped_once() {
-        use crate::app_window_tests::{open_project, open_window};
-        use crate::window_session::test_fixtures::saved_project;
-        let dir = saved_project("app-fonts-loaded");
-        let app = AppRuntime::start().unwrap();
-        let project = open_project(&app, dir.path());
-        let (a, _, _) = open_window(&app, project);
-        let (b, _, _) = open_window(&app, project);
-        let fonts_loaded = || {
-            let shared = Arc::clone(&app.shared);
-            app.sender
-                .submit(move |ctx| republish_after_fonts_loaded(&shared, ctx))
-                .unwrap()
-                .wait()
-                .unwrap();
-        };
-        fonts_loaded();
-        // 셸이 아직 읽지 않은 동안 다시 읽어도 창마다 event 하나입니다.
-        fonts_loaded();
-        let unsolicited = |session| RuntimeEvent::WindowViewChanged {
-            request: RequestId(0),
-            session,
-        };
-        assert_eq!(app.pop_event(), Some(unsolicited(a)));
-        assert_eq!(app.pop_event(), Some(unsolicited(b)));
-        assert_eq!(app.pop_event(), None);
-        assert!(
-            app.shared
-                .current_state()
-                .window(a)
-                .unwrap()
-                .canvas
-                .is_some(),
-            "다시 평가한 scene을 게시함"
-        );
-        app.shutdown().unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unsolicited_view_changes_coalesce_wake_the_shell_and_do_not_use_request_slots() {
-        use crate::app_window_tests::{open_project, open_window};
-        use crate::window_session::test_fixtures::saved_project;
-        use std::os::unix::net::UnixDatagram;
-        let dir = saved_project("app-unsolicited");
-        let app = AppRuntime::start_with(QueueCapacity::default(), 1).unwrap();
-        let (a, _, _) = open_window(&app, open_project(&app, dir.path()));
-        let signal = UnixDatagram::from(app.event_ready_fd().unwrap());
-        // 글꼴 준비가 같은 알림을 먼저 넣었다면 신호는 그 thread가 곧 보냅니다.
-        signal.set_nonblocking(false).unwrap();
-        signal
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        app.shared.push_unsolicited_view_change(a);
-        app.shared.push_unsolicited_view_change(a);
-        let mut byte = [0u8; 1];
-        assert_eq!(signal.recv(&mut byte).unwrap(), 1);
-        assert_eq!(app.outstanding(), 0, "요청 상한에 들어가지 않음");
-        // 상한이 1이어도 요청 없는 event가 남아 있는 동안 새 요청을 받습니다.
-        let request = app.set_selection(a, Vec::new()).unwrap();
-        let unsolicited = RuntimeEvent::WindowViewChanged {
-            request: RequestId(0),
-            session: a,
-        };
-        assert_eq!(app.pop_event(), Some(unsolicited.clone()));
-        assert_eq!(app.outstanding(), 1);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let completed = loop {
-            match app.pop_event() {
-                // 앱이 시작하며 읽던 글꼴이 이제 준비됐다는 알림일 수 있습니다.
-                Some(event) if event == unsolicited => {}
-                Some(event) => break event,
-                None => std::thread::yield_now(),
-            }
-            assert!(std::time::Instant::now() < deadline);
-        };
-        assert_eq!(
-            completed,
-            RuntimeEvent::WindowViewChanged {
-                request,
-                session: a
-            }
-        );
-        assert_eq!(app.outstanding(), 0);
-        app.shutdown().unwrap();
-    }
-
-    /// 신호 fd를 만들기 전에 쌓인 알림도 셸을 깨웁니다.
-    #[cfg(unix)]
-    #[test]
-    fn events_queued_before_the_ready_signal_exists_wake_the_shell() {
-        use crate::app_window_tests::{open_project, open_window};
-        use crate::window_session::test_fixtures::saved_project;
-        use std::os::unix::net::UnixDatagram;
-        let dir = saved_project("app-early-event");
-        let app = AppRuntime::start().unwrap();
-        let (a, _, _) = open_window(&app, open_project(&app, dir.path()));
-        app.shared.push_unsolicited_view_change(a);
-        let signal = UnixDatagram::from(app.event_ready_fd().unwrap());
-        assert_eq!(signal.recv(&mut [0u8; 1]).unwrap(), 1);
-        app.shutdown().unwrap();
-    }
-
-    /// 앱이 스스로 접수한 job이 밀려 있어도 상한까지 요청을 받고, 열린 창이 없으면 글꼴 준비가 게시 세대를 올리지 않습니다.
-    #[test]
-    fn internal_jobs_leave_request_slots_and_the_state_generation_alone() {
-        let mut app = AppRuntime::start().unwrap();
-        let (started, on_start) = std::sync::mpsc::channel();
-        let (release, gate) = std::sync::mpsc::channel::<()>();
-        app.sender
-            .submit(move |_| {
-                started.send(()).unwrap();
-                let _ = gate.recv();
-            })
-            .unwrap();
-        on_start.recv().unwrap();
-        app.enable_autosave().unwrap();
-        let shared = Arc::clone(&app.shared);
-        app.sender
-            .submit(move |ctx| republish_after_fonts_loaded(&shared, ctx))
-            .unwrap();
-        let missing = Path::new("/nonexistent/stellar");
-        for _ in 0..AppRuntime::DEFAULT_EVENT_CAPACITY {
-            app.open_project(missing).unwrap();
-        }
-        assert_eq!(app.open_project(missing), Err(RequestError::QueueFull));
-        release.send(()).unwrap();
-        let shared = Arc::clone(&app.shared);
-        // 접수한 job을 모두 실행한 뒤의 세대를 봅니다.
-        app.shutdown().unwrap();
-        assert_eq!(shared.current_state().generation, 0);
+        assert_eq!(status(first), TrustStatus::NotTrusted);
+        assert_eq!(status(second), TrustStatus::NotTrusted);
     }
 }

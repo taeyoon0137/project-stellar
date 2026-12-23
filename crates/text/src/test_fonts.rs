@@ -41,39 +41,6 @@ pub(crate) struct TestFont {
     pub weight_axis: Option<WeightAxis>,
 }
 
-/// 단위시험용 TrueType. 공백은 빈 contour, 'A'는 quadratic과 직선으로 구성된 1개 contour입니다.
-/// 폰트의 실제 bitstream을 거쳐 shaping 및 outline renderer 결과를 검사합니다.
-pub fn outline_test_font() -> Vec<u8> {
-    let spec = FontSpec::new(1000, 800, -200, 500)
-        .range(32, 32, |_| 250)
-        .range(65, 65, |_| 600);
-    let mut glyf = Vec::new();
-    // (0,0) → quadratic control (250,500) → (500,0), 그리고 시작점으로 닫기.
-    for n in [1i16, 0, 0, 500, 500, 2, 0] {
-        put_i16(&mut glyf, n);
-    }
-    glyf.extend_from_slice(&[1, 0, 1]);
-    for delta in [0i16, 250, 250, 0, 500, -500] {
-        put_i16(&mut glyf, delta);
-    }
-    glyf.push(0);
-    let mut loca = vec![0; 6];
-    put_u16(&mut loca, (glyf.len() / 2) as u16);
-    let family: Vec<_> = "Stellar Fixture".encode_utf16().collect();
-    let mut name = Vec::new();
-    for n in [0, 1, 18, 3, 1, 0x409, 1, (family.len() * 2) as u16, 0] {
-        put_u16(&mut name, n);
-    }
-    for character in family {
-        put_u16(&mut name, character);
-    }
-    spec.font().build_with_tables(BTreeMap::from([
-        (*b"glyf", glyf),
-        (*b"loca", loca),
-        (*b"name", name),
-    ]))
-}
-
 impl TestFont {
     /// SFNT bytes를 만듭니다.
     pub(crate) fn build(&self) -> Vec<u8> {
@@ -473,11 +440,6 @@ impl FontSpec {
         self
     }
 
-    /// 정의.
-    pub(crate) fn font(&self) -> &TestFont {
-        &self.font
-    }
-
     /// SFNT bytes.
     pub(crate) fn build(&self) -> Vec<u8> {
         self.font.build()
@@ -537,58 +499,4 @@ pub(crate) fn emoji_spec() -> FontSpec {
 /// `wght` 100..400..900 variable Latin 폰트. 최대값에서 모든 cmap glyph가 +100 넓어집니다.
 pub(crate) fn variable_latin_spec() -> FontSpec {
     latin_spec().weight_axis(100, 400, 900, |gid| if gid == 0 { 0 } else { 100 })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builds_are_deterministic_and_well_formed() {
-        let a = latin_liga_spec().build();
-        let b = latin_liga_spec().build();
-        assert_eq!(a, b);
-        // sfnt version과 table 수(head, hhea, maxp, hmtx, cmap, GSUB = 6).
-        assert_eq!(&a[0..4], &[0, 1, 0, 0]);
-        assert_eq!(u16::from_be_bytes([a[4], a[5]]), 6);
-        assert_eq!(latin_spec().glyph_of(u32::from('A')), 34);
-        assert_eq!(latin_spec().font().advances.len(), 96);
-        let variable = variable_latin_spec().build();
-        assert_eq!(u16::from_be_bytes([variable[4], variable[5]]), 7);
-    }
-
-    #[test]
-    fn every_fixture_font_loads_with_expected_coverage() {
-        use crate::shaping::{FontFace, LineMetrics};
-        let cases: [(FontSpec, char, char); 6] = [
-            (latin_spec(), 'A', '한'),
-            (latin_liga_spec(), 'f', '😀'),
-            (latin_rtl_spec(), 'م', '한'),
-            (cjk_spec(), '한', 'A'),
-            (emoji_spec(), '😀', 'A'),
-            (variable_latin_spec(), 'z', 'م'),
-        ];
-        for (spec, covered, uncovered) in cases {
-            let face = FontFace::from_bytes(spec.build(), 0).expect("합성 폰트 로드");
-            assert_eq!(
-                face.glyph_count() as usize,
-                spec.font().advances.len(),
-                "{covered}"
-            );
-            assert_eq!(
-                face.nominal_glyph(covered).map(|g| g.raw()),
-                Some(u32::from(spec.glyph_of(u32::from(covered))))
-            );
-            assert_eq!(face.nominal_glyph(uncovered), None);
-        }
-        let cjk = FontFace::from_bytes(cjk_spec().build(), 0).expect("cjk");
-        assert_eq!(
-            cjk.line_metrics(),
-            LineMetrics {
-                ascender: 880,
-                descender: -120,
-                line_gap: 100
-            }
-        );
-    }
 }

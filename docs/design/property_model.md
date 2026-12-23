@@ -55,7 +55,7 @@ W3C CSS 명세의 해당 모듈입니다(예: `[CSS Flexbox]`, `[CSS Grid]`, `[C
 | `none` | 변경 없음 | — |
 | `rename` | registry 표시 이름·semantic diff 표시 문자열만 바뀜 | metadata 변경, 파일 바이트 불변 |
 | `key` | 합성 key를 longhand key로 나눔(ADR-0024 결정 14) | 새 key 할당, 옛 key는 묶음 key로 유지, payload 바이트 불변, semantic snapshot 경로 갱신 [계획 IX.11.22] |
-| `semantic` | 저장 바이트는 그대로, 엔진 해석이 CSS로 바뀜 | 엔진 수정 + corpus·golden 갱신 |
+| `semantic` | 저장 바이트는 그대로, 엔진 해석이 CSS로 바뀜 | 엔진 수정 + 적합성 fixture·golden 갱신 |
 | `schema` | payload 구조가 바뀜 | 제품 문서 migration registry step + golden 갱신 [계획 IX.11.21, V.8.6] |
 
 ### 1.3 부분집합 규칙의 판정
@@ -125,7 +125,7 @@ positioned가 되므로 absolute 자식(Free 자식, 9.2절 overlay)의 containi
 ## 4. 레이아웃
 
 현재 레이아웃 어휘는 `crates/layout` 엔진 입력에만 있습니다(`input.rs` `LayoutNode`). 영속 record는
-IX.11.6이 CSS longhand로 정의합니다. 그래서 이 장의 migration은 대부분 `semantic`(엔진과 corpus
+IX.11.6이 CSS longhand로 정의합니다. 그래서 이 장의 migration은 대부분 `semantic`(엔진과 적합성 fixture
 갱신)이고 파일 migration은 없습니다.
 
 ### 4.1 container 방식
@@ -186,7 +186,7 @@ longhand로 바꾸는 근거입니다.
 - 지금 엔진은 main 축 Fill과 다른 FlexItem 값을 함께 쓰면 오류입니다. 엔진 입력이 CSS longhand가 되면 이
   오류 조건은 사라집니다.
 - `width: fit-content`는 CSS 의미(`min(max-content, max(min-content, stretch))`)를 따릅니다. 지금
-  HugContent 해석과 다른 경우는 IX.11.4·IX.11.5에서 corpus로 확인합니다.
+  HugContent 해석과 다른 경우는 IX.11.4·IX.11.5에서 적합성 fixture로 확인합니다.
 
 ### 4.4 Grid ↔ CSS Grid
 
@@ -393,7 +393,7 @@ registry 이름(`modifier_metadata.rs`, IX.11.2)은 CSS longhand가 하나로 �
 (`enabled`, `modifier-order`, `boolean-operation`, `boolean-operands`, `stroke-expand-width`, `corner-radius`,
 `shadow-color`, `shadow-offset-x`, `shadow-offset-y`, `shadow-blur`, `blur-radius`). 묶음 key `shadow-offset`(0x1092)의
 표시 문자열은 `shadow-offset-x, shadow-offset-y`입니다. 상태 열은 registry 매핑 상태와 같아야 합니다
-(`crates/document/src/css/registry.rs` test).
+(`crates/document/src/css/registry.rs`의 `registry_snapshot_matches_golden`이 registry 쪽 값을 고정).
 
 | Modifier(key) | CSS | 상태 | 차이·비고 | migration |
 |---|---|---|---|---|
@@ -633,8 +633,7 @@ CSS custom property 상속은 트리 아래로 값을 공급하는 메커니즘�
   문서 모델에 mode 필드가 없어(`crates/document/src/modifier.rs` `Mask`) 확인하지 못했습니다(15장 O14).
 - 기준 브라우저가 음수 남는 공간에서 `space-around`·`space-evenly`를 `safe center`로 처리하는지는
   확인하지 않았습니다(IX.11.8).
-- 지금 HugContent 해석이 CSS `fit-content`와 모든 경우에 같은지는 corpus로 비교하지 않았습니다.
-- 레이아웃 기본값을 CSS에 맞출 때 바뀌는 X.11.1 corpus fixture 수는 세지 않았습니다.
+- 지금 HugContent 해석이 CSS `fit-content`와 모든 경우에 같은지는 비교하지 않았습니다.
 - V.8 runner의 step은 chunk payload bytes를 받는 함수라(`crates/storage/src/migration/registry.rs`
   `MigrateFn`) payload 내부 필드 의미 변경을 다룰 수 있습니다. 다만 storage crate는 document에 의존하지
   않고 제품 open 경로에 registry가 연결되어 있지 않아 IX.11.21이 필요합니다(확인함).

@@ -643,6 +643,3 @@ impl Encoder<'_> {
         })))
     }
 }
-
-#[cfg(test)]
-mod tests;

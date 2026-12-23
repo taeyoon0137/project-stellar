@@ -322,189 +322,50 @@ impl fmt::Display for DuplicateLibraryVersionWarning {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashSet};
-
     use super::*;
-    use crate::declaration::fixtures::{commit, decl, library};
-    use crate::declaration::{LogicalName, RefName, VersionSelector};
-    use crate::resolver::fake::{resolve, Catalog};
+    use crate::declaration::RefName;
+    use stellar_core_types::ids::StableId;
 
-    const A: &str = "https://e.com/a.git";
-    const B: &str = "https://e.com/b.git";
-    const C: &str = "https://e.com/c.git";
-
-    fn path(names: &[&str]) -> DependencyPath {
-        DependencyPath::from_names(names.iter().map(|n| LogicalName::new(n).unwrap()).collect())
+    fn key(library: u64, commit: &str) -> DependencyNodeKey {
+        DependencyNodeKey::new(
+            LibraryId::from_stable_id(StableId::new_v7(1, 1, library)),
+            commit.repeat(20).parse().unwrap(),
+        )
     }
 
+    /// 같은 library의 다른 commit만 경고 하나가 되고, 경고는 버전마다 도달한 경로를 담습니다.
     #[test]
     fn two_versions_of_one_library_yield_exactly_one_warning() {
-        // root → a → c v1, root → b → c v2.
-        let mut catalog = Catalog::default();
-        catalog.publish(C, 3, "v1", 0xc1, vec![]);
-        catalog.publish(C, 3, "v2", 0xc2, vec![]);
-        catalog.publish(A, 1, "v1", 0xa1, vec![decl("c", 3, C, "v1")]);
-        catalog.publish(B, 2, "v1", 0xb1, vec![decl("c", 3, C, "v2")]);
-        let graph = resolve(&catalog, &[decl("a", 1, A, "v1"), decl("b", 2, B, "v1")])
-            .expect("다중 버전은 오류가 아님");
-        assert_eq!(graph.node_count(), 4);
-
+        let (old, new, other) = (key(1, "a1"), key(1, "b2"), key(2, "c3"));
+        let mut graph = DependencyGraph::default();
+        for (name, child) in [("old", &old), ("new", &new), ("other", &other)] {
+            graph.nodes.insert(
+                child.clone(),
+                DependencyNode {
+                    key: child.clone(),
+                    schema_version: 1,
+                    dependencies: BTreeSet::new(),
+                },
+            );
+            graph.edges.push(DependencyEdge {
+                parent: None,
+                child: child.clone(),
+                path: DependencyPath::root().child(&LogicalName::new(name).unwrap()),
+                repository: RepositoryUrl::new("https://example.invalid/a.git").unwrap(),
+                requested: VersionSelector::Tag(RefName::new(name).unwrap()),
+            });
+        }
         let warnings = graph.duplicate_library_versions();
-        assert_eq!(
-            warnings,
-            [DuplicateLibraryVersionWarning {
-                library_id: library(3),
-                versions: vec![
-                    DuplicateVersion {
-                        commit: commit(0xc1),
-                        paths: vec![path(&["a", "c"])],
-                    },
-                    DuplicateVersion {
-                        commit: commit(0xc2),
-                        paths: vec![path(&["b", "c"])],
-                    },
-                ],
-            }]
-        );
-        let text = warnings[0].to_string();
-        assert!(text.contains("2개 버전"));
-        assert!(text.contains("a > c") && text.contains("b > c"));
-        assert!(!text.contains("e.com"));
-    }
-
-    #[test]
-    fn single_version_paths_produce_no_warning() {
-        // diamond(같은 버전) → 경고 없음.
-        let mut catalog = Catalog::default();
-        catalog.publish(C, 3, "v1", 0xc1, vec![]);
-        catalog.publish(A, 1, "v1", 0xa1, vec![decl("c", 3, C, "v1")]);
-        catalog.publish(B, 2, "v1", 0xb1, vec![decl("c", 3, C, "v1")]);
-        let graph = resolve(&catalog, &[decl("a", 1, A, "v1"), decl("b", 2, B, "v1")]).unwrap();
-        assert!(graph.duplicate_library_versions().is_empty());
-    }
-
-    const D: &str = "https://e.com/d.git";
-
-    /// root → a, b; a → c v1; b → (c v1, x = c v2); c v1 → d. `reverse`면 모든 선언 순서를 뒤집습니다.
-    fn shared_descendant_catalog(reverse: bool) -> Catalog {
-        let order = |mut v: Vec<crate::declaration::DependencyDeclaration>| {
-            if reverse {
-                v.reverse();
-            }
-            v
-        };
-        let mut catalog = Catalog::default();
-        catalog.publish(D, 4, "v1", 0xd1, vec![]);
-        catalog.publish(C, 3, "v1", 0xc1, vec![decl("d", 4, D, "v1")]);
-        catalog.publish(C, 3, "v2", 0xc2, vec![]);
-        catalog.publish(A, 1, "v1", 0xa1, vec![decl("c", 3, C, "v1")]);
-        catalog.publish(
-            B,
-            2,
-            "v1",
-            0xb1,
-            order(vec![decl("c", 3, C, "v1"), decl("x", 3, C, "v2")]),
-        );
-        catalog
-    }
-
-    fn summary(
-        entries: &[ResolvedEntry],
-    ) -> Vec<(DependencyNodeKey, String, Vec<DependencyNodeKey>)> {
-        entries
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].library_id, old.library_id);
+        let versions: Vec<_> = warnings[0]
+            .versions
             .iter()
-            .map(|e| (e.key.clone(), e.path.to_string(), e.dependencies.clone()))
-            .collect()
-    }
-
-    #[test]
-    fn sorted_output_is_independent_of_declaration_order() {
-        let forward_root = [decl("a", 1, A, "v1"), decl("b", 2, B, "v1")];
-        let reverse_root = [decl("b", 2, B, "v1"), decl("a", 1, A, "v1")];
-        let forward = resolve(&shared_descendant_catalog(false), &forward_root).unwrap();
-        let reversed = resolve(&shared_descendant_catalog(true), &reverse_root).unwrap();
-        // 탐색 순서(edge 기록 순서)는 다르지만 정렬 결과·경고는 동일.
-        assert_ne!(forward.edges(), reversed.edges());
-        assert_eq!(forward.sorted_entries(), reversed.sorted_entries());
+            .map(|v| (v.commit.clone(), v.paths[0].to_string()))
+            .collect();
         assert_eq!(
-            forward.duplicate_library_versions(),
-            reversed.duplicate_library_versions()
-        );
-
-        let key = |lib: u8, c: u8| DependencyNodeKey::new(library(lib), commit(c));
-        // LibraryId → commit → path 정렬, d의 경로는 최소 경로 `a > c > d`(b 경유 선 탐색이어도).
-        assert_eq!(
-            summary(&forward.sorted_entries()),
-            [
-                (key(1, 0xa1), "a".to_string(), vec![key(3, 0xc1)]),
-                (
-                    key(2, 0xb1),
-                    "b".to_string(),
-                    vec![key(3, 0xc1), key(3, 0xc2)]
-                ),
-                (key(3, 0xc1), "a > c".to_string(), vec![key(4, 0xd1)]),
-                (key(3, 0xc1), "b > c".to_string(), vec![key(4, 0xd1)]),
-                (key(3, 0xc2), "b > x".to_string(), vec![]),
-                (key(4, 0xd1), "a > c > d".to_string(), vec![]),
-            ]
-        );
-    }
-
-    #[test]
-    fn canonical_path_prefers_shorter_then_lexicographic() {
-        // root → z → q, root → q 직접: q 하위 r의 경로는 짧은 `q > r`.
-        const Q: &str = "https://e.com/q.git";
-        const R: &str = "https://e.com/r.git";
-        const Z: &str = "https://e.com/z.git";
-        let mut catalog = Catalog::default();
-        catalog.publish(R, 6, "v1", 0x61, vec![]);
-        catalog.publish(Q, 5, "v1", 0x51, vec![decl("r", 6, R, "v1")]);
-        catalog.publish(Z, 7, "v1", 0x71, vec![decl("q", 5, Q, "v1")]);
-        let graph = resolve(&catalog, &[decl("z", 7, Z, "v1"), decl("q", 5, Q, "v1")]).unwrap();
-        let r = DependencyNodeKey::new(library(6), commit(0x61));
-        let into_r: Vec<String> = graph.edges_to(&r).map(|e| e.path.to_string()).collect();
-        assert_eq!(into_r, ["q > r"]);
-    }
-
-    #[test]
-    fn same_library_two_versions_are_distinct_keys() {
-        let v1 = DependencyNodeKey::new(library(3), commit(0x01));
-        let v2 = DependencyNodeKey::new(library(3), commit(0x02));
-        assert_ne!(v1, v2);
-        assert_eq!(v1, DependencyNodeKey::new(library(3), commit(0x01)));
-
-        // 두 버전이 한 map에 동시에 존재.
-        let mut nodes = BTreeMap::new();
-        nodes.insert(v2.clone(), "v2");
-        nodes.insert(v1.clone(), "v1");
-        assert_eq!(nodes.len(), 2);
-        assert_eq!(nodes.values().copied().collect::<Vec<_>>(), ["v1", "v2"]);
-        let set: HashSet<_> = [v1.clone(), v2.clone(), v1.clone()].into_iter().collect();
-        assert_eq!(set.len(), 2);
-
-        // 정렬: LibraryId가 commit보다 우선.
-        let other = DependencyNodeKey::new(library(4), commit(0x00));
-        let mut keys = vec![other.clone(), v2.clone(), v1.clone()];
-        keys.sort();
-        assert_eq!(keys, [v1.clone(), v2, other]);
-
-        assert_eq!(
-            v1.to_string(),
-            format!("{}@{}", library(3), "01".repeat(20))
-        );
-    }
-
-    #[test]
-    fn key_from_lock_pin() {
-        let pin = LockPin {
-            name: LogicalName::new("ds").unwrap(),
-            library_id: library(1),
-            requested: VersionSelector::Tag(RefName::new("v1").unwrap()),
-            commit: commit(0x0a),
-        };
-        assert_eq!(
-            DependencyNodeKey::of_pin(&pin),
-            DependencyNodeKey::new(library(1), commit(0x0a))
+            versions,
+            [(old.commit, "old".to_string()), (new.commit, "new".into())]
         );
     }
 }

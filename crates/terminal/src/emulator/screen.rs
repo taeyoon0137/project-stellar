@@ -284,14 +284,6 @@ impl Row {
         (self.cells, self.wrapped, self.combining)
     }
 
-    /// 테스트용: 0열부터 1칸 문자를 씁니다.
-    #[cfg(test)]
-    pub(crate) fn write_text(&mut self, text: &str) {
-        for (cell, ch) in self.cells.iter_mut().zip(text.chars()) {
-            cell.ch = ch;
-        }
-    }
-
     fn remove_combining(&mut self, start: usize, end: usize) {
         if !self.combining.is_empty() {
             self.combining

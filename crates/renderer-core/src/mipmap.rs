@@ -507,6 +507,3 @@ impl fmt::Display for TextureUploadError {
 }
 
 impl std::error::Error for TextureUploadError {}
-
-#[cfg(test)]
-mod tests;

@@ -558,6 +558,3 @@ impl<'v> EffectBuilder<'v> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

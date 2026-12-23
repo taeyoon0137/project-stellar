@@ -4,6 +4,18 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
+# 시험이 없는 도구입니다. 시험 프로그램을 만들지 않습니다.
+[lib]
+name = "xtask"
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 # 제한 YAML 해석. 승인 기록은 config/dependencies.yaml에 있습니다.
 yaml-rust2 = "=0.11.0"

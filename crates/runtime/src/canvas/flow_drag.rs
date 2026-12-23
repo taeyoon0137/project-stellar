@@ -582,6 +582,3 @@ pub(crate) fn flow_insert_key(
 pub(crate) fn is_flow_container(model: &DocumentModel, container: StableId) -> bool {
     model_style_set(model).is_ok_and(|set| container_axes(model, set, container).is_some())
 }
-
-#[cfg(test)]
-mod tests;

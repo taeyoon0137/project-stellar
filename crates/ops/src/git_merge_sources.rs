@@ -461,7 +461,3 @@ fn merge_interface(
         None => Ok(FileMergeOutcome::Deleted),
     }
 }
-
-#[cfg(test)]
-#[path = "git_merge_sources_tests.rs"]
-mod tests;

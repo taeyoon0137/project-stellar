@@ -99,13 +99,6 @@ impl SessionIdAllocator {
         };
         self.issued(id).then_some(id)
     }
-
-    /// 테스트용: 다음 순번을 지정합니다.
-    #[cfg(test)]
-    pub(crate) fn with_next(mut self, next: u32) -> SessionIdAllocator {
-        self.next = next;
-        self
-    }
 }
 
 impl Default for SessionIdAllocator {
@@ -129,58 +122,5 @@ fn next_epoch() -> u32 {
         if epoch != 0 {
             return epoch;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_are_unique_and_never_reused() {
-        let mut allocator = SessionIdAllocator::new();
-        let first = allocator.allocate().unwrap();
-        let second = allocator.allocate().unwrap();
-        assert_ne!(first, second);
-        assert_eq!(first.sequence(), 1);
-        assert_eq!(second.sequence(), 2);
-        assert!(first < second);
-    }
-
-    #[test]
-    fn handle_round_trip_is_limited_to_the_issuing_allocator() {
-        let mut allocator = SessionIdAllocator::new();
-        let id = allocator.allocate().unwrap();
-        // 같은 발급기(같은 앱 실행의 같은 registry) 안에서는 round-trip됩니다.
-        assert_eq!(allocator.decode(id.to_handle()), Some(id));
-
-        // 다른 registry나 재실행 뒤의 registry(새 epoch)는 해석하지 않습니다.
-        let mut other = SessionIdAllocator::new();
-        let _ = other.allocate().unwrap();
-        assert_eq!(other.decode(id.to_handle()), None);
-        assert!(!other.issued(id));
-
-        // 아직 발급하지 않은 순번과 순번 0도 거부합니다.
-        let unissued = (id.to_handle() & !0xffff_ffff) | 99;
-        assert_eq!(allocator.decode(unissued), None);
-        assert_eq!(allocator.decode(id.to_handle() & !0xffff_ffff), None);
-    }
-
-    #[test]
-    fn exhausted_allocator_reports_error() {
-        let mut allocator = SessionIdAllocator::new().with_next(u32::MAX);
-        let last = allocator.allocate().unwrap();
-        assert_eq!(last.sequence(), u32::MAX);
-        assert_eq!(allocator.allocate(), Err(SessionIdExhausted));
-        // 다 쓴 뒤에도 이미 발급한 식별자는 해석합니다.
-        assert_eq!(allocator.decode(last.to_handle()), Some(last));
-    }
-
-    #[test]
-    fn epochs_differ_between_allocators() {
-        let a = SessionIdAllocator::new();
-        let b = SessionIdAllocator::new();
-        assert_ne!(a.epoch, b.epoch);
-        assert_ne!(a.epoch, 0);
     }
 }

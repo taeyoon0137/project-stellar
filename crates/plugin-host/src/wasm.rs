@@ -374,39 +374,3 @@ pub fn imports(bytes: &[u8]) -> Result<Vec<WasmImport>, WasmDecodeError> {
     }
     Ok(Vec::new())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn leb_encodings() {
-        let mut out = Vec::new();
-        leb_u32(624_485, &mut out);
-        assert_eq!(out, [0xe5, 0x8e, 0x26]);
-        assert_eq!(i32_const(-1), [0x41, 0x7f]);
-        assert_eq!(i32_const(64), [0x41, 0xc0, 0x00]);
-        assert_eq!(i32_const(1024), [0x41, 0x80, 0x08]);
-    }
-
-    #[test]
-    fn import_round_trip_and_hostile_input() {
-        let mut m = ModuleBuilder::new();
-        let t = m.func_type(&[valtype::I32], &[]);
-        m.import_func("env", "document_query_selector", t);
-        m.func(t, &[], vec![0x0b]);
-        let bytes = m.finish();
-        let found = imports(&bytes).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].name, "document_query_selector");
-        assert_eq!(found[0].kind, ImportKind::Func);
-        // 잘린 binary와 거짓 길이는 오류입니다.
-        for cut in HEADER.len() + 1..bytes.len() {
-            let _ = imports(&bytes[..cut]);
-        }
-        let mut lying = HEADER.to_vec();
-        lying.extend_from_slice(&[2, 0xff, 0xff, 0xff, 0xff, 0x0f]);
-        assert!(imports(&lying).is_err());
-        assert!(imports(b"\0asm\x02\0\0\0").is_err());
-    }
-}

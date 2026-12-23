@@ -146,6 +146,6 @@ cargo run -p stellar-plugin-host --bin stellar-plugin-lint -- examples/plugins/w
 
 ## 검증
 
-- `node sdk/plugin/tests/wasm-runtime.mjs sdk/plugin/examples/compute.wasm`: loader, growth fixture, benchmark. Rust test
-  `crates/plugin-host/tests/sdk_wasm.rs`가 실행하고 예산(JS→WASM 호출 250 ns, 100,000값 batch 5 ms)과 비교합니다.
+- `node sdk/plugin/tests/wasm-runtime.mjs sdk/plugin/examples/compute.wasm`: loader, growth fixture, benchmark. 마지막 `RESULT`
+  줄의 측정값을 예산(JS→WASM 호출 250 ns, 100,000값 batch 5 ms)과 비교합니다. 자동으로 비교하는 테스트는 없습니다.
 - `deno check sdk/plugin/tests/typecheck.ts`: 선언과 사용 예 형식 검사.

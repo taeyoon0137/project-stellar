@@ -73,6 +73,3 @@ pub use trace::{MetalFrameTrace, MAX_FRAME_TRACES};
 
 /// backend 식별자.
 pub const BACKEND: &str = "metal";
-
-#[cfg(test)]
-mod tests;

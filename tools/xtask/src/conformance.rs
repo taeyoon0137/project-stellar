@@ -21,9 +21,6 @@ pub mod error_name;
 pub mod external;
 pub mod official;
 
-#[cfg(test)]
-mod tests;
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

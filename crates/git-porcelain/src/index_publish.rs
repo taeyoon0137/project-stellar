@@ -601,6 +601,8 @@ fn publish_inner(
         }
     };
     let protocol_git = protocol_runner(git)?;
+    #[cfg(all(test, target_os = "macos"))]
+    tests::run_before_lock();
     let result = protocol_git.run_with_checked_input(
         &argv([
             "-c",
