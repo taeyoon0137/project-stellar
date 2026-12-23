@@ -143,6 +143,7 @@ pub use crate::canvas::snap;
 pub use image_place::ImagePlacement;
 /// 속성 패널 행 게시와 CSS 값 편집(UX.2.2).
 pub mod inspector;
+mod library_properties;
 mod node_delete;
 mod node_duplicate;
 mod node_order;

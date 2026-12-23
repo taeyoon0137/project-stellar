@@ -66,6 +66,8 @@ use crate::core_types::property::PropertyPath;
 use crate::core_types::reference::ComponentRef;
 use crate::lock::APP_DATA_DIR;
 
+mod public_properties;
+pub use public_properties::{public_properties, set_public_color, PublicProperty};
 pub use stellar_dependencies::ref_resolution::LibraryGraphInstance;
 pub use stellar_project::library_git::StorageSha256;
 pub use stellar_project::library_guard::LibraryGuardRejection;
