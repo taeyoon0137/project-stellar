@@ -165,7 +165,7 @@ pub use stellar_project::autosave::schedule::AutosaveStatus;
 pub mod gc;
 
 use crate::app_command::AppCommand;
-use crate::command_queue::QueueCapacity;
+use crate::command_queue::{CommandPriority, QueueCapacity};
 use crate::document_thread::{
     DocumentContext, DocumentLoopStats, DocumentSender, DocumentThread, DocumentThreadError,
     SubmitError,
@@ -1466,6 +1466,10 @@ fn republish_after_fonts_loaded(shared: &AppShared, ctx: &mut DocumentContext) {
         .collect();
     // 창끼리 공유하던 목록도 대체 글꼴로 평가했으므로 함께 버립니다.
     sessions.shared_scenes.clear();
+    // 다시 그릴 창이 없으면 게시 세대를 올리지 않습니다.
+    if sessions.windows.is_empty() {
+        return;
+    }
     shared.publish_state(build_state(ctx));
     for session in dropped {
         shared.push_unsolicited_view_change(session);
@@ -1908,6 +1912,10 @@ impl AppRuntime {
     /// 완료 event를 꺼내지 않은 요청 수 기본 상한.
     pub const DEFAULT_EVENT_CAPACITY: usize = 1024;
 
+    /// 앱이 스스로 접수하는 job(자동 저장 설정, 글꼴 준비 등)이 쓰는 command lane 자리. 이 자리가 없으면 상한 안의
+    /// 요청이 거부될 수 있습니다.
+    const INTERNAL_COMMAND_CAPACITY: usize = 64;
+
     /// drop(셸 FFI destroy)이 document thread 종료를 기다리는 최대 시간.
     pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -1916,7 +1924,14 @@ impl AppRuntime {
 
     /// 기본 설정으로 시작합니다(document thread 생성).
     pub fn start() -> Result<AppRuntime, DocumentThreadError> {
-        AppRuntime::start_with(QueueCapacity::default(), AppRuntime::DEFAULT_EVENT_CAPACITY)
+        let lanes = QueueCapacity::default();
+        let capacity = QueueCapacity::new(
+            lanes.get(CommandPriority::Input),
+            AppRuntime::DEFAULT_EVENT_CAPACITY + AppRuntime::INTERNAL_COMMAND_CAPACITY,
+            lanes.get(CommandPriority::Background),
+        )
+        .expect("lane 용량은 모두 1 이상");
+        AppRuntime::start_with(capacity, AppRuntime::DEFAULT_EVENT_CAPACITY)
     }
 
     /// lane 용량과 event 상한을 지정해 시작합니다. `event_capacity`가 0이면 1로 올립니다.
@@ -2402,7 +2417,7 @@ impl AppRuntime {
     ///
     /// 신호 하나는 1 byte이고, 셸은 깨어나면 남은 신호를 모두 읽은 뒤 [`AppRuntime::poll_event`]로 event를
     /// 꺼냅니다. 신호는 event 수가 아니라 "꺼낼 것이 있을 수 있음"입니다. 여러 번 부르면 같은 socket을 공유하는
-    /// 새 fd를 돌려줍니다.
+    /// 새 fd를 돌려줍니다. 처음 부르기 전에 쌓인 요청 없는 event가 있으면 바로 읽을 수 있습니다.
     #[cfg(unix)]
     pub fn event_ready_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
         use std::os::unix::net::UnixDatagram;
@@ -2415,6 +2430,10 @@ impl AppRuntime {
             let (reader, writer) = UnixDatagram::pair()?;
             reader.set_nonblocking(true)?;
             writer.set_nonblocking(true)?;
+            // 신호가 없던 동안 쌓인 event입니다. 같은 event는 더해지지 않으므로 여기서 알리지 않으면 셸이 깨지 않습니다.
+            if (self.shared.outbox().iter()).any(|event| event.request() == RequestId(0)) {
+                let _ = writer.send(&[1]);
+            }
             *slot = Some((reader, writer));
         }
         let (reader, _) = slot.as_ref().expect("방금 만든 신호");
@@ -2947,7 +2966,11 @@ mod tests {
         let app = AppRuntime::start_with(QueueCapacity::default(), 1).unwrap();
         let (a, _, _) = open_window(&app, open_project(&app, dir.path()));
         let signal = UnixDatagram::from(app.event_ready_fd().unwrap());
-        signal.set_nonblocking(true).unwrap();
+        // 글꼴 준비가 같은 알림을 먼저 넣었다면 신호는 그 thread가 곧 보냅니다.
+        signal.set_nonblocking(false).unwrap();
+        signal
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         app.shared.push_unsolicited_view_change(a);
         app.shared.push_unsolicited_view_change(a);
         let mut byte = [0u8; 1];
@@ -2959,15 +2982,17 @@ mod tests {
             request: RequestId(0),
             session: a,
         };
-        assert_eq!(app.pop_event(), Some(unsolicited));
+        assert_eq!(app.pop_event(), Some(unsolicited.clone()));
         assert_eq!(app.outstanding(), 1);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let completed = loop {
-            if let Some(event) = app.pop_event() {
-                break event;
+            match app.pop_event() {
+                // 앱이 시작하며 읽던 글꼴이 이제 준비됐다는 알림일 수 있습니다.
+                Some(event) if event == unsolicited => {}
+                Some(event) => break event,
+                None => std::thread::yield_now(),
             }
             assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
         };
         assert_eq!(
             completed,
@@ -2978,5 +3003,51 @@ mod tests {
         );
         assert_eq!(app.outstanding(), 0);
         app.shutdown().unwrap();
+    }
+
+    /// 신호 fd를 만들기 전에 쌓인 알림도 셸을 깨웁니다.
+    #[cfg(unix)]
+    #[test]
+    fn events_queued_before_the_ready_signal_exists_wake_the_shell() {
+        use crate::app_window_tests::{open_project, open_window};
+        use crate::window_session::test_fixtures::saved_project;
+        use std::os::unix::net::UnixDatagram;
+        let dir = saved_project("app-early-event");
+        let app = AppRuntime::start().unwrap();
+        let (a, _, _) = open_window(&app, open_project(&app, dir.path()));
+        app.shared.push_unsolicited_view_change(a);
+        let signal = UnixDatagram::from(app.event_ready_fd().unwrap());
+        assert_eq!(signal.recv(&mut [0u8; 1]).unwrap(), 1);
+        app.shutdown().unwrap();
+    }
+
+    /// 앱이 스스로 접수한 job이 밀려 있어도 상한까지 요청을 받고, 열린 창이 없으면 글꼴 준비가 게시 세대를 올리지 않습니다.
+    #[test]
+    fn internal_jobs_leave_request_slots_and_the_state_generation_alone() {
+        let mut app = AppRuntime::start().unwrap();
+        let (started, on_start) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        app.sender
+            .submit(move |_| {
+                started.send(()).unwrap();
+                let _ = gate.recv();
+            })
+            .unwrap();
+        on_start.recv().unwrap();
+        app.enable_autosave().unwrap();
+        let shared = Arc::clone(&app.shared);
+        app.sender
+            .submit(move |ctx| republish_after_fonts_loaded(&shared, ctx))
+            .unwrap();
+        let missing = Path::new("/nonexistent/stellar");
+        for _ in 0..AppRuntime::DEFAULT_EVENT_CAPACITY {
+            app.open_project(missing).unwrap();
+        }
+        assert_eq!(app.open_project(missing), Err(RequestError::QueueFull));
+        release.send(()).unwrap();
+        let shared = Arc::clone(&app.shared);
+        // 접수한 job을 모두 실행한 뒤의 세대를 봅니다.
+        app.shutdown().unwrap();
+        assert_eq!(shared.current_state().generation, 0);
     }
 }

@@ -258,25 +258,11 @@ mod watch_tests {
         app.sender.submit(|_| {}).unwrap().wait().unwrap();
     }
 
-    /// 감시가 켜진 뒤의 다음 완료 event. 감시 thread가 원본 변경을 보고 보낸 요청 없는 view 변경(request 0)은
-    /// 테스트 요청과 순서가 정해지지 않으므로 건너뜁니다.
-    fn next_requested_event(app: &AppRuntime) -> RuntimeEvent {
-        loop {
-            match next_event(app) {
-                RuntimeEvent::WindowViewChanged {
-                    request: RequestId(0),
-                    ..
-                } => {}
-                event => return event,
-            }
-        }
-    }
-
     #[cfg(target_os = "macos")]
     fn close_watched(app: &AppRuntime, session: WindowSessionHandle) {
         let request = app.close_window_session(session).unwrap();
         assert_eq!(
-            next_requested_event(app),
+            next_event(app),
             RuntimeEvent::WindowSessionClosed { request, session }
         );
     }
@@ -340,7 +326,7 @@ mod watch_tests {
             let (a, _, _) = open_window(&app, project);
             let request = app.reload_canvas_components(a).unwrap();
             assert_eq!(
-                next_requested_event(&app),
+                next_event(&app),
                 RuntimeEvent::WindowViewChanged {
                     request,
                     session: a

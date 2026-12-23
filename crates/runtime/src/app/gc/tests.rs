@@ -1,7 +1,7 @@
 //! 유휴 cache GC 일정 시험(ADR-0138 결정 2).
 
 use super::*;
-use crate::app_window_tests::{next_solicited, open_project, open_window};
+use crate::app_window_tests::{next_event, open_project, open_window};
 use crate::window_session::test_fixtures::{identity, rename, saved_project, TempDir};
 use stellar_storage::gc::retention::RetentionPolicy;
 
@@ -32,7 +32,7 @@ fn use_lock_dir(app: &AppRuntime, session: WindowSessionHandle, locks: &Path) {
         })
         .unwrap();
     assert!(matches!(
-        next_solicited(app),
+        next_event(app),
         RuntimeEvent::WindowViewChanged { request: got, .. } if got == request
     ));
 }
@@ -76,7 +76,7 @@ fn edit(app: &AppRuntime, session: WindowSessionHandle, command: u64, name: &str
         })
         .unwrap();
     assert!(matches!(
-        next_solicited(app),
+        next_event(app),
         RuntimeEvent::WindowViewChanged { request: got, .. } if got == request
     ));
 }
@@ -84,7 +84,7 @@ fn edit(app: &AppRuntime, session: WindowSessionHandle, command: u64, name: &str
 fn save(app: &AppRuntime, session: WindowSessionHandle) {
     let request = app.save_now(session).unwrap();
     assert!(matches!(
-        next_solicited(app),
+        next_event(app),
         RuntimeEvent::WindowSessionSaved { request: got, written: true, .. } if got == request
     ));
 }
@@ -171,7 +171,7 @@ fn idle_gc_and_save_now_exclude_each_other_through_the_same_lock() {
     // 같은 잠금이라 Save Now도 실패합니다(편집은 메모리에 남음).
     edit(&app, a, 701, "잠금 중");
     let request = app.save_now(a).unwrap();
-    match next_solicited(&app) {
+    match next_event(&app) {
         RuntimeEvent::RequestFailed {
             request: got,
             failure,

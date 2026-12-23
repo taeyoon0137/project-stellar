@@ -571,7 +571,7 @@ mod tests {
         // lease 승인은 기다리고, scrub이 끝나면 표시를 풀고 다시 시도해 획득합니다.
         use crate::agent_edit::AgentWindow;
         use crate::agent_wait::{PendingStatus, PendingTarget};
-        use crate::app_window_tests::{next_solicited, open_project, open_window};
+        use crate::app_window_tests::{next_event, open_project, open_window};
         use crate::window_session::test_fixtures::locks_at;
         use stellar_agent_edit::agent_history::SessionOrigin;
         use stellar_agent_edit::lease::{LeaseState, LeaseTargets};
@@ -619,7 +619,7 @@ mod tests {
                     phase,
                 )
                 .unwrap();
-            match next_solicited(&app) {
+            match next_event(&app) {
                 RuntimeEvent::WindowViewChanged { request: got, .. } => assert_eq!(got, request),
                 other => panic!("속성 편집 실패: {other:?}"),
             }

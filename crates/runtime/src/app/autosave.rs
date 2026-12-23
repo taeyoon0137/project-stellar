@@ -1194,16 +1194,6 @@ mod tests {
         }
     }
 
-    /// 요청 없는 표시 변경 event(외부 변경 반영)를 건너뛴 다음 완료 event.
-    pub(super) fn next_solicited(app: &AppRuntime) -> RuntimeEvent {
-        loop {
-            let event = next_event(app);
-            if event.request() != RequestId(0) {
-                return event;
-            }
-        }
-    }
-
     fn edit(app: &AppRuntime, session: WindowSessionHandle, command: u64, name: &str) {
         let name = name.to_string();
         let request = app
@@ -1215,7 +1205,7 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(
-            next_solicited(app),
+            next_event(app),
             RuntimeEvent::WindowViewChanged { request: got, .. } if got == request
         ));
     }
@@ -1415,7 +1405,7 @@ mod tests {
         // 창을 닫을 때의 Save Now는 같은 stale을 셸에 돌려줍니다(셸의 닫기 선택 D6).
         let request = app.save_now(b).unwrap();
         assert!(matches!(
-            next_solicited(&app),
+            next_event(&app),
             RuntimeEvent::RequestFailed { request: got, failure: RequestFailure::SaveStale, .. }
                 if got == request
         ));

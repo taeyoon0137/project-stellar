@@ -11,8 +11,8 @@ use crate::app::{
 };
 use crate::window_session::test_fixtures::{saved_project, sid, unsaved_project};
 
-/// 다음 완료 event를 최대 5초 기다립니다.
-pub(crate) fn next_event(app: &AppRuntime) -> RuntimeEvent {
+/// 요청 없는 표시 변경까지 포함해 다음 event를 최대 5초 기다립니다.
+pub(crate) fn next_any_event(app: &AppRuntime) -> RuntimeEvent {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(event) = app.pop_event() {
@@ -23,10 +23,11 @@ pub(crate) fn next_event(app: &AppRuntime) -> RuntimeEvent {
     }
 }
 
-/// 다음 요청 완료 event를 기다립니다. 그 사이의 요청 없는 표시 변경(글꼴 읽기 완료 등)은 건너뜁니다.
-pub(crate) fn next_solicited(app: &AppRuntime) -> RuntimeEvent {
+/// 다음 요청 완료 event를 기다립니다. 글꼴 읽기 완료 같은 요청 없는 표시 변경은 언제든 올 수 있으므로(ADR-0067 §5)
+/// 건너뜁니다.
+pub(crate) fn next_event(app: &AppRuntime) -> RuntimeEvent {
     loop {
-        let event = next_event(app);
+        let event = next_any_event(app);
         if event.request() != RequestId(0) {
             return event;
         }
@@ -35,8 +36,7 @@ pub(crate) fn next_solicited(app: &AppRuntime) -> RuntimeEvent {
 
 pub(crate) fn open_project(app: &AppRuntime, root: &Path) -> ProjectSessionId {
     let request = app.open_project(root).unwrap();
-    // 앞서 연 창의 글꼴 읽기 완료 같은 요청 없는 표시 변경은 언제든 올 수 있습니다(ADR-0067 §5). 건너뜁니다.
-    match next_solicited(app) {
+    match next_event(app) {
         RuntimeEvent::ProjectOpened {
             request: got,
             project,
@@ -55,17 +55,7 @@ pub(crate) fn open_window(
     project: ProjectSessionId,
 ) -> (WindowSessionHandle, StableId, u64) {
     let request = app.open_window_session(project).unwrap();
-    // 글꼴 읽기 완료 같은 요청 없는 표시 변경은 언제든 올 수 있습니다(ADR-0067 §5). 열기 완료 event까지 건너뜁니다.
-    let event = loop {
-        match next_event(app) {
-            RuntimeEvent::WindowViewChanged {
-                request: RequestId(0),
-                ..
-            } => continue,
-            event => break event,
-        }
-    };
-    match event {
+    match next_event(app) {
         RuntimeEvent::WindowSessionOpened {
             request: got,
             project: owner,
