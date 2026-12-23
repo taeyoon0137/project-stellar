@@ -202,7 +202,7 @@ Omit the hash only for a new ID. For an update, append the entire `result.hash` 
 - An empty `notice: ""` leaves the wording undecided. Omit `notice` for no message. `retry: same-call` points to the same call site.
 - A missing verification definition produces `missing-target` and the call ID in `issues`. `not-directly-declared` marks an outcome that neither the definition nor a Flow below it can produce.
 - Keep the same `id` when moving a source into a subfolder of `design/flows/` or renaming it. In `show` and `put`, `targets` lists each directly called definition once with its current name, path and hash. For a broken link, use the call ID and the zero-based `source_field` in `issues`, such as `calls[0].target`.
-- This command is local to the CLI. It grants no access to app sessions, MCP or task skills.
+- Headless MCP can [list, read and compare saved Flows](#mcp-flows "Read saved Flows through MCP"). Only the CLI writes them. App sessions and task skills have no access.
 
 <a id="flow-notice"></a>
 
@@ -436,6 +436,23 @@ These are the key response fields from an isolated trusted project at [commit `b
 To read another page, pass the returned `next_cursor` as `cursor` on the same document URI.
 A `null` value for `next_cursor` marks the last page. This mode reads only saved data.
 It never exposes the current editor selection or unsaved edits.
+
+<a id="mcp-flows"></a>
+
+### Read saved Flows
+
+In the same headless session, `document.flow_handoff` reads the files that `stellar flow-source` reads. It never writes, and sessions attached to the app do not have it.
+
+```jsonl
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"limit":100}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952"}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952","scenario":"0195c530-3acd-7bc1-8414-c213f61cb962"}}}
+```
+
+- Without `flow`, `flows` lists the ID, name, path and hash of each Flow. Pass `next_cursor` as `cursor` for the next page. If any Flow in the list changes, start over from the first page.
+- With `flow`, the result adds the whole `source`.
+- With `flow` and `scenario`, the result is the same [comparison](#flow-compare "Compare a Scenario with its path") as in the CLI. The optional `visit` number narrows the listed rows.
+- A source or comparison over 384 KiB returns `too-large`. Read it with the CLI.
 
 ### Query project components
 

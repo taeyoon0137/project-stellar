@@ -156,6 +156,23 @@ pub const APPLY_COMMANDS: ToolDef = ToolDef {
     grant: Permission::Apply,
 };
 
+/// 저장된 Flow 목록·원본·Scenario 비교(`stellar flow-source list|show|compare`와 같은 ops 읽기).
+pub const FLOW_HANDOFF: ToolDef = ToolDef {
+    name: "document.flow_handoff",
+    title: "Flow handoff",
+    description: "저장된 Flow 목록을 페이지로 읽습니다. flow를 주면 그 Flow의 원본을, scenario까지 주면 기대와 실제 방문의 비교를 돌려줍니다. visit는 0부터 세는 방문 번호로 표시할 줄만 좁힙니다(실행하거나 쓰지 않음)",
+    input_schema: concat!(
+        r#"{"type":"object","additionalProperties":false,"properties":{"flow":{"type":"string"},"scenario":{"type":"string"},"visit":{"type":"integer","minimum":0},"#,
+        page_args!(),
+        r#"}}"#
+    ),
+    read_only: true,
+    destructive: false,
+    idempotent: true,
+    availability: Availability::HeadlessOnly,
+    grant: Permission::Read,
+};
+
 /// 다중 파일 텍스트 원본에서 node의 파일·줄 범위(`stellar query --source-span`).
 pub const SOURCE_SPAN: ToolDef = ToolDef {
     name: "document.source_span",
@@ -286,6 +303,7 @@ pub const DOCUMENT_TOOLS: &[ToolDef] = &[
     DIAGNOSTICS,
     PROPOSE_COMMANDS,
     APPLY_COMMANDS,
+    FLOW_HANDOFF,
     SOURCE_SPAN,
     EXPORT_WEB_FRAME,
     EXPORT_PNG,
