@@ -164,8 +164,8 @@ Rectangle은 node ID를 포함한 `browser-rectangle-curve` 경고를 반환합�
 평가해 그 node 속성에 얹습니다. profile이 없으면 profile 없음 환경입니다. 기본 profile을 쓰면 선택 root에
 `target-profile` 정보 진단(오류 아님)을 냅니다. Binding이 읽는 다른 속성 값과 평가 실패 때의 대체 값은 문서 저장
 값이고, 실패한 Binding은 그 node의 `binding-evaluation-failed` 오류입니다. 서로를 읽는 순환에 있는 Binding도 그
-Binding만 실패이고 다른 Binding은 평가합니다(선택 root 오류가 아님). 토큰 registry는 아직 이 경로에 연결되지 않아
-토큰을 읽는 Binding은 평가 실패입니다. 흐름 배치가 읽는 속성(크기·표시 여부 등)의 Binding 값은 `layout-input-value`
+Binding만 실패이고 다른 Binding은 평가합니다(선택 root 오류가 아님). 프로젝트 토큰은 먼저 풀어
+그 값을 씁니다([ADR-0219](../adr/ADR-0219-resolve-project-tokens-in-one-place.md)). 값이 없는 토큰을 읽는 Binding은 평가 실패입니다. 흐름 배치가 읽는 속성(크기·표시 여부 등)의 Binding 값은 `layout-input-value`
 오류입니다. 인스턴스 node를 대상으로 한 Binding도 같은 규칙입니다. 인스턴스는 공통 필드(표시 여부·잠금·이름)만 속성이라
 그 밖의 값은 `unwritable-value` 오류입니다. 값 규칙은 캔버스·`render`·조회와 같은 함수입니다.
 native 내보내기(`stellar export swiftui|appkit|compose`)는 같은 투영에 대상의 내장 profile 환경을 넘깁니다.

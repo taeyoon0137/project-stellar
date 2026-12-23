@@ -5,15 +5,18 @@ pub mod text;
 use std::sync::Arc;
 
 pub use shape::CanvasShapePath;
+use stellar_commands::detach::RegistryValues;
 use stellar_commands::view_tabs::CanvasViewport;
 use stellar_core_types::color::Color;
 use stellar_core_types::ids::StableId;
 use stellar_core_types::revision::DocumentRevision;
 use stellar_core_types::value::Transform2D;
+use stellar_document::component::final_values::{apply_scene_values, SceneValueIndex};
 use stellar_document::frame::Clipping;
 use stellar_document::image::FitMode;
 use stellar_document::model::DocumentModel;
 use stellar_document::records::NodePayload;
+use stellar_ops::node_values::ProjectValues;
 use stellar_scene::bounds::Aabb;
 use stellar_scene::builder::{FragmentInput, FrameClipInput, NodeInput, SceneBuilder};
 use stellar_scene::node::{CornerRadii, RectPrimitive, SceneContent};
@@ -137,6 +140,15 @@ pub(crate) struct CanvasComponentLibrary {
     /// 읽을 때 쓴 symlink 정책. 신뢰를 철회하면 외부 target을 읽은 결과를 버립니다.
     pub(crate) access: stellar_ops::component_source::ExternalAccess,
     pub(crate) definitions: stellar_document::component::definition::ComponentLibrary,
+    /// The tokens and the profile that bindings read, from the same read as the definitions.
+    pub(crate) values: ProjectValues,
+}
+
+impl CanvasComponentLibrary {
+    /// Two reads with the same key draw the same scene.
+    fn scene_key(&self) -> (ContentHash, ContentHash) {
+        (self.source_hash, self.values.hash())
+    }
 }
 
 /// 게시한 scene의 재사용 조건: 문서 revision, 활성 View, 진행 중 Text 조합(token, 갱신 순번).
@@ -180,7 +192,7 @@ struct SharedSceneKey {
     manifest: ContentHash,
     document: StableId,
     view: StableId,
-    library: Option<ContentHash>,
+    library: Option<(ContentHash, ContentHash)>,
 }
 
 impl SharedScenes {
@@ -273,7 +285,7 @@ impl CanvasCache {
     }
 
     /// `order`에 시작한 읽기 결과로 정의 집합을 바꿉니다. 더 늦게 시작한 읽기가 이미 반영됐으면 버립니다.
-    /// 원본 hash가 바뀌었으면 true입니다.
+    /// 정의나 토큰·profile의 hash가 바뀌었으면 true입니다.
     pub(crate) fn update_library(
         &mut self,
         order: LibraryOrder,
@@ -306,7 +318,7 @@ impl CanvasCache {
 
     fn replace_library(&mut self, next: Option<Arc<CanvasComponentLibrary>>) -> bool {
         let changed =
-            self.library.as_ref().map(|v| v.source_hash) != next.as_ref().map(|v| v.source_hash);
+            self.library.as_ref().map(|v| v.scene_key()) != next.as_ref().map(|v| v.scene_key());
         if changed {
             self.latest = None;
         }
@@ -339,7 +351,7 @@ impl CanvasCache {
                 manifest: loaded.manifest_hash,
                 document: state.model().document_id(),
                 view,
-                library: self.library.as_ref().map(|library| library.source_hash),
+                library: self.library.as_ref().map(|library| library.scene_key()),
             });
         if let Some(scene) = key.as_ref().and_then(|key| shared.get(key)) {
             self.latest = Some((scene_key, scene.clone()));
@@ -356,10 +368,15 @@ impl CanvasCache {
         self.fonts
             .sync_registrations(&model.definition().text_styles);
         self.saved_text.begin_view(&model.definition().text_styles);
+        let library = self.library.as_deref();
+        let values = library
+            .map(|v| v.values.scene_values(model, Some(&v.definitions), root))
+            .unwrap_or_default();
         let scene = Arc::new(CanvasScene::with_library(
             model,
             root,
-            self.library.as_ref().map(|v| &v.definitions),
+            library.map(|v| &v.definitions),
+            &values,
             Some((
                 session.identity().canonical_target(),
                 &mut self.fonts,
@@ -518,6 +535,7 @@ impl CanvasScene {
         model: &DocumentModel,
         root: StableId,
         library: Option<&stellar_document::component::definition::ComponentLibrary>,
+        values: &SceneValueIndex,
         mut fonts: Option<(
             &std::path::Path,
             &mut text::document::FontCache,
@@ -552,7 +570,13 @@ impl CanvasScene {
             if !fields.visible {
                 continue;
             }
-            let payload = model.payload(id);
+            // The same binding values as exports (ADR-0163). A value that layout reads keeps the stored one.
+            let bound = values.node(id).and_then(|values| {
+                let mut record = model.record(id)?;
+                apply_scene_values(&mut record, Some(values), &RegistryValues);
+                Some(record.payload)
+            });
+            let payload = bound.as_ref().or_else(|| model.payload(id));
             if let Some(NodePayload::Text(stored)) = payload {
                 let payload = text
                     .filter(|t| t.node == id && t.new_in.is_none())

@@ -333,9 +333,14 @@ fn token_aliases_resolve_and_broken_tokens_stay_local() {
     let values = snapshot_values(&snapshot, &model, None, fixture::id(10), None).unwrap();
     let outcome = |path: &PropertyPath| values.bindings.get(path).unwrap();
     assert_eq!(outcome(&ink).value, Some(Some(red.clone())));
-    assert_eq!(outcome(&paths[0]).value, Some(Some(red)));
+    assert_eq!(outcome(&paths[0]).value, Some(Some(red.clone())));
     assert!(outcome(&paths[1]).failure.is_some());
     assert!(outcome(&paths[2]).failure.is_some());
+    let site = crate::context::ContextSite::scene(fixture::id(11));
+    let report = crate::context::read_snapshot_context(&snapshot, fixture::id(1), Some(&site));
+    let resolved = report.unwrap().site.unwrap().resolutions.remove(0);
+    let text = stellar_project::document_io::source_v4::context::value_text(&red);
+    assert_eq!((resolved.value, resolved.error), (text, None));
 }
 
 /// A Variant export draws the Variant's color, next to a binding the Variant does not touch, without a confirmation.

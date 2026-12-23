@@ -820,8 +820,14 @@ pub fn node_values(
     let library = crate::component_source::resolved_library(snapshot)
         .ok()
         .map(|(library, _)| library);
-    let inputs = crate::node_values::view_values(&model, library.as_ref(), root, profile.as_ref())
-        .map_err(QueryError::Projection)?;
+    let inputs = crate::node_values::snapshot_values(
+        snapshot,
+        &model,
+        library.as_ref(),
+        root,
+        profile.as_ref(),
+    )
+    .map_err(QueryError::Projection)?;
     let scene = SceneValueIndex::build(
         std::iter::empty(),
         Some(&inputs.bindings),

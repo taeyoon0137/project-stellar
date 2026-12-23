@@ -20,12 +20,14 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use stellar_commands::change::node_keys;
 use stellar_commands::detach::RegistryValues;
 use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::component::final_values::{
-    BaseValues, BindingValues, PropertyLinks, UnappliedReason, UnappliedValue, ValueInputs,
-    ValueRegistry, ValueSource,
+    BaseValues, BindingValues, PropertyLinks, SceneValueIndex, UnappliedReason, UnappliedValue,
+    ValueInputs, ValueRegistry, ValueSource,
 };
+use stellar_document::context::resolve::{ContextInputs, ContextSite};
 use stellar_document::expressions::ast::{ExprNode, ExpressionAst, NodePayload, ReferenceTarget};
 use stellar_document::expressions::ast_eval::evaluate_ast;
 use stellar_document::expressions::environment::{key_info, EvaluationEnvironment, ALL_KEYS};
@@ -35,6 +37,7 @@ use stellar_project::document_io::source_v4::token::{self, ComputedTokenSource, 
 use stellar_prototype::presentation::{
     environment_from_codes, evaluate_scene_bindings, model_bindings, SceneBindingInputs,
 };
+use stellar_storage::hash::ContentHash;
 use stellar_target_profile::environment::ProfileEnvironment;
 use stellar_target_profile::spec::TargetProfile;
 
@@ -261,6 +264,97 @@ fn project_token_sets(snapshot: &ProjectSnapshot) -> Vec<TokenSetSource> {
         .collect()
 }
 
+fn reads_any_token(model: &DocumentModel) -> bool {
+    let mut provided = model.context().provisions();
+    model.all_bindings().any(|b| reads_token(&b.source)) || provided.any(|p| reads_token(p.value()))
+}
+
+/// What the saved bindings of a project read outside a document: its tokens and its default Target Profile. The app canvas
+/// keeps one copy and evaluates unsaved edits against it.
+#[derive(Debug, Clone)]
+pub struct ProjectValues {
+    tokens: Vec<TokenSetSource>,
+    profile: Option<TargetProfile>,
+    hash: ContentHash,
+}
+
+/// Two copies with the same content give the same values.
+impl PartialEq for ProjectValues {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
+}
+
+impl Eq for ProjectValues {}
+
+impl ProjectValues {
+    /// Reads the tokens and the profile of `snapshot`. A profile that cannot be used counts as no profile, as in value
+    /// queries.
+    pub fn read(snapshot: &ProjectSnapshot) -> ProjectValues {
+        let tokens = project_token_sets(snapshot);
+        let profile = project_profile(snapshot).ok().flatten();
+        let hash = ContentHash::compute(format!("{tokens:?}{profile:?}").as_bytes());
+        ProjectValues {
+            tokens,
+            profile,
+            hash,
+        }
+    }
+
+    /// Changes with the content.
+    pub fn hash(&self) -> ContentHash {
+        self.hash
+    }
+
+    /// The binding values of each element below `root`. Empty for a document without bindings.
+    pub fn scene_values(
+        &self,
+        model: &DocumentModel,
+        library: Option<&ComponentLibrary>,
+        root: StableId,
+    ) -> SceneValueIndex {
+        if model.all_bindings().next().is_none() {
+            return SceneValueIndex::default();
+        }
+        let profile = self.profile.as_ref();
+        view_values_with_tokens(model, library, root, profile, &self.tokens)
+            .map(|values| {
+                SceneValueIndex::build([], Some(&values.bindings), [], Some(node_keys::VISIBLE))
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Token and environment values for Context queries.
+pub struct ContextValues(TokenValues);
+
+impl ContextValues {
+    /// The values that the Context of `model` can read in `snapshot`.
+    pub fn read(snapshot: &ProjectSnapshot, model: &DocumentModel) -> Self {
+        let profile = project_profile(snapshot).ok().flatten();
+        let Ok(environment) = profile_environment(profile.as_ref()) else {
+            return ContextValues(TokenValues::new());
+        };
+        let sets = if reads_any_token(model) {
+            project_token_sets(snapshot)
+        } else {
+            Vec::new()
+        };
+        ContextValues(token_values(&sets, &environment))
+    }
+}
+
+impl ContextInputs for ContextValues {
+    fn input_type(&self, target: &ReferenceTarget, _: &ContextSite) -> Option<TypeSpec> {
+        let value = self.0.get(target)?.as_ref()?;
+        Some(TypeSpec::required(ExpressionType::of(value)))
+    }
+
+    fn input_value(&self, target: &ReferenceTarget, _: &ContextSite) -> Option<Option<TypedValue>> {
+        self.0.get(target).cloned()
+    }
+}
+
 /// [`view_values_with_tokens`] with the tokens of `snapshot`. Token files are read only when a binding or a Context value
 /// reads a token.
 pub fn snapshot_values(
@@ -270,10 +364,7 @@ pub fn snapshot_values(
     root: StableId,
     profile: Option<&TargetProfile>,
 ) -> Result<ViewValues, String> {
-    let mut provided = model.context().provisions();
-    let sets = if model.all_bindings().any(|b| reads_token(&b.source))
-        || provided.any(|p| reads_token(p.value()))
-    {
+    let sets = if reads_any_token(model) {
         project_token_sets(snapshot)
     } else {
         Vec::new()
@@ -281,14 +372,27 @@ pub fn snapshot_values(
     view_values_with_tokens(model, library, root, profile, &sets)
 }
 
-/// [`view_values_with_tokens`] without project tokens. A binding that reads a token follows the evaluation error rule.
-pub fn view_values(
+/// [`view_values_with_tokens`] without project tokens, for tests only so that no output can leave the tokens out.
+#[cfg(test)]
+fn view_values(
     model: &DocumentModel,
     library: Option<&ComponentLibrary>,
     root: StableId,
     profile: Option<&TargetProfile>,
 ) -> Result<ViewValues, String> {
     view_values_with_tokens(model, library, root, profile, &[])
+}
+
+fn profile_environment(profile: Option<&TargetProfile>) -> Result<EvaluationEnvironment, String> {
+    environment_from_codes(
+        ProfileEnvironment::for_profile(profile)
+            .values()
+            .iter()
+            .map(|(code, value)| (code.0, value.clone())),
+    )
+    .map_err(|error| {
+        format!("Target Profile 환경 값을 Binding 평가 환경으로 만들지 못했습니다: {error}")
+    })
 }
 
 /// View root `root` subtree의 최종 값 입력을 `profile` 환경으로 만듭니다. 평가 구조 오류(binding cycle, Context 해석
@@ -301,18 +405,10 @@ pub fn view_values_with_tokens(
     profile: Option<&TargetProfile>,
     tokens: &[TokenSetSource],
 ) -> Result<ViewValues, String> {
-    let environment = environment_from_codes(
-        ProfileEnvironment::for_profile(profile)
-            .values()
-            .iter()
-            .map(|(code, value)| (code.0, value.clone())),
-    )
-    .map_err(|error| {
-        format!("Target Profile 환경 값을 Binding 평가 환경으로 만들지 못했습니다: {error}")
-    })?;
+    let environment = profile_environment(profile)?;
     let (mut bindings, unreadable) = model_bindings(model);
     let mut context = Cow::Borrowed(model.context());
-    if !tokens.is_empty() {
+    if !tokens.is_empty() && reads_any_token(model) {
         let values = token_values(tokens, &environment);
         let resolved: Vec<_> = bindings
             .iter()

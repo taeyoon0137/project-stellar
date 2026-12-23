@@ -1465,6 +1465,7 @@ mod tests {
             session.document().unwrap().model(),
             sid(10),
             None,
+            &Default::default(),
             None,
             None,
         )
