@@ -9,10 +9,11 @@
 use stellar_core_types::ids::StableId;
 use stellar_core_types::revision::DocumentRevision;
 use stellar_runtime::app::inspector::{
-    parse_input, InspectorInput, InspectorProperty, PropertyEditPhase,
+    parse_fill, parse_input, InspectorInput, InspectorProperty, PropertyEditPhase,
 };
 use stellar_runtime::app::{AppRuntime, SelectionEditTarget, WindowSessionHandle};
 
+use crate::window_session::StellarSelectionTarget;
 use crate::{ffi_guard, registry, StellarStatus};
 
 /// `StellarInspectorInfo` 레이아웃 버전.
@@ -288,6 +289,50 @@ pub unsafe extern "C" fn stellar_window_edit_property(
         };
         let result = match rt.app() {
             Ok(app) => app.edit_selection_property(target, property, input, phase),
+            Err(status) => return status,
+        };
+        unsafe { rt.finish_request(result, out_request) }
+    })
+}
+
+/// Gives a new fill to `sample` and to every selected shape with exactly the same direct fill, as one Undo entry (ADR-0204).
+/// `color` is a CSS color in UTF-8. Completion is `WINDOW_VIEW_CHANGED` or `REQUEST_FAILED`.
+/// # Safety
+/// `target` must be readable for one record, `sample` for 16 bytes and `color` for `color_len` bytes. `out_request` must be
+/// null or writable for one u64.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_replace_matching_fills(
+    handle: u64,
+    target: *const StellarSelectionTarget,
+    sample: *const [u8; 16],
+    color: *const u8,
+    color_len: usize,
+    out_request: *mut u64,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if !out_request.is_null() {
+            unsafe { *out_request = 0 };
+        }
+        if target.is_null() || sample.is_null() {
+            return StellarStatus::NullPointer;
+        }
+        let color = match unsafe { crate::decode_utf8_owned(color, color_len) } {
+            Ok(text) => text,
+            Err(status) => return status,
+        };
+        let Some(color) = parse_fill(&color) else {
+            return StellarStatus::InvalidArgument;
+        };
+        let target = unsafe { *target }.runtime_target();
+        let sample = StableId::from_bytes(unsafe { *sample });
+        let Ok(mut reg) = registry().lock() else {
+            return StellarStatus::Internal;
+        };
+        let Some(rt) = reg.live.get_mut(&handle) else {
+            return StellarStatus::InvalidHandle;
+        };
+        let result = match rt.app() {
+            Ok(app) => app.replace_matching_fills(target, sample, color),
             Err(status) => return status,
         };
         unsafe { rt.finish_request(result, out_request) }
