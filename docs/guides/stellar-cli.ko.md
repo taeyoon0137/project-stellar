@@ -97,6 +97,10 @@ cargo run -q -p stellar-cli -- --help
 
 명령이 없거나(`stellar`만 실행) 알 수 없는 명령이면 사용법 오류(64)입니다.
 
+`library fetch`는 branch가 지워졌더라도 `stellar.lock.yaml`에 적힌 commit만 받습니다. 잠금과 `stellar.yaml`은 바꾸지 않습니다.
+`stellar.yaml`의 의존성이 잠금과 다르면 `declaration-conflict`(1)를 돌려줍니다. 먼저 그 의존성에 `library update`를 실행합니다.
+잠긴 hash와 다른 내용은 cache에 넣지 않습니다. 받지 못하면 주소를 바꾸거나 요청을 막을 수 있는 Git 설정의 이름을 오류에 적고, 이름 속 주소는 `*`로 가립니다.
+
 <a id="query-source-span"></a>
 
 텍스트 원본에서 node가 적힌 위치를 찾으려면 프로젝트의 `design` 폴더와 node ID를 지정합니다.

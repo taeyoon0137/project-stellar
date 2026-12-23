@@ -9,7 +9,7 @@
 //! - `update <경로> <이름> [(--tag|--branch|--commit) <값>] [--allow-orphans] [--dry-run]`: 선택자를 다시 해석(또는 바꿈)하고
 //!   사용 프로젝트 참조를 후보에 대어 본 뒤 적용합니다. 끊기는 참조가 있으면 `--allow-orphans` 없이는 종료 코드 1이고 아무것도
 //!   쓰지 않습니다.
-//! - `fetch <경로>`: lock의 모든 library를 cache에 받습니다(lock·`stellar.yaml` 불변).
+//! - `fetch <경로>`: lock의 모든 library를 cache에 받습니다(lock·`stellar.yaml` 불변). 선언이 lock과 다르면 받지 않습니다.
 //! - `import <경로> <이름> <component id>... [--remove]`: 외부 component 참조를 `stellar.yaml`에 저장(또는 삭제)합니다.
 //!
 //! repository URL은 사용자가 준 값 그대로 Git에만 넘기고 결과·오류에 다시 쓰지 않습니다(XV.1.4).
@@ -387,7 +387,9 @@ pub fn command_error(error: &LibraryCommandError) -> CliError {
         LibraryCommandError::Selector(_)
         | LibraryCommandError::LibraryManifest(_)
         | LibraryCommandError::Resolve(_) => (ExitStatus::Failure, "resolve-failed"),
-        LibraryCommandError::Materialize { .. } => (ExitStatus::TempFail, "fetch-failed"),
+        LibraryCommandError::Materialize { .. } | LibraryCommandError::FetchSettings { .. } => {
+            (ExitStatus::TempFail, "fetch-failed")
+        }
         LibraryCommandError::Rejected { .. } => (ExitStatus::DataErr, "invalid-library"),
         LibraryCommandError::LockBuild(_) => (ExitStatus::Software, "lock-build"),
         LibraryCommandError::LockWrite(_) | LibraryCommandError::RestoreFailed { .. } => {

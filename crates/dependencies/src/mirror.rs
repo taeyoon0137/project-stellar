@@ -15,7 +15,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::cache_root::LibraryCacheRoot;
-use crate::declaration::RepositoryUrl;
+use crate::declaration::{CommitId, RepositoryUrl};
 use crate::git::{git_args, GitCommandRunner};
 use crate::git_refs::FetchedRefs;
 use crate::selection::SelectorError;
@@ -136,6 +136,28 @@ impl<R: GitCommandRunner, K: RepositoryKeyer> MirrorCache<R, K> {
 
     /// mirror가 이 세션에서 fetch되었음을 보장합니다. 이미 fetch했으면 Git을 실행하지 않습니다.
     pub fn ensure_fetched(&mut self, repository: &RepositoryUrl) -> Result<PathBuf, MirrorError> {
+        self.fetch(repository, None)
+    }
+
+    /// Fetches only `commit`, even when no branch or tag contains it any more. When the
+    /// server refuses to serve a bare commit, falls back to fetching all branches and tags.
+    pub fn ensure_commit(
+        &mut self,
+        repository: &RepositoryUrl,
+        commit: &CommitId,
+    ) -> Result<PathBuf, MirrorError> {
+        match self.fetch(repository, Some(commit)) {
+            // No exit code means a timeout or a missing Git, which a wider fetch cannot fix.
+            Err(MirrorError::FetchFailed { exit_code: Some(_) }) => self.fetch(repository, None),
+            other => other,
+        }
+    }
+
+    fn fetch(
+        &mut self,
+        repository: &RepositoryUrl,
+        commit: Option<&CommitId>,
+    ) -> Result<PathBuf, MirrorError> {
         let key = self.keyer.repository_key(repository);
         let dir = self.root.mirrors_dir().join(format!("{key}.git"));
         if self.fetched.contains(&key) {
@@ -168,12 +190,24 @@ impl<R: GitCommandRunner, K: RepositoryKeyer> MirrorCache<R, K> {
             }
         }
         let mut args = vec![OsString::from("--git-dir"), dir.as_os_str().to_owned()];
-        args.extend(git_args(["fetch", "--quiet", "--prune", "--"]));
-        args.push(OsString::from(repository.reveal()));
-        args.extend(git_args([
-            "+refs/heads/*:refs/heads/*",
-            "+refs/tags/*:refs/tags/*",
-        ]));
+        if let Some(commit) = commit {
+            args.extend(git_args([
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--",
+                repository.reveal(),
+                commit.as_str(),
+            ]));
+        } else {
+            args.extend(git_args(["fetch", "--quiet", "--prune", "--"]));
+            args.push(OsString::from(repository.reveal()));
+            args.extend(git_args([
+                "+refs/heads/*:refs/heads/*",
+                "+refs/tags/*:refs/tags/*",
+            ]));
+        }
         let out = self
             .runner
             .run_git(&args, &mirrors)
@@ -183,21 +217,48 @@ impl<R: GitCommandRunner, K: RepositoryKeyer> MirrorCache<R, K> {
                 exit_code: out.exit_code,
             });
         }
-        self.fetched.insert(key);
+        if commit.is_none() {
+            self.fetched.insert(key);
+        }
         Ok(dir)
     }
 }
 
 impl<R: GitCommandRunner, K: RepositoryKeyer> FetchedRefs for MirrorCache<R, K> {
     fn fetched_git_dir(&mut self, repository: &RepositoryUrl) -> Result<PathBuf, SelectorError> {
-        self.ensure_fetched(repository)
-            .map_err(|e| SelectorError::GitFailed {
-                operation: "fetch",
-                exit_code: match e {
-                    MirrorError::InitFailed { exit_code }
-                    | MirrorError::FetchFailed { exit_code } => exit_code,
-                    MirrorError::Io { .. } => None,
-                },
-            })
+        self.ensure_fetched(repository).map_err(selector_error)
+    }
+}
+
+fn selector_error(error: MirrorError) -> SelectorError {
+    SelectorError::GitFailed {
+        operation: "fetch",
+        exit_code: match error {
+            MirrorError::InitFailed { exit_code } | MirrorError::FetchFailed { exit_code } => {
+                exit_code
+            }
+            MirrorError::Io { .. } => None,
+        },
+    }
+}
+
+/// Fetches one exact commit instead of all branches and tags ([`MirrorCache::ensure_commit`]).
+pub struct PinnedCommit<'a, R, K> {
+    mirrors: &'a mut MirrorCache<R, K>,
+    commit: &'a CommitId,
+}
+
+impl<'a, R, K> PinnedCommit<'a, R, K> {
+    /// Uses `mirrors` for `commit` only.
+    pub fn new(mirrors: &'a mut MirrorCache<R, K>, commit: &'a CommitId) -> Self {
+        PinnedCommit { mirrors, commit }
+    }
+}
+
+impl<R: GitCommandRunner, K: RepositoryKeyer> FetchedRefs for PinnedCommit<'_, R, K> {
+    fn fetched_git_dir(&mut self, repository: &RepositoryUrl) -> Result<PathBuf, SelectorError> {
+        self.mirrors
+            .ensure_commit(repository, self.commit)
+            .map_err(selector_error)
     }
 }
