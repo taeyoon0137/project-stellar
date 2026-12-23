@@ -166,6 +166,8 @@ pub mod guides;
 pub mod merge_lines_check;
 /// 텍스트 원본(View·문서·token·catalog·Context 파일)의 3-way semantic merge (ADR-0113 결정 5).
 pub mod merge_text;
+/// 프로젝트 Target Profile 만들기·바꾸기·지우기(`stellar target-profile`, ADR-0166 결정 4).
+pub mod target_profiles;
 
 /// 같은 원본 digest의 semantic snapshot 재사용(semantic Git status, ADR-0138 개정·ADR-0153 결정 4).
 pub mod snapshot_store;

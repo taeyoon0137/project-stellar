@@ -178,6 +178,8 @@ pub enum CommandError {
         /// 실패한 precondition.
         precondition: crate::request::Precondition,
     },
+    /// Binding 의미 검사(target·cycle·type)가 거부했습니다(ADR-0166 결정 1).
+    Binding(crate::binding_edit::BindingRejection),
 }
 
 impl fmt::Display for CommandError {
@@ -270,6 +272,7 @@ impl fmt::Display for CommandError {
                 index,
                 precondition,
             } => write!(f, "precondition #{index} 실패: {precondition}"),
+            CommandError::Binding(rejection) => write!(f, "{rejection}"),
         }
     }
 }
@@ -349,6 +352,8 @@ pub enum Command {
     DetachInstance(Box<crate::detach::InstanceRestructure>),
     /// Slot content 넣기·꺼내기(XII.10.34, ADR-0129).
     PlaceSlotContent(Box<crate::detach::InstanceRestructure>),
+    /// node 속성 Binding 편집(ADR-0166 결정 1).
+    EditBinding(Box<crate::binding_edit::EditBinding>),
     /// 테스트 전용 fault-injection probe. 프로덕션 빌드에는 없습니다.
     #[cfg(test)]
     TestProbe(TestProbe),
@@ -404,6 +409,7 @@ impl Command {
             Command::EditViewVariants(_) => CommandKind::EditViewVariants,
             Command::DetachInstance(_) => CommandKind::DetachInstance,
             Command::PlaceSlotContent(_) => CommandKind::PlaceSlotContent,
+            Command::EditBinding(_) => CommandKind::EditBinding,
             #[cfg(test)]
             Command::TestProbe(_) => CommandKind::TestProbe,
         }
@@ -444,6 +450,7 @@ impl Command {
             Command::DetachInstance(command) | Command::PlaceSlotContent(command) => {
                 command.validate(model)
             }
+            Command::EditBinding(command) => command.validate(model),
             #[cfg(test)]
             Command::TestProbe(probe) => probe.validate(model),
         }
@@ -507,6 +514,9 @@ impl Command {
             Command::PlaceSlotContent(command) => command
                 .invert(model)
                 .map(|inverse| Command::PlaceSlotContent(Box::new(inverse))),
+            Command::EditBinding(command) => command
+                .invert(model)
+                .map(|inverse| Command::EditBinding(Box::new(inverse))),
             #[cfg(test)]
             Command::TestProbe(probe) => probe.invert(model).map(Command::TestProbe),
         }
@@ -547,6 +557,7 @@ impl Command {
             Command::DetachInstance(command) | Command::PlaceSlotContent(command) => {
                 command.apply(ctx)
             }
+            Command::EditBinding(command) => command.apply(ctx),
             #[cfg(test)]
             Command::TestProbe(probe) => probe.apply(ctx),
         }

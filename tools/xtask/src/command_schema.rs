@@ -126,11 +126,19 @@ fn field_def(field: FieldType) -> J {
             ("type", s("string")),
             ("pattern", s("^sha256:[0-9a-f]{64}$")),
         ]),
+        FieldType::Expression => obj(vec![
+            ("type", s("string")),
+            ("pattern", s("^\\S+ \\S")),
+            (
+                "description",
+                s("식 입력: `<타입> <리터럴>`(예: `length 12px`), `context <key StableId>`, `formula <식 문장>`(텍스트 원본과 같은 정규 식 문장), 옛 `ast <hex>`. root node id는 그 식을 가진 key·provision·binding의 StableId입니다"),
+            ),
+        ]),
     }
 }
 
 /// 필드 형식에 나오는 모든 값 형식(고정 순서).
-const ALL_FIELD_TYPES: [FieldType; 8] = [
+const ALL_FIELD_TYPES: [FieldType; 9] = [
     FieldType::NodeId,
     FieldType::Bool,
     FieldType::Text,
@@ -139,6 +147,7 @@ const ALL_FIELD_TYPES: [FieldType; 8] = [
     FieldType::NonNegativeF32,
     FieldType::Hex,
     FieldType::ContentHash,
+    FieldType::Expression,
 ];
 
 /// 생성한 schema 원문.

@@ -256,6 +256,110 @@ pub(super) fn copy_css(cached: &CachedRead, args: &J) -> Result<J, RpcError> {
     ]))
 }
 
+/// `document.propose_target_platforms`: `stellar target-profile … --dry-run`과 같은 편집 함수(ADR-0166 결정 4)를 세션
+/// snapshot의 `stellar.yaml` 절에 적용한 결과입니다. 파일을 쓰지 않습니다. 결과 항목 키는 CLI 결과와 같습니다.
+pub(super) fn propose_target_profiles(cached: &CachedRead, args: &J) -> Result<J, RpcError> {
+    use stellar_ops::target_profiles::{plan_manifest, TargetProfileEdit, TargetProfileWriteError};
+    let text = |key: &str| args.get(key).and_then(J::as_str).map(str::to_owned);
+    let flag = |key: &str| args.get(key).and_then(J::as_bool).unwrap_or(false);
+    let id = text("id").ok_or_else(|| fail(Kind::InvalidArguments, "id는 문자열이어야 합니다"))?;
+    let mut fields = Vec::new();
+    if let Some(value) = args.get("fields") {
+        let pairs = value.as_object().ok_or_else(|| {
+            fail(
+                Kind::InvalidArguments,
+                "fields는 문자열 값 object여야 합니다",
+            )
+        })?;
+        for (key, value) in pairs {
+            let value = value.as_str().ok_or_else(|| {
+                fail(
+                    Kind::InvalidArguments,
+                    "fields는 문자열 값 object여야 합니다",
+                )
+            })?;
+            fields.push((key.clone(), value.to_owned()));
+        }
+    }
+    let edit = match text("action").as_deref() {
+        Some("add") => TargetProfileEdit::Add {
+            id,
+            platform: text("platform")
+                .ok_or_else(|| fail(Kind::InvalidArguments, "add에는 platform이 필요합니다"))?,
+            fields,
+            make_default: flag("default"),
+            recreate_legacy: flag("recreate_legacy"),
+        },
+        Some("set") => TargetProfileEdit::Set { id, fields },
+        Some("remove") => TargetProfileEdit::Remove { id },
+        Some("default") => TargetProfileEdit::Default { id },
+        _ => {
+            return Err(fail(
+                Kind::InvalidArguments,
+                "action은 add·set·remove·default 중 하나여야 합니다",
+            ))
+        }
+    };
+    let plan = plan_manifest(cached.snapshot.manifest(), &edit).map_err(|error| {
+        // 절 규칙과 입력 오류의 문구는 고정 문구와 요청 인자뿐입니다. 매니페스트 오류 문구(프로젝트 내용)는 싣지 않습니다.
+        let (kind, reason) = match &error {
+            TargetProfileWriteError::Section(_) => (Kind::Rejected, Some(error.to_string())),
+            TargetProfileWriteError::Input(_) => (Kind::InvalidArguments, Some(error.to_string())),
+            _ => (Kind::Internal, None),
+        };
+        let failure = fail(kind, "Target Profile 편집을 받을 수 없습니다")
+            .with_detail("code", J::string(error.code()));
+        match reason {
+            Some(reason) => failure.with_detail("reason", J::string(reason)),
+            None => failure,
+        }
+    })?;
+    let opt_text = |value: Option<String>| value.map_or(J::Null, J::string);
+    let profiles = plan
+        .after
+        .summaries()
+        .into_iter()
+        .map(|p| {
+            let number = |n: Option<u64>| n.map_or(J::Null, uint);
+            J::object(vec![
+                ("id", J::string(p.id)),
+                ("platform", J::string(p.platform)),
+                ("minimum_os", opt_text(p.minimum_os)),
+                ("baseline", opt_text(p.baseline)),
+                ("legacy", J::Bool(p.legacy)),
+                ("default", J::Bool(p.default)),
+                (
+                    "profile_schema_version",
+                    number(p.profile_schema_version.map(u64::from)),
+                ),
+                (
+                    "registry_version",
+                    number(p.registry_version.map(u64::from)),
+                ),
+                (
+                    "apple_platform",
+                    opt_text(p.apple_platform.map(str::to_owned)),
+                ),
+                ("api_level", number(p.api_level.map(u64::from))),
+                ("ui_system_version", opt_text(p.ui_system_version)),
+                (
+                    "capability_set_version",
+                    number(p.capability_set_version.map(u64::from)),
+                ),
+            ])
+        })
+        .collect();
+    Ok(J::object(vec![
+        ("revision", revision(cached.snapshot.revision())),
+        ("target_profiles", J::Array(profiles)),
+        (
+            "default",
+            opt_text(plan.after.default_id().map(|id| id.as_str().to_owned())),
+        ),
+        ("changed", J::Bool(plan.manifest.is_some())),
+    ]))
+}
+
 /// `document.propose_css_paste`: `stellar css paste --dry-run`과 같은 [`paste`].
 pub(super) fn propose_css_paste(cached: &CachedRead, args: &J) -> Result<J, RpcError> {
     let base = arg_revision(args)?;

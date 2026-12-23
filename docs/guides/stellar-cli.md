@@ -12,6 +12,7 @@ If the documentation and the code disagree, the code takes precedence.
 - [Overview](#overview "How the CLI reads and writes projects without the app")
 - [Build and run](#build-and-run "Build the executable and run a command")
 - [Commands](#commands "Supported commands, arguments and aliases")
+- [Edit Target Profiles, Context and Bindings](#edit-target-profiles-context-and-bindings "Commands and expression inputs for profiles, Context and Bindings")
 - [Read a trusted project through MCP](#read-a-trusted-project-through-mcp "Query a trusted project through MCP")
 - [Export fixed Frames from a View as HTML and CSS](#export-fixed-frames-from-a-view-as-html-and-css "HTML and CSS export for fixed Frames")
 - [Render images and export files](#render-images-and-export-files "Render PNG or SVG and write generated code")
@@ -276,6 +277,71 @@ It calls `stellar_project::probe::probe_project` ([IV.5.1 Project probe](../task
 
 The JSON on stdout omits the input path, each dependency’s `repository` URL and its `library_id`.
 The input path appears only in diagnostics on stderr.
+
+## Edit Target Profiles, Context and Bindings
+
+This section covers the commands and inputs from [ADR-0166](../adr/ADR-0166-binding-edit-command-formula-inputs-and-target-profile-writes.md "Binding edits, formula inputs and Target Profile writes").
+
+### Target Profiles (`target-profile`)
+
+```sh
+# Lists profiles in saved order. Each entry in the old format adds a legacy-target-profile diagnostic to stderr with recreation advice.
+stellar target-profile list ./MyProject
+# The first profile must be the default. Values start from the newest registry built into the app.
+stellar target-profile add ./MyProject web-modern web baseline=2025 --default
+stellar target-profile add ./MyProject phone apple apple_platform=ios minimum_os=26.1
+# Changes values only. The kind and registry pin stay the same.
+stellar target-profile set ./MyProject phone minimum_os=27
+stellar target-profile default ./MyProject phone
+stellar target-profile remove ./MyProject web-modern
+```
+
+- Keys match `stellar.yaml`: `baseline` and `capability_set_version` for Web, `apple_platform` and `minimum_os` for Apple, and `api_level` and `ui_system_version` for Android.
+  Creating an Apple profile requires `apple_platform`.
+- Every write command accepts `--dry-run`, which returns the resulting list and `changed` (whether the file would change) without writing.
+- `changed` reports whether the meaning of `stellar.yaml` changes. An edit with the same meaning, such as choosing the current default again, returns `false` and writes nothing,
+  even if the file is not in canonical form. The MCP proposal gives the same answer.
+- A write takes the project save lock, reads `stellar.yaml` again and edits only the Target Profile section. It writes canonical text only if the bytes it read are unchanged.
+- `list` and the write commands work only at a Stellar project root (a folder with `stellar.yaml` and `.git`). Elsewhere they fail with `not-a-stellar-project` (exit 1) and write no file.
+- Entries in the format before ADR-0159 (`id`, `platform`, `minimum_os` and `baseline` only) lack values that Stellar will not invent, so you cannot change them or make them the default
+  (`legacy-target-profile`, exit 1). Run `add … --recreate-legacy` with the same ID and all values to replace the entry in place.
+- Rule violations exit with 1: no `--default` on the first profile, removing the default while others remain, or an unknown ID. Invalid keys or values exit with 65. The file stays unchanged on failure.
+- MCP offers the same edits as a dry run through `document.propose_target_platforms` (`action`, `id`, `platform`, `fields`, `default`, `recreate_legacy`), only in headless sessions
+  (`stellar-mcp` opened without the app). Sessions attached to the app do not have it, and no MCP tool writes profiles yet.
+
+### Expression inputs and Context output
+
+Expression fields in `stellar apply` (Context `default` and `value`, Binding `expression`) accept one of these forms. The root node ID is the StableId of the key, provision or binding that owns the expression.
+
+| Form | Example | Meaning |
+|---|---|---|
+| `<type> <literal>` | `length 12px`, `color #1e90ff` | One literal in text source syntax |
+| `context <key StableId>` | `context 0195…` | Reads one key (provision values only) |
+| `formula <expression>` | `formula {token 0195…} * 2` | The canonical expression text used in text sources (ADR-0161) |
+| `ast <hex>` | | The older input, still accepted |
+
+- `formula` accepts only the canonical form, with one space on each side of an operator and only the required parentheses. Otherwise it fails with `invalid-transaction` (65) and the character position.
+- `default` and `value` in `stellar context` and MCP `document.context` use the same forms. Expressions other than literals and key reads appear as `formula <expression>`, so you can feed the output back in.
+  Only expressions from earlier versions with an AST deeper than 64 levels appear as `ast <hex>`.
+- Expressions that `canonical` commands add through Context or Binding edits must also be writable as text. An AST deeper than 64 levels is rejected on input, because the next save would fail.
+- `stellar apply` does not accept `apply-external-snapshot`, which the app creates from changes to source files on disk (`invalid-transaction`, 65). Use an edit command or change the text source instead.
+
+### Bindings (`create-binding`, `replace-binding`, `delete-binding`)
+
+```json
+{"kind":"create-binding","binding":"<new binding StableId>","node":"<node StableId>","property":"0x010a","value_type":"length","expression":"formula {context <key StableId>} + 1px"}
+{"kind":"replace-binding","binding":"<binding StableId>","value_type":"length","expression":"length 6px"}
+{"kind":"delete-binding","binding":"<binding StableId>"}
+```
+
+- `property` and `value_type` use the same syntax as `bindings` in a text source node: a hexadecimal property key and a type name.
+- A node property holds one binding, owned by that node. Stellar rejects bundle keys (`bundle-key-reference`), paths with several keys or a trailing index (`binding-target`), types the property does not accept
+  (`binding-target-type`), properties that already have a binding (`binding-target-taken`), cycles (`binding-cycle`), and expression type errors or a result type mismatch (`binding-type`).
+  A binding ID cannot match any other ID in the document. Token references in the resulting bindings are checked against the types in the project’s token source (`design/tokens/`).
+  Tokens from external libraries, tokens from token set files that could not be read, and projects without text sources are not checked yet. Proposals from MCP attached to the app do not recheck token types yet either.
+- You cannot create, replace or delete a binding on a locked node or under a locked ancestor. Unlock the node with `set-locked` first.
+- `edit-binding` in `canonical` form accepts only create, replace and delete. Restore (tag 4) belongs to undo and fails with `invalid-transaction` (65).
+- Undo restores the record as it was before a replace or delete.
 
 ## Read a trusted project through MCP
 

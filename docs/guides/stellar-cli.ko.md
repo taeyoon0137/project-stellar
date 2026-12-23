@@ -13,6 +13,7 @@
 - [요약](#요약 "앱 없이 프로젝트를 읽고 쓰는 명령")
 - [빌드와 실행](#빌드와-실행 "실행 파일을 빌드하고 호출하는 방법")
 - [명령](#명령 "지원 명령, 인자와 별칭")
+- [Target Profile·Context·Binding 편집](#target-profilecontextbinding-편집 "Target Profile과 Context, Binding의 명령과 식 입력")
 - [신뢰된 프로젝트를 MCP로 읽기](#신뢰된-프로젝트를-mcp로-읽기 "신뢰된 프로젝트에서 MCP로 조회하는 절차")
 - [지정 View의 고정 Frame HTML+CSS](#지정-view의-고정-frame-htmlcss "고정 Frame의 웹 내보내기 예시")
 - [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령 "PNG·SVG 렌더링과 생성 코드 저장")
@@ -281,6 +282,85 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 
 stdout JSON에는 입력 경로를 넣지 않습니다. 의존성의 `repository` URL과 `library_id`도 출력하지
 않습니다. 입력 경로는 stderr 진단에만 나타납니다.
+
+## Target Profile·Context·Binding 편집
+
+이 절은 [ADR-0166](../adr/ADR-0166-binding-edit-command-formula-inputs-and-target-profile-writes.md)의 명령과 입력을
+설명합니다.
+
+### Target Profile(`target-profile`)
+
+```sh
+# 저장 순서의 목록. 옛 형식 항목마다 다시 만들기 안내가 stderr 진단(legacy-target-profile)으로 나옵니다.
+stellar target-profile list ./MyProject
+# 첫 profile은 기본 profile로 정해야 합니다(암시적 기본 없음). 값은 앱 내장 최신 registry 기본값에서 바꿉니다.
+stellar target-profile add ./MyProject web-modern web baseline=2025 --default
+stellar target-profile add ./MyProject phone apple apple_platform=ios minimum_os=26.1
+# 종류별 값만 바꿉니다. 종류와 registry pin은 바꾸지 않습니다.
+stellar target-profile set ./MyProject phone minimum_os=27
+stellar target-profile default ./MyProject phone
+stellar target-profile remove ./MyProject web-modern
+```
+
+- 키는 `stellar.yaml`과 같습니다. Web은 `baseline`·`capability_set_version`, Apple은 `apple_platform`·`minimum_os`, Android는
+  `api_level`·`ui_system_version`입니다. Apple을 만들 때는 `apple_platform`이 필요합니다.
+- 모든 쓰기 명령은 `--dry-run`을 받습니다. dry-run은 결과 목록과 `changed`(파일이 바뀌는지)만 내고 쓰지 않습니다.
+- `changed`는 `stellar.yaml`의 뜻이 바뀌는지입니다. 뜻이 같은 편집(이미 기본인 profile을 기본으로 정하기, 같은 값으로 바꾸기)은
+  파일 표기가 canonical이 아니어도 `false`이고 쓰지 않습니다. MCP 제안과 같은 답입니다.
+- 쓰기는 프로젝트 저장 잠금 안에서 `stellar.yaml`을 다시 읽어 Target Profile 절만 편집한 뒤, 읽은 bytes가 그대로일 때만
+  canonical 텍스트로 씁니다.
+- `list`와 쓰기 명령 모두 Stellar 프로젝트 root(`stellar.yaml`과 `.git`이 있는 폴더)에서만 동작합니다. 아니면
+  `not-a-stellar-project`(종료 코드 1)이고 파일을 쓰지 않습니다.
+- 옛 형식 항목(ADR-0159 전 `id`·`platform`·`minimum_os`·`baseline`만 있는 항목)은 값을 지어낼 수 없어 바꾸거나 기본으로 정하지
+  않습니다(`legacy-target-profile`, 종료 코드 1). 같은 id로 값을 모두 정해 `add … --recreate-legacy`로 다시 만들면 그 자리를
+  현재 형식 profile로 바꿉니다.
+- 규칙 위반(첫 profile에 `--default` 없음, 다른 profile이 남는데 기본 profile 지우기, 없는 id)은 종료 코드 1, 잘못된 키·값은
+  65입니다. 실패하면 파일은 그대로입니다.
+- MCP는 같은 편집의 dry-run `document.propose_target_platforms`(인자 `action`·`id`·`platform`·`fields`·`default`·`recreate_legacy`)를
+  headless 세션(앱 없이 연 `stellar-mcp`)에만 제공합니다. 앱에 연결된 attached 세션에는 없고, MCP에서 쓰는 도구도 아직
+  없습니다.
+
+### 식 입력과 Context 조회
+
+`stellar apply`의 식 필드(Context `default`·`value`, Binding `expression`)는 다음 가운데 하나입니다. root node id는 그 식을 가진
+key·provision·binding의 StableId입니다.
+
+| 형식 | 예 | 뜻 |
+|---|---|---|
+| `<타입> <리터럴>` | `length 12px`, `color #1e90ff` | 리터럴 하나(텍스트 원본 리터럴 문법) |
+| `context <key StableId>` | `context 0195…` | key 읽기 하나(provision 값 전용) |
+| `formula <식 문장>` | `formula {token 0195…} * 2` | 텍스트 원본과 같은 정규 식 문장(ADR-0161) |
+| `ast <hex>` | | 옛 입력. 계속 받습니다 |
+
+- `formula`는 정규형만 받습니다(연산자 양옆 공백 하나, 필요한 괄호만). 정규형이 아니면 몇 번째 문자인지와 함께
+  `invalid-transaction`(65)입니다.
+- `stellar context`와 MCP `document.context`의 `default`·`value`는 같은 형식으로 나옵니다. 리터럴·key 읽기가 아닌 식은
+  `formula <식 문장>`이라 출력을 그대로 다시 입력할 수 있습니다. AST 깊이 64단계를 넘는 이전 버전의 식만 `ast <hex>`입니다.
+- `canonical` 형식 command가 새로 들이는 식(Context·Binding 편집)도 식 문장으로 쓸 수 있어야 합니다. AST 깊이 64단계를
+  넘으면 입력에서 거부합니다(받으면 다음 저장이 실패하기 때문).
+- 외부 변경 반영(`apply-external-snapshot`)은 앱이 디스크 원본 변경으로 만드는 command라 `stellar apply` 입력으로 받지 않습니다
+  (`invalid-transaction`, 65). 원본을 바꾸려면 편집 command를 쓰거나 텍스트 원본을 고칩니다.
+
+### Binding(`create-binding`·`replace-binding`·`delete-binding`)
+
+```json
+{"kind":"create-binding","binding":"<새 binding StableId>","node":"<node StableId>","property":"0x010a","value_type":"length","expression":"formula {context <key StableId>} + 1px"}
+{"kind":"replace-binding","binding":"<binding StableId>","value_type":"length","expression":"length 6px"}
+{"kind":"delete-binding","binding":"<binding StableId>"}
+```
+
+- `property`와 `value_type`은 텍스트 원본 node 항목 `bindings`와 같은 문법입니다(속성 key 16진, 타입 이름).
+- binding은 node 속성 하나에 하나이고 소유자는 그 node입니다. 묶음 key(`bundle-key-reference`), key 둘 이상·끝 index가 있는
+  경로(`binding-target`), 그 속성 포트가 받지 않는 선언 타입(`binding-target-type`), 이미 binding이 있는 속성
+  (`binding-target-taken`), cycle(`binding-cycle`), 식 type 오류와 결과 타입 불일치(`binding-type`)를 거부합니다. binding id는
+  node·View 변수·Variant 등 문서의 다른 id와 겹칠 수 없습니다. token 참조는 프로젝트 token 원본(`design/tokens/`)의 타입으로
+  적용 결과에 남는 binding을 검사합니다. 외부 library 의존성의 token과 해석하지 못한 token set 파일의
+  token 자리는 아직 검사하지 않고, 텍스트 원본이 없는 프로젝트는 token 자리를 검사하지 않습니다. 앱에 연결된 MCP(attached)의
+  제안도 아직 token 타입을 다시 검사하지 않습니다.
+- 잠긴 node(또는 잠긴 조상 아래 node)의 binding은 만들고 바꾸고 지울 수 없습니다. 먼저 그 node의 `set-locked`로 잠금을 풉니다.
+- `canonical` 형식의 `edit-binding`은 만들기·바꾸기·지우기만 받습니다. 되돌리기(tag 4)는 undo 전용이라 `invalid-transaction`
+  (65)입니다.
+- undo는 바꾸기·지우기 전 record를 그대로 돌려놓습니다. binding 값을 화면과 내보내기에 반영하는 일은 아직 없습니다.
 
 ## 신뢰된 프로젝트를 MCP로 읽기
 

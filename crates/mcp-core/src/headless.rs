@@ -140,6 +140,9 @@ impl Headless {
                 n if n == tools::PROPOSE_CSS_PASTE.name => {
                     operations::propose_css_paste(cached, args)?
                 }
+                n if n == tools::PROPOSE_TARGET_PROFILES.name => {
+                    operations::propose_target_profiles(cached, args)?
+                }
                 n if n == tools::GIT_STATUS.name => operations::git_status(cached, &request)?,
                 n if n == tools::SEMANTIC_CONFLICTS.name => {
                     operations::git_semantic_conflicts(cached)?

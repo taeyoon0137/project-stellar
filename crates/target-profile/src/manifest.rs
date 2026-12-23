@@ -28,6 +28,11 @@
 //!   아닌 id를 기본으로 지정하면 거부합니다([`SectionError::UnknownDefault`], 빈 목록 + 기본값, 옛 형식 id 포함). 기본값을
 //!   암시적으로(예: 첫 항목) 고르지 않습니다. 옛 형식 항목만 있는 목록(ADR-0159 전 파일)은 기본 profile 없이 받습니다.
 //!
+//! 편집(ADR-0166 결정 4): [`ProjectTargetProfiles::add_profile`]·[`ProjectTargetProfiles::replace_profile`]·
+//! [`ProjectTargetProfiles::remove`]·[`ProjectTargetProfiles::set_default`]는 사본에 바꾼 뒤 위 규칙을 다시 검사해, 실패하면
+//! 절을 그대로 둡니다. 옛 형식 항목은 값을 바꾸지 않습니다. 같은 id의 현재 형식 profile을 사용자가 값을 모두 정해 다시
+//! 만들 때만 그 자리를 바꿉니다([`ProjectTargetProfiles::recreate_legacy`]).
+//!
 //! 다른 최상위 키(`schema_version`, `project`, `dependencies` …)는 project crate의 매니페스트 모델이 소유합니다.
 //! [`ProjectTargetProfiles::write_into_root`]는 두 키만 교체·삽입·삭제하고 나머지 키와 순서를 보존합니다. 새 기본
 //! profile 키는 `target_profiles` 바로 뒤에 넣습니다.
@@ -79,6 +84,12 @@ pub enum SectionError {
     MissingDefault,
     /// 기본 profile id가 현재 형식 profile 목록에 없음.
     UnknownDefault,
+    /// 편집 대상 id의 항목이 없음(ADR-0166 결정 4).
+    UnknownProfile,
+    /// 편집 대상이 옛 형식 항목이라 값을 바꿀 수 없음(현재 형식으로 다시 만들어야 함, ADR-0159 결정 4).
+    LegacyEntry,
+    /// 다른 현재 형식 profile이 남는데 기본 profile을 지우려 함(먼저 다른 기본 profile을 정해야 함).
+    DefaultInUse,
 }
 
 impl From<SchemaError> for SectionError {
@@ -107,6 +118,13 @@ impl fmt::Display for SectionError {
                     "{KEY_DEFAULT_TARGET_PROFILE}가 {KEY_TARGET_PROFILES}의 현재 형식 profile id가 아닙니다"
                 )
             }
+            SectionError::UnknownProfile => f.write_str("그 id의 target profile이 없습니다"),
+            SectionError::LegacyEntry => f.write_str(
+                "옛 형식 항목은 profile로 해석할 수 없어 값을 바꾸지 않습니다(값을 지어내지 않음). 현재 형식 값으로 다시 만드세요",
+            ),
+            SectionError::DefaultInUse => f.write_str(
+                "기본 profile은 다른 현재 형식 profile이 남는 동안 지울 수 없습니다. 먼저 다른 기본 profile을 정하세요",
+            ),
         }
     }
 }
@@ -340,6 +358,138 @@ impl ProjectTargetProfiles {
         }
         self.section.default = Some(id);
         Ok(())
+    }
+
+    /// 사본에 `edit`을 적용하고 절 규칙을 다시 검사해, 통과하면 바꿉니다. 실패하면 절은 그대로입니다.
+    fn edit_checked(
+        &mut self,
+        edit: impl FnOnce(&mut Section) -> Result<(), SectionError>,
+    ) -> Result<(), SectionError> {
+        let mut next = self.clone();
+        edit(&mut next.section)?;
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
+    fn legacy_index(&self, id: &str) -> Option<usize> {
+        self.section.legacy.iter().position(|entry| entry.id == id)
+    }
+
+    /// 새 현재 형식 profile을 목록 끝에 더합니다. `make_default`면 기본 profile로 정합니다. 첫 현재 형식 profile은 기본
+    /// profile을 암시적으로 고르지 않으므로 `make_default`가 필요합니다([`SectionError::MissingDefault`]). 같은 id가 있으면
+    /// [`SectionError::DuplicateId`]이고, 옛 형식 항목과 같은 id면 [`SectionError::LegacyEntry`]입니다(다시 만들기는
+    /// [`ProjectTargetProfiles::recreate_legacy`]).
+    pub fn add_profile(
+        &mut self,
+        profile: TargetProfile,
+        make_default: bool,
+    ) -> Result<(), SectionError> {
+        if self.legacy_index(profile.id.as_str()).is_some() {
+            return Err(SectionError::LegacyEntry);
+        }
+        self.edit_checked(|section| {
+            let id = profile.id.clone();
+            section
+                .order
+                .push(EntryRef::Current(section.profiles.len()));
+            section.profiles.push(profile);
+            if make_default {
+                section.default = Some(id);
+            }
+            Ok(())
+        })
+    }
+
+    /// 같은 id의 옛 형식 항목 자리를 사용자가 값을 모두 정한 현재 형식 `profile`로 바꿉니다(저장 순서 보존). 옛 값에서
+    /// 값을 지어내지 않습니다(ADR-0159 결정 4). 그 id의 옛 형식 항목이 없으면 [`SectionError::UnknownProfile`]입니다.
+    pub fn recreate_legacy(
+        &mut self,
+        profile: TargetProfile,
+        make_default: bool,
+    ) -> Result<(), SectionError> {
+        let index = self
+            .legacy_index(profile.id.as_str())
+            .ok_or(SectionError::UnknownProfile)?;
+        self.edit_checked(|section| {
+            let id = profile.id.clone();
+            section.legacy.remove(index);
+            // 현재 형식 목록도 저장 순서를 따르도록 앞선 현재 형식 profile 수의 자리에 넣습니다(다시 읽은 절과 같은 모양).
+            let at = section
+                .order
+                .iter()
+                .position(|entry| *entry == EntryRef::Legacy(index))
+                .expect("옛 형식 항목은 저장 순서에 있음");
+            let current = section.order[..at]
+                .iter()
+                .filter(|entry| matches!(entry, EntryRef::Current(_)))
+                .count();
+            section.profiles.insert(current, profile);
+            for entry in &mut section.order {
+                *entry = match *entry {
+                    EntryRef::Legacy(i) if i == index => EntryRef::Current(current),
+                    EntryRef::Legacy(i) if i > index => EntryRef::Legacy(i - 1),
+                    EntryRef::Current(i) if i >= current => EntryRef::Current(i + 1),
+                    other => other,
+                };
+            }
+            if make_default {
+                section.default = Some(id);
+            }
+            Ok(())
+        })
+    }
+
+    /// id의 항목(현재 형식 또는 옛 형식)을 지웁니다. 기본 profile이면 다른 현재 형식 profile이 남지 않을 때만 지우고 기본
+    /// profile도 함께 지웁니다([`SectionError::DefaultInUse`]). 없는 id면 [`SectionError::UnknownProfile`]입니다.
+    pub fn remove(&mut self, id: &str) -> Result<(), SectionError> {
+        let current = self
+            .section
+            .profiles
+            .iter()
+            .position(|p| p.id.as_str() == id);
+        let legacy = self.legacy_index(id);
+        if current.is_none() && legacy.is_none() {
+            return Err(SectionError::UnknownProfile);
+        }
+        if self.section.default.as_ref().map(TargetProfileId::as_str) == Some(id)
+            && self.section.profiles.len() > 1
+        {
+            return Err(SectionError::DefaultInUse);
+        }
+        self.edit_checked(|section| {
+            let (removed, shift): (EntryRef, fn(usize) -> EntryRef) = match (current, legacy) {
+                (Some(index), _) => {
+                    section.profiles.remove(index);
+                    if section.default.as_ref().map(TargetProfileId::as_str) == Some(id) {
+                        section.default = None;
+                    }
+                    (EntryRef::Current(index), EntryRef::Current)
+                }
+                (None, Some(index)) => {
+                    section.legacy.remove(index);
+                    (EntryRef::Legacy(index), EntryRef::Legacy)
+                }
+                (None, None) => return Err(SectionError::UnknownProfile),
+            };
+            section.order.retain(|entry| *entry != removed);
+            for entry in &mut section.order {
+                let moved = match (*entry, removed) {
+                    (EntryRef::Current(i), EntryRef::Current(r)) if i > r => Some(i - 1),
+                    (EntryRef::Legacy(i), EntryRef::Legacy(r)) if i > r => Some(i - 1),
+                    _ => None,
+                };
+                if let Some(i) = moved {
+                    *entry = shift(i);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// id가 옛 형식 항목인지.
+    pub fn is_legacy(&self, id: &str) -> bool {
+        self.legacy_index(id).is_some()
     }
 
     /// 같은 id의 현재 형식 profile을 교체합니다(목록 위치 보존). 없는 id면 `false`이고 절은 그대로입니다.

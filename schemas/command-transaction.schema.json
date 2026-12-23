@@ -304,7 +304,7 @@
                 "$ref": "#/$defs/text"
               },
               "default": {
-                "$ref": "#/$defs/text"
+                "$ref": "#/$defs/expression"
               }
             }
           },
@@ -339,7 +339,7 @@
                 "$ref": "#/$defs/text"
               },
               "default": {
-                "$ref": "#/$defs/text"
+                "$ref": "#/$defs/expression"
               }
             }
           },
@@ -377,7 +377,7 @@
                 "$ref": "#/$defs/stable-id"
               },
               "value": {
-                "$ref": "#/$defs/text"
+                "$ref": "#/$defs/expression"
               }
             }
           },
@@ -393,7 +393,7 @@
                 "$ref": "#/$defs/stable-id"
               },
               "value": {
-                "$ref": "#/$defs/text"
+                "$ref": "#/$defs/expression"
               }
             }
           },
@@ -477,10 +477,67 @@
           {
             "type": "object",
             "additionalProperties": false,
+            "required": ["kind", "binding", "node", "property", "value_type", "expression"],
+            "properties": {
+              "kind": {
+                "const": "create-binding"
+              },
+              "binding": {
+                "$ref": "#/$defs/stable-id"
+              },
+              "node": {
+                "$ref": "#/$defs/stable-id"
+              },
+              "property": {
+                "$ref": "#/$defs/text"
+              },
+              "value_type": {
+                "$ref": "#/$defs/text"
+              },
+              "expression": {
+                "$ref": "#/$defs/expression"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "binding", "value_type", "expression"],
+            "properties": {
+              "kind": {
+                "const": "replace-binding"
+              },
+              "binding": {
+                "$ref": "#/$defs/stable-id"
+              },
+              "value_type": {
+                "$ref": "#/$defs/text"
+              },
+              "expression": {
+                "$ref": "#/$defs/expression"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "binding"],
+            "properties": {
+              "kind": {
+                "const": "delete-binding"
+              },
+              "binding": {
+                "$ref": "#/$defs/stable-id"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
             "required": ["kind", "canonical"],
             "properties": {
               "kind": {
-                "enum": ["insert-node", "insert-modifier", "remove-modifier", "move-modifier", "set-modifier-property", "convert-fragment-to-frame", "convert-shape-to-path", "restore-node-records", "duplicate-subtree", "set-text-range-style", "add-page", "remove-page", "rename-page", "add-view", "remove-view", "rename-view", "apply-external-snapshot", "edit-path-point", "swap-instance", "set-style-defaults", "detach-instance", "place-slot-content", "edit-context", "set-node-guides", "edit-view-variants"]
+                "enum": ["insert-node", "insert-modifier", "remove-modifier", "move-modifier", "set-modifier-property", "convert-fragment-to-frame", "convert-shape-to-path", "restore-node-records", "duplicate-subtree", "set-text-range-style", "add-page", "remove-page", "rename-page", "add-view", "remove-view", "rename-view", "edit-path-point", "swap-instance", "set-style-defaults", "detach-instance", "place-slot-content", "edit-context", "set-node-guides", "edit-view-variants", "edit-binding"]
               },
               "canonical": {
                 "$ref": "#/$defs/hex"
@@ -521,6 +578,11 @@
     "content-hash": {
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "expression": {
+      "type": "string",
+      "pattern": "^\\S+ \\S",
+      "description": "식 입력: `<타입> <리터럴>`(예: `length 12px`), `context <key StableId>`, `formula <식 문장>`(텍스트 원본과 같은 정규 식 문장), 옛 `ast <hex>`. root node id는 그 식을 가진 key·provision·binding의 StableId입니다"
     }
   }
 }

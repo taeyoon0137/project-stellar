@@ -76,6 +76,9 @@ pub mod css;
 /// `context`: Component Context 선언·진단·위치별 해석 조회 (XXX.7.11, ADR-0114).
 pub mod context;
 
+/// `target-profile` 명령(ADR-0166 결정 4).
+pub mod target_profiles;
+
 /// `guides`: Frame 가이드·레이아웃 그리드와 View 변수·Variant 조회 (XII.10.19·XII.10.20·XVI.11.1, ADR-0126).
 pub mod guides;
 

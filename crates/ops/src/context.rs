@@ -6,9 +6,9 @@
 //! - 조회(인스펙터용)는 문서 crate `context::query`가 정하고, 이 모듈은 열린 프로젝트에서 같은 함수를 부릅니다.
 //! - [`read_context`]: 저장된 프로젝트의 문서 하나에서 Context 선언(key·provision·requirement·Slot 공개 목록)과 validator
 //!   진단을, `site`를 주면 그 위치에서 key마다 해석 값·출처·provider 경로와 Value Binding 선택기 후보를 돌려줍니다
-//!   (`stellar context`, MCP `document.context`, ADR-0114 결정 6). 값·식·타입 문장은 Context 편집 입력과 같은 텍스트
-//!   원본 문법입니다. binding은 아직 문서 원본에 저장되지 않으므로 소비 binding 단위 조회(`inspect_binding`)는 앱
-//!   경로의 몫이고, headless 조회는 위치 단위입니다.
+//!   (`stellar context`, MCP `document.context`, ADR-0114 결정 6). 값·타입 문장은 텍스트 원본 문법이고, 식 문장은 Context
+//!   편집 입력과 같은 [`expression_input_text`]입니다(`formula <식 문장>`, ADR-0166 결정 2). 소비 binding 단위 조회
+//!   (`inspect_binding`)는 앱 경로의 몫이고, headless 조회는 위치 단위입니다.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -84,9 +84,11 @@ use stellar_document::context::resolve::{
     ContextEvaluator, ContextOrigin, ContextResolver, NoInputs, ResolveError,
 };
 use stellar_document::context::validate::{validate_context, ContextSeverity};
+use stellar_document::expressions::ast::ExpressionAst;
 use stellar_project::document_io::source_v4::context::{
     expression_text, owner_text, scope_text, type_name, value_text,
 };
+use stellar_project::document_io::source_v4::formula::formula;
 
 use crate::error::{DocumentReadError, OpenError};
 use crate::revision::ProjectRevision;
@@ -103,7 +105,7 @@ pub struct ContextKeyRow {
     pub scope: String,
     /// 값 타입 문장.
     pub value_type: String,
-    /// default 식 문장.
+    /// default 식 입력 문장([`expression_input_text`]).
     pub default: String,
 }
 
@@ -118,7 +120,7 @@ pub struct ContextProvisionRow {
     pub provider: StableId,
     /// key.
     pub key: StableId,
-    /// 값 식 문장.
+    /// 값 식 입력 문장([`expression_input_text`]).
     pub value: String,
 }
 
@@ -258,6 +260,21 @@ impl fmt::Display for ContextReadError {
 
 impl std::error::Error for ContextReadError {}
 
+/// 식의 입력 문장(CLI·MCP Context·Binding 편집 입력 문법, ADR-0166 결정 2). 리터럴 하나면 `<타입> <리터럴>`, key 읽기
+/// 하나면 `context <key>`, 그 밖이면 `formula <식 문장>`(텍스트 원본과 같은 정규 식 문장)입니다. 식 문장으로 쓸 수 없는
+/// 이전 버전의 깊은 식(AST 깊이 64단계 초과)만 옛 표기 `ast <hex>`입니다. root node id는 쓰지 않습니다(입력은 그 식을 가진
+/// key·provision·binding의 StableId를 root로 씀).
+pub fn expression_input_text(ast: &ExpressionAst) -> String {
+    let text = expression_text(ast);
+    if !text.starts_with("ast ") {
+        return text;
+    }
+    match formula(ast) {
+        Ok(sentence) => format!("formula {sentence}"),
+        Err(_) => text,
+    }
+}
+
 fn severity_name(severity: ContextSeverity) -> &'static str {
     match severity {
         ContextSeverity::Error => "error",
@@ -359,7 +376,7 @@ pub fn read_snapshot_context(
                 name: key.name().to_owned(),
                 scope: scope_text(key.scope()),
                 value_type: type_name(key.value_type()),
-                default: expression_text(key.default_expression().ast()),
+                default: expression_input_text(key.default_expression().ast()),
             })
             .collect(),
         provisions: set
@@ -369,7 +386,7 @@ pub fn read_snapshot_context(
                 owner: owner_text(provision.owner()),
                 provider: provision.provider(),
                 key: provision.key(),
-                value: expression_text(provision.value()),
+                value: expression_input_text(provision.value()),
             })
             .collect(),
         requirements: members(set.all_requirements()),

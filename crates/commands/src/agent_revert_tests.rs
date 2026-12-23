@@ -113,3 +113,46 @@ fn created_node_with_later_child_is_structural_conflict_kept() {
     assert!(state.model().contains(sid(21)));
     assert_eq!(name(&state, 11), "n11");
 }
+
+/// A later user edit of a Binding made by the agent is a conflict, not something the revert deletes (ADR-0166).
+#[test]
+fn a_binding_edited_after_the_batch_is_kept() {
+    use crate::binding_edit::{BindingEdit, EditBinding};
+    use stellar_core_types::typed_value::TypedValue;
+    use stellar_core_types::value::Length;
+    use stellar_document::binding_record::{BindingOwner, BindingRecord};
+    use stellar_document::context::fixtures::literal;
+    use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+
+    let value = |n: u64, px: f32| literal(n, TypedValue::Length(Length::new(px).unwrap()));
+    let edit = |edit| Command::EditBinding(Box::new(EditBinding { edit }));
+    let mut state = DocumentState::new(small_model());
+    let binding = BindingRecord {
+        id: sid(990),
+        target: PropertyPath::with_keys(
+            sid(11),
+            vec![stellar_document::frame::keys::BORDER_TOP_LEFT_RADIUS],
+        ),
+        value_type: TypeSpec::required(ExpressionType::Length),
+        owner: BindingOwner::Node(sid(11)),
+        source: value(991, 1.0),
+    };
+    let batch = apply(&mut state, 1, vec![edit(BindingEdit::Create(binding))]);
+    user(
+        &mut state,
+        edit(BindingEdit::Replace {
+            binding: sid(990),
+            value_type: TypeSpec::required(ExpressionType::Length),
+            source: value(992, 2.0),
+        }),
+    );
+    let plan = plan_revert(&state, &[&batch], &BTreeSet::new()).unwrap();
+    assert!(!plan.conflicts.is_empty());
+    if let Some(tx) = plan.transaction(CommandId::from_stable_id(sid(5000))) {
+        state.execute_transaction(&tx).unwrap();
+    }
+    assert_eq!(
+        state.model().binding(sid(990)).unwrap().source,
+        value(992, 2.0)
+    );
+}

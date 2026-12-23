@@ -357,10 +357,33 @@ impl<'a> EditContext<'a> {
     ///
     /// 각 역 primitive는 해당 primitive가 성공했던 상태에서 재생되므로 실패하지 않아야
     /// 합니다. 실패하면(내부 불일치) 나머지도 계속 재생하고 실패 수와 첫 원인을 반환합니다.
+    ///
+    /// Binding 되돌리기는 target node가 살아 있어야 넣을 수 있습니다(`DocumentModel::set_binding`). 같은 거래가 node를
+    /// 지웠다 다시 넣었으면 역순 재생에서 binding 차례에 node가 아직 없으므로, 그 binding은 나머지를 모두 되돌린 뒤
+    /// 넣습니다. 같은 id의 더 앞선(역순으로 더 뒤에 나오는) 기록이 있으면 그 기록이 연 시점 상태이므로 미룬 것을
+    /// 버립니다(ADR-0166).
     pub fn rollback(&mut self) -> Result<(), RollbackError> {
         let mut failed_ops = 0usize;
         let mut first: Option<CommandError> = None;
+        let mut deferred: std::collections::BTreeMap<StableId, UndoOp> =
+            std::collections::BTreeMap::new();
         while let Some(op) = self.journal.pop() {
+            if let UndoOp::Binding(id, previous) = &op {
+                deferred.remove(id);
+                if previous
+                    .as_ref()
+                    .is_some_and(|record| !self.model.contains(record.node()))
+                {
+                    deferred.insert(*id, op);
+                    continue;
+                }
+            }
+            if let Err(error) = undo(self.model, op) {
+                failed_ops += 1;
+                first.get_or_insert(error);
+            }
+        }
+        for op in deferred.into_values() {
             if let Err(error) = undo(self.model, op) {
                 failed_ops += 1;
                 first.get_or_insert(error);
@@ -432,4 +455,43 @@ fn undo(model: &mut DocumentModel, op: UndoOp) -> Result<(), CommandError> {
         },
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use stellar_core_types::property::PropertyPath;
+    use stellar_core_types::typed_value::TypedValue;
+    use stellar_core_types::value::Length;
+    use stellar_document::binding_record::{BindingOwner, BindingRecord};
+    use stellar_document::context::fixtures::world::CONTENT_CHILD;
+    use stellar_document::context::fixtures::{literal, sample_world, sid};
+    use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+    use stellar_document::frame::keys as frame_keys;
+
+    use super::*;
+
+    #[test]
+    fn rollback_puts_back_a_binding_after_its_node_returns() {
+        // 한 거래가 binding의 target node를 지운 뒤 그 binding을 지우고 실패하면(외부 반영이 node를 지웠다 다시 넣는
+        // 경우와 같은 순서), 역순 재생에서 binding 차례에 node가 아직 없습니다. 고치기 전에는 되돌리기가 실패해 binding이
+        // 돌아오지 않았습니다.
+        let (mut model, _) = sample_world();
+        let node = sid(CONTENT_CHILD);
+        let stored = BindingRecord {
+            id: sid(990),
+            target: PropertyPath::with_keys(node, vec![frame_keys::BORDER_TOP_LEFT_RADIUS]),
+            value_type: TypeSpec::required(ExpressionType::Length),
+            owner: BindingOwner::Node(node),
+            source: literal(991, TypedValue::Length(Length::new(1.0).unwrap())),
+        };
+        model.set_binding(stored.clone()).unwrap();
+        let before = model.to_records().unwrap();
+        let mut ctx = EditContext::new(&mut model);
+        ctx.remove_leaf(node).unwrap();
+        assert_eq!(ctx.remove_binding(sid(990)).unwrap(), Some(stored.clone()));
+        ctx.rollback().unwrap();
+        drop(ctx);
+        assert_eq!(model.binding(sid(990)), Some(&stored));
+        assert_eq!(model.to_records().unwrap(), before);
+    }
 }

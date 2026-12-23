@@ -95,6 +95,13 @@ pub mod path_edit;
 /// Component Context 편집 command (XXX.7.8, ADR-0099).
 pub mod context;
 
+/// node 속성 Binding 편집 command (ADR-0166 결정 1, ADR-0162).
+pub mod binding_edit;
+
+/// 테스트 전용 Binding 편집 command 생성기 (ADR-0166).
+#[cfg(test)]
+mod binding_test_support;
+
 /// 테스트 전용 Context 편집 command 생성기 (XXX.7.8).
 #[cfg(test)]
 mod context_test_support;

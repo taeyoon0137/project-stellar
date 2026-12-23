@@ -408,6 +408,12 @@ impl DocumentModel {
             .filter(move |binding| binding.node() == node)
     }
 
+    /// 모델이 가진 Binding 하나. [`Self::binding`]과 달리 target node를 지워 가려진 것도 돌려줍니다(그 node가 되돌아오면
+    /// 다시 보일 record). 새 binding이 이 id를 쓰면 가려진 record를 덮으므로 편집 command가 id 사용 여부를 볼 때 씁니다.
+    pub fn stored_binding(&self, id: StableId) -> Option<&crate::binding_record::BindingRecord> {
+        self.bindings.get(&id)
+    }
+
     /// Binding을 넣거나 바꾸고 이전 record를 돌려줍니다. target root가 살아 있는 node가 아니거나, node owner가 target root가
     /// 아니거나, 다른 살아 있는 binding이 같은 target 속성을 가지면 거부합니다. 문서 전체 id 유일성은
     /// validator(`validate_document`)가 봅니다.
