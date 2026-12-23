@@ -18,7 +18,8 @@
 //! 파일이 있으면 copy pass를 **건너뛰고**(재복사·재기록 없음) 그 파일을 가리키는 새 record를
 //! 돌려줍니다([`ImportOutcome::Deduplicated`]). 이때 재사용한 파일의 수정 시각만 지금으로 바꿉니다. 에셋 정리
 //! (`crate::gc`)의 유예 시간이 새로 복사한 파일처럼 이 파일도 보호하게 하기 위해서입니다(ADR-0159 결정 5). 수정 시각을
-//! 바꾸지 못하면 재사용하지 않고 copy pass로 새로 기록합니다. record는 AssetId를 포함하지 않으므로 호출자가
+//! 바꾸지 못하면 재사용하지 않고 copy pass로 새로 기록합니다. 앞선 가져오기가 디렉터리 sync에서 실패한 파일일 수도
+//! 있으므로 재사용할 때도 부모 디렉터리를 sync합니다. record는 AssetId를 포함하지 않으므로 호출자가
 //! 새 AssetId로 같은 content를 참조할 수 있습니다([`crate::catalog::AssetCatalog`]). 크기나
 //! 내용이 다른 같은 이름 파일(bit rot·잘못 commit된 파일 등 손상)은 재사용하지 않고 copy
 //! pass로 새로 기록합니다(같은 이름이면 atomic rename으로 교체되어 복구). 재hash는 기존 파일을
@@ -494,7 +495,16 @@ impl AssetStore {
             None,
             true,
         )? {
-            Some(existing) => (existing, ImportOutcome::Deduplicated),
+            Some(existing) => {
+                // 앞선 가져오기가 rename 뒤 디렉터리 sync에서 실패했을 수 있으므로 여기서 다시 sync합니다.
+                let stage = WriteStage::SyncParentDir;
+                let content = self.content_path(&existing);
+                observer
+                    .before(stage)
+                    .and_then(|()| content.parent().map_or(Ok(()), sync_parent_dir))
+                    .map_err(|error| ImportError::io(ImportOperation::Write(stage), &error))?;
+                (existing, ImportOutcome::Deduplicated)
+            }
             None => {
                 let object_path = AssetObjectPath::new(&digest.hash, &request.extension);
                 self.copy_content(source, &digest, &object_path, &mut buffer, observer)?;
@@ -1733,6 +1743,19 @@ mod tests {
             // 우아한 실패는 temp를 남기지 않습니다.
             let left = files_under(&fx.project.join("assets"));
             assert!(left.iter().all(|p| *p == content), "{fail}: {left:?}");
+
+            // 이미 완전한 파일을 재사용하는 재시도도 디렉터리 sync가 실패하면 성공으로 보고하지 않습니다.
+            if fail == WriteStage::SyncParentDir {
+                let err = fx
+                    .store
+                    .import_file_observed(&request, &mut FailAt(fail))
+                    .unwrap_err();
+                assert!(
+                    matches!(err, ImportError::Io { operation: ImportOperation::Write(stage), .. } if stage == fail),
+                    "{err:?}"
+                );
+                assert_eq!(std::fs::read(&content).unwrap(), bytes);
+            }
 
             // 재시도는 정상 완료됩니다(이미 완전한 파일이 있으면 dedup).
             let retry = fx.store.import_file(&request).unwrap();
