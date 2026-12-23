@@ -331,6 +331,12 @@ impl Flow {
         ids.into_iter().filter_map(|id| library.get(&id)).collect()
     }
 
+    /// Every Flow that this one starts, by a call or by a handoff.
+    pub fn references(&self) -> impl Iterator<Item = StableId> + '_ {
+        let calls = self.calls.iter().map(|call| call.target);
+        calls.chain(design::handoffs(&self.source))
+    }
+
     /// Check links separately so a missing Flow does not erase an unfinished design.
     pub fn issues(&self, library: &Library) -> Vec<Issue> {
         let mut issues = Vec::new();
