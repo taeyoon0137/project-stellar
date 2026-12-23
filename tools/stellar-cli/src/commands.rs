@@ -182,6 +182,12 @@ enum QueryPlan {
         document: StableId,
         node: StableId,
     },
+    Preview {
+        document: StableId,
+        view: StableId,
+        node: StableId,
+        variant: Option<StableId>,
+    },
     Tokens,
     Components,
     Component(StableId),
@@ -289,6 +295,27 @@ fn query_plan(target: &str, rest: &[String]) -> Result<QueryPlan, CliError> {
                 "query node에는 <문서 id> <node id>가 필요합니다",
             )),
         },
+        "preview" => {
+            let (ids, variant) = match rest {
+                [ids @ .., flag, id] if flag == "--variant" => {
+                    (ids, Some(parse_id(id, "Variant")?))
+                }
+                _ => (rest, None),
+            };
+            match ids {
+                [document, view, node] if !ids.iter().any(|id| is_option(id)) => {
+                    Ok(QueryPlan::Preview {
+                        document: parse_id(document, "문서")?,
+                        view: parse_id(view, "View")?,
+                        node: parse_id(node, "node")?,
+                        variant,
+                    })
+                }
+                _ => Err(CliError::usage(
+                    "query preview에는 <문서 id> <View id> <node id> [--variant <Variant id>]가 필요합니다",
+                )),
+            }
+        }
         "tree" => tree_plan(rest),
         other => Err(CliError::usage(format!("알 수 없는 query 대상: {other}"))),
     }
@@ -341,6 +368,52 @@ pub fn query(args: &[String]) -> Result<Success, CliError> {
             let page = document_tree_page(&snapshot, document, cursor.as_ref(), limit)
                 .map_err(|e| views::query_error(&e).with_context(context.clone()))?;
             views::tree_page(&page, limit)
+        }
+        QueryPlan::Preview {
+            document,
+            view,
+            node,
+            variant,
+        } => {
+            use crate::exit::ExitStatus;
+            use crate::render::{skipped_json, strings};
+            use stellar_ops::export_view::{preview_node, ViewExportError};
+            let shown =
+                preview_node(&snapshot, document, view, node, variant).map_err(|error| {
+                    let message = error.to_string();
+                    let status = match error {
+                        ViewExportError::UnknownView(_) => ExitStatus::NoInput,
+                        ViewExportError::Document(_) => ExitStatus::DataErr,
+                        _ => ExitStatus::Failure,
+                    };
+                    let failed = CliError::new(status, "preview-unavailable", message)
+                        .with_context(context.clone());
+                    match error {
+                        ViewExportError::SkippedNodes(nodes) => failed.with_result(
+                            JsonValue::object(vec![("skipped", skipped_json(&nodes))]),
+                        ),
+                        _ => failed,
+                    }
+                })?;
+            JsonValue::object(vec![
+                ("revision", views::revision(snapshot.revision())),
+                ("document", views::id(document)),
+                ("view", views::id(view)),
+                ("node", views::id(node)),
+                ("variant", views::opt_id(variant)),
+                (
+                    "matched_variants",
+                    JsonValue::Array(shown.matched.into_iter().map(views::id).collect()),
+                ),
+                ("visible", JsonValue::Bool(shown.visible)),
+                ("paint_order", views::uint(shown.paint_order)),
+                (
+                    "bounds",
+                    JsonValue::Array(shown.bounds.into_iter().map(views::float).collect()),
+                ),
+                ("issues", strings(&shown.issues)),
+                ("skipped", skipped_json(&shown.skipped)),
+            ])
         }
         QueryPlan::Node { document, node } => {
             let detail = node_detail(&snapshot, document, node)

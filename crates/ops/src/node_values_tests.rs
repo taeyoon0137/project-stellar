@@ -76,6 +76,7 @@ fn view_request(dir: &TempDir, view: u64, accept: bool) -> ViewExportRequest {
     ViewExportRequest {
         document: fixture::id(1),
         view: fixture::id(view),
+        variant: None,
         scale: 1.0,
         background: None,
         output: dir.path.join("out.png"),
@@ -335,4 +336,71 @@ fn token_aliases_resolve_and_broken_tokens_stay_local() {
     assert_eq!(outcome(&paths[0]).value, Some(Some(red)));
     assert!(outcome(&paths[1]).failure.is_some());
     assert!(outcome(&paths[2]).failure.is_some());
+}
+
+/// A Variant export draws the Variant's color, next to a binding the Variant does not touch, without a confirmation.
+#[test]
+fn a_named_variant_changes_the_export_and_the_preview() {
+    use crate::core_types::color::{Color, ColorSpace};
+    use crate::export_view::preview_node;
+    use stellar_commands::change::node_keys;
+    use stellar_document::component::variant_override::VariantOverrideSet;
+    use stellar_document::view_variables::model_from_parts;
+    use stellar_document::view_variant::condition::VariantCondition;
+    use stellar_document::view_variant::resolver::{ViewVariant, ViewVariantId};
+    use stellar_document::view_variant::variable::{VariableValue, ViewVariable, ViewVariableId};
+    let (variable, variant) = (ViewVariableId::new(fixture::id(600)), fixture::id(601));
+    let flag = |value| VariableValue::Value(TypedValue::Boolean(value));
+    let boolean = TypeSpec::required(ExpressionType::Boolean);
+    let compact = ViewVariable::new(variable, "compact".into(), boolean, flag(false), []).unwrap();
+    let blue = Color::new(ColorSpace::Srgb, 0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut patches = VariantOverrideSet::new();
+    let path = |node, key| PropertyPath::with_keys(fixture::id(node), vec![key]);
+    patches.set_property(path(13, frame_keys::BACKGROUND), TypedValue::Color(blue));
+    patches.set_property(path(12, node_keys::VISIBLE), TypedValue::Boolean(false));
+    let rule = ViewVariant::new(
+        ViewVariantId::new(variant),
+        VariantCondition::new().equals(variable, flag(true)),
+        patches,
+    );
+    let mut model = fixture::document();
+    model.set_binding(radius_binding(10)).unwrap();
+    let view = fixture::id(3);
+    model
+        .set_view_variants(model_from_parts(view, [compact], [rule]).unwrap())
+        .unwrap();
+    let dir = TempDir::new("variant-export");
+    scaffold_project(&dir.path);
+    save_text_document(&dir.path, &model);
+    let snapshot = open_snapshot(&dir.path).unwrap();
+
+    let background = |variant| {
+        let request = ViewExportRequest {
+            variant,
+            ..view_request(&dir, 3, false)
+        };
+        let parsers = crate::parser_isolation::snapshot_parser_isolation(&snapshot);
+        let prepared = prepare_view(&snapshot, &request, ExportFormat::Png, &parsers).unwrap();
+        let mut stack: Vec<_> = prepared
+            .export
+            .capture()
+            .roots()
+            .iter()
+            .map(|r| r.node().clone())
+            .collect();
+        while let Some(node) = stack.pop() {
+            if node.source() == fixture::id(13) {
+                return format!("{:?}", node.paint().get().layers);
+            }
+            stack.extend(node.children().cloned());
+        }
+        panic!("missing node");
+    };
+    assert_ne!(background(None), background(Some(variant)));
+    let shown = |variant| preview_node(&snapshot, fixture::id(1), view, fixture::id(12), variant);
+    assert!(shown(None).unwrap().visible);
+    let hidden = shown(Some(variant)).unwrap();
+    assert!(!hidden.visible && hidden.issues.is_empty());
+    assert_eq!(hidden.matched, [variant]);
+    assert!(shown(Some(fixture::id(999))).is_err());
 }

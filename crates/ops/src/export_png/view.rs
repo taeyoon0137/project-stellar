@@ -65,7 +65,7 @@ pub struct PreparedViewPng {
     pub skipped: Vec<SkippedNode>,
     /// 확인한 사전 진단(표시 문장).
     pub accepted: Vec<String>,
-    /// 적용하지 않은 View Variant patch 수(저장 View는 Variant를 쓰지 않으므로 보통 0).
+    /// 적용하지 않은 View Variant patch 수(Variant를 고르지 않으면 0).
     pub unapplied_variant_patches: usize,
     target: Arc<SoftwareTarget>,
 }
@@ -241,6 +241,7 @@ impl ViewPngRequest {
         ViewExportRequest {
             document: self.document,
             view: self.view,
+            variant: None,
             scale: self.scale,
             background: self.background.clone(),
             output: self.output.clone(),
@@ -264,12 +265,24 @@ pub fn prepare_view_png_with(
     request: &ViewPngRequest,
     parsers: &ParserIsolation,
 ) -> Result<PreparedViewPng, ViewPngError> {
+    prepare(snapshot, request, None, parsers)
+}
+
+fn prepare(
+    snapshot: &ProjectSnapshot,
+    request: &ViewPngRequest,
+    variant: Option<StableId>,
+    parsers: &ParserIsolation,
+) -> Result<PreparedViewPng, ViewPngError> {
     // profile 이름은 scene·진단보다 먼저 검사합니다(잘못된 요청은 문서를 읽지 않고 거부).
     let options = PngOptions::from_names(&request.profile, 8)
         .map_err(|error| ViewPngError::InvalidRequest(error.to_string()))?;
     let prepared = prepare_view(
         snapshot,
-        &request.view_request(),
+        &ViewExportRequest {
+            variant,
+            ..request.view_request()
+        },
         ExportFormat::Png,
         parsers,
     )?;
@@ -309,7 +322,20 @@ pub fn export_view_png_with(
     request: &ViewPngRequest,
     parsers: &ParserIsolation,
 ) -> Result<ViewPngOutcome, ViewPngError> {
-    let prepared = prepare_view_png_with(snapshot, request, parsers)?;
+    save(prepare_view_png_with(snapshot, request, parsers)?)
+}
+
+/// [`export_view_png`] with one saved View Variant applied.
+pub fn export_variant_png(
+    snapshot: &ProjectSnapshot,
+    request: &ViewPngRequest,
+    variant: StableId,
+) -> Result<ViewPngOutcome, ViewPngError> {
+    let parsers = snapshot_parser_isolation(snapshot);
+    save(prepare(snapshot, request, Some(variant), &parsers)?)
+}
+
+fn save(prepared: PreparedViewPng) -> Result<ViewPngOutcome, ViewPngError> {
     let job = PngExport::start(prepared.export.clone(), prepared.target(), prepared.options)
         .map_err(ViewPngError::Save)?;
     let saved = job.finish().map_err(ViewPngError::Save)?;

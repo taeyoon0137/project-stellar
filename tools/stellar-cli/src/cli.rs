@@ -68,7 +68,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "render",
-        "<경로> <문서 id> <View id> --output <파일> [--format png|svg] [--scale <배율>] [--profile srgb|display-p3] [--background <CSS 색>] [--accept-issues] [--omit-skipped]: 저장 View를 앱과 같은 scene 변환으로 PNG(CPU 렌더)나 SVG(vector, 텍스트는 outline Path)로 렌더해 파일로 저장합니다(형식은 --format 또는 확장자, 빠진 node·확인할 진단이 있으면 확인 옵션 필요, 래스터 경계가 필요한 효과는 SVG 실패)",
+        "<경로> <문서 id> <View id> --output <파일> [--format png|svg] [--scale <배율>] [--profile srgb|display-p3] [--background <CSS 색>] [--variant <Variant id>] [--accept-issues] [--omit-skipped]: 저장 View를 앱과 같은 scene 변환으로 PNG(CPU 렌더)나 SVG(vector, 텍스트는 outline Path)로 렌더해 파일로 저장합니다(형식은 --format 또는 확장자, 빠진 node·확인할 진단이 있으면 확인 옵션 필요, 래스터 경계가 필요한 효과는 SVG 실패)",
     ),
     (
         "export",
@@ -146,6 +146,10 @@ pub const QUERY_TARGETS: &[(&str, &str)] = &[
         "문서 트리 한 page(깊이 우선, 기본 1000·최대 10000 node, next_cursor로 이어 조회)",
     ),
     ("node <문서 id> <node id>", "node 공통 필드와 속성"),
+    (
+        "preview <문서 id> <View id> <node id> [--variant <Variant id>]",
+        "저장 View(또는 그 Variant)에서 node의 표시 여부·위치·그리는 순서",
+    ),
     (
         "component <컴포넌트 id>",
         "저장된 공유 정의의 이름·루트·원본 hash·노드 트리와 종류별 속성",
