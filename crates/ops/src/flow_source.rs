@@ -1,16 +1,20 @@
-//! Inspect screenless Flow sources, or replace exactly one by identity.
+//! Inspect screenless Flow sources, or save them by identity.
 use crate::apply::ApplyError;
 use crate::core_types::ids::StableId;
 use crate::lock::{default_lock_dir, SaveLock};
 use crate::text_source::TextSourceOperationError as Error;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-pub use stellar_project::document_io::flow_source::{trace, Library, Source};
+use stellar_document::records::DocumentRecords;
+pub use stellar_project::document_io::flow_source::{trace, Flow, Library, Source};
 use stellar_project::document_io::{flow_source as model, session, source_v4::project};
 use stellar_project::yaml::loader::MAX_INPUT_BYTES;
 use stellar_project::yaml::{write_canonical_checked, YamlValue as Y};
 use stellar_storage::hash::ContentHash;
 use stellar_storage::journal::{self, JournalChange, JournalError};
+
+mod batch;
+pub use batch::{FlowBatch, FlowEdit, Hashes};
 
 fn project_id(root: &Path) -> Result<StableId, Error> {
     let manifest = crate::snapshot::probe(root).map_err(Error::Open)?.manifest;
@@ -123,7 +127,15 @@ fn new_screens(saved: Option<&Y>, next: &Y) -> BTreeSet<StableId> {
         .collect()
 }
 
-fn check_screens(root: &Path, mut missing: BTreeSet<StableId>) -> Result<(), Error> {
+/// An open document replaces its saved version here, because both are about to be saved.
+fn check_screens(
+    root: &Path,
+    mut missing: BTreeSet<StableId>,
+    open: Option<&DocumentRecords>,
+) -> Result<(), Error> {
+    for view in open.into_iter().flat_map(DocumentRecords::views) {
+        missing.remove(&view.id);
+    }
     if missing.is_empty() {
         return Ok(());
     }
@@ -132,7 +144,11 @@ fn check_screens(root: &Path, mut missing: BTreeSet<StableId>) -> Result<(), Err
     if let Some(problem) = snapshot.source_diagnostic() {
         return Err(Error::Invalid(problem.to_string()));
     }
-    for page in snapshot.documents().iter().flat_map(|d| &d.pages) {
+    let saved = snapshot
+        .documents()
+        .iter()
+        .filter(|saved| open.is_none_or(|open| open.definition.id != saved.id));
+    for page in saved.flat_map(|document| &document.pages) {
         for view in &page.views {
             missing.remove(&view.id);
         }
@@ -219,50 +235,15 @@ fn change_one<T>(
     if project_id(&root)? != project_id_before {
         return Err(Error::Changed);
     }
-
-    let mut library = model::read(&root)?;
+    let library = model::read(&root)?;
     let old = library.get(&id);
     if old.map(|source| source.hash) != expected {
         return Err(Error::Changed);
     }
-    let (mut flow, result) = edit(old)?;
-    let screens = new_screens(old.map(|saved| saved.flow.source()), flow.source());
-    if let Some(saved) = old {
-        let mut ordered = flow.source().clone();
-        keep_saved_order(saved.flow.source(), &mut ordered);
-        if &ordered == saved.flow.source() {
-            return Ok((library, result));
-        }
-        let text = write_canonical_checked(&ordered).map_err(|e| Error::Invalid(e.to_string()))?;
-        flow = model::Flow::decode(&text)?;
-    }
-    let canonical = flow.encode()?.into_bytes();
-    let hash = ContentHash::compute(&canonical);
-    let path = old.map_or_else(
-        || format!("{}{id}.stellar.yaml", model::PREFIX),
-        |source| source.path.clone(),
-    );
-    library.insert(
-        id,
-        Source {
-            path: path.clone(),
-            hash,
-            flow,
-        },
-    );
-    model::check_ids(&library)?;
-    project::check_write_sizes(
-        &root.join(session::DESIGN_DIR),
-        &BTreeMap::from([(path.clone(), canonical.len() as u64)]),
-        &BTreeSet::new(),
-    )?;
-    check_screens(&root, screens)?;
-    let change = JournalChange::write(
-        format!("{}/{path}", session::DESIGN_DIR),
-        canonical,
-        expected,
-    );
-    journal::commit(&root, &[change], MAX_INPUT_BYTES as u64).map_err(journal_error)?;
+    let (flow, result) = edit(old)?;
+    let edits = vec![FlowEdit { flow, expected }];
+    let (library, changes) = batch::plan(&root, library, edits, &[], None)?;
+    batch::write(&root, Vec::new(), changes).map_err(batch::commit_error)?;
     Ok((library, result))
 }
 
