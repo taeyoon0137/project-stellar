@@ -79,6 +79,9 @@ pub use stellar_dependencies::declaration::{
 };
 pub use stellar_dependencies::node::ValueError as SelectorValueError;
 
+mod restore;
+pub use restore::{restore_reviewed, review_restore, RestoreError, RestoreReview, ReviewedLibrary};
+
 /// 제품 명령이 쓰는 cache와 시스템 Git.
 pub struct LibraryTools {
     cache: LibraryCache,
@@ -921,8 +924,8 @@ fn check_lock_matches(root: &Path, lock: &LockDocument) -> Result<(), LibraryCom
 }
 
 /// Names the user's Git settings that can redirect or block a fetch. The middle part of a name
-/// can hold a URL with credentials, so it is never returned.
-fn fetch_settings(tools: &LibraryTools) -> Vec<String> {
+/// can hold a URL with credentials, so it is never returned. `None` when Git could not read its settings.
+fn fetch_settings(tools: &LibraryTools) -> Option<Vec<String>> {
     let args = git_args([
         "config",
         "--null",
@@ -930,9 +933,13 @@ fn fetch_settings(tools: &LibraryTools) -> Vec<String> {
         "--get-regexp",
         r"^(url\..*\.insteadof|core\.(sshcommand|hookspath)|protocol\.(.*\.)?allow|http\.(.*\.)?(proxy|followredirects))$",
     ]);
-    let Ok(out) = tools.git.clone().run_git(&args, tools.cache.root().path()) else {
-        return Vec::new();
-    };
+    let out = tools
+        .git
+        .clone()
+        .run_git(&args, tools.cache.root().path())
+        .ok()
+        // Git exits with 1 when no setting matches.
+        .filter(|out| matches!(out.exit_code, Some(0 | 1)))?;
     let names: BTreeSet<String> = String::from_utf8_lossy(&out.stdout)
         .split_terminator('\0')
         .filter_map(|name| {
@@ -943,7 +950,7 @@ fn fetch_settings(tools: &LibraryTools) -> Vec<String> {
             })
         })
         .collect();
-    names.into_iter().collect()
+    Some(names.into_iter().collect())
 }
 
 /// lock의 모든 node를 공용 cache에 받습니다(lock·`stellar.yaml`은 바꾸지 않음). cache에 있는 commit은 Git을 실행하지 않습니다.
@@ -957,6 +964,15 @@ pub fn fetch(
     check_cache_location(tools, root)?;
     let lock = read_previous_lock(root)?.ok_or(LibraryCommandError::NotLocked)?;
     check_lock_matches(root, &lock)?;
+    fetch_lock(tools, &lock, now_unix_ms)
+}
+
+/// The download and the checks of [`fetch`] for a lock that was already read and compared.
+fn fetch_lock(
+    tools: &mut LibraryTools,
+    lock: &LockDocument,
+    now_unix_ms: u64,
+) -> Result<FetchReport, LibraryCommandError> {
     let mut mirrors = new_mirrors(tools).into_inner();
     let mut runner = tools.git.clone();
     let mut nodes: Vec<NodeReport> = Vec::new();
@@ -983,7 +999,7 @@ pub fn fetch(
                     return LibraryCommandError::ContentHashMismatch { path };
                 }
                 let settings = match &error {
-                    MaterializeError::Mirror(_) => fetch_settings(tools),
+                    MaterializeError::Mirror(_) => fetch_settings(tools).unwrap_or_default(),
                     _ => Vec::new(),
                 };
                 if settings.is_empty() {

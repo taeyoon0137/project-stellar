@@ -316,6 +316,16 @@ StellarStatus stellar_window_git_commit(uint64_t handle, uint64_t session, const
  * 바뀌면 요청 없는 WINDOW_VIEW_CHANGED(request 0)를 보냅니다. */
 StellarStatus stellar_window_reload_component_canvas(uint64_t handle, uint64_t session, uint64_t *out_request);
 
+/* Libraries that a trusted project's lock names. Call both from a worker thread. A failure returns INVALID_ARGUMENT with its
+ * reason in stellar_last_error and never changes the lock.
+ * The review only reads this computer. It writes UTF-8 JSON without a NUL terminator:
+ *   {"revision":string,"libraries":[{"path":string,"repository":string,"commit":string,"available":bool}]}
+ * available means that no download is needed. out_len always gets the full length. A null buf only asks for it. */
+StellarStatus stellar_window_library_review(uint64_t handle, uint64_t session, uint8_t *buf, size_t capacity, size_t *out_len);
+/* Downloads the missing libraries of the review with this revision and checks all of them. Waits for Git and the network. A
+ * lock that changed after the review, or Git settings that can replace its addresses, stop it before any download. */
+StellarStatus stellar_window_library_restore(uint64_t handle, uint64_t session, const uint8_t *revision, size_t len);
+
 /* 속성 패널(UX.2.2, ADR-0070). 확정 선택의 CSS 속성 행을 게시 snapshot에서 읽습니다. 텍스트는 이름(단일 선택이면 레이어
  * 이름, 선택이 없으면 "Page · View") 뒤에 행마다 이름·값·선택지(공백 구분)가 이어집니다. 용량이 모자라면
  * BUFFER_TOO_SMALL과 함께 info에 필요한 크기를 씁니다. */
