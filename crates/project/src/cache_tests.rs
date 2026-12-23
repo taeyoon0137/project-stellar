@@ -26,6 +26,7 @@ use crate::document_io::session::{
     OpenPlan, SourceBase,
 };
 use crate::document_io::source_v4::documents;
+use crate::manifest::CURRENT_SCHEMA_VERSION;
 
 const PROJECT: &str = "0195c530-3acd-7bc1-8414-c213f61cb969";
 
@@ -42,7 +43,7 @@ impl Temp {
         std::fs::write(
             path.join("stellar.yaml"),
             format!(
-                "schema_version: 4\nproject:\n  id: \"{PROJECT}\"\n  name: \"Legacy\"\ntarget_profiles: []\ndependencies: {{}}\n"
+                "schema_version: {CURRENT_SCHEMA_VERSION}\nproject:\n  id: \"{PROJECT}\"\n  name: \"Legacy\"\ntarget_profiles: []\ndependencies: {{}}\n"
             ),
         )
         .unwrap();
