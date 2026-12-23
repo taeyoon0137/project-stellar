@@ -601,6 +601,20 @@ DocumentManifest pointer의 `schema_version`(§8.1)은 payload 내용으로 정�
   `stellar.yaml` schema 상수 `project::manifest::CURRENT_SCHEMA_VERSION`(값 1, §14.5)을 씁니다. 두 상수의 값이 같아 지금 결과는
   같습니다.
 
+**예외: 텍스트 원본에서 cache를 새로 만드는 쓰기.** 근거: `storage::save::plan::build_save_plan_without_reuse`,
+`project::cache::{plan_text_cache, number_after_leftovers, run_save_isolating}`, ADR-0152 결정 2, ADR-0167 결정 2. 원본이
+있는 프로젝트에서 base에 손상이 있다고 알거나 base가 원본보다 뒤처진 쓰기입니다(`stellar cache rebuild`, 앱 창 열기 맞춤
+쓰기와 그 뒤 저장, 원본에서 읽은 snapshot 위의 CLI·MCP 쓰기).
+
+- base pointer와 hash가 같은 chunk도 기록 대상에 둡니다. 같은 이름의 기존 파일이 같은 bytes면 §6.3대로 그대로 쓰고, 주소와
+  내용이 맞지 않으면 그 파일을 cache 격리 폴더로 옮긴 뒤 씁니다.
+- base generation이 있으면 번호·parent·base 확인 값은 위 규칙과 같습니다.
+- base generation 없이 쓰면(current pointer 없음, manifest 손상, 쓰기에 따라 chunk 누락) parent는 없고, target generation은
+  이 프로젝트의 읽을 수 있는 manifest 가운데 가장 큰 번호 + 1입니다(없으면 1). current pointer가 읽히면 쓰기 직전 base
+  확인(§13.2 1단계)은 "pointer 파일이 없어야" 대신, 쓰기가 디스크를 읽을 때 본 그 pointer와 같아야 합니다.
+- 읽을 수 없는 current pointer 위에는 쓰지 않습니다. 다만 `stellar cache rebuild`와 앱 창 열기 맞춤 쓰기는 그 pointer 파일을
+  cache 격리 폴더로 옮긴 뒤 pointer가 없는 것으로 씁니다.
+
 ### 13.2 단계 순서
 
 1. optimistic base check: current pointer가 계획의 base hash와 정확히 같아야 합니다. 첫 저장이면

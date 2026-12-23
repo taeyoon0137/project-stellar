@@ -212,16 +212,23 @@ pub mod integrity {
             engine.submit(None, origins::MIGRATION, sources::migration(from, to));
         }
         crate::library::submit_snapshot(snapshot, &mut engine);
-        crate::asset_cleanup::submit_snapshot(snapshot, &mut engine);
+        // 문서 레코드는 한 번만 읽어 문서별 검사와 에셋 참조 판정이 함께 씁니다(ADR-0167 결정 4).
+        let mut documents = Vec::with_capacity(snapshot.documents().len());
         for definition in snapshot.documents() {
             match snapshot.document_records(definition.id) {
                 Ok(records) => {
                     documents_checked += 1;
                     engine.check_document(definition.id, &records, &CheckContext::default());
+                    documents.push(records);
                 }
                 Err(e) => unreadable.push((definition.id, e.to_string())),
             }
         }
+        crate::asset_cleanup::submit_snapshot(
+            snapshot,
+            unreadable.is_empty().then_some(documents.as_slice()),
+            &mut engine,
+        );
         SnapshotDiagnostics {
             engine,
             documents_checked,

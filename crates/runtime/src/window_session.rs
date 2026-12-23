@@ -136,7 +136,7 @@ use stellar_storage::save::commit::SavedGenerationState;
 use stellar_storage::save::optimistic::{
     check_base_generation, check_base_manifest, BaseCheckError,
 };
-use stellar_storage::save::plan::{build_save_plan, SavePlanError};
+use stellar_storage::save::plan::{build_save_plan, build_save_plan_without_reuse, SavePlanError};
 
 /// 창 메뉴의 history 동작 이름표. 값은 셸의 영어 이름 표와 같습니다.
 ///
@@ -483,6 +483,9 @@ pub(crate) struct TextCapture {
     saved: Option<SavedSource>,
     /// cache를 원본의 모든 root 문서로 새로 만들어야 하는지(원본에서 연 뒤 첫 맞춤 쓰기, ADR-0151 결정 3).
     rebuild_cache: bool,
+    /// 원본에서 읽을 때 본 current pointer(열기 맞춤 쓰기가 남았을 때만). base generation 없이 cache를 새로 만드는 쓰기의
+    /// base 확인 값입니다(ADR-0167 결정 2).
+    read_pointer: Option<ContentHash>,
 }
 
 /// 디스크 원본과 같은 의미인 직전 문서 레코드와, 그 원본을 설명하는 저장 기록(ADR-0150). 기록이 없으면 writer가
@@ -654,7 +657,7 @@ impl SaveCapture {
             }
         };
         let records = self.snapshot.records();
-        let referenced = referenced_images(records);
+        let referenced = referenced_images(records, capture.library.as_deref());
         let mut library = capture.library.clone();
         let mut added = false;
         for (id, record) in self.image_records.iter() {
@@ -720,9 +723,12 @@ impl SaveCapture {
             .map(|chunk| chunk.chunk_id)
             .collect();
         let mut states = serialized.to_dirty_states();
-        // 이미지 asset metadata chunk: 새로 가져온 record와 원본 catalog의 record 가운데 문서가 참조하고 base에 없는
-        // 것을 cache에 더합니다(원본에서 다시 만든 cache도 이미지를 그릴 수 있게).
-        let referenced = referenced_images(self.snapshot.records());
+        // 이미지 asset metadata chunk: 새로 가져온 record와 원본 catalog의 record 가운데 문서나 컴포넌트 정의가 참조하고
+        // base에 없는 것을 cache에 더합니다(원본에서 다시 만든 cache도 이미지를 그릴 수 있게, ADR-0167 결정 3).
+        let referenced = referenced_images(
+            self.snapshot.records(),
+            source.as_ref().and_then(|source| source.library.as_deref()),
+        );
         let mut images: BTreeMap<StableId, &stellar_assets::record::AssetRecord> = BTreeMap::new();
         if let Some(source) = &source {
             images.extend(source.images.iter().map(|(id, record)| (*id, record)));
@@ -741,7 +747,7 @@ impl SaveCapture {
                 let extra = model.to_records().map_err(|error| {
                     WindowSessionSaveError::Serialize(SerializeError::Model(error))
                 })?;
-                extra_referenced.extend(referenced_images(&extra));
+                extra_referenced.extend(referenced_images(&extra, None));
                 states.extend(
                     stellar_project::document_io::serialize::serialize_document(&model)
                         .map_err(WindowSessionSaveError::Serialize)?
@@ -811,7 +817,15 @@ impl SaveCapture {
         }
         let schema_version =
             base.map_or(CURRENT_SCHEMA_VERSION, |base| base.manifest.schema_version);
-        let mut plan = build_save_plan(
+        // 원본에서 cache를 새로 만드는 쓰기는 base object를 hash만 보고 잇지 않습니다. 열기 맞춤 쓰기가 실패해 손상을 아는
+        // 짝 manifest를 base로 둔 뒤의 첫 저장도 이 쓰기라, 편집하지 않은 손상 chunk를 다시 가리키지 않습니다(ADR-0167
+        // 결정 2). 같은 hash 자리의 손상 파일은 쓰기가 격리합니다([`Self::write_generation`]).
+        let build = if rebuild {
+            build_save_plan_without_reuse
+        } else {
+            build_save_plan
+        };
+        let mut plan = build(
             base,
             self.identity.project_id(),
             schema_version,
@@ -819,6 +833,15 @@ impl SaveCapture {
             roots,
         )
         .map_err(WindowSessionSaveError::Plan)?;
+        // 원본에서 cache를 새로 만드는 저장에서 base generation을 열 수 없었으면(manifest 손상 위 열기 맞춤 쓰기가 실패한 뒤
+        // 등) base generation 없이 쓰되, 쓰기 직전 base 확인은 원본에서 읽을 때 본 current pointer로 합니다
+        // (`cache::plan_text_cache`·CLI·MCP 쓰기와 같은 규칙, ADR-0167 결정 2). 아래 잠금 안 확인이 디스크 pointer가 이
+        // 값과 같은지 봅니다. 그사이 다른 writer가 pointer를 바꿨으면 쓰지 않습니다.
+        if rebuild && base.is_none() {
+            plan.base_manifest_hash = source
+                .as_ref()
+                .and_then(|source| source.capture.read_pointer);
+        }
         // base 없이 쓰면(current pointer 없음 등) 남은 manifest보다 큰 번호를 씁니다. 번호 1로 쓰면 남은 옛 manifest가 새
         // stamp보다 번호가 커서, 다음 pointer 손상 때 열기가 그 옛 generation으로 되돌립니다(ADR-0152 결정 1).
         stellar_project::cache::number_after_leftovers(root, &mut plan);
@@ -915,7 +938,7 @@ impl SaveCapture {
         let saved = if generation_unchanged {
             Ok(None)
         } else {
-            self.write_generation(root, base, &plan, new_chunks)
+            self.write_generation(root, base, &plan, new_chunks, rebuild)
         };
         let saved = match saved {
             Ok(saved) => saved,
@@ -947,13 +970,16 @@ impl SaveCapture {
         Ok(finish(saved, source, files, cache_stale))
     }
 
-    /// 잠금 안에서 generation을 씁니다(V.5). 새 generation과 작업 문서 chunk를 돌려줍니다.
+    /// 잠금 안에서 generation을 씁니다(V.5). 새 generation과 작업 문서 chunk를 돌려줍니다. 원본에서 cache를 새로 만드는
+    /// 쓰기(`rebuild`)는 같은 hash 자리의 손상 파일을 격리한 뒤 씁니다(`stellar_project::cache::run_save_isolating`,
+    /// ADR-0167 결정 2).
     fn write_generation(
         &self,
         root: &std::path::Path,
         base: Option<&LoadedGeneration>,
         plan: &stellar_storage::save::plan::SavePlan,
         new_chunks: BTreeSet<ChunkId>,
+        rebuild: bool,
     ) -> Result<Option<(LoadedGeneration, BTreeSet<ChunkId>)>, WindowSessionSaveError> {
         let mut memory = SavedGenerationState::new(
             base.map(|base| (base.manifest.generation, base.manifest_hash)),
@@ -964,8 +990,19 @@ impl SaveCapture {
         if let Ok((_, manifest_hash)) = plan.manifest.encode_with_hash() {
             record_app_window_save(root, manifest_hash);
         }
-        run_save(root, plan, &mut memory, &CancelToken::new())
-            .map_err(WindowSessionSaveError::Run)?;
+        if rebuild {
+            stellar_project::cache::run_save_isolating(root, plan, &mut memory).map_err(
+                |error| match error {
+                    stellar_project::cache::IsolatedSaveError::Run(error) => {
+                        WindowSessionSaveError::Run(error)
+                    }
+                    other => WindowSessionSaveError::Source(other.to_string()),
+                },
+            )?;
+        } else {
+            run_save(root, plan, &mut memory, &CancelToken::new())
+                .map_err(WindowSessionSaveError::Run)?;
+        }
         // commit(V.5.4)이 성공하면 메모리 상태에 새 (generation, manifest hash)가 들어 있습니다. 없으면 디스크에서
         // 다시 읽습니다.
         let loaded = match memory.saved() {
@@ -1004,9 +1041,18 @@ fn saved_source_of(disk: &DiskState) -> Option<SavedSource> {
     })
 }
 
-/// 앞선 cache를 고칠 때 다른 writer의 저장 잠금이 풀리기를 기다리는 최대 시간과 간격(자동 저장·CLI 쓰기는 짧습니다).
+/// 앞선 cache를 고칠 때 다른 writer의 저장 잠금이 풀리기를 기다리는 최대 시간([`ProjectWindowSession::load`], 자동 저장·
+/// CLI 쓰기는 짧습니다). 앱 runtime의 창 열기는 이 대기를 document thread 밖에서 더 길게 합니다(ADR-0167 결정 7).
 const REPAIR_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const REPAIR_LOCK_STEP: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// 창 session 읽기 결과([`ProjectWindowSession::load_deferring_repair`]).
+pub(crate) enum WindowLoad {
+    /// 열었습니다.
+    Opened(Box<ProjectWindowSession>),
+    /// cache가 원본보다 앞서 손상돼, 저장 잠금 안에서 고친([`repair_ahead_cache`]) 뒤 다시 읽어야 합니다. 값은 이유입니다.
+    NeedsRepair(String),
+}
 
 /// cache가 원본보다 앞선 프로젝트의 손상된 cache를 저장 잠금 안에서 고칩니다: 손상되거나 없는 chunk를 원본에서 같은
 /// 주소(hash·kind)로 만들 수 있으면 그 파일만 다시 쓰고, 읽을 수 없는 current pointer는 cache에만 있는 편집을 담은 가장
@@ -1014,12 +1060,14 @@ const REPAIR_LOCK_STEP: std::time::Duration = std::time::Duration::from_millis(2
 /// [`stellar_project::cache::rebuild_from_text`], ADR-0152 결정 1·2).
 ///
 /// 원본에서 똑같이 만들 수 없다고 확인되면 [`WindowSessionLoadError::CacheAhead`]입니다. 다른 writer가 저장 잠금을
-/// [`REPAIR_LOCK_WAIT`] 동안 놓지 않거나 고치는 일 자체가 실패하면 [`WindowSessionLoadError::CacheRepair`]입니다(편집을
-/// 버리라고 안내하지 않음). 어느 쪽이든 cache에만 있는 편집을 버리지 않습니다.
-fn repair_ahead_cache(
+/// `wait` 동안 놓지 않거나 고치는 일 자체가 실패하면 [`WindowSessionLoadError::CacheRepair`]입니다(편집을 버리라고
+/// 안내하지 않음). 어느 쪽이든 cache에만 있는 편집을 버리지 않습니다. 잠금을 기다리며 잠들므로 document thread에서 부르지
+/// 않습니다(앱 runtime은 별도 thread에서 부름, ADR-0167 결정 7).
+pub(crate) fn repair_ahead_cache(
     identity: &ProjectIdentity,
     lock_dir: &LockDir,
     reason: &str,
+    wait: std::time::Duration,
 ) -> Result<(), WindowSessionLoadError> {
     let failed = |why: String, busy: bool| WindowSessionLoadError::CacheRepair {
         reason: format!("{reason}; {why}"),
@@ -1032,7 +1080,7 @@ fn repair_ahead_cache(
     let _guard = loop {
         match SaveLock::for_identity(&dir, identity) {
             Ok(guard) => break guard,
-            Err(LockError::Busy { .. }) if started.elapsed() < REPAIR_LOCK_WAIT => {
+            Err(LockError::Busy { .. }) if started.elapsed() < wait => {
                 std::thread::sleep(REPAIR_LOCK_STEP);
             }
             Err(error) => {
@@ -1093,16 +1141,18 @@ fn read_extra_documents(
     .map_err(source_error)
 }
 
-/// 문서가 참조하는 이미지 asset StableId.
-fn referenced_images(records: &DocumentRecords) -> BTreeSet<StableId> {
-    records
-        .nodes
-        .iter()
-        .filter_map(|node| match &node.payload {
-            stellar_document::records::NodePayload::Image(image) => Some(image.asset.id()),
-            _ => None,
-        })
-        .collect()
+/// 문서와 (알면) 컴포넌트 정의가 참조하는 이미지 asset StableId. 원본에서 cache를 만드는 쓰기와 같은 판정입니다
+/// (`stellar_project::cache::referenced_images`, ADR-0167 결정 3). 컴포넌트 정의를 모르면(chunk 전용, 문서 밖 의미를
+/// 읽지 않은 원본) 문서만 봅니다.
+fn referenced_images(
+    records: &DocumentRecords,
+    library: Option<&SourceLibrary>,
+) -> BTreeSet<StableId> {
+    let none = stellar_document::component::definition::ComponentLibrary::new();
+    stellar_project::cache::referenced_images(
+        [records],
+        library.map_or(&none, |library| &library.components),
+    )
 }
 
 /// stale 선택 실행 결과([`ProjectWindowSession::resolve_stale`]).
@@ -1337,6 +1387,9 @@ pub struct ProjectWindowSession {
     pending_rebuild: Option<CacheRebuild>,
     /// 마지막 디스크 읽기가 원본으로 대신 읽게 만든 cache 손상의 이유(ADR-0152 결정 1).
     cache_damage: Option<String>,
+    /// 원본에서 읽은 열기 맞춤 쓰기가 cache를 원본에서 새로 만들며 덮은, 원본에 없던 cache 편집의 generation 번호
+    /// (ADR-0152 개정, ADR-0167 결정 8).
+    superseded_generation: Option<u64>,
     /// 마지막 디스크 읽기 전에 복구한 중단된 원본 저장 거래(ADR-0152 결정 5).
     recovered: Vec<stellar_storage::journal::RecoveredTransaction>,
     /// 외부 writer 변경과 로컬 편집을 병합하지 못한 디스크 관찰값과 그 이유(XIII.3.4, ADR-0110 결정 2). 같은 디스크
@@ -1562,14 +1615,33 @@ impl ProjectWindowSession {
         window: WindowSessionId,
         lock_dir: LockDir,
     ) -> Result<ProjectWindowSession, WindowSessionLoadError> {
+        // cache가 원본보다 앞서 손상됐으면 원본으로 대신 열지 않습니다. 원본에서 똑같이 만들 수 있는 손상이면(읽을 수
+        // 없는 current pointer는 stamp에서 이어진 generation으로 되돌림) 저장 잠금 안에서 고친 뒤 다시 읽습니다
+        // (ADR-0152 결정 1·2).
+        let reason = match Self::load_deferring_repair(identity.clone(), window, lock_dir.clone())?
+        {
+            WindowLoad::Opened(session) => return Ok(*session),
+            WindowLoad::NeedsRepair(reason) => reason,
+        };
+        repair_ahead_cache(&identity, &lock_dir, &reason, REPAIR_LOCK_WAIT)?;
+        match Self::load_deferring_repair(identity, window, lock_dir)? {
+            WindowLoad::Opened(session) => Ok(*session),
+            WindowLoad::NeedsRepair(reason) => Err(WindowSessionLoadError::CacheAhead(reason)),
+        }
+    }
+
+    /// [`ProjectWindowSession::load_with_lock_dir`]와 같되 cache가 원본보다 앞서 손상됐으면 고치지 않고
+    /// [`WindowLoad::NeedsRepair`]를 돌려줍니다. 고치기는 저장 잠금을 기다리고 cache 전체를 읽으므로, 앱 runtime은 이
+    /// 함수로 document thread를 막지 않고 고치기를 별도 thread에 맡깁니다(ADR-0167 결정 7).
+    pub(crate) fn load_deferring_repair(
+        identity: ProjectIdentity,
+        window: WindowSessionId,
+        lock_dir: LockDir,
+    ) -> Result<WindowLoad, WindowSessionLoadError> {
         // 관찰(`session::observe`)이 중단된 원본 저장을 먼저 복구하고 그 결과를 알립니다([`Self::recovered_saves`]).
         let disk = match read_disk_state(&identity, DocumentPick::FirstRoot, None, ReadMode::Open) {
-            // cache가 원본보다 앞서 손상됐으면 원본으로 대신 열지 않습니다. 원본에서 똑같이 만들 수 있는 손상이면(읽을 수
-            // 없는 current pointer는 stamp보다 새 generation으로 되돌림) 저장 잠금 안에서 고친 뒤 다시 읽습니다
-            // (ADR-0152 결정 1·2).
             Err(WindowSessionLoadError::CacheAhead(reason)) => {
-                repair_ahead_cache(&identity, &lock_dir, &reason)?;
-                read_disk_state(&identity, DocumentPick::FirstRoot, None, ReadMode::Open)?
+                return Ok(WindowLoad::NeedsRepair(reason))
             }
             other => other?,
         };
@@ -1586,7 +1658,7 @@ impl ProjectWindowSession {
                 session.reconcile_pending = true;
             }
         }
-        Ok(session)
+        Ok(WindowLoad::Opened(Box::new(session)))
     }
 
     /// 디스크 상태를 이 session의 작업 문서·base로 삼습니다(history는 새로 시작). `revision`이 0이 아니면 그
@@ -1645,6 +1717,8 @@ impl ProjectWindowSession {
         self.pending_rebuild = disk.rebuild;
         self.cache_damage = disk.cache_damage;
         self.recovered = disk.recovered;
+        // 덮은 cache 편집은 다음 열기 맞춤 쓰기가 다시 판정합니다(ADR-0167 결정 8).
+        self.superseded_generation = None;
         self.external_conflict = None;
     }
 
@@ -1672,6 +1746,7 @@ impl ProjectWindowSession {
             reconcile_pending: false,
             pending_rebuild: None,
             cache_damage: None,
+            superseded_generation: None,
             recovered: Vec::new(),
             external_conflict: None,
             agent_watch: Default::default(),
@@ -1747,11 +1822,13 @@ impl ProjectWindowSession {
     /// [`stellar_project::cache::write_text_cache`]). 옛 cache chunk를 검증 없이 이어
     /// 쓰지 않고 같은 hash 자리의 손상 파일은 격리합니다(ADR-0152 결정 2).
     ///
-    /// 저장 잠금 안에서 current pointer가 읽을 때와 같을 때만 씁니다. 실패하면 다음 저장(자동 저장 writer)이 저장 경로로
-    /// 맞추도록, 읽을 수 있으면 옛 cache를 base로 읽어 둡니다. 옛 cache의 이 문서도 읽을 수 없지만(손상) cache가 원본과
-    /// 짝이면(stamp가 이 원본과 current를 가리킴) current manifest를 base로, 작업 문서를 직렬화한 chunk를 이 문서가 차지한
-    /// chunk로 둡니다. base가 없으면 다음 저장이 current와 달라 거부되기 때문입니다(ADR-0152 결정 6). 다음 저장은 편집한
-    /// chunk만 새로 쓰므로, 편집하지 않은 손상 chunk는 그 저장 뒤에도 같은 hash로 가리켜지고 다음 열기가 고칩니다.
+    /// 저장 잠금 안에서 current pointer가 읽을 때와 같을 때만 씁니다. 실패하면 다음 저장(자동 저장 writer)이 원본에서 cache를
+    /// 새로 만드는 저장으로 맞춥니다(ADR-0167 결정 2). 그 저장의 base로, 읽을 수 있으면 옛 cache를 읽어 둡니다. 옛 cache의 이
+    /// 문서도 읽을 수 없지만(손상) cache가 원본과 짝이면(stamp가 이 원본과 current를 가리킴) current manifest를 base로, 작업
+    /// 문서를 직렬화한 chunk를 이 문서가 차지한 chunk로 둡니다(ADR-0152 결정 6). 그러면 다음 저장이 base 다음 번호와 parent를
+    /// 씁니다. 둘 다 안 되면(current manifest 손상 등) base 없이 두고, 다음 저장은 원본에서 읽을 때 본 current pointer로 base를
+    /// 확인합니다(`TextCapture::read_pointer`). 다음 저장은 base object를 hash만 보고 잇지 않으므로 편집하지 않은 손상 chunk를
+    /// 다시 가리키지 않습니다.
     fn rebuild_cache(&mut self) -> Result<SaveOutcome, WindowSessionSaveError> {
         let result = self.write_rebuilt_cache();
         if result.is_err() && self.loaded.is_none() {
@@ -1842,6 +1919,16 @@ impl ProjectWindowSession {
                 found: now,
             }));
         }
+        // 원본과 cache가 함께 움직였으면(stamp보다 새 cache generation의 편집이 원본에 없음) 이 쓰기가 그 generation을
+        // 덮습니다. 원본이 이기는 규칙은 그대로이고 덮은 번호를 알립니다(ADR-0152 개정, ADR-0167 결정 8).
+        let superseded = match (read_stamp(&root), rebuild.current) {
+            (Some(stamp), Some(current))
+                if stamp.source != base.digest() && stamp.manifest != current =>
+            {
+                stellar_project::cache::superseded_generation(&root, &stamp, current)
+            }
+            _ => None,
+        };
         let documents: Vec<&DocumentModel> = std::iter::once(document.state.model())
             .chain(rebuild.extras.iter())
             .collect();
@@ -1851,6 +1938,7 @@ impl ProjectWindowSession {
             base,
             &documents,
             &library.images,
+            &library.components,
         )
         .map_err(source_error)?;
         // 앱 창이 쓰는 generation임을 current pointer를 바꾸기 **전에** 기록합니다(ADR-0083 결정 2).
@@ -1872,6 +1960,13 @@ impl ProjectWindowSession {
         }
         self.pending_rebuild = None;
         self.reconcile_pending = false;
+        if let Some(generation) = superseded {
+            eprintln!(
+                "Stellar cache: 원본과 cache가 함께 바뀌어 원본에서 읽었고, 원본에 없던 cache 편집(generation \
+                 {generation})을 덮었습니다"
+            );
+        }
+        self.superseded_generation = superseded;
         Ok(SaveOutcome {
             generation: self.generation_number(),
             written: true,
@@ -1884,6 +1979,14 @@ impl ProjectWindowSession {
     /// 열기 맞춤 쓰기가 cache를 새로 만듭니다.
     pub fn cache_damage(&self) -> Option<&str> {
         self.cache_damage.as_deref()
+    }
+
+    /// 원본에서 읽은 열기 맞춤 쓰기(cache를 원본에서 새로 만듦)가 덮은 cache 편집의 generation 번호(ADR-0152 개정,
+    /// ADR-0167 결정 8). 원본과 cache가 함께 바뀌어(cache에만 편집이 있는 상태에서 `git pull`·`checkout`·손 편집) 원본이
+    /// 이긴 경우입니다. 그 generation은 보존 정책(current와 직전 generation)이 바로 지우지 않으므로, 원본 변경을 잠시
+    /// 되돌려 열면 cache에서 읽을 수 있습니다. 앱이 사용자에게 알립니다. 덮은 것이 없으면 `None`입니다.
+    pub fn superseded_generation(&self) -> Option<u64> {
+        self.superseded_generation
     }
 
     /// 마지막 디스크 읽기 전에 복구한 중단된 원본 저장 거래(ADR-0152 결정 5). 판정하지 못한 대상이 있으면
@@ -2727,6 +2830,10 @@ impl ProjectWindowSession {
                 saved: self.saved_source.clone(),
                 rebuild_cache: (forced || self.reconcile_pending)
                     && self.open_plan == OpenPlan::FromText,
+                read_pointer: self
+                    .pending_rebuild
+                    .as_ref()
+                    .and_then(|rebuild| rebuild.current),
             }),
             SourceMode::ChunkOnly { .. } => None,
         }
@@ -2988,12 +3095,14 @@ impl ProjectWindowSession {
                         library: None,
                         saved: None,
                         rebuild_cache: false,
+                        read_pointer: None,
                     },
                     None => TextCapture {
                         base: base.clone(),
                         library: self.text_capture(false).and_then(|text| text.library),
                         saved: None,
                         rebuild_cache: false,
+                        read_pointer: None,
                     },
                 })
             }
@@ -3378,6 +3487,8 @@ impl ProjectWindowSession {
         self.pending_rebuild = disk.rebuild;
         self.cache_damage = disk.cache_damage;
         self.recovered = disk.recovered;
+        // 덮은 cache 편집은 다음 열기 맞춤 쓰기가 다시 판정합니다(ADR-0167 결정 8).
+        self.superseded_generation = None;
         self.external_conflict = None;
         ExternalSync::Applied {
             generation: self.generation_number(),

@@ -105,8 +105,9 @@ pub(crate) fn execute(args: &RenderArgs) -> Result<Success, CliError> {
         ("skipped", skipped_json(&outcome.skipped)),
         ("accepted_issues", strings(&outcome.accepted)),
     ]);
+    // 문서를 읽은 뒤에 모은 snapshot 진단입니다(cache 손상을 원본으로 대신 읽었으면 그 경고, ADR-0167 결정 6).
     Ok(Success {
         result,
-        diagnostics: Vec::new(),
+        diagnostics: views::issue_diagnostics(&snapshot.issues()),
     })
 }
