@@ -141,6 +141,8 @@ pub enum GateMetric {
     TooFewSamples,
     /// 선언한 cache setup과 실제 hit·miss가 다름.
     CacheSetup,
+    /// 엔진 경로가 이어지지 않아 잴 수 없는 required 시나리오(ADR-0170 결정 1). 측정 위반과 구분합니다.
+    NotConnected,
 }
 
 impl GateMetric {
@@ -154,6 +156,7 @@ impl GateMetric {
             GateMetric::ControllableMax => "controllable_max",
             GateMetric::TooFewSamples => "too_few_samples",
             GateMetric::CacheSetup => "cache_setup",
+            GateMetric::NotConnected => "not_connected",
         }
     }
 }
@@ -184,7 +187,7 @@ impl fmt::Display for GateViolation {
                     self.limit_nanos
                 )
             }
-            GateMetric::NoSamples | GateMetric::CacheSetup => {
+            GateMetric::NoSamples | GateMetric::CacheSetup | GateMetric::NotConnected => {
                 return write!(f, "scenario {} {}", self.scenario, self.metric.name())
             }
             _ => {}
@@ -209,6 +212,43 @@ pub struct GateScenario {
     pub stats: LatencyStats,
     /// 선언한 cache setup이 실제 hit·miss와 맞는지([`crate::latency_scenario::check_cache_setup`]).
     pub cache_consistent: bool,
+}
+
+/// release gate 판정(ADR-0170 결정 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GateVerdict {
+    /// 위반이 없습니다.
+    Pass,
+    /// 측정한 시나리오에 위반이 있습니다(`not_connected`가 아닌 위반이 하나 이상).
+    Fail,
+    /// 측정한 시나리오에는 위반이 없지만 엔진 경로가 이어지지 않은 required 시나리오가 있어 판정을 마칠 수 없습니다.
+    /// 통과가 아닙니다.
+    Incomplete,
+}
+
+impl GateVerdict {
+    /// 위반 목록의 판정.
+    pub fn of(violations: &[GateViolation]) -> GateVerdict {
+        if violations.is_empty() {
+            GateVerdict::Pass
+        } else if violations
+            .iter()
+            .all(|v| v.metric == GateMetric::NotConnected)
+        {
+            GateVerdict::Incomplete
+        } else {
+            GateVerdict::Fail
+        }
+    }
+
+    /// 고정 이름.
+    pub const fn name(self) -> &'static str {
+        match self {
+            GateVerdict::Pass => "pass",
+            GateVerdict::Fail => "fail",
+            GateVerdict::Incomplete => "incomplete",
+        }
+    }
 }
 
 /// release gate(XVI.4.4). 위반 목록이 비어 있으면 통과입니다.

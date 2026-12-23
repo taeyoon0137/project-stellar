@@ -220,7 +220,8 @@ pub fn render_report(results: &[CandidateResult]) -> String {
     let mut out = String::new();
     out.push_str("# chunk 목표 크기 측정 (V.6.3)\n\n");
     out.push_str(
-        "<!-- 이 파일은 cargo xtask bench-chunk-size 가 생성합니다. 직접 수정하지 마세요. -->\n\n",
+        "<!-- 이 파일은 cargo xtask bench-chunk-size 가 생성합니다(기본 위치 target/chunk-size-benchmark.md, \
+         다른 위치는 --output <경로>). 직접 수정하지 마세요. -->\n\n",
     );
     out.push_str("- 데이터셋: 결정적 pseudo-random 8MiB, 단일 지점 수정은 중앙 chunk 16바이트.\n");
     out.push_str("- 측정 환경: DEV-MAC 로컬 1회 실행 — 절대값은 참고용이며 후보 간 상대 비교가 목적입니다.\n");

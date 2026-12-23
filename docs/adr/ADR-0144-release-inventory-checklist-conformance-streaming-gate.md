@@ -291,3 +291,24 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
    `<code>@<경로>[:<줄>[:<열>]]`입니다.
 
 - 호환성: 파일 대상의 경계·규약·이름은 그대로입니다. `baseline_commit`은 `58976e0`입니다.
+
+## 개정(2026-12-01, 스트리밍 gate의 결과 schema·재생 culling·계약 시나리오)
+
+1. **결과 schema.** 결정 10의 인터랙션 결과는 core replay와 같은 writer라 schema가 함께 바뀌었습니다. ADR-0158 결정 5에서
+   `stellar.performance-result.v3`(판정 밖 단계 예산 경고 `span_warnings`), ADR-0170에서 v4(`gate.verdict`, `open_ns`, 첫 render
+   graph compile 재사용)입니다. 결정 10 본문의 `stellar.performance-result.v2`는 그때의 이름입니다. 바깥 형식
+   `stellar.streaming-gate-result.v1`의 key는 그대로입니다. 스트리밍 gate는 잰 시나리오만 판정하므로 `not_connected`가 나오지
+   않습니다.
+2. **재생 culling이 판정에 들어갑니다.** 이 gate는 replay runner(`run_replay`)를 기본 fixture(`visible-nodes` 20,000)로 돌립니다.
+   ADR-0158 결정 4 뒤 runner는 frame마다 공간 인덱스로 가시 후보를 고르므로, 가시 후보 계산이 T4에 들어가 이 gate의 release gate
+   판정(p50·p95·p99·통제 가능한 최댓값)과 Hover·Select의 §6.4 상한(`hover_limit_us`) 판정에도 들어갑니다. 지금 앱의 그리기
+   경로는 culling을 하지 않습니다(ADR-0158 Consequences). 변경 전후 측정은 ADR-0158 개정(2026-12-01, 판정 범위와 측정 정리)에
+   있습니다.
+3. **기본 시나리오.** `--scenario`를 주지 않으면 core replay가 실행할 수 있는 gate 시나리오 전체이고, ADR-0170 결정 2로 §6.4
+   단일 속성 변경(`property-edit`)이 더해졌습니다.
+4. **fixture 오류의 종료 코드.** `--size`가 fixture 허용 범위를 벗어나면 `cargo xtask replay`와 같이 입력 오류 64이고, 명세는
+   맞는데 생성이 실패하면 내부 오류 70입니다(ADR-0170 결정 5). 전에는 둘 다 70이었습니다. 측정을 시작하기 전에 끝나므로 대역을
+   실행하지 않습니다.
+
+- 호환성: 결과 JSON 안 인터랙션 결과의 schema 이름과 fixture 명세 오류의 종료 코드(70 → 64)만 바뀝니다. 결과나 종료 코드를
+  읽는 도구는 저장소에 없습니다.

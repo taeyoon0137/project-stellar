@@ -1,4 +1,5 @@
-//! `cargo xtask release-streaming-gate` — 에이전트 출력 스트리밍 부하 성능 게이트 (XXIX.6.7, ADR-0144 결정 9·10).
+//! `cargo xtask release-streaming-gate` — 에이전트 출력 스트리밍 부하 성능 게이트 (XXIX.6.7, ADR-0144 결정 9·10,
+//! ADR-0170).
 //!
 //! ```text
 //! cargo xtask release-streaming-gate [--double <stellar-agent-host-test-cli>] [--scenario <name>]...
@@ -9,7 +10,9 @@
 //! replay: 문서 command → layout → scene → render graph)을 실행하고 다음을 판정합니다.
 //!
 //! 1. **인터랙션 계약**(§6.2\~6.4): 재생 결과가 release gate(p50·p95·p99·통제 가능 상한, sample 수)를 통과하고,
-//!    Hover·Select는 §6.4 상한(hover limit)을 넘지 않습니다. 기준값은 `config/performance-budgets.yaml`입니다.
+//!    Hover·Select는 §6.4 상한(hover limit)을 넘지 않습니다. 기준값은 `config/performance-budgets.yaml`입니다. 재생은
+//!    `cargo xtask replay`와 같은 runner라 공간 인덱스 culling(가시 후보 계산)이 T4에 들어갑니다(ADR-0158 결정 4). 기본
+//!    시나리오는 core replay가 실행할 수 있는 §38.1 시나리오와 §6.4 단일 속성 변경(`property-edit`, ADR-0170 결정 2)입니다.
 //! 2. **UI 스레드 단일 점유**: 120 Hz UI 스레드가 frame마다 하는 일(새 채팅 item·신호·원문 통계 가져오기)의 한 번
 //!    시간이 `thread_occupancy_max_us`(2 ms) 이하입니다. `raw` 모드는 worker 스레드가 100 ms마다 원문 보기 표시
 //!    텍스트를 준비하는 동안 같은 판정을 합니다.
@@ -24,7 +27,8 @@
 //!
 //! `--double`이 없으면 xtask와 같은 profile로 `cargo build -p stellar-agent-host --bin stellar-agent-host-test-cli`를
 //! 실행해 대역을 만듭니다. 결과 판정은 기준 장비(`REF-MAC`, release build)에서만 release 근거입니다. 종료 코드:
-//! 0 성공(`--gate`면 판정 통과), 65 판정 실패, 64 입력 오류, 70 내부 오류.
+//! 0 성공(`--gate`면 판정 통과), 65 판정 실패, 64 입력 오류(fixture 명세가 허용 범위를 벗어난 경우 포함), 70 내부
+//! 오류(fixture 생성 실패 포함). fixture 오류는 `cargo xtask replay`와 같은 규칙입니다(ADR-0170 결정 5).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,6 +45,7 @@ use stellar_diagnostics::result::{
     BuildProfile, FixtureIdentity, PerformanceResult, ResultEnvironment, ScenarioResult,
 };
 
+use crate::commands::EXIT_INTERNAL;
 use crate::replay::file::{FixtureSpec, ReplayScenario};
 use crate::replay::runner::{
     load_fixture, run_replay, standard_replay, DEFAULT_SAMPLES, FRAME_NANOS,
@@ -362,21 +367,21 @@ pub struct GateRun {
     pub violations: Vec<Violation>,
 }
 
-/// core replay가 실행할 수 있는 시나리오(엔진 경로가 이어지지 않은 시나리오는 이유와 함께 빠짐).
+/// core replay가 실행할 수 있는 gate 시나리오(§38.1과 §6.4 계약, 엔진 경로가 이어지지 않은 시나리오는 빠짐).
 pub fn supported_scenarios() -> Vec<ReplayScenario> {
-    ReplayScenario::ALL
-        .into_iter()
+    ReplayScenario::every()
         .filter(|s| matches!(s.core_replay(), CoreReplay::Supported))
         .collect()
 }
 
-/// 게이트를 실행합니다.
+/// 게이트를 실행합니다. 오류는 (종료 코드, 메시지)입니다. fixture 오류는 원인별
+/// ([`crate::replay::runner::FixtureLoadError::exit_code`])이고, 측정 실패는 내부 오류입니다.
 pub fn run_gate(
     repo_root: &Path,
     options: &GateOptions,
     budget: &InteractionBudget,
-) -> Result<GateRun, String> {
-    let fixture = load_fixture(&options.fixture)?;
+) -> Result<GateRun, (i32, String)> {
+    let fixture = load_fixture(&options.fixture).map_err(|e| (e.exit_code(), e.to_string()))?;
     let identity = FixtureIdentity {
         name: options.fixture.name,
         seed: options.fixture.seed,
@@ -387,7 +392,8 @@ pub fn run_gate(
     let mut violations = Vec::new();
     for &scenario in &options.scenarios {
         for &mode in &options.modes {
-            let measure = measure_one(repo_root, options, scenario, mode, &fixture, budget)?;
+            let measure = measure_one(repo_root, options, scenario, mode, &fixture, budget)
+                .map_err(|e| (EXIT_INTERNAL, e))?;
             violations.extend(judge(&measure, budget));
             measures.push(measure);
         }
@@ -399,7 +405,7 @@ pub fn run_gate(
     })
 }
 
-/// 보기 모드 하나에서 잰 인터랙션 결과를 표준 성능 결과(`stellar.performance-result.v3`)로 만듭니다.
+/// 보기 모드 하나에서 잰 인터랙션 결과를 표준 성능 결과(`stellar.performance-result.v4`)로 만듭니다.
 ///
 /// 환경·fixture·profile·시나리오 통계와 release gate 판정은 core replay 결과와 같은 형식·writer
 /// ([`PerformanceResult::to_json`])를 씁니다. 시나리오는 이 게이트가 잰 것뿐이고, §6.4 hover 상한·UI 점유·메모리·수신
@@ -628,7 +634,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
         source: Source::Double(double),
     };
     let budget = read_budget(repo_root).map_err(|e| (70, e))?;
-    let run = run_gate(repo_root, &options, &budget).map_err(|e| (70, e))?;
+    let run = run_gate(repo_root, &options, &budget)?;
     for m in &run.measures {
         let l = &m.result.latency;
         println!(

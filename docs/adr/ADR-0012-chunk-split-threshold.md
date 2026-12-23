@@ -119,3 +119,15 @@ V.6.5 구현 기록(2026-11-14):
 - 기존 저장 데이터는 임계치 없이 기록되었습니다. 세대와 chunk 파일은 불변이므로(ADR-0010) 기존
   세대는 바뀌지 않고, 분할은 이후 저장이 만드는 새 세대에만 반영됩니다.
 - 임계치를 다시 바꾸려면 이 ADR을 supersede하고 측정 자료를 갱신합니다.
+
+## 개정(2026-12-01, V.6.3 보고서를 다시 만드는 방법)
+
+- Context가 가리키는 `docs/status/chunk-size-benchmark.md`는 이 결정의 근거가 된 V.6.3 측정 기록이고, 위 표와 같은 값입니다.
+  ADR-0158 결정 7 뒤 `cargo xtask bench-chunk-size`의 기본 출력은 Git 추적 밖 `target/chunk-size-benchmark.md`라, 인자 없이
+  실행하면 이 기록을 덮어쓰지 않습니다. 같은 경로에 다시 만들려면
+  `cargo xtask bench-chunk-size --output docs/status/chunk-size-benchmark.md`를 실행합니다. 그 보고서의 머리말("cargo xtask
+  bench-chunk-size 가 생성합니다")은 그때의 기본 출력 위치를 적은 것입니다. 생성기 머리말은 이제 기본 위치와 `--output`을 함께
+  적습니다.
+- 다시 만들면 저장·로드 시간이 실행 환경 값으로 바뀌고 Git delta는 chunk를 Git이 담던 옛 배치(ADR-0122 이전)의 값입니다. 그래서
+  V.6.3 기록은 다시 만들지 않고 그대로 둡니다. 임계치를 다시 판단할 측정은 Consequences의 "실제 문서 형태 fixture" 조건대로 새
+  ADR에서 합니다.

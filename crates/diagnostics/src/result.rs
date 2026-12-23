@@ -13,16 +13,19 @@
 //!   측정 전 setup event 수를 남깁니다.
 //! - v3(ADR-0158): 판정 밖 단계 예산 경고 `span_warnings`(scenario마다 T 구간 p99가 §6.2 단계 목표 합·상한 합을 넘은
 //!   구간)를 `gate` 다음에 남깁니다. fixture 이름에 `large-document`·`deep-document`가 더해졌습니다.
+//! - v4(ADR-0170): `gate.verdict`(`pass`·`fail`·`incomplete`)와 위반 지표 `not_connected`(엔진 경로가 이어지지 않은
+//!   required 시나리오), scenario마다 측정 전 열기 시간 `open_ns`, cache의 측정 구간 첫 render graph compile
+//!   (`first_compile_reused`·`first_compile_full`)을 남깁니다.
 
 use std::fmt;
 use std::fmt::Write as _;
 
-use crate::analyzer::{ExclusionCode, GateViolation, LatencyStats, SpanBudgetWarning};
+use crate::analyzer::{ExclusionCode, GateVerdict, GateViolation, LatencyStats, SpanBudgetWarning};
 use crate::interaction::{CacheState, InteractionKind, StageSpan};
 use crate::latency_scenario::CacheObservation;
 
 /// 결과 schema 이름과 version.
-pub const RESULT_SCHEMA: &str = "stellar.performance-result.v3";
+pub const RESULT_SCHEMA: &str = "stellar.performance-result.v4";
 
 /// 결과 문자열 오류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +195,9 @@ pub struct ScenarioResult {
     pub cache_consistent: bool,
     /// 측정 전에 실행한 setup event 수(sample 아님).
     pub setup_events: u64,
+    /// 측정 구간 직전 문서 열기(layout 전체 계산, scene 변환·build, 공간 인덱스)에 든 시간(ns). sample이 아니고 판정하지
+    /// 않습니다(ADR-0170 결정 3). 재생하지 않은 시나리오는 0입니다.
+    pub open_nanos: u64,
 }
 
 /// 결과 전체.
@@ -240,7 +246,7 @@ impl BuildProfile {
 }
 
 /// JSON에 쓸 수 있는 key 전체(privacy schema).
-pub const RESULT_KEYS: [&str; 54] = [
+pub const RESULT_KEYS: [&str; 58] = [
     "schema",
     "environment",
     "commit",
@@ -295,6 +301,10 @@ pub const RESULT_KEYS: [&str; 54] = [
     "span",
     "level",
     "budget_ns",
+    "verdict",
+    "open_ns",
+    "first_compile_reused",
+    "first_compile_full",
 ];
 
 fn first<T: fmt::Display>(value: Option<T>) -> String {
@@ -306,9 +316,14 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl PerformanceResult {
-    /// gate 통과 여부.
+    /// gate 통과 여부. 판정 보류([`GateVerdict::Incomplete`])도 통과가 아닙니다.
     pub fn passed(&self) -> bool {
         self.violations.is_empty()
+    }
+
+    /// gate 판정(ADR-0170 결정 1).
+    pub fn verdict(&self) -> GateVerdict {
+        GateVerdict::of(&self.violations)
     }
 
     /// 결정적 JSON(key 순서 고정, 들여쓰기 2칸).
@@ -348,9 +363,10 @@ impl PerformanceResult {
                 out,
                 "    {{\"kind\": \"{}\", \"required\": {}, \"count\": {}, \"excluded\": {{{}}}, \"p50_ns\": {}, \
                  \"p95_ns\": {}, \"p99_ns\": {}, \"max_ns\": {}, \"over_limit\": {}, \"span_p99_ns\": {{{}}}, \
-                 \"traces\": {}, \"scene_hash\": \"{:032x}\", \"setup_events\": {}, \"cache\": {{\"state\": \"{}\", \
-                 \"hits\": {}, \"misses\": {}, \"full_builds\": {}, \"first_hits\": {}, \"first_misses\": {}, \
-                 \"first_full\": {}, \"consistent\": {}}}}}",
+                 \"traces\": {}, \"scene_hash\": \"{:032x}\", \"setup_events\": {}, \"open_ns\": {}, \"cache\": \
+                 {{\"state\": \"{}\", \"hits\": {}, \"misses\": {}, \"full_builds\": {}, \"first_hits\": {}, \
+                 \"first_misses\": {}, \"first_full\": {}, \"first_compile_reused\": {}, \"first_compile_full\": {}, \
+                 \"consistent\": {}}}}}",
                 s.kind.name(),
                 s.required,
                 s.latency.count,
@@ -364,6 +380,7 @@ impl PerformanceResult {
                 s.traces,
                 s.scene_hash,
                 s.setup_events,
+                s.open_nanos,
                 s.cache.name(),
                 s.cache_observation.hits,
                 s.cache_observation.misses,
@@ -371,6 +388,8 @@ impl PerformanceResult {
                 first(s.cache_observation.first.map(|b| b.hits)),
                 first(s.cache_observation.first.map(|b| b.misses)),
                 first(s.cache_observation.first.map(|b| b.full)),
+                first(s.cache_observation.first_compile.map(|c| c.reused)),
+                first(s.cache_observation.first_compile.map(|c| c.full)),
                 s.cache_consistent
             );
             let _ = writeln!(
@@ -399,8 +418,9 @@ impl PerformanceResult {
             .collect();
         let _ = writeln!(
             out,
-            "  \"gate\": {{\"pass\": {}, \"violations\": [{}]}},",
+            "  \"gate\": {{\"pass\": {}, \"verdict\": \"{}\", \"violations\": [{}]}},",
             self.passed(),
+            self.verdict().name(),
             violations.join(", ")
         );
         let warnings: Vec<String> = self

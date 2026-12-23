@@ -1,4 +1,4 @@
-//! core-only 입력 재생 runner (XVI.2.2, XVI.2.5, XVI.2.6, ADR-0084 결정 6·9, ADR-0096 결정 3·4·5).
+//! core-only 입력 재생 runner (XVI.2.2, XVI.2.5, XVI.2.6, ADR-0084 결정 6·9, ADR-0096 결정 3·4·5, ADR-0170).
 //!
 //! UI 없이 재생 event마다 아래 순서를 실행하고 T0~T5를 기록합니다.
 //!
@@ -35,7 +35,7 @@
 //! | variant-change | `commit n`: 짝수 단계는 card 10개 중 1개를 숨기는 View Variant, 홀수 단계는 Variant 없음 |
 //! | undo | setup: 첫 card를 `samples`번 끌어 history를 쌓음. 측정: `cmd+z` |
 //! | redo | setup: undo와 같고 모두 undo. 측정: `cmd+shift+z` |
-//! | property-edit | `commit n`(판정 밖 측정, ADR-0158): `n % 4`가 0이면 첫 card 아래 가장 깊은 Frame의 width·height, 1이면 큰 컨테이너(View root 직계 Frame 가운데 자손이 가장 많은 것)의 변환, 2면 첫 card의 배경색, 3이면 첫 card의 변환을 확정 command 하나로 바꿉니다. 같은 종류의 짝수 번째는 바꾸고 홀수 번째는 되돌립니다 |
+//! | property-edit | `commit n`(§6.4 단일 속성 변경 계약, ADR-0158·ADR-0170): `n % 4`가 0이면 첫 card 아래 가장 깊은 Frame의 width·height, 1이면 큰 컨테이너(View root 직계 Frame 가운데 자손이 가장 많은 것)의 변환, 2면 첫 card의 배경색, 3이면 첫 card의 변환을 확정 command 하나로 바꿉니다. 같은 종류의 짝수 번째는 바꾸고 홀수 번째는 되돌립니다 |
 //!
 //! card는 fixture가 알려 준 편집 대상 Frame([`VisibleFixture::cards`])입니다. 숨김 section과 viewport 밖 section은
 //! card가 아닙니다.
@@ -51,16 +51,25 @@
 //! | `large-document` | 활성 문서 node 목표(기본 200,000) | 같은 구성에서 viewport 밖 section을 늘림(가시는 10분의 1, 최대 20,000) |
 //! | `deep-document` | 깊이(기본 64) | View root 아래 Frame 64단 chain(단마다 Shape·Text 형제) |
 //!
-//! # cache setup(XVI.2.6)
+//! # 열기와 cache setup(XVI.2.6, ADR-0170 결정 3)
 //!
-//! core replay의 cache는 증분 scene build의 node 결과(그리고 그 위의 공간 인덱스·증분 layout)입니다. `warm`은 문서를
-//! 연 뒤 만든 결과와 setup event가 남긴 결과를 그대로 두고 측정합니다. setup event가 없으면 측정 전에 frame 하나를
-//! 그려 그리기 경로도 데웁니다(그 단계 기록은 버림, ADR-0158 개정). `cold`는 측정 첫 event에서 그 결과를 버리고
-//! scene·공간 인덱스·layout을 처음부터 만듭니다. 측정 구간의 scene build마다 hit(`shared`)·miss(`rebuilt`)를 모아
+//! **열기**는 문서에서 layout을 처음부터 계산하고(scene 변환과 함께), scene을 처음부터 build하고, 공간 인덱스를 만드는
+//! 일입니다. 측정 밖이고 sample에 들지 않습니다. 그 시간은 [`ReplayRun::open`]에 남깁니다(결과 `open_ns`, 판정 밖).
+//!
+//! core replay의 cache는 증분 scene build의 node 결과와 render graph compiler의 이전 frame 조각(그리기 경로)입니다.
+//!
+//! - `warm`: 문서를 연 뒤 setup event가 남긴 결과를 그대로 두고 측정합니다. setup event가 없으면 측정 전에 frame 하나를
+//!   그려 그리기 경로도 데웁니다(그 단계 기록은 버림, ADR-0158 개정).
+//! - `cold`: 문서를 연 직후, 그리기 경로가 빈 상태에서 측정합니다. setup event가 있으면 setup 뒤 측정 직전에 지금 문서를
+//!   다시 열고(layout·scene·공간 인덱스를 처음부터, 측정 밖) render graph compiler를 비웁니다. 그래서 측정 첫 frame이
+//!   render graph를 처음부터 compile합니다.
+//!
+//! 측정 구간의 scene build마다 hit(`shared`)·miss(`rebuilt`)와 첫 render graph compile의 재사용을 모아
 //! [`check_cache_setup`]으로 선언과 맞는지 판정합니다.
 
 use std::time::Instant;
 
+use stellar_bench_fixtures::error::FixtureError;
 use stellar_bench_fixtures::limits::{
     deep_document_fixture, large_document, visible_nodes, VisibleFixture,
 };
@@ -84,7 +93,7 @@ use stellar_diagnostics::interaction::{
     TraceDimensions, VisibleNodeBucket,
 };
 use stellar_diagnostics::latency_scenario::{
-    check_cache_setup, CacheBuild, CacheObservation, CoreReplay,
+    check_cache_setup, CacheBuild, CacheObservation, CompileBuild, CoreReplay,
 };
 use stellar_diagnostics::result::FixtureName;
 use stellar_diagnostics::trace_schema::{validate, TraceRecord};
@@ -151,6 +160,60 @@ impl TraceClock for WallClock {
     }
 }
 
+/// 문서 열기(측정 밖)의 단계 시간(ns, ADR-0170 결정 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OpenCost {
+    /// 문서 → scene source 변환과 layout 전체 계산(`document_scene_source`).
+    pub source_nanos: u64,
+    /// scene을 처음부터 build.
+    pub scene_nanos: u64,
+    /// 공간 인덱스 build.
+    pub index_nanos: u64,
+}
+
+impl OpenCost {
+    /// 세 단계 합.
+    pub fn total_nanos(&self) -> u64 {
+        self.source_nanos
+            .saturating_add(self.scene_nanos)
+            .saturating_add(self.index_nanos)
+    }
+}
+
+/// 문서를 엽니다: scene source(layout 포함)·scene·공간 인덱스를 처음부터 만들고 단계 시간을 잽니다.
+fn open_document<'a>(
+    model: &'a DocumentModel,
+    root: StableId,
+    options: SceneSourceOptions<'a>,
+    revision: DocumentRevision,
+    wall: &WallClock,
+) -> Result<
+    (
+        DocumentSceneSource,
+        IncrementalScene,
+        SceneBuildTrace,
+        SceneSpatialIndex,
+        OpenCost,
+    ),
+    String,
+> {
+    let t0 = MonotonicClock::now_nanos(wall);
+    let source =
+        document_scene_source(model, root, options).map_err(|e| format!("scene source: {e}"))?;
+    let t1 = MonotonicClock::now_nanos(wall);
+    let (scene, first) = IncrementalScene::build(source.source.clone(), revision, wall)
+        .map_err(|e| format!("scene build: {e}"))?;
+    let t2 = MonotonicClock::now_nanos(wall);
+    let index = SceneSpatialIndex::build(scene.snapshot());
+    let t3 = MonotonicClock::now_nanos(wall);
+    let cost = OpenCost {
+        source_nanos: t1.saturating_sub(t0),
+        scene_nanos: t2.saturating_sub(t1),
+        index_nanos: t3.saturating_sub(t2),
+    };
+    Ok((source, scene, first, index, cost))
+}
+
 /// 재생 결과.
 #[derive(Debug, Clone)]
 pub struct ReplayRun {
@@ -174,7 +237,9 @@ pub struct ReplayRun {
     pub scene_builds: usize,
     /// render graph compile 수.
     pub graph_compiles: usize,
-    /// scene build 시간 p99(ns, 첫 전체 build 제외).
+    /// 측정 구간 직전 문서 열기 시간(측정 밖, 판정 밖). cold에 setup event가 있으면 측정 직전 다시 연 시간입니다.
+    pub open: OpenCost,
+    /// scene build 시간 p99(ns, 열기의 처음부터 만든 build 제외).
     pub scene_build_p99_nanos: u64,
     /// render graph compile·batching 시간 p99(ns).
     pub graph_compile_p99_nanos: u64,
@@ -195,18 +260,56 @@ pub const fn default_fixture_size(name: FixtureName) -> u64 {
     }
 }
 
+/// fixture를 만들지 못한 이유. CLI는 원인에 따라 종료 코드를 나눕니다(명세 = 입력 오류 64, 생성 = 내부 오류 70).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixtureLoadError {
+    /// 명세(규모·깊이)가 fixture가 허용하는 범위를 벗어납니다.
+    InvalidSpec(String),
+    /// 명세는 맞지만 생성이 실패했습니다.
+    Build(String),
+}
+
+impl std::fmt::Display for FixtureLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FixtureLoadError::InvalidSpec(reason) => {
+                write!(f, "fixture 명세가 허용 범위를 벗어납니다: {reason}")
+            }
+            FixtureLoadError::Build(reason) => write!(f, "fixture 생성 실패: {reason}"),
+        }
+    }
+}
+
+impl FixtureLoadError {
+    /// CLI 종료 코드(ADR-0170 결정 5): 명세 오류는 입력 오류, 생성 실패는 내부 오류입니다. `replay`와
+    /// `release-streaming-gate`가 같은 규칙을 씁니다.
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            FixtureLoadError::InvalidSpec(_) => crate::commands::EXIT_USAGE,
+            FixtureLoadError::Build(_) => crate::commands::EXIT_INTERNAL,
+        }
+    }
+}
+
+impl std::error::Error for FixtureLoadError {}
+
 /// fixture를 만듭니다.
-pub fn load_fixture(spec: &FixtureSpec) -> Result<VisibleFixture, String> {
-    let size = usize::try_from(spec.size).map_err(|_| "fixture 규모가 너무 큽니다".to_owned())?;
+pub fn load_fixture(spec: &FixtureSpec) -> Result<VisibleFixture, FixtureLoadError> {
+    let too_large =
+        |what: &str| FixtureLoadError::InvalidSpec(format!("fixture {what}가 너무 큽니다"));
+    let size = usize::try_from(spec.size).map_err(|_| too_large("규모"))?;
     let built = match spec.name {
         FixtureName::VisibleNodes => visible_nodes(spec.seed, size),
         FixtureName::LargeDocument => large_document(spec.seed, size),
         FixtureName::DeepDocument => {
-            let depth = u32::try_from(size).map_err(|_| "fixture 깊이가 너무 큽니다".to_owned())?;
+            let depth = u32::try_from(size).map_err(|_| too_large("깊이"))?;
             deep_document_fixture(spec.seed, depth)
         }
     };
-    built.map_err(|e| format!("fixture 생성 실패: {e:?}"))
+    built.map_err(|e| match e {
+        FixtureError::InvalidSpec { reason } => FixtureLoadError::InvalidSpec(reason.to_owned()),
+        other => FixtureLoadError::Build(format!("{other:?}")),
+    })
 }
 
 /// fixture 문서 사본(재생마다 새 DocumentState).
@@ -548,8 +651,8 @@ struct Pipeline {
     transactions: u64,
     /// 측정 구간인지.
     measuring: bool,
-    /// 이 event에서 cache를 비우고 처음부터 만듭니다(cold 측정 시작).
-    cold_pending: bool,
+    /// 마지막 열기 시간.
+    open: OpenCost,
     observation: CacheObservation,
 }
 
@@ -610,13 +713,14 @@ impl Pipeline {
             (targets, background)
         });
         let state = DocumentState::new(model);
-        let source = document_scene_source(state.model(), root, SceneSourceOptions::default())
-            .map_err(|e| format!("scene source: {e}"))?;
         let wall = WallClock::new();
-        let (scene, first) =
-            IncrementalScene::build(source.source.clone(), state.revision(), &wall)
-                .map_err(|e| format!("scene build: {e}"))?;
-        let index = SceneSpatialIndex::build(scene.snapshot());
+        let (source, scene, first, index, open) = open_document(
+            state.model(),
+            root,
+            SceneSourceOptions::default(),
+            state.revision(),
+            &wall,
+        )?;
         let size = Size2::new(viewport.0, viewport.1).map_err(|_| "viewport 크기".to_owned())?;
         let tool = match scenario {
             ReplayScenario::Pan => InteractionTool::Hand,
@@ -652,7 +756,7 @@ impl Pipeline {
             compiler: FrameCompiler::new(),
             transactions: 0,
             measuring: false,
-            cold_pending: false,
+            open,
             observation: CacheObservation::default(),
         };
         if matches!(
@@ -693,6 +797,33 @@ impl Pipeline {
         self.layer.clear();
         let metrics = HandleMetrics::new(4.0, 3.0, 8.0).map_err(|e| e.to_string())?;
         self.layer.push_selection_box(node, quad, metrics);
+        Ok(())
+    }
+
+    /// cold 측정 시작(setup event가 있을 때): 지금 문서를 다시 연 상태로 만듭니다(측정 밖, ADR-0170 결정 3). scene
+    /// source(layout 포함)·scene·공간 인덱스를 처음부터 만들고 render graph compiler를 비웁니다. setup event가 남긴 scene
+    /// 결과와 preview는 버립니다. 선택은 UI 상태라 그대로 두고 선택 상자만 새 source로 다시 만듭니다.
+    fn reopen(&mut self) -> Result<(), String> {
+        let options = SceneSourceOptions {
+            variant: self.variant.map(|i| &self.variants[i]),
+            ..SceneSourceOptions::default()
+        };
+        let (source, scene, first, index, open) = open_document(
+            self.state.model(),
+            self.root,
+            options,
+            self.state.revision(),
+            &self.wall,
+        )?;
+        self.source = source;
+        self.scene = scene;
+        self.index = index;
+        self.open = open;
+        self.scene_traces.push(first);
+        self.compiler = FrameCompiler::new();
+        if let Some(node) = self.selection.first().copied() {
+            self.select(node)?;
+        }
         Ok(())
     }
 
@@ -762,6 +893,16 @@ impl Pipeline {
             &mut self.graph_traces,
         )
         .map_err(|e| format!("render graph: {e:?}"))?;
+        if self.measuring {
+            // 그리기 경로 cache 관측(ADR-0170 결정 3): 측정 구간 첫 compile이 이전 frame 조각을 썼는지.
+            let reuse = self.compiler.last_reuse();
+            self.observation.record_compile(CompileBuild {
+                reused: reuse
+                    .reused_subtrees
+                    .saturating_add(u64::from(reuse.reused_plan)),
+                full: reuse.context_changed,
+            });
+        }
         Ok(())
     }
 
@@ -1115,46 +1256,14 @@ impl Pipeline {
             let edits = scene_edits(model, &mut self.source, changes, options)
                 .map_err(|e| format!("scene edits: {e}"))?;
             // 증분 layout은 scene_edits가 같은 change set으로 갱신했습니다(ADR-0125 결정 6).
-            if !self.cold_pending {
-                invalidations.extend(super::layout::invalidations(&self.source));
-            }
+            invalidations.extend(super::layout::invalidations(&self.source));
             let dirty = SceneDirtySet::from_invalidations(&invalidations, &self.source);
             commit = Some((edits, dirty));
-        }
-        if self.cold_pending {
-            // cold: 이전 layout 결과를 버리고 처음부터 배치합니다.
-            let options = SceneSourceOptions {
-                variant: self.variant.map(|i| &self.variants[i]),
-                ..SceneSourceOptions::default()
-            };
-            super::layout::rebuild(&mut self.source, self.state.model(), options);
         }
         trace.mark(Stage::T3, elapsed(&self.wall)).map_err(err)?;
         // T4: scene·render graph.
         let reselect = commit.is_some();
-        if self.cold_pending {
-            // cold: 이전 scene 결과·공간 인덱스를 버리고 처음부터 만듭니다. 이 event의 source 편집은 이미
-            // source에 들어 있습니다.
-            let (scene, built) = IncrementalScene::build(
-                self.source.source.clone(),
-                self.state.revision(),
-                &self.wall,
-            )
-            .map_err(|e| format!("scene build: {e}"))?;
-            self.scene = scene;
-            self.record_build(built);
-            self.index = SceneSpatialIndex::build(self.scene.snapshot());
-            if let Some(preview) = preview {
-                let built = self
-                    .scene
-                    .set_preview(preview, &self.wall)
-                    .map_err(|e| format!("scene preview: {e}"))?;
-                self.record_build(built);
-                // 가시 후보는 지금 scene(preview 포함)의 bounds로 고릅니다.
-                self.index.refresh(self.scene.snapshot());
-            }
-            self.cold_pending = false;
-        } else if let Some((edits, dirty)) = commit {
+        if let Some((edits, dirty)) = commit {
             let built = self
                 .scene
                 .commit(self.state.revision(), &edits, &dirty, &self.wall)
@@ -1245,8 +1354,12 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
     }
     for (index, event) in file.events.iter().enumerate() {
         if index == file.measure_from {
+            // cold(ADR-0170 결정 3): setup 뒤면 측정 직전에 문서를 다시 엽니다(측정 밖). setup이 없으면 방금 연 상태이고
+            // 그리기 경로도 아직 비어 있습니다.
+            if file.cache == CacheState::Cold && index > 0 {
+                pipeline.reopen()?;
+            }
             pipeline.measuring = true;
-            pipeline.cold_pending = file.cache == CacheState::Cold;
         }
         let trace = pipeline.event(&mut ids, dims, event.at_nanos, &event.input)?;
         if index >= file.measure_from {
@@ -1277,12 +1390,13 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
     let scene_build_p99_nanos = p99(pipeline
         .scene_traces
         .iter()
-        .skip(1)
+        .filter(|t| !t.stats.full)
         .map(|t| t.end_nanos.saturating_sub(t.start_nanos))
         .collect());
     let graph_compile_p99_nanos = p99(pipeline.graph_traces.iter().map(|t| t.cpu_nanos).collect());
     let cache_observation = pipeline.observation;
     Ok(ReplayRun {
+        open: pipeline.open,
         scene_build_p99_nanos,
         graph_compile_p99_nanos,
         cull_p99_nanos: p99(pipeline.cull_nanos.clone()),

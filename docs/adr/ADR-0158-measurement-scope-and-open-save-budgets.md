@@ -277,3 +277,68 @@ Accepted
   재지 않았습니다.
 - 위 "열기·저장 예산" 마지막 항목의 ADR-0072 텍스트 원본 쓰기 값(770\~1,046 ms·2,256\~3,790 ms)은 합친 build에서 99\~111 ms·
   141\~163 ms입니다(ADR-0072 교차 검토 개정).
+
+## 개정(2026-12-01, 판정 범위와 측정 정리)
+
+### 결정 3을 바꿈: `property-edit`는 required
+
+ADR-0170 결정 2에 따라 §6.4 단일 속성 변경(`property-edit`)은 판정 밖 측정이 아니라 계약 시나리오(`LatencyScenario::CONTRACT`)이고
+release gate가 warm·cold를 판정합니다. Alternatives의 "property-edit를 바로 required로 — 미선택"의 이유(큰 컨테이너 편집이 상한을 크게
+넘음)는 gate fixture가 아닌 20만 node 문서의 일이었습니다. gate fixture(가시 2만)의 통합본 값은 위 교차 검토 개정 표에서 p50·p99가
+기준 안이었습니다. 이어지지 않은 세 시나리오는 이제 `no_samples`가 아니라 `not_connected`이고, 측정한 시나리오가 모두 기준 안이면
+gate는 판정 보류(종료 코드 69, 통과 아님)입니다(ADR-0170 결정 1). cold 정의도 ADR-0170 결정 3으로 바뀌었습니다.
+
+### Consequences 보완: 스트리밍 부하 gate에도 culling이 들어감
+
+Consequences는 replay gate 판정이 바뀌는 점만 적었습니다. `cargo xtask release-streaming-gate`도 같은 runner(`run_replay`)를 기본
+fixture(`visible-nodes` 20,000)로 돌리므로, 결정 4의 가시 후보 계산이 그 gate의 release gate 판정과 Hover·Select의 §6.4 상한
+(`hover_limit_us` 8 ms) 판정에도 들어갑니다(ADR-0144 개정). `--scenario hover`를 세 build로 번갈아 두 번씩 돌렸습니다(부하 대역은 같은
+실행 파일, `chat`·`raw` 두 모드, load average 18.7\~20.7).
+
+| build | hover p50(µs, chat·raw) | hover 최댓값(µs, chat·raw) | 위반 수(인터랙션 계약 / §6.4 hover 상한 / UI 점유) |
+|---|---|---|---|
+| `f678705f`(culling 전) 1·2회 | 277·286, 274·270 | 2,897·2,555, 1,762·1,909 | 0/0/2, 0/0/2 |
+| `58976e04`(통합본) 1·2회 | 4,528·4,366, 3,147·3,517 | 12,568·10,546, 5,466·16,900 | 2/2/2, 1/1/2 |
+| 이 작업(ADR-0170) 1·2회 | 4,260·4,893, 3,530·3,347 | 6,479·21,193, 51,170·12,891 | 3/1/2, 4/2/2 |
+
+- culling 전 build의 위반은 UI 스레드 단일 점유(2 ms)뿐이었고, culling 뒤에는 hover의 인터랙션 계약(최댓값·p95·p99)과 §6.4 hover
+  상한 위반이 대부분의 측정에서 새로 생깁니다. hover p50이 0.27 ms에서 3.1\~4.9 ms로 오른 몫은 가시 후보 계산입니다. 이 작업과
+  통합본의 차이는 부하 흔들림 범위입니다(이 작업은 hover warm 경로를 바꾸지 않았음).
+- UI 스레드 단일 점유 위반은 세 build 모두 있고, ADR-0144 Consequences의 관찰과 같습니다.
+
+### culling 표의 변경 전 build
+
+위 "culling" 첫 문단의 "원래 checkout `main` = `f678705f`의 release build"는 build 기록으로 확인하지 못한 단정입니다. 그 실행
+파일은 지워져 다시 확인할 수 없습니다. 확인한 사실은 결과 schema가 v2이고 가시 후보 진단이 없는 culling 전 build라는 점까지입니다.
+그래서 `f678705f`를 깨끗한 소스(`git archive f678705f`)로 release build해, 통합본 xtask가 `record-suite`로 만든 같은 재생 파일(기본
+fixture, warm 1,000 sample)을 통합본 build와 번갈아 두 번 돌렸습니다(load average 33\~39, 판정 근거 아님).
+
+| 시나리오 | `f678705f` p50(ms, 두 번) | 통합본 `58976e04` p50(ms, 두 번) | 통합본 가시 후보 계산 p99(ms, 두 번) |
+|---|---|---|---|
+| hover | 0.28 · 0.28 | 3.64 · 8.10 | 13.2 · 50.0 |
+| select | 0.29 · 0.28 | 7.89 · 5.12 | 75.8 · 46.1 |
+| pan | 1.65 · 1.45 | 5.58 · 12.05 | 19.5 · 83.1 |
+| drag | 1.14 · 0.93 | 5.66 · 12.46 | 44.4 · 67.0 |
+
+- 확인한 `f678705f` build의 p50은 위 표의 "변경 전" p50(hover 0.26·0.27, select 0.27·0.27, pan 1.31·1.34, drag 0.84·0.74 ms)과
+  가깝습니다(pan·drag는 이번 부하에서 조금 높음). 통합본은 culling 말고도 scene 증분·render graph 재사용이 함께 바뀐 build라, 이 표의 차이를 culling 몫만으로 읽지
+  않습니다. culling 몫은 진단 줄의 가시 후보 계산 p99로 봅니다. 높은 부하에서 p99·최댓값은 몇 배씩 흔들려 적지 않습니다.
+
+### 통합본 release로 다시 잰 값
+
+- **warm 재생(`0adabe7d` 뒤, setup이 없는 warm은 측정 전 frame 하나를 그림).** 통합본으로 판정 sample 20개짜리 `hover`·`drag`·`undo`
+  warm을 다섯 번 돌린 최댓값은 hover 3.8\~4.9 ms, drag 5.1\~7.1 ms, undo 4.3\~5.2 ms였습니다(load average 12.4\~16.4). 20만 node
+  fixture와 1,000 sample 전체는 부하(24\~39) 때문에 다시 판정하지 않았습니다.
+- **열기·저장 bench(`12672508`의 예산과 첫 저장 판정).** 통합본 release로 두 번 돌렸고(load average 23.2\~41.4) 두 번 모두 예산을
+  넘었습니다(1회차 `cold_open_50k_ms` 4,636·`warm_open_50k_ms` 494·`save_edit_50k_ms` 1,249·`first_save_50k_ms` 6,489 ms, 2회차
+  `warm_open_50k_ms` 699·`save_edit_50k_ms` 789·`first_save_10k_ms` 671·`first_save_50k_ms` 4,134 ms). 이 작업 build로 두 번 더 돌린 값은
+  1회차(load 30.0\~38.1) 일곱 항목 초과, 2회차(load 27.8\~38.1) 위반 없음이었습니다. 같은 build의 같은 항목이 회차마다 1.5\~4배
+  흔들려 예산 판정은 여전히 부하가 낮은 기계(REF-MAC) 몫입니다. 예산 값은 바꾸지 않았습니다.
+- **의미 내용 문서(ADR-0170 결정 6).** 이 작업 build의 `semantic-10000`(원본 85개 파일, 7.44 MB)은 두 번의 중앙값이 차가운 열기
+  760.2·759.3 ms, 따뜻한 열기 47.7·97.7 ms, 편집 저장 182.7·229.1 ms, 첫 저장 2,374·1,176 ms였습니다. 같은 실행의 `synthetic-10000`
+  (83개 파일, 7.20 MB)은 926.9·775.2, 79.1·45.1, 692.9·170.8, 1,234·514 ms였습니다. 이 부하에서는 두 문서의 차이가 흔들림보다
+  작아 식 문장 비용을 따로 말할 수 없습니다. 기록만 하고 판정하지 않습니다.
+- **apply 반영(`1a4e2d58` 뒤, ADR-0072 교차 검토 개정이 debug로만 잰 값).** 통합본 release로
+  `app::autosave::tests::measure_document_thread_occupancy`를 두 번 돌렸습니다(load average 31.0\~38.4). document thread의 apply(저장
+  결과 반영)는 Frame 2,000에서 0.028\~0.082 ms, 20,000에서 0.023\~0.097 ms였습니다. 같은 측정의 capture는 20,000에서 4.40\~8.73 ms로
+  2 ms 점유 예산을 넘습니다(원래 있던 문제, 교차 검토 항목 36). 이 값의 ADR-0072 반영은 그 ADR을 고치는 작업이 합니다.
