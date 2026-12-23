@@ -241,6 +241,8 @@ Release, Apple M3 Max, macOS 27.2, 로컬 SSD 임시 폴더(REF-MAC 판정 아�
 
 ## 개정(2026-12-01, 통합 확인: 같은 프로세스의 잠금 풀림 지연)
 
+> 2026-12-23: 이 지연은 [ADR-0186](ADR-0186-release-file-locks-explicitly.md)에서 없앴습니다.
+
 - 결정 4의 "같은 프로세스 안에서 저장 잠금(`flock` 즉시 실패)을 다투지 않으며"는 쓰기 순서에 대한 말입니다. 잠금이 풀리는 시점은
   잠금을 놓은 쪽만으로 정해지지 않습니다. 같은 프로세스의 다른 thread가 그 순간 자식 프로세스(Git, parser worker 등)를 만들면,
   자식은 exec가 close-on-exec fd를 닫기 전까지 잠금 파일의 open file description을 함께 가져 잠금이 잠깐 더 남습니다. 그래서

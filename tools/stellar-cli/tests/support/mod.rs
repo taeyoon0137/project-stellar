@@ -6,39 +6,20 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::{PoisonError, RwLock};
+use std::process::{Command, Output, Stdio};
 
 use stellar_cli::cli;
 use stellar_cli::json::{self, JsonLimits, JsonValue};
+pub use stellar_ops::test_support::save_text_document;
 use stellar_ops::test_support::{
-    self, project_id, scaffold_project, FileTrustStore, FixtureDocument, ProjectIdentity, TempDir,
+    project_id, scaffold_project, FileTrustStore, ProjectIdentity, TempDir,
 };
-
-/// 자식 프로세스를 만드는 동안(쓰기)과 이 프로세스에서 저장 잠금을 쓰는 동안(읽기)을 떼어 놓습니다. 자식은 exec 전까지
-/// 다른 시험 thread의 잠금 파일을 함께 가져, 바로 다시 잡는 저장이 `Busy`가 될 수 있습니다(`stellar_ops::lock` 문서).
-static SPAWNING: RwLock<()> = RwLock::new(());
-
-/// 자식 프로세스를 만듭니다([`SPAWNING`]).
-pub fn spawn(command: &mut Command) -> Child {
-    let _guard = SPAWNING.write().unwrap_or_else(PoisonError::into_inner);
-    command.spawn().unwrap()
-}
-
-/// 텍스트 원본과 cache를 저장합니다([`SPAWNING`]).
-pub fn save_text_document(root: &Path, model: &FixtureDocument) {
-    let _guard = SPAWNING.read().unwrap_or_else(PoisonError::into_inner);
-    test_support::save_text_document(root, model);
-}
 
 /// 명령을 이 프로세스에서 실행하고 stdout의 JSON 한 줄을 읽습니다.
 pub fn envelope(args: &[&str], code: i32) -> JsonValue {
     let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let actual = {
-        let _guard = SPAWNING.read().unwrap_or_else(PoisonError::into_inner);
-        cli::run(&owned, &mut out, &mut err)
-    };
+    let actual = cli::run(&owned, &mut out, &mut err);
     parsed(args, code, Some(actual), &out, &err)
 }
 
@@ -157,9 +138,7 @@ impl Repo {
     fn output(&self, program: &str, args: &[&str]) -> Output {
         let mut command = self.command(program);
         command.args(args);
-        spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))
-            .wait_with_output()
-            .unwrap()
+        command.output().unwrap()
     }
 
     /// 실제 실행 파일로 명령을 실행합니다.
@@ -233,11 +212,12 @@ impl Repo {
                 stream.push(b'\n');
             }
         }
-        let mut import = spawn(
-            self.command("git")
-                .args(["fast-import", "--quiet"])
-                .stdin(Stdio::piped()),
-        );
+        let mut import = self
+            .command("git")
+            .args(["fast-import", "--quiet"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
         import.stdin.take().unwrap().write_all(&stream).unwrap();
         assert!(import.wait().unwrap().success(), "git fast-import");
         std::fs::write(

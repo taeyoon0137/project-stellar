@@ -14,27 +14,24 @@
 //! - **key**: 프로젝트 식별(IV.2.3) `project id ‖ canonical target`의 SHA-256 앞 16바이트 16진수.
 //!   같은 프로젝트를 symlink 경로로 열어도 같은 잠금이고, 다른 worktree는 다른 잠금입니다.
 //! - **OS API**: `flock(2)`의 `LOCK_EX | LOCK_NB`(Rust std `File::try_lock`). macOS `flock(2)`
-//!   매뉴얼대로 advisory 잠금이며 open file description에 붙고, 그 description의 마지막 fd가 닫히면
+//!   매뉴얼대로 advisory 잠금이며 open file description에 붙고, 풀거나 그 description의 마지막 fd가 닫히면
 //!   (프로세스 비정상 종료 포함) 해제됩니다. 그래서 오래된 잠금 파일이 남아도 다음 writer를 막지
 //!   않습니다. 잠금 파일 내용은 쓰지 않습니다.
 //! - **기다리지 않음**: 이미 잡혀 있으면 즉시 [`LockError::Busy`]입니다. 호출자는 일시적 실패
 //!   (sysexits `EX_TEMPFAIL` 75)로 끝내고, 재시도는 호출자 몫입니다.
-//! - **풀림이 잠깐 늦을 수 있음**: 같은 프로세스의 다른 thread가 자식 프로세스를 만드는 중이면, 자식은 exec가
-//!   close-on-exec fd를 닫기 전까지 잠금 파일의 open file description을 함께 가집니다. 그 사이에 [`SaveLock`]을
-//!   drop해도 잠금은 자식의 사본이 닫힐 때까지 남아, 바로 다시 잡으면 `Busy`일 수 있습니다. 2026-12-01 실험으로
-//!   확인했습니다: `/usr/bin/true`를 계속 띄우는 thread 하나 옆에서 drop 직후 다시 잡기가 [`SaveLock`]으로 36,803번 중
-//!   36번 `Busy`였습니다(std `File::try_lock`만 쓴 별도 프로그램은 3,000번 중 3번, 띄우는 thread 4개면 15번). 배타성은
-//!   그대로이고 늦음은 자식 생성 시간만큼이며, `Busy`는 이미 일시적 실패이므로 동작을 바꾸지 않습니다.
+//! - **놓으면 바로 풀림**: [`SaveLock`]을 drop하면 명시적으로 풉니다. 같은 프로세스의 다른 thread가 자식 프로세스를 만드는
+//!   중이라 fd 사본이 남아 있어도 다음 저장이 `Busy`가 되지 않습니다(ADR-0186).
 //! - **merge driver 모드**: Git이 넘긴 임시 경로만 쓰므로 잠금 대상이 아닙니다([`LockPolicy::None`]).
 
 use std::fmt;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use stellar_project::identity::ProjectIdentity;
 use stellar_storage::hash::ContentHash;
 
+use crate::core_types::held_lock::HeldLock;
 use crate::core_types::ids::StableId;
 
 /// OS 사용자 데이터 영역 아래 Stellar 폴더 이름(macOS 앱 bundle identifier).
@@ -174,11 +171,11 @@ fn identity_lock_key(identity: &ProjectIdentity) -> String {
         .collect()
 }
 
-/// 잡은 저장 잠금. drop 하면(파일 닫힘) 해제됩니다.
+/// 잡은 저장 잠금. drop 하면 바로 해제됩니다.
 #[derive(Debug)]
 pub struct SaveLock {
     path: PathBuf,
-    _file: File,
+    _held: HeldLock,
 }
 
 impl SaveLock {
@@ -212,8 +209,8 @@ impl SaveLock {
             options.mode(0o600);
         }
         let file = options.open(&path).map_err(io_error)?;
-        match file.try_lock() {
-            Ok(()) => Ok(SaveLock { path, _file: file }),
+        match HeldLock::try_exclusive(file) {
+            Ok(held) => Ok(SaveLock { path, _held: held }),
             Err(TryLockError::WouldBlock) => Err(LockError::Busy { path }),
             Err(TryLockError::Error(e)) => Err(io_error(e)),
         }

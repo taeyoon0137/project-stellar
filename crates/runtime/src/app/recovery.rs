@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use stellar_commands::selection::Selection;
 use stellar_commands::state::DocumentState;
 use stellar_commands::view_tabs::CanvasViewport;
+use stellar_core_types::held_lock::HeldLock;
 use stellar_document::model::DocumentModel;
 use stellar_history::window::WindowHistory;
 use stellar_project::document_io::load::{load_document, MemoryChunks};
@@ -177,7 +178,7 @@ fn lock_candidate(
     store: &RecoverySnapshotStore,
     id: &ProjectIdentity,
     window: WindowSessionId,
-) -> io::Result<fs::File> {
+) -> io::Result<HeldLock> {
     let p = store.snapshot_path(id, window).with_extension("lock");
     let file = fs::OpenOptions::new()
         .create(true)
@@ -185,8 +186,7 @@ fn lock_candidate(
         .read(true)
         .write(true)
         .open(p)?;
-    file.try_lock().map_err(io::Error::from)?;
-    Ok(file)
+    HeldLock::try_exclusive(file).map_err(io::Error::from)
 }
 /// 잠금을 쥔 쪽이 복구본을 지운 뒤 잠금 파일도 지웁니다. 다른 프로세스는 try_lock만 하므로 기다리지 않습니다.
 fn remove_lock(store: &RecoverySnapshotStore, id: &ProjectIdentity, window: WindowSessionId) {
@@ -308,7 +308,7 @@ impl ProjectSummary {
         &self,
         root: &std::path::Path,
         candidate: &RecoveryCandidate,
-    ) -> Result<(ProjectIdentity, RecoverySnapshotStore, fs::File, Vec<u8>), String> {
+    ) -> Result<(ProjectIdentity, RecoverySnapshotStore, HeldLock, Vec<u8>), String> {
         let (id, store) = self.recovery_store_in(root)?;
         let guard = lock_candidate(&store, &id, candidate.window).map_err(|e| e.to_string())?;
         let bytes = payload_bytes(&store, &id, candidate.window)?;
@@ -324,7 +324,7 @@ impl ProjectSummary {
 struct PreparedRecovery {
     project: ProjectIdentity,
     candidate: RecoveryCandidate,
-    lease: fs::File,
+    lease: HeldLock,
     base: ContentHash,
     model: DocumentModel,
     payload: RecoveryPayload,
