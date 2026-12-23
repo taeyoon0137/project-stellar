@@ -290,8 +290,9 @@ pub(super) fn observe(ctx: &mut DocumentContext) {
         if entry.autosave.external_deferred
             && !gesture_active(&entry.session)
             && entry.autosave.in_flight.is_none()
+            && sync_window(entry).style_sets
         {
-            sync_window(entry);
+            sessions.shared_scenes.clear();
         }
         if entry.autosave.stale.is_some() && !entry.session.has_unsaved_changes() {
             entry.autosave.clear_stale();
@@ -404,8 +405,24 @@ fn external_command_id(window: &ProjectWindowSession) -> stellar_commands::id::C
     stellar_commands::id::CommandId::from_bytes(raw)
 }
 
-/// 창 하나에 디스크의 외부 변경을 반영합니다(UX.4.1). 반영했으면 `true`입니다.
-fn sync_window(entry: &mut WindowEntry) -> bool {
+/// 창 하나의 외부 변경 반영 결과.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Reflected {
+    /// 반영해 그 창에 표시 변경을 알려야 함.
+    notify: bool,
+    /// 사용자 기본값 세트 거울이 바뀜. 창끼리 공유하던 scene은 옛 세트로 평가했으므로 버립니다(ADR-0154 개정).
+    style_sets: bool,
+}
+
+/// 창 문서의 사용자 기본값 세트 거울(같은 값인지 Arc 주소로 봄). 세트를 다시 읽어 바꿀 때만 새 값이 됩니다.
+fn style_sets_of(window: &ProjectWindowSession) -> Option<usize> {
+    window.document().map(|document| {
+        std::sync::Arc::as_ptr(document.model().style_defaults_state().user_sets()) as usize
+    })
+}
+
+/// 창 하나에 디스크의 외부 변경을 반영합니다(UX.4.1).
+fn sync_window(entry: &mut WindowEntry) -> Reflected {
     sync_window_hinted(entry, None)
 }
 
@@ -413,12 +430,25 @@ fn sync_window(entry: &mut WindowEntry) -> bool {
 fn sync_window_hinted(
     entry: &mut WindowEntry,
     hint: Option<&std::collections::BTreeSet<String>>,
-) -> bool {
+) -> Reflected {
     if entry.autosave.in_flight.is_some() {
         // 진행 중인 자기 저장이 곧 base를 바꿉니다. 결과를 반영한 뒤 다시 판단합니다.
         entry.autosave.external_deferred = true;
-        return false;
+        return Reflected::default();
     }
+    let before = style_sets_of(&entry.session);
+    let notify = sync_session(entry, hint);
+    Reflected {
+        notify,
+        style_sets: style_sets_of(&entry.session) != before,
+    }
+}
+
+/// [`sync_window_hinted`]의 반영 결과를 창 자동 저장 상태에 옮깁니다. 표시 변경을 알릴 창이면 `true`입니다.
+fn sync_session(
+    entry: &mut WindowEntry,
+    hint: Option<&std::collections::BTreeSet<String>>,
+) -> bool {
     let command = external_command_id(&entry.session);
     match entry.session.sync_external_hinted(command, hint) {
         ExternalSync::Unchanged => {
@@ -428,6 +458,10 @@ fn sync_window_hinted(
         ExternalSync::Deferred => {
             entry.autosave.external_deferred = true;
             false
+        }
+        ExternalSync::StyleDefaults => {
+            entry.autosave.external_deferred = false;
+            true
         }
         ExternalSync::Applied { .. } => {
             entry.autosave.external_deferred = false;
@@ -476,7 +510,11 @@ fn sync_project_hinted(
         .iter_mut()
         .filter(|(_, entry)| entry.project == project)
     {
-        if sync_window_hinted(entry, hint) {
+        let reflected = sync_window_hinted(entry, hint);
+        if reflected.style_sets {
+            sessions.shared_scenes.clear();
+        }
+        if reflected.notify {
             applied.push(*handle);
         }
     }
@@ -527,9 +565,14 @@ fn sync_deferred(sessions: &mut AppSessions) -> Vec<WindowSessionHandle> {
         if entry.autosave.external_deferred
             && entry.autosave.in_flight.is_none()
             && !gesture_active(&entry.session)
-            && sync_window(entry)
         {
-            applied.push(*handle);
+            let reflected = sync_window(entry);
+            if reflected.style_sets {
+                sessions.shared_scenes.clear();
+            }
+            if reflected.notify {
+                applied.push(*handle);
+            }
         }
     }
     applied

@@ -444,6 +444,9 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
   The `STELLAR_PARSER_ISOLATION` values are `auto` (the default, which permits in-process decoding only for trusted projects), `worker` and `in-process`.
   Other values fall back to `worker`.
 - The worker’s memory limit for validation derives from the PNG decoding limits. Images within those limits, including 16-bit RGBA images up to 8192×8192, fit within the worker’s memory limit.
+- In an unoptimized (debug) build, validating a boundary-size image (8192×8192 16-bit RGBA) can exceed the 10-second limit and fail with `png-rejected`.
+  With a debug `stellar`, set `STELLAR_PARSER_WORKER` to the absolute path of a release worker (`target/release/stellar-parser-worker`, built with `cargo build --release -p stellar-parser-worker`).
+  A release `stellar` uses the release worker next to it.
 - Without `--out-dir`, `web|styles|swiftui|appkit|compose` return generated output in JSON as before.
   With `--out-dir`, they write the same output to generated files (`index.html`, `styles.js`, `StellarView.swift`, `stellar/generated/StellarView.kt`).
   The `export styles --out-dir` command accepts only `--target react-native`. The `index.html` file from `export web` includes the web CSS.

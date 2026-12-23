@@ -33,9 +33,10 @@
 //! 아무것도 쓰지 않습니다(다른 창·프로세스가 먼저 저장함, 선택지는 XII.7). 바뀐 chunk가 없으면 새 generation을
 //! 만들지 않습니다(`written == false`). 성공하면 loaded generation을 새 generation으로 바꿉니다(V.5.4).
 //!
-//! 저장은 세 단계입니다: [`ProjectWindowSession::capture_save`](document thread에서 문서 레코드·기준 generation만 복사),
-//! [`SaveCapture::write`](직렬화·잠금·base 검사·쓰기, 다른 thread에서도 됨), [`ProjectWindowSession::apply_save`](결과 반영).
-//! Save Now는 셋을 차례로 실행하고, 자동 저장은 쓰기를 writer thread에서 합니다(XIII.1.4, ADR-0072).
+//! 저장은 세 단계입니다: [`ProjectWindowSession::capture_save`](document thread에서 직전 snapshot 뒤에 바뀐 레코드와
+//! 기준 generation만 복사), [`SaveCapture::write`](레코드 합치기·직렬화·잠금·base 검사·쓰기, 다른 thread에서도 됨),
+//! [`ProjectWindowSession::apply_save`](결과 반영). Save Now는 셋을 차례로 실행하고, 자동 저장은 쓰기를 writer thread에서
+//! 합니다(XIII.1.4, ADR-0072). 캡처 비용은 문서 크기가 아니라 직전 snapshot 뒤에 바뀐 양에 비례합니다(ADR-0172).
 //!
 //! # scene camera (XII.4.3)
 //!
@@ -88,8 +89,8 @@ use stellar_commands::view_tabs::{
 use stellar_core_types::ids::{StableId, WindowSessionId};
 use stellar_core_types::revision::DocumentRevision;
 use stellar_core_types::value::Size2;
-use stellar_document::model::DocumentModel;
-use stellar_document::records::DocumentRecords;
+use stellar_document::model::{DocumentModel, RecordStamp};
+use stellar_document::records::{DocumentRecords, RecordDelta};
 use stellar_history::entry::{HistoryError, HistorySequence};
 use stellar_history::window::WindowHistory;
 use stellar_ops::lock::{default_lock_dir, LockError, SaveLock};
@@ -100,7 +101,7 @@ use stellar_project::document_io::serialize::{
 use stellar_project::document_io::session::{
     commit_source_plan, decode_extra_documents, decode_source, plan_source_save, read_layout,
     read_stamp, write_stamp, DocumentSave, OpenPlan, SourceBase, SourceCommitError, SourceFiles,
-    SourceLayout, SourceLibrary, SourcePlan, SourceTexts, Stamp,
+    SourceLayout, SourceLibrary, SourcePlan, SourceTexts, Stamp, STYLE_DEFAULTS_PREFIX,
 };
 use stellar_project::document_io::source_v4::incremental::LibraryInput;
 use stellar_project::external_change::source::SourceDiagnostic;
@@ -189,6 +190,8 @@ pub enum WindowSessionLoadError {
         /// 다른 writer가 이 프로젝트의 저장 잠금을 쥐고 있었는지(그 저장이 끝난 뒤 다시 열면 됨).
         busy: bool,
     },
+    /// `stellar.yaml`을 읽거나 해석하지 못해 활성 기본값 세트를 알 수 없습니다(ADR-0154 개정). 값은 이유입니다.
+    Manifest(String),
 }
 
 impl fmt::Display for WindowSessionLoadError {
@@ -224,6 +227,10 @@ impl fmt::Display for WindowSessionLoadError {
                 "로컬 cache에 텍스트 원본에 없는 편집이 있는데 cache가 손상되어 열기 전에 고쳐야 합니다. 다른 저장(다른 \
                  창의 자동 저장, CLI·에이전트 쓰기)이 이 프로젝트의 저장 잠금을 쓰고 있어 고치지 못했습니다. cache의 \
                  편집은 그대로 있으니 그 저장이 끝난 뒤 다시 여십시오: {reason}"
+            ),
+            WindowSessionLoadError::Manifest(reason) => write!(
+                f,
+                "stellar.yaml을 읽지 못해 활성 기본값 세트를 알 수 없습니다: {reason}"
             ),
             WindowSessionLoadError::CacheRepair { reason, busy: false } => write!(
                 f,
@@ -344,15 +351,22 @@ impl SaveOutcome {
 
 /// 같은 작업 문서 revision의 불변 memory snapshot(XIII.8.2). 자동 저장과 복구 체크포인트가 함께 씁니다.
 ///
-/// document thread는 revision마다 레코드를 한 번만 복사하고([`ProjectWindowSession::shared_snapshot`]), chunk
-/// 직렬화는 먼저 필요한 worker가 한 번만 합니다([`SharedSnapshot::serialized`]). 그래서 같은 revision을 자동 저장과
-/// 복구가 모두 기록해도 문서 직렬화는 한 번입니다.
+/// document thread는 revision마다 snapshot을 한 번만 만들고([`ProjectWindowSession::shared_snapshot`]), 그때 레코드
+/// 전체를 복사하지 않습니다. 직전 snapshot(또는 그 기준)의 레코드와 그 뒤에 바뀐 단위만 담고(ADR-0172), 레코드를
+/// 합치는 일과 chunk 직렬화는 먼저 필요한 worker가 한 번만 합니다([`SharedSnapshot::records`]·
+/// [`SharedSnapshot::serialized`]). 그래서 같은 revision을 자동 저장과 복구가 모두 기록해도 합치기와 문서 직렬화는
+/// 한 번입니다.
 #[derive(Debug)]
 pub(crate) struct SharedSnapshot {
     document_id: StableId,
     revision: DocumentRevision,
-    /// 문서 레코드. 저장한 snapshot의 레코드는 다음 증분 인코딩의 기준으로 창이 이어 씁니다(ADR-0150).
-    records: std::sync::Arc<DocumentRecords>,
+    /// 캡처한 모델의 레코드 변경 기록 시점(기록하지 않는 모델이면 `None`). 다음 snapshot이 이 시점 뒤의 증분을 셉니다.
+    stamp: Option<RecordStamp>,
+    /// 문서 레코드. 처음 읽는 thread가 [`Self::pending`]을 합쳐 채웁니다. 저장한 snapshot의 레코드는 다음 증분
+    /// 인코딩의 기준으로 창이 이어 씁니다(ADR-0150).
+    records: std::sync::OnceLock<std::sync::Arc<DocumentRecords>>,
+    /// 아직 합치지 않은 (기준 레코드, 그 시점, 그 뒤 증분). 합친 뒤 비워 기준 레코드를 놓습니다.
+    pending: std::sync::Mutex<Option<PendingRecords>>,
     /// 영속할 Context 요소(XXX.7, ADR-0099). 레코드 밖에 있어 따로 담지 않으면 저장이 context-set chunk와 텍스트
     /// 원본 `design/context.stellar.yaml`을 잃습니다.
     context: stellar_document::context::set::ContextSet,
@@ -360,10 +374,80 @@ pub(crate) struct SharedSnapshot {
     serializations: std::sync::atomic::AtomicUsize,
 }
 
+/// 아직 합치지 않은 snapshot 레코드: 기준 레코드와 그 시점, 그 뒤에 바뀐 단위(ADR-0172).
+#[derive(Debug, Clone)]
+struct PendingRecords {
+    base: std::sync::Arc<DocumentRecords>,
+    base_stamp: RecordStamp,
+    delta: std::sync::Arc<RecordDelta>,
+}
+
 impl SharedSnapshot {
-    /// 문서 레코드.
+    /// 레코드 전체를 이미 가진 snapshot.
+    fn full(
+        model: &DocumentModel,
+        revision: DocumentRevision,
+        records: std::sync::Arc<DocumentRecords>,
+    ) -> SharedSnapshot {
+        SharedSnapshot {
+            document_id: model.document_id(),
+            revision,
+            stamp: model.record_stamp(),
+            records: std::sync::OnceLock::from(records),
+            pending: std::sync::Mutex::new(None),
+            context: model.context().live(model),
+            serialized: std::sync::OnceLock::new(),
+            serializations: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// 문서 레코드. 아직 합치지 않았으면 이 thread가 기준 레코드에 증분을 합칩니다(레코드 전체 복사, document
+    /// thread에서는 부르지 않음).
     pub(crate) fn records(&self) -> &DocumentRecords {
-        &self.records
+        self.records_shared()
+    }
+
+    /// 문서 레코드(공유). 저장 기록([`SavedSource`])이 이 값을 이어 씁니다.
+    fn records_shared(&self) -> &std::sync::Arc<DocumentRecords> {
+        let records = self.records.get_or_init(|| {
+            let pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+                .expect("합치지 않은 snapshot에는 기준과 증분이 있음");
+            std::sync::Arc::new(pending.base.with_delta(&pending.delta))
+        });
+        // 기준 레코드를 놓습니다. 다음 캡처는 합친 레코드를 기준으로 씁니다([`Self::base_for`]).
+        let released = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(released);
+        records
+    }
+
+    /// 다음 snapshot의 증분 기준: 합친 레코드가 있으면 그것과 이 snapshot의 시점, 아직 합치지 않았으면 이 snapshot의
+    /// 기준과 그 시점입니다. 레코드 변경 기록이 다른 모델(다시 연 문서 등)이면 `None`입니다. 합치기를 기다리지 않습니다.
+    fn base_for(&self, lineage: u64) -> Option<(std::sync::Arc<DocumentRecords>, RecordStamp)> {
+        let stamp = self.stamp.filter(|stamp| stamp.lineage() == lineage)?;
+        if let Some(records) = self.records.get() {
+            return Some((std::sync::Arc::clone(records), stamp));
+        }
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match pending {
+            Some(pending) => Some((pending.base, pending.base_stamp)),
+            // 그 사이 다른 thread가 합치고 기준을 놓았습니다(합친 값을 먼저 채운 뒤 놓음).
+            None => self
+                .records
+                .get()
+                .map(|records| (std::sync::Arc::clone(records), stamp)),
+        }
     }
 
     /// chunk 직렬화 결과. 처음 부른 thread가 한 번만 직렬화합니다.
@@ -372,7 +456,7 @@ impl SharedSnapshot {
             .get_or_init(|| {
                 self.serializations
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                serialize_records_with_context(&self.records, &self.context)
+                serialize_records_with_context(self.records(), &self.context)
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -761,7 +845,7 @@ impl SaveCapture {
                     before: source.capture.base,
                     library: source.library,
                     saved: SavedSource {
-                        records: std::sync::Arc::clone(&self.snapshot.records),
+                        records: std::sync::Arc::clone(self.snapshot.records_shared()),
                         layout: Some(std::sync::Arc::new(source.plan.layout)),
                     },
                     files,
@@ -1140,6 +1224,20 @@ pub enum ExternalSync {
     },
     /// 깨진 외부 변경이라 반영하지 않았습니다(UX.4.4).
     Rejected(ExternalRejection),
+    /// 디스크 원본·generation은 이 창 base와 같고, 사용자 기본값 세트 파일(`design/style-defaults/`)만 바뀌어 모델의 세트
+    /// 거울을 다시 읽었습니다(ADR-0154 개정). history 항목은 없고 문서 revision이 하나 오릅니다(scene이 새 세트로 풀림).
+    StyleDefaults,
+}
+
+/// 사용자 기본값 세트 다시 읽기 결과([`ProjectWindowSession::sync_external_hinted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleRefresh {
+    /// 세트 파일을 읽지 않았거나 모델 거울과 같습니다.
+    Unchanged,
+    /// 모델 거울을 새 세트로 바꿨습니다.
+    Changed,
+    /// 바뀌었지만 제스처(history preview) 중이라 미뤘습니다.
+    Deferred,
 }
 
 /// 다시 불러온 문서에 이전 탭 가운데 남은 View를 viewport와 함께 다시 엽니다. 하나도 없으면 첫 View를 엽니다.
@@ -1197,6 +1295,9 @@ pub(crate) struct WindowDocument {
     pub(crate) state: DocumentState,
     /// 마지막으로 디스크의 loaded generation과 내용이 같음을 확인한 문서 revision.
     saved_revision: DocumentRevision,
+    /// How many times only the style default sets raised the revision. A window whose revision equals this count still
+    /// holds the document as opened, so crash recovery may replace it.
+    style_revisions: u64,
     /// 로드할 때 읽은 이 문서의 chunk(DocumentManifest·ViewTree·subtree). 저장할 때 다른 문서의 chunk와
     /// 구분해, 이 집합 밖의 base chunk만 그대로 이어 씁니다.
     pub(crate) owned_chunks: BTreeSet<ChunkId>,
@@ -1495,8 +1596,16 @@ impl ProjectWindowSession {
         self.disk_matches_base = true;
         let mut history = WindowHistory::new(self.window);
         let style_defaults = disk.active_style_defaults();
+        let mut seed_records = None;
         self.document = disk.model.map(|mut model| {
             model.replace_style_defaults(style_defaults);
+            // 자동 저장 캡처가 바뀐 양만 복사하도록 레코드 변경 기록을 켜고, 연 레코드를 첫 증분 기준으로 둡니다
+            // (ADR-0172). 원본에서 읽은 레코드가 있으면 그것을 함께 쓰고, 없으면 여기서 한 번 만듭니다(열기 비용).
+            model.track_record_changes();
+            let records = match &self.saved_source {
+                Some(saved) => Ok(std::sync::Arc::clone(&saved.records)),
+                None => model.to_records().map(std::sync::Arc::new),
+            };
             let state = if revision.0 == 0 {
                 DocumentState::new(model)
             } else {
@@ -1512,12 +1621,15 @@ impl ProjectWindowSession {
                     }
                 }
             }
+            seed_records = records.ok();
             WindowDocument {
                 saved_revision: state.revision(),
+                style_revisions: 0,
                 state,
                 owned_chunks: disk.owned,
             }
         });
+        self.seed_record_snapshot(seed_records);
         self.replace_history(history);
         self.asset_chunks = std::sync::Arc::new(
             disk.loaded
@@ -1790,34 +1902,101 @@ impl ProjectWindowSession {
         Some(self.snapshot_of(document))
     }
 
+    /// 자동 저장 캡처의 첫 증분 기준을 둡니다(ADR-0172). 지금 문서 revision의 snapshot을 `records`로 채워 두면 다음
+    /// 캡처는 이 레코드에 그 뒤 바뀐 단위만 더합니다. `records`는 지금 모델의 [`DocumentModel::to_records`]와 같은
+    /// 레코드여야 하고(다르면 debug build 캡처 검사가 멈춤), 레코드 변경 기록을 켠 뒤에 부릅니다. 문서나 `records`가
+    /// 없으면 비워 첫 캡처가 레코드 전체를 만듭니다. 바꿔 낀 이전 snapshot은 여기서 놓습니다.
+    ///
+    /// 문서를 열 때(`adopt`)와 복구본을 복원할 때 부릅니다. 복원은 레코드를 worker에서 만들어 넘기므로 document thread는
+    /// 레코드 전체를 복사하지 않습니다.
+    pub(crate) fn seed_record_snapshot(&self, records: Option<std::sync::Arc<DocumentRecords>>) {
+        let seed = self
+            .document
+            .as_ref()
+            .zip(records)
+            .map(|(document, records)| {
+                std::sync::Arc::new(SharedSnapshot::full(
+                    document.state.model(),
+                    document.state.revision(),
+                    records,
+                ))
+            });
+        let previous = std::mem::replace(
+            &mut *self
+                .snapshot_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            seed,
+        );
+        drop(previous);
+    }
+
+    /// 지금 revision의 snapshot(ADR-0172). 직전 snapshot과 같은 문서·revision·기록 시점이면 그것을 다시 씁니다. 아니면
+    /// 직전 snapshot의 레코드(아직 합치지 않았으면 그 기준)와 그 시점 뒤에 바뀐 단위만 담습니다. 그래서 비용은 바뀐
+    /// 양에 비례하고, 레코드 전체 복사(합치기)는 snapshot을 처음 읽는 writer·복구 worker가 합니다. 기준이 없을 때만
+    /// (기록을 켜지 않은 모델, 다른 모델의 snapshot) 레코드 전체를 여기서 만듭니다.
     fn snapshot_of(
         &self,
         document: &WindowDocument,
     ) -> Result<std::sync::Arc<SharedSnapshot>, stellar_document::model::ModelError> {
-        let document_id = document.state.model().document_id();
+        let model = document.state.model();
+        let document_id = model.document_id();
         let revision = document.state.revision();
+        let stamp = model.record_stamp();
         let mut cache = self
             .snapshot_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(snapshot) = cache
             .as_ref()
-            .filter(|s| s.document_id == document_id && s.revision == revision)
+            .filter(|s| s.document_id == document_id && s.revision == revision && s.stamp == stamp)
         {
             return Ok(std::sync::Arc::clone(snapshot));
         }
-        let snapshot = std::sync::Arc::new(SharedSnapshot {
-            document_id,
-            revision,
-            records: std::sync::Arc::new(document.state.model().to_records()?),
-            context: document
-                .state
-                .model()
-                .context()
-                .live(document.state.model()),
-            serialized: std::sync::OnceLock::new(),
-            serializations: std::sync::atomic::AtomicUsize::new(0),
-        });
+        let base = cache
+            .as_ref()
+            .filter(|s| s.document_id == document_id)
+            .zip(stamp)
+            .and_then(|(previous, stamp)| previous.base_for(stamp.lineage()));
+        let pending = match base {
+            Some((base, base_stamp)) => {
+                model
+                    .record_delta_since(base_stamp)?
+                    .map(|delta| PendingRecords {
+                        base,
+                        base_stamp,
+                        delta: std::sync::Arc::new(delta),
+                    })
+            }
+            None => None,
+        };
+        // 유지 규칙 검사(ADR-0172, `DocumentModel` 문서): 영속 레코드를 바꾸고 바꾼 단위를 표시하지 않은 모델 메서드가
+        // 있으면 합친 레코드가 지금 레코드와 다릅니다. debug build에서만 레코드 전체를 만들어 대조합니다(release 캡처
+        // 비용과 무관). 그 메서드를 부른 뒤 캡처하는 debug 시험·개발 실행이 여기서 멈춥니다.
+        #[cfg(debug_assertions)]
+        if let Some(pending) = &pending {
+            assert!(
+                pending.base.with_delta(&pending.delta) == model.to_records()?,
+                "자동 저장 증분을 합친 레코드가 지금 레코드와 다릅니다. 영속 레코드를 바꾸는 DocumentModel 메서드가 \
+                 바꾼 단위를 표시하지 않았습니다(ADR-0172)"
+            );
+        }
+        let snapshot = match pending {
+            Some(pending) => SharedSnapshot {
+                document_id,
+                revision,
+                stamp,
+                records: std::sync::OnceLock::new(),
+                pending: std::sync::Mutex::new(Some(pending)),
+                context: model.context().live(model),
+                serialized: std::sync::OnceLock::new(),
+                serializations: std::sync::atomic::AtomicUsize::new(0),
+            },
+            None => SharedSnapshot::full(model, revision, std::sync::Arc::new(model.to_records()?)),
+        };
+        let snapshot = std::sync::Arc::new(snapshot);
+        // 증분으로 만들었으면 새 snapshot이 직전 snapshot의 레코드(또는 기준)를 함께 쥐므로, 바꿔 낀 직전 snapshot을
+        // 버려도 여기서 레코드 전체를 해제하지 않습니다.
         *cache = Some(std::sync::Arc::clone(&snapshot));
         Ok(snapshot)
     }
@@ -2935,7 +3114,84 @@ impl ProjectWindowSession {
     /// `None`)을 받습니다. 마지막 판정 때 디스크가 이 창 base와 같았고 current pointer가 그대로이며 알린 파일이 모두
     /// base와 같으면 원본 전체를 읽지 않고 [`ExternalSync::Unchanged`]입니다(자기 저장 뒤 반영, ADR-0151 결정 4). 아니면
     /// 원본을 한 번만 읽어 문서 밖 의미 변화와 문서 변화를 함께 판정합니다.
+    ///
+    /// 사용자 기본값 세트 파일(`design/style-defaults/`)은 원본 base 밖이라 원본 판정에서 빼고, 알린 파일에 있거나 목록을
+    /// 모르면 다시 읽어 모델의 세트 거울을 맞춥니다(ADR-0154 개정). 원본이 그대로이고 세트만 바뀌었으면
+    /// [`ExternalSync::StyleDefaults`]입니다.
     pub(crate) fn sync_external_hinted(
+        &mut self,
+        command: CommandId,
+        hint: Option<&BTreeSet<String>>,
+    ) -> ExternalSync {
+        let style = match self.refresh_style_sets(hint) {
+            StyleRefresh::Deferred => return ExternalSync::Deferred,
+            StyleRefresh::Changed => true,
+            StyleRefresh::Unchanged => false,
+        };
+        let source_hint: Option<BTreeSet<String>> = hint.map(|paths| {
+            paths
+                .iter()
+                .filter(|path| !path.starts_with(STYLE_DEFAULTS_PREFIX))
+                .cloned()
+                .collect()
+        });
+        match self.sync_source_hinted(command, source_hint.as_ref()) {
+            ExternalSync::Unchanged if style => ExternalSync::StyleDefaults,
+            other => other,
+        }
+    }
+
+    /// Whether the document is still the one read when the window opened. Style default sets are not part of it.
+    pub(crate) fn holds_opened_document(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| document.state.revision().0 == document.style_revisions)
+    }
+
+    /// 외부에서 바뀐 사용자 기본값 세트 파일을 모델 거울에 받습니다(ADR-0154 개정). 감시 event가 알린 파일(`hint`)에 세트
+    /// 파일이 없으면 읽지 않습니다. 세트 이름은 이 창 모델의 값을 그대로 둡니다(창이 바꿔 아직 쓰지 않은 이름을 잃지
+    /// 않고, 외부에서 바뀐 `stellar.yaml` 이름을 되쓰지도 않음). 거울은 영속 레코드 밖이라 history에 남기지 않고, 캔버스
+    /// scene이 새 세트로 다시 풀리도록 문서 revision을 하나 올립니다. clean 창은 clean으로 남습니다.
+    fn refresh_style_sets(&mut self, hint: Option<&BTreeSet<String>>) -> StyleRefresh {
+        if hint.is_some_and(|paths| {
+            !paths
+                .iter()
+                .any(|path| path.starts_with(STYLE_DEFAULTS_PREFIX))
+        }) {
+            return StyleRefresh::Unchanged;
+        }
+        let Some(document) = self.document.as_ref() else {
+            return StyleRefresh::Unchanged;
+        };
+        let current = document.state.model().style_defaults_state();
+        let next = stellar_document::css::style_defaults::ActiveStyleDefaults::from_read(
+            current.name().to_owned(),
+            source::read_user_sets(self.identity.canonical_target()),
+        );
+        if next == *current {
+            return StyleRefresh::Unchanged;
+        }
+        if self.history.history().preview_active() {
+            return StyleRefresh::Deferred;
+        }
+        let document = self.document.as_mut().expect("문서를 확인함");
+        let clean = document.saved_revision == document.state.revision();
+        let revision = DocumentRevision(document.state.revision().0.saturating_add(1));
+        let placeholder = DocumentState::new(DocumentModel::new(
+            stellar_document::definitions::DocumentDefinition::new(StableId::NIL, String::new()),
+        ));
+        let mut model = std::mem::replace(&mut document.state, placeholder).into_model();
+        model.replace_style_defaults(next);
+        document.state = DocumentState::with_revision(model, revision);
+        document.style_revisions += 1;
+        if clean {
+            document.saved_revision = revision;
+        }
+        StyleRefresh::Changed
+    }
+
+    /// [`ProjectWindowSession::sync_external_hinted`]의 원본·generation 판정과 반영(세트 파일을 뺀 `hint`).
+    fn sync_source_hinted(
         &mut self,
         command: CommandId,
         hint: Option<&BTreeSet<String>>,
@@ -3095,8 +3351,9 @@ impl ProjectWindowSession {
                 document.saved_revision = document.state.revision();
             }
         }
-        // 활성 기본값 세트는 레코드 밖 거울이라 변경 집합에 들지 않습니다. 거울과 그 기준값을 그대로 두어 외부에서 바뀐
-        // `stellar.yaml`을 되쓰지 않습니다(다시 열면 디스크 값을 읽음).
+        // 활성 기본값 세트는 레코드 밖 거울이라 변경 집합에 들지 않습니다. 세트 이름과 그 기준값을 그대로 두어 외부에서
+        // 바뀐 `stellar.yaml`을 되쓰지 않습니다(다시 열면 디스크 값을 읽음). 사용자 세트 파일은 이 반영 앞에서
+        // [`Self::refresh_style_sets`]가 다시 읽었습니다.
         if let Some(document) = self.document.as_mut() {
             document.owned_chunks = disk.owned;
         }

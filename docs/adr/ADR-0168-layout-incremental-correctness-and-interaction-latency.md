@@ -240,3 +240,45 @@ Compatibility에 적습니다.
 ## Migration
 
 없음. 저장 데이터와 ABI에 영향이 없습니다.
+
+## 개정(2026-12-01, 통합: 같은 재생 runner로 다시 잰 값)
+
+- Performance의 재생 표는 측정 작업([ADR-0170](ADR-0170-replay-gate-verdict-cold-definition-and-contract-scenario.md)) 전
+  runner(결과 v3, 옛 cold 정의)로 잰 값입니다. 측정 작업을 합친 뒤 같은 runner로 다시 쟀습니다. 원래 표는 그 runner의 기록으로
+  남기고, 지금 판정은 이 절의 값을 씁니다. 흐름 부모 삽입·삭제 표와 hash 단계 측정은 재생 runner를 쓰지 않아 다시 재지
+  않았습니다.
+- 조건: 개발 장비(Apple M3 Max, REF-MAC 아님), release. runner가 같은 세 build를 순서를 돌려 가며 3회 번갈아 돌렸습니다.
+  `c4cee26e`는 측정 작업까지 합친 통합 build(이 결정 전), `de1ec072`는 이 결정을 더한 build, `3d34ddd2`는 그 위에 render 가시
+  후보·render graph 작업([ADR-0169](ADR-0169-render-pan-frame-cost-and-visible-candidates.md))과 창 세션 작업을 더한 build입니다.
+  재생 파일은 `3d34ddd2` xtask로 한 번 기록해 세 build가 같은 파일을 씁니다(`replay record-suite`, 가시 2만, 1,000 sample. cold 첫
+  상호작용은 `--samples 50` suite). 1분 load average는 5.0\~12.4였습니다. 모든 실행의 scene hash가 같고(`56e00282…`), cache
+  setup이 모두 일치했습니다.
+
+  | 측정(ms, 3회 작은 순) | `c4cee26e` | `de1ec072`(이 결정) | `3d34ddd2`(ADR-0169까지) |
+  |---|---|---|---|
+  | Variant 전환 warm p50 | 15.84 / 17.24 / 17.33 | 9.47 / 10.06 / 10.31 | 6.96 / 7.30 / 8.40 |
+  | Variant 전환 warm p95 | 20.11 / 21.54 / 21.90 | 12.94 / 13.43 / 13.92 | 10.15 / 10.83 / 11.50 |
+  | Variant 전환 warm p99 | 21.33 / 23.95 / 24.30 | 14.45 / 14.90 / 15.13 | 11.83 / 12.07 / 12.95 |
+  | Variant 전환 warm 최댓값 | 22.85 / 37.09 / 45.89 | 16.16 / 16.52 / 16.97 | 13.38 / 13.64 / 14.46 |
+  | Variant 전환 cold p50 | 15.79 / 16.95 / 17.62 | 9.35 / 9.69 / 10.37 | 6.71 / 6.86 / 8.25 |
+  | Variant 전환 T2→T3(layout) p99, warm | 12.49 / 13.88 / 14.01 | 6.20 / 6.41 / 6.50 | 6.15 / 6.15 / 6.29 |
+  | Variant 전환 T3→T4 p99, warm | 9.68 / 10.61 / 10.66 | 8.90 / 9.14 / 9.34 | 6.53 / 6.72 / 7.12 |
+  | Variant 전환 cold 첫 상호작용(표본 50개 cold 최댓값) | 17.10 / 17.46 / 22.57 | 14.42 / 15.84 / 72.89 | 12.78 / 14.17 / 14.30 |
+  | 열기 `open_ns`, 가시 2만(재생 파일마다 하나, 48개, 범위와 중앙값) | 92.5\~109.5, 97.9 | 75.1\~89.8, 80.8 | 74.8\~120.1, 82.3 |
+  | 그 가운데 변환·layout 전체 계산 | 83.0\~98.4, 88.6 | 65.8\~77.9, 70.8 | 65.9\~108.4, 71.5 |
+  | 열기 `open_ns`, large-document(활성 20만, 5회) | 1,070\~1,151 | 870\~960 | 892\~983(한 번 1,372) |
+
+  - `de1ec072`의 72.89 ms는 load 11.7인 회차의 한 값이고 나머지 두 회차는 14.42·15.84 ms입니다. `3d34ddd2`의 열기 120.1 ms도 한
+    값이고 나머지는 95.8 ms 이하입니다.
+  - 이 결정은 같은 runner에서 Variant 전환 warm p50 중앙값을 17.24 ms에서 10.06 ms로, T2→T3 p99를 약 절반으로, 열기의 변환·layout
+    전체 계산 중앙값을 88.6 ms에서 70.8 ms로 줄였습니다. 그 뒤 ADR-0169가 render 단계를 줄여 T3→T4 p99가 9.14 ms에서 6.72 ms로
+    내려갔습니다.
+- 계약 대비 남은 위반(`3d34ddd2`, gate fixture 가시 2만). 기준은 §6.3의 p50 5 ms, p95 7 ms, p99 9 ms, 통제 가능한 최댓값
+  10 ms입니다(`config/performance-budgets.yaml`).
+  - Variant 전환은 warm·cold 모두 네 기준을 넘습니다(warm p50 6.96\~8.40 ms, 최댓값 13.38\~14.46 ms).
+  - 새 cold 정의(ADR-0170 결정 3)의 첫 상호작용은 Variant 전환만 단일 상한 10 ms를 넘습니다(12.78\~14.30 ms). 다른 cold
+    시나리오 10개의 첫 상호작용은 2.20\~7.42 ms입니다.
+  - Variant 전환에 남은 단계 비용은 T2→T3 p99 약 6.2 ms(layout 단계 상한 1.75 ms)와 T3→T4 p99 약 6.7 ms(scene·render graph 단계
+    상한 합 3.0 ms)입니다. 그 안에서 render graph p99가 2.00\~2.20 ms로 단계 상한 1.25 ms를 넘습니다(ADR-0169 개정 절).
+  - 열기는 측정 밖이고 예산이 없습니다(ADR-0170 결정 3).
+- 최종 값 작업을 합치면 Variant 경로가 바뀌므로(Consequences) 그 build에서 같은 파일로 한 번 더 잽니다.

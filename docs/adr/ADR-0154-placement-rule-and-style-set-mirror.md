@@ -88,10 +88,8 @@ Accepted (2026-12-01).
      복구(복구 payload에는 세트가 없으므로 창이 디스크에서 연 거울을 그대로 씁니다. 그래서 복구 뒤 저장이
      `stellar.yaml`을 되쓰지 않습니다), command lease 미리보기, 병합 결과 저장(스냅샷의 거울
      `ProjectSnapshot::model_style_defaults`를 모든 문서에 넣습니다).
-     - 예외가 하나 남았습니다. 원본 저장의 인코딩용 사본(`ops::snapshot::save`)은 아직 이름만 옮깁니다. 인코딩은 세트를
-       읽지 않으므로(`project::document_io`는 세트 이름을 `stellar.yaml`에서 따로 읽을 뿐) 결과 차이는 없습니다. 원본
-       저장 경로를 고치는 후속 작업에서 같은 방식(`replace_style_defaults(model.style_defaults_state().clone())`)으로
-       맞춥니다.
+     - 원본 저장(ADR-0150)은 모델 사본을 만들지 않습니다. CLI·MCP 저장(`ops::snapshot::save`)과 앱 창 저장 모두 문서 레코드와
+       영속 Context로 인코딩하고(`DocumentSave`), 세트 이름은 `stellar.yaml`에서 따로 읽고 씁니다(2026-12-01 개정에서 고침).
    - `model_style_set(model)`은 `Result<&FlatSet, &StyleDefaultsError>`입니다. 풀지 못하면 `css`로 바꾸지 않습니다.
      경로마다 그 오류를 다음처럼 다루고, 원인(오류 code와 문장)을 버리지 않습니다.
      - scene `DocumentLayout::build`는 code와 문장을 `error`에 남기고, 배치를 정할 수 없어 root 밖 node를
@@ -176,8 +174,8 @@ Accepted (2026-12-01).
   세트에서 inset을 명시한 node가 Layout으로 그려집니다. Line과 0×0 도형이 함께 있는 흐름 컨테이너가 올바른 위치로
   그려집니다. 그 밖의 문서(재생 fixture 포함)는 scene hash가 같습니다.
 - 조회 `layout` 결과에 `placement`가 더해집니다. 인스턴스 `width`·`height`가 정의 root 크기(`explicit`)로 보입니다.
-- 사용자 세트 파일을 앱 밖에서 고치면 지금은 창을 다시 열 때 반영됩니다(외부 변경 반영은 활성 세트 거울을 바꾸지
-  않습니다). 외부 변경 경로에 사용자 세트 파일을 넣는 일은 후속입니다.
+- 사용자 세트 파일을 앱 밖에서 고치면 열린 창의 외부 변경 반영이 그 파일을 다시 읽어 세트 거울을 바꿉니다(2026-12-01
+  개정). 이 결정을 처음 넣을 때는 창을 다시 열어야 반영됐습니다.
 
 ## Compatibility
 
@@ -244,3 +242,46 @@ Accepted (2026-12-01).
   재생 두 줄(cold 첫 상호작용, Variant 변경)은 합친 뒤 재생 runner가 culling·Variant 대상 변경을 함께 하므로(ADR-0158 결정 4)
   같은 명령이라도 표의 값과 비교할 수 없습니다. 계측 프로그램 여섯 줄의 결론(할당 없는 판정, Mersenne 축약)은 코드가 그대로라
   유지됩니다. 합친 build의 값은 다시 잰 뒤 이 절에 더합니다.
+
+## 개정(2026-12-01, 외부 세트 반영·매니페스트 읽기 오류·drag 미리보기)
+
+- **외부에서 바뀐 사용자 세트 파일을 열린 창이 받습니다.** 이전에는 외부 변경 반영(`adopt_external`)이 세트 거울을 그대로 두어,
+  앱 밖에서 `design/style-defaults/*.stellar.yaml`을 고치면 창을 다시 열 때까지 앱 캔버스는 옛 세트로, CLI `render`·내보내기는 새
+  세트로 풀었습니다.
+  - 외부 변경 반영(`ProjectWindowSession::sync_external_hinted`)은 사용자 세트 파일을 다시 읽어(`read_user_sets`, 열기와 같은
+    `load_user_sets`) 지금 거울과 다르면 바꿉니다. 감시 event가 알린 파일 목록이 있으면 그 목록에 세트 파일이 있을 때만 읽고, 세트
+    파일은 원본 base 밖이라 원본 판정 목록에서 뺍니다(그래서 세트 파일만 바뀐 event는 원본 전체를 읽지 않음). 목록을 모르면(감시
+    시작 직후, 넘침, 수동 반영) 늘 읽습니다.
+  - 세트 이름은 창 모델의 값을 그대로 둡니다. 창이 바꿔 아직 쓰지 않은 이름을 잃지 않고, 외부에서 바뀐 `stellar.yaml` 이름을
+    되쓰지도 않습니다(결정 2의 열기·저장 규칙 그대로). 깨진 세트 파일은 열기와 같이 거울이 그 읽기 오류를 듭니다.
+  - 거울은 영속 레코드 밖이라 history 항목을 만들지 않습니다. 캔버스 scene이 새 세트로 다시 풀리도록 문서 revision을 하나 올리고,
+    clean 창은 clean으로 남깁니다(저장할 것이 생기지 않음). 제스처(history preview) 중이면 미루고 끝난 뒤 반영합니다.
+  - 원본·generation이 그대로이고 세트만 바뀌었으면 결과는 새 값 `ExternalSync::StyleDefaults`이고, 앱 runtime은 그 창에 표시 변경을
+    알립니다. 세트를 바꾼 창이 있으면 창끼리 공유하던 scene(옛 세트로 평가)을 버립니다.
+  - 시험: runtime `window_session::source_tests::an_external_user_style_set_edit_reaches_the_open_window_without_reopening`
+    (창 거울 = 스냅샷 거울 `ProjectSnapshot::model_style_defaults`, 원본 전체 읽기 0회, clean 유지),
+    `app::autosave::pipeline_tests::an_external_user_style_set_edit_drops_the_shared_scenes`.
+- **앱 창이 `stellar.yaml`을 읽지 못하면 오류입니다.** 디스크 읽기(`read_disk_state`)가 `active_style_defaults` 실패를 `css`로
+  바꾸던 것을 `WindowSessionLoadError::Manifest`로 알립니다. 열기·다시 불러오기는 그 오류로 실패하고, 외부 변경 반영은 반영하지
+  않음(`ExternalRejection::Load`)입니다. 이 결정이 없애려던 "조용히 `css`로 바꿈"과 같은 모양이 매니페스트 쪽에 남아 있었습니다.
+  보통은 프로젝트를 열 때(`stellar.yaml` probe) 먼저 실패하므로, 열기 사이에 파일이 바뀐 경우에 지납니다. 시험
+  `an_unreadable_manifest_is_an_error_not_the_css_set`.
+- **drag 중 놓을 자리 미리보기(`DropTarget::Rejected("style-defaults")`)는 고정 code로 둡니다.** 시작(`MoveDrag::begin`)이 같은
+  오류를 원인과 함께 먼저 거부하므로, 이 분기는 drag를 시작한 뒤 세트 거울이 풀 수 없게 바뀔 때만 지납니다. 지금 앱에는
+  `MoveDrag`·`FlowDrag`의 제품 호출자가 없어(2026-12-01 `rg`로 확인, 시험만 부름) 실제로 지나는 경로가 없습니다. 그래서 타입을
+  바꾸지 않고 주석과 시험(`a_style_set_that_breaks_during_a_drag_rejects_the_drop_with_the_fixed_code`)으로 고정합니다. drag를 앱에
+  연결할 때 원인을 실을지 다시 정합니다. 같은 시험에서 본 것: 세트가 깨진 뒤의 `commit(DropTarget::Stay)`는 자유 이동을 그대로
+  적용합니다(`apply_edit`의 Move가 세트를 다시 보지 않음). 결정 2의 "캔버스 편집은 세트 오류로 거부"와 어긋날 수 있어 drag 연결
+  때 함께 봅니다.
+- 결정 2의 "원본 저장의 인코딩용 사본은 아직 이름만 옮긴다" 예외 문장은 원본 저장 통합 뒤 사실과 달라 고쳤습니다. 원본 저장은
+  레코드와 Context로 인코딩해 모델 사본을 만들지 않습니다.
+
+## 개정(2026-12-01, 통합: layout 입력 hash 합성 방식과 cold 값의 정의)
+
+- 결정 5가 "따로 정한다"고 남긴 layout 입력 hash 합성 방식은 [ADR-0168](ADR-0168-layout-incremental-correctness-and-interaction-latency.md)
+  결정 3(단어 단위 primary와 check)입니다. 이 ADR의 결정(check 값의 Mersenne 축약, 배치 판정 함수 하나)은 바뀌지 않습니다.
+- Performance 표의 "재생 cold 시나리오 첫 상호작용"(89–107 ms)은 옛 cold 정의(측정 첫 event에서 scene·공간 인덱스·layout을
+  처음부터 만듦)의 값입니다. cold 정의가 "문서를 연 직후, 그리기 경로가 빈 상태의 첫 상호작용"으로 바뀌어(ADR-0170 결정 3) 같은
+  명령의 새 값과 비교할 수 없습니다. 측정 작업의 runner로 다시 잰 합친 build의 Variant 변경·cold 첫 상호작용·열기 값은
+  ADR-0168의 "통합: 같은 재생 runner로 다시 잰 값" 개정 절에 있습니다. 최종 값 작업을 합치면 Variant 경로가 바뀌므로 그 build에서
+  한 번 더 잽니다.

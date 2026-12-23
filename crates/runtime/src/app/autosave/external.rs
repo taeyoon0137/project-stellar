@@ -19,6 +19,11 @@
 //! 한 번, 그 뒤에는 넘침·링크 변화 event에서 다시 맞춥니다. 파일 감시기를 만들 수 없는 플랫폼·상황에서는 같은
 //! 주기로 current pointer bytes와 원본 파일 metadata(경로·크기·수정 시각)만 비교합니다.
 //!
+//! 프로젝트 하나의 감시 시작(FSEvents stream 시작은 fseventsd 왕복이라 기계가 바쁘면 10초를 넘기도 함)은 그 프로젝트의
+//! 시작 thread(`stellar-external-watch-start`)에서 하고, 감시 thread는 끝난 감시만 받아 씁니다. 그래서 한 프로젝트의
+//! 느린 시작이 다른 프로젝트의 poll을 멈추지 않습니다(ADR-0172 결정 3). 시작 전의 변화는 시작 직후 첫 poll이 한 번
+//! 반영합니다.
+//!
 //! [`FileWatchEvent::affects_text_source`]: stellar_project::watcher::FileWatchEvent::affects_text_source
 
 use super::*;
@@ -40,6 +45,22 @@ const QUIET: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 30 });
 
 /// 감시 thread 이름.
 const THREAD_NAME: &str = "stellar-external-watch";
+
+/// 프로젝트 하나의 감시를 시작하는 thread 이름.
+const START_THREAD_NAME: &str = "stellar-external-watch-start";
+
+/// 감시기가 없을 때 원본 지문이 보는 `design/` 아래 항목 수(ADR-0172 결정 2). 원본 파일 수 상한
+/// ([`MAX_PROJECT_FILES`](stellar_project::document_io::source_v4::project::MAX_PROJECT_FILES))만큼의 원본 파일과 같은
+/// 수의 폴더·다른 파일을 봅니다. 원본 읽기의 한도는 `.stellar.yaml` 파일 수만 세므로, 원본이 아닌 항목(폴더 포함)이 이
+/// 상한 이하일 때만 읽을 수 있는 원본의 파일이 모두 지문에 듭니다. 그보다 많으면 이름순으로 뒤에 오는 원본의 변화를
+/// 놓칠 수 있습니다(남는 한계, 예산은 poll 하나의 비용을 묶음).
+const FINGERPRINT_ENTRY_BUDGET: usize =
+    2 * stellar_project::document_io::source_v4::project::MAX_PROJECT_FILES;
+
+/// 시험이 고른 프로젝트 root의 감시 시작을 늦춥니다(느린 FSEvents 시작 흉내, 시험 전용).
+#[cfg(test)]
+pub(super) static SLOW_WATCH_START: std::sync::Mutex<Option<(std::path::PathBuf, Duration)>> =
+    std::sync::Mutex::new(None);
 
 /// 감시 thread 소유자([`AutosaveClock`] 안).
 #[derive(Debug)]
@@ -149,6 +170,16 @@ fn nanos(duration: Duration) -> u64 {
 impl ProjectWatch {
     fn start(summary: &ProjectSummary) -> ProjectWatch {
         let root = summary.canonical_root.clone();
+        #[cfg(test)]
+        {
+            let slow = SLOW_WATCH_START
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some((_, delay)) = slow.filter(|(slow, _)| *slow == root) {
+                std::thread::sleep(delay);
+            }
+        }
         let pointer = read_current_pointer(&root).ok();
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut watch = ProjectWatch {
@@ -202,7 +233,14 @@ impl ProjectWatch {
                 for event in &events {
                     note_source_event(&mut self.hint, event);
                 }
-                if events.iter().any(|event| event.affects_text_source()) {
+                // A read that failed on `stellar.yaml` is retried when that file changes.
+                if events.iter().any(|event| {
+                    event.affects_text_source()
+                        || event.paths().iter().any(|path| {
+                            path.root().is_project()
+                                && path.relative() == stellar_project::root::MANIFEST_FILE
+                        })
+                }) {
                     self.source_pending = Some(now);
                 }
                 self.coalescer.push(&events, nanos(now));
@@ -252,7 +290,7 @@ impl ProjectWatch {
 }
 
 /// 감시기가 없을 때의 원본 변화 지문: `design/` 아래 `.stellar.yaml`의 경로·크기·수정 시각. 내용은 읽지 않습니다.
-/// 폴더가 없으면 `None`입니다.
+/// 폴더가 없으면 `None`입니다. 이름 순서로 [`FINGERPRINT_ENTRY_BUDGET`]개 항목(폴더·다른 파일 포함)까지 봅니다.
 fn source_fingerprint(root: &std::path::Path) -> Option<ContentHash> {
     fn walk(dir: &std::path::Path, out: &mut Vec<u8>, budget: &mut usize) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -283,19 +321,30 @@ fn source_fingerprint(root: &std::path::Path) -> Option<ContentHash> {
         }
     }
     let design = root.join(stellar_project::document_io::session::DESIGN_DIR);
-    if !design.is_dir() {
-        return None;
-    }
     let mut out = Vec::new();
-    // 원본 파일 수 상한(4,096)보다 넉넉한 항목 수만 봅니다.
-    let mut budget = 16_384;
-    walk(&design, &mut out, &mut budget);
+    if let Ok(meta) = std::fs::metadata(root.join(stellar_project::root::MANIFEST_FILE)) {
+        out.extend_from_slice(&meta.len().to_le_bytes());
+        if let Some(since) = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        {
+            out.extend_from_slice(&since.as_nanos().to_le_bytes());
+        }
+    }
+    if design.is_dir() {
+        let mut budget = FINGERPRINT_ENTRY_BUDGET;
+        walk(&design, &mut out, &mut budget);
+    }
     Some(ContentHash::compute(&out))
 }
 
 fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared>) {
     let origin = Instant::now();
     let mut watches: BTreeMap<ProjectSessionId, ProjectWatch> = BTreeMap::new();
+    // 시작 thread에서 감시를 시작 중인 프로젝트와, 끝난 감시를 받는 통로(모듈 문서).
+    let mut starting: std::collections::BTreeSet<ProjectSessionId> = Default::default();
+    let (started_tx, started) = std::sync::mpsc::channel::<(ProjectSessionId, ProjectWatch)>();
     while !stop.load(Ordering::SeqCst) {
         let Some(app) = shared.upgrade() else {
             return;
@@ -307,10 +356,33 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
                 .project(*project)
                 .is_some_and(|summary| summary.trust == watch.trust)
         });
-        for summary in &state.projects {
-            if let std::collections::btree_map::Entry::Vacant(slot) = watches.entry(summary.project)
+        while let Ok((project, watch)) = started.try_recv() {
+            starting.remove(&project);
+            // 시작하는 동안 닫혔거나 신뢰가 바뀐 프로젝트의 감시는 버립니다. 열려 있으면 아래에서 다시 시작합니다.
+            if state
+                .project(project)
+                .is_some_and(|summary| summary.trust == watch.trust)
             {
-                slot.insert(ProjectWatch::start(summary));
+                watches.insert(project, watch);
+            }
+        }
+        for summary in &state.projects {
+            if watches.contains_key(&summary.project) || !starting.insert(summary.project) {
+                continue;
+            }
+            let job = summary.clone();
+            let tx = started_tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name(START_THREAD_NAME.into())
+                .spawn(move || {
+                    let watch = ProjectWatch::start(&job);
+                    // 감시 thread가 끝났으면 받는 쪽이 없습니다.
+                    let _ = tx.send((job.project, watch));
+                });
+            if spawned.is_err() {
+                // thread를 만들 수 없으면 이 thread에서 시작합니다(그동안 다른 프로젝트 poll은 기다림).
+                starting.remove(&summary.project);
+                watches.insert(summary.project, ProjectWatch::start(summary));
             }
         }
         let now = origin.elapsed();

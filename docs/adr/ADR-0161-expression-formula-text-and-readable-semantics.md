@@ -244,6 +244,17 @@ variants:
   표기로 10만 개 읽어도 panic이 없습니다(`malformed_text_returns_errors_without_panicking`,
   `malformed_source_text_returns_errors_without_panicking`). 결과 AST는 기존 구조 검증(`ExpressionAst::new`: id 중복·도달·
   cycle)을 그대로 통과해야 합니다.
+- (2026-12-01 보완) 위 stack 수치는 잰 모양 가운데 최대값일 뿐 모든 입력에 대한 증명이 아닙니다. 잰 모양 밖의 조합을 시험이 보도록
+  두 상한을 함께 채우는 무작위 중첩 문장 생성기를 더했습니다(`random_formulas_at_both_limits_fit_the_measured_stack`). 자리마다
+  AST 한 단계와 문법 중첩 한 단계를 쓰는 머리 63겹을 무작위로 고르고(인자가 여럿인 호출의 아무 인자 — `min`·`max`·`concat`·
+  `clamp`·`lerp`·`replace`·`remap` — 안의 깊은 괄호, arm이 1\~4개인 `match`의 판별 값·arm 값·`else` 값, `if`의 세 자리, 이항 연산의
+  왼쪽·오른쪽, `not`), 다른 인자·arm과 맨 안쪽 잎은 무작위 리터럴(수·문자열·색·gradient·shadow·typography 등)입니다. 맨 안쪽
+  괄호는 64겹(받음)과 65겹(거부)입니다. 상한 안 문장 160개와 거부 문장 40개를 release 288 KiB·debug 1,344 KiB thread에서 읽어
+  모두 기대대로 끝났습니다(stack이 넘치면 process가 멈추므로 끝난 것이 확인). 이 생성기의 문장들도 그 stack 안이라는 확인이고,
+  필요량을 따로 재지는 않았습니다.
+- (2026-12-01 보완) 원본을 여는 앱 document thread는 stack 크기를 명시합니다(2 MiB, ADR-0172 결정 4). 이전에는 기본값(std 문서상
+  지금 2 MiB, `RUST_MIN_STACK`이 바꿈)에 기댔습니다. 시험 `the_worst_formula_token_source_reads_on_the_document_thread`가 그
+  thread의 job에서 위 최악 문장이 든 token 원본을 읽습니다(정규형이 아니라 오류이지만 문장을 끝까지 읽고 다시 씀).
 
 ## Migration
 

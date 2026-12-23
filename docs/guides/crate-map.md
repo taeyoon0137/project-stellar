@@ -688,7 +688,8 @@ core-types.
 `sync-plan`, `check-core`, `validate-crate-graph`, `validate-storage-fixtures`, `bench-chunk-size`,
 `test-migrations`, `replay`, `conformance`, `release-inventory`, `release-checklist` and
 `release-streaming-gate`. Exit codes are 0 for success, 64 for input errors, 65 for policy violations
-and 70 for internal errors.
+and 70 for internal errors. Only `replay run --gate` also uses 69, when a verdict is pending
+([ADR-0170](../adr/ADR-0170-replay-gate-verdict-cold-definition-and-contract-scenario.md "Pending verdicts in the replay gate")).
 
 Modules cover dependency direction policy (`crate_graph`), paths protected by ADR policy (`adr_policy`),
 dependency approvals (`dependencies`), commit subjects (`commit_message`), PR bodies (`pr_body`),

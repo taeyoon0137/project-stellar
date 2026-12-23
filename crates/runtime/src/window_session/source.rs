@@ -105,7 +105,8 @@ pub(crate) struct DiskState {
     pub(crate) model: Option<DocumentModel>,
     /// 원본 상태.
     pub(crate) source: SourceMode,
-    /// `stellar.yaml`의 활성 기본값 세트 이름(읽지 못하면 내장 기본 세트).
+    /// `stellar.yaml`의 활성 기본값 세트 이름. 읽지 못하면 디스크 읽기 전체가
+    /// [`WindowSessionLoadError::Manifest`]입니다(조용히 내장 기본 세트로 바꾸지 않음, ADR-0154 개정).
     pub(crate) style_defaults: String,
     /// `design/style-defaults/` 사용자 세트 원본(ADR-0154 결정 2). 모델이 이름과 함께 들고 평탄화합니다. 읽지 못하면
     /// 그 이유(파일·code)이고, 내장 세트는 그대로 풀립니다. 사용자 세트를 고른 문서는 그 이유를 담은 세트 오류(layout
@@ -135,6 +136,17 @@ impl DiskState {
     }
 }
 
+/// `design/style-defaults/` 사용자 세트 원본(ADR-0154 결정 2). 읽지 못하면 그 이유(파일·code)입니다. 열기·다시
+/// 불러오기와 외부 변경 반영([`super::ProjectWindowSession::sync_external_hinted`])이 같은 함수로 읽습니다.
+pub(crate) fn read_user_sets(root: &std::path::Path) -> Result<Arc<UserSets>, UserSetsReadError> {
+    load_user_sets(root)
+        .map(Arc::new)
+        .map_err(|error| UserSetsReadError {
+            code: error.code(),
+            message: error.to_string(),
+        })
+}
+
 fn source_error(files: Option<&SourceFiles>, error: &TextSourceError) -> WindowSessionLoadError {
     let empty = BTreeMap::new();
     let files = files.map_or(&empty, |files| &files.files);
@@ -155,14 +167,10 @@ pub(crate) fn read_disk_state(
     mode: ReadMode,
 ) -> Result<DiskState, WindowSessionLoadError> {
     let root = identity.canonical_target();
-    let style_defaults = active_style_defaults(root)
-        .unwrap_or_else(|_| stellar_document::css::style_defaults::DEFAULT_SET.to_owned());
-    let user_style_sets = load_user_sets(root)
-        .map(Arc::new)
-        .map_err(|error| UserSetsReadError {
-            code: error.code(),
-            message: error.to_string(),
-        });
+    // 매니페스트를 읽지 못하면 세트 이름을 `css`로 바꾸지 않고 알립니다(ADR-0154 개정). 바꾸면 사용자 세트 프로젝트가
+    // 조용히 다른 배치로 그려지고, 다음 저장이 그 이름을 `stellar.yaml`에 되쓸 수 있습니다.
+    let style_defaults = active_style_defaults(root).map_err(WindowSessionLoadError::Manifest)?;
+    let user_style_sets = read_user_sets(root);
     if let Some(reason) = chunk_only {
         let disk = read_disk_document(identity, pick)?;
         return Ok(from_generation(

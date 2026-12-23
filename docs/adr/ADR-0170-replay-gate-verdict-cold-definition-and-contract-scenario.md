@@ -189,3 +189,18 @@ xtask와 이 작업 xtask로 번갈아 다섯 번 돌렸습니다. cold의 최�
 ## Migration
 
 - 재생 파일을 다시 기록할 필요는 없습니다. 결과는 새 xtask로 다시 돌려 v4로 얻습니다. cold 값은 v4 결과끼리만 비교합니다.
+
+## 개정(2026-12-01, 통합: 다른 작업을 합친 build의 cold 첫 상호작용과 열기)
+
+- Performance 표는 이 결정만 더한 build의 값입니다. scene·layout 지연 작업([ADR-0168](ADR-0168-layout-incremental-correctness-and-interaction-latency.md))과
+  render 가시 후보·render graph 작업([ADR-0169](ADR-0169-render-pan-frame-cost-and-visible-candidates.md))을 합친 build
+  `3d34ddd2`와 이 결정까지만 합친 통합 build `c4cee26e`를 같은 runner로 다시 쟀습니다. 표본 50개 cold suite(시나리오 11개)를 두
+  build에서 순서를 돌려 가며 3회씩 돌렸고, 1분 load average는 5.0\~8.5였습니다. 개발 장비(Apple M3 Max) release 값이며 REF-MAC
+  판정이 아닙니다.
+- cold 첫 상호작용(cold 시나리오마다 최댓값): `3d34ddd2`에서 variant-change를 뺀 10개는 2.20\~7.42 ms로 단일 상한 10 ms 안입니다.
+  위 표의 hover·drag·undo는 2.32\~3.36, 2.33\~2.96, 2.69\~2.84 ms입니다. variant-change cold는 12.78 / 14.17 / 14.30 ms로 상한을
+  넘습니다. 위 표가 고른 세 시나리오 밖이라 적지 않았던 값이고, `c4cee26e`에서도 17.10 / 17.46 / 22.57 ms로 넘었습니다. Variant
+  전환은 warm에서도 계약을 넘습니다(ADR-0168 개정 절).
+- 열기(`open_ns`, 측정 밖): 가시 2만에서 `c4cee26e`는 92.5\~109.5 ms(중앙값 97.9, 그 가운데 변환·layout 전체 계산 88.6),
+  `3d34ddd2`는 74.8\~120.1 ms(중앙값 82.3, 변환·layout 전체 계산 71.5)였습니다(재생 파일마다 하나, 각 48개). large-document(활성
+  20만) 열기는 `c4cee26e` 1,070\~1,151 ms, `3d34ddd2` 892\~983 ms(한 번 1,372 ms)입니다. 결정 3대로 예산은 아직 없습니다.

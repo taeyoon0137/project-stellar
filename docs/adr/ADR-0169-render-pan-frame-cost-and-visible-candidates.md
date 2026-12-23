@@ -240,3 +240,35 @@ fixture(활성 20만 node)의 pan warm, scenario마다 1,000 event 이상)을 �
 ## Migration
 
 - 없음. 저장 데이터와 ABI에 영향이 없습니다.
+
+## 개정(2026-12-01, 통합: 같은 재생 runner로 다시 잰 값)
+
+- Performance의 재생 표는 측정 작업([ADR-0170](ADR-0170-replay-gate-verdict-cold-definition-and-contract-scenario.md)) 전
+  runner(결과 v3)로 잰 값입니다. 측정 작업을 합친 뒤 같은 runner로 다시 쟀고, 지금 판정은 이 절의 값을 씁니다. card scene
+  benchmark 두 표는 재생 runner를 쓰지 않아 다시 재지 않았습니다.
+- 조건: 개발 장비(Apple M3 Max, REF-MAC 아님), release. 이 결정 전 build는 측정 작업과 scene·layout 지연 작업
+  ([ADR-0168](ADR-0168-layout-incremental-correctness-and-interaction-latency.md))까지 합친 `de1ec072`이고, 이후 build는 이 결정과
+  창 세션 작업을 더한 `3d34ddd2`입니다. runner가 같습니다. 재생 파일은 `3d34ddd2` xtask로 한 번 기록했습니다(가시 2만 fixture,
+  1,000 sample). 가시 2만은 순서를 돌려 가며 3회, large-document(활성 20만) pan warm은 5회 번갈아 돌렸습니다. 1분 load average는
+  5.3\~12.4였습니다. 마지막 scene hash가 두 build에서 같습니다. p50은 결과 JSON(T0 → T5), 나머지는 진단 줄과 결과의 p99(ms)입니다.
+
+  | scenario | p50 이전 | p50 이후 | 가시 후보 계산 p99 이전 | 이후 | render graph p99 이전 | 이후 | T3→T4 p99 이전 | 이후 |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | pan.warm | 3.10\~3.39 | 1.34\~1.43 | 2.90\~4.18 | 1.29\~2.21 | 0.90 · 1.39 · 1.51 | 0.81 · 1.30 · 1.32 | 3.75\~5.54 | 2.06\~3.27 |
+  | zoom.warm | 1.36\~1.50 | 0.60\~0.67 | 2.82\~3.67 | 0.83\~1.53 | 0.85\~1.28 | 0.69\~0.97 | 3.66\~4.93 | 1.53\~2.43 |
+  | hover.warm | 2.44\~2.83 | 0.75\~0.81 | 3.28\~5.54 | 0.95\~2.06 | 0.02\~0.03 | 0.01 | 3.44\~5.62 | 0.99\~2.10 |
+  | variant-change.warm | 9.47\~10.31 | 6.96\~8.40 | 4.31\~4.73 | 2.13\~2.28 | 2.33\~2.53 | 2.00\~2.20 | 8.90\~9.34 | 6.53\~7.12 |
+  | large-document pan.warm | 3.33\~3.49 | 1.66\~1.88 | 4.15\~5.64 | 2.35\~2.76 | 1.16\~1.55 | 1.08\~1.34 | 5.31\~7.15 | 3.27\~3.92 |
+
+  - large-document 이후 5회 가운데 한 회차(load 6.2)는 p50 2.59, 가시 후보 계산 p99 13.53, render graph p99 5.38, T3→T4 p99
+    18.69 ms로 튀었습니다. 표의 이후 값은 나머지 4회입니다. 같은 build의 다른 회차와 이전 build에는 이런 값이 없어 부하 잡음으로
+    봅니다.
+  - hover warm p99(T0 → T5)는 이전 3.45\~5.64 ms, 이후 1.00\~2.10 ms입니다. pan·zoom·hover의 p50·p99·최댓값은 이후 build에서
+    §6.3 기준과 hover 상한(8 ms) 안입니다(최댓값 pan 3.30\~4.09, zoom 2.39\~3.26, hover 2.24\~2.92 ms).
+- 계약 대비 남은 위반(이후 build).
+  - Pan render graph p99는 가시 2만 3회 중 2회(1.30·1.32 ms), large-document 4회 중 1회(1.34 ms)가 §6.2 상한 1.25 ms를 넘습니다.
+    결정 10 그대로 계약 밖 상태이고, render thread를 이을 때 기준 장비에서 다시 판정합니다.
+  - Pan의 T3→T4 p99는 가시 2만 3회 중 2회(3.20·3.27 ms)와 large-document 모두(3.27\~3.92 ms)가 단계 상한 합 3.0 ms(scene 1.75 +
+    render graph 1.25)를 넘습니다. 단계 예산 경고는 판정 밖입니다(ADR-0158).
+  - Variant 전환 frame의 render graph p99는 2.00\~2.20 ms로 모든 회차가 상한 1.25 ms를 넘습니다. 그 frame에서 graph compile
+    재사용(결정 3)이 일어나는지와 남은 비용의 몫은 이번에 나누지 않았습니다. Variant 전환 전체 판정은 ADR-0168 개정 절에 있습니다.

@@ -248,3 +248,9 @@ patch뿐이고, 숨김은 scene builder scope로 자손에 전파되어 node 하
   400개)이 View root를 다시 배치하지 않습니다.
 - 결정 5: Variant 교체의 Subtree 무효화는 그대로입니다. Subtree를 node 무효화로 낮춰도 숨기거나 보일 때 자손의 scope가 달라
   다시 평가하는 node 수가 같습니다. Variant 전환 비용은 문서 → layout 갱신(ADR-0168 결정 2)과 scene 밖 단계에서 줄였습니다.
+
+## 개정(2026-12-01, 통합: 이어지지 않은 required 시나리오의 판정)
+
+결정 11의 "sample이 없으면 실패"는 엔진 경로가 이어진 시나리오(`no_samples`)에 그대로 적용합니다. 엔진 경로가 아직 이어지지
+않은 required 시나리오는 실패도 통과도 아닌 판정 보류(`not_connected`, `replay run --gate` 종료 코드 69)입니다
+([ADR-0170](ADR-0170-replay-gate-verdict-cold-definition-and-contract-scenario.md) 결정 1). 이 점에서 결정 11을 좁힙니다.

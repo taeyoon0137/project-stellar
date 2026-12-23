@@ -223,6 +223,8 @@ pub(crate) struct FontCache {
     atlas: ShelfGlyphAtlas,
     /// registry에 넣은 기본 chain. loader가 아직 읽는 중이면 `None`입니다.
     defaults: Option<Vec<stellar_core_types::font::FontFaceRef>>,
+    /// 만들 때 본 loader의 버림 횟수([`FaceLoader::forgets`]).
+    forgets: u64,
 }
 
 /// 테스트는 호출한 thread에서 바로 읽는 loader를 씁니다.
@@ -236,6 +238,7 @@ impl Default for FontCache {
 impl FontCache {
     pub(crate) fn new(loader: Arc<FaceLoader>) -> Self {
         Self {
+            forgets: loader.forgets(),
             loader,
             registrations: BTreeMap::new(),
             registry: InMemoryFontRegistry::new(),
@@ -246,8 +249,11 @@ impl FontCache {
         }
     }
 
+    /// 문서 style 표의 글꼴 등록에 맞춥니다. 등록이 바뀌었거나, loader가 그 뒤 읽은 결과를 버렸으면(프로젝트 신뢰 승인·
+    /// 철회로 해석 위치 정책이 바뀜, ADR-0160 개정) 받아 둔 face를 모두 버리고 다시 받습니다. 그래서 신뢰를 철회한 창이
+    /// 신뢰 아래 앱 안에서 연 face를 계속 쓰지 않습니다.
     pub(crate) fn sync_registrations(&mut self, styles: &DocumentTextStyles) {
-        if self.registrations != styles.fonts {
+        if self.registrations != styles.fonts || self.forgets != self.loader.forgets() {
             *self = Self {
                 registrations: styles.fonts.clone(),
                 ..Self::new(Arc::clone(&self.loader))
