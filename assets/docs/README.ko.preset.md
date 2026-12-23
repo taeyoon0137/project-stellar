@@ -86,20 +86,20 @@ git config core.hooksPath .githooks
 
 이 규칙은 Stellar 자체를 개발하는 저장소에 적용합니다. Stellar에서 새로 만드는 설계 프로젝트는 계속 `main`에서 시작합니다.
 
-**기존 저장소를 전환할 때** 두 브랜치가 갈라졌으면 중단합니다. `origin/develop`이 `origin/main`의 조상이면 현재 출시 커밋까지 로컬 `develop`을 fast-forward해 작업을 준비합니다. 첫 PR 전에 원격 동기화 승인을 따로 받습니다. [푸시 훅](../../.githooks/pre-push "공용 브랜치 보호와 최초 동기화 조건")은 승인된 최초 정렬에 한해 `STELLAR_BOOTSTRAP_DEVELOP=1`로 원격 `main`과 정확히 일치하는 커밋을 허용합니다.
+브랜치와 PR, 배포는 [공통 작업 방식](https://github.com/taeyoon0137/configs/blob/v0.1.2/docs/WORKFLOW.md "소유자의 저장소가 함께 따르는 브랜치와 릴리스 규칙")을 따릅니다. 아래 표에는 Stellar에만 적용하는 규칙을 더했습니다.
 
 | 단계 | 규칙 |
 | --- | --- |
-| 브랜치 | 최신 `develop`에서 분기합니다. `develop` 직접 커밋은 초기 설정에만 허용합니다. `feat/`, `fix/`, `refactor/`, `test/`, `docs/`, `chore/` 중 하나에 소문자와 하이픈으로 된 이름을 붙입니다. 병합 커밋을 만들지 않습니다. |
+| 브랜치 | 최신 `develop`에서 분기합니다. `develop`은 기본 브랜치이며 PR로만 바꿉니다. `feat/`, `fix/`, `refactor/`, `test/`, `docs/`, `chore/` 중 하나에 소문자와 하이픈으로 된 이름을 붙입니다. 병합 커밋을 만들지 않습니다. |
 | 승인 | 명시적으로 승인된 범위에서만 커밋합니다. [변경 내역과 검증 결과](../../docs/roadmap/README.ko.md#review "PR별 검토 자료와 승인 범위")를 검토한 소유자가 승인하면 해당 변경을 푸시하고 PR을 열어 `develop`에 병합합니다. 승인 범위에 제한이 있으면 따릅니다. 이력 재작성은 별도 승인 대상입니다. |
 | 커밋 | 코드·커밋·PR은 영어로 작성합니다. `Docs: Clarify the editing workflow`처럼 유형과 제목 요약의 첫 단어를 대문자로 시작합니다. |
 | PR | 구현 PR 하나에 [작업표 한 행](../../docs/roadmap/weights.ko.md#selection "구현 범위와 완료 조건 선정")을 배정합니다. 보완 커밋은 같은 PR에 둡니다. 문서와 도구에는 별도 지원 ID를 씁니다. 제목 유형을 브랜치에 맞춥니다. **Decision** 첫 줄에 `Roadmap: <ID>`를 쓰고 한 줄을 비운 뒤 변경을 설명합니다. **Why**와 **Verification**은 [보고 기준](../../docs/roadmap/coverage.ko.md#report "검증 근거와 실제 진척 반영분")을 따릅니다. |
-| 병합 | 미커밋 변경이 없는 상태에서 대상과 작업 브랜치의 SHA 및 차이를 확인합니다. 승인한 선행 항목부터 PR 제목과 본문으로 `develop`에 squash 병합합니다. 검토한 내용이 달라지면 변경분을 다시 검토합니다. |
-| 배포 | 명시적인 배포 요청이 있을 때만 `main`을 `origin/develop`과 같은 커밋으로 fast-forward합니다. `main`에 별도 배포 커밋을 만들지 않습니다. |
+| 병합 | 미커밋 변경이 없는 상태에서 대상과 작업 브랜치의 SHA 및 차이를 확인합니다. 승인한 선행 항목부터 번호가 붙은 PR 제목과 본문으로 `develop`에 squash 병합합니다. 병합한 브랜치는 GitHub이 삭제합니다. 검토한 내용이 달라지면 변경분을 다시 검토합니다. |
+| 배포 | 명시적인 배포 요청이 있을 때만 진행합니다. PR로 `MARKETING_VERSION`을 올린 뒤 `develop`에서 [Release 워크플로](../../.github/workflows/release.yml "배포 전 검사와 태그, GitHub Release")를 실행합니다. 이 워크플로가 `main`을 fast-forward하고 태그와 GitHub Release를 만듭니다. 앱을 빌드하거나 첨부하지는 않습니다. `main`으로 PR을 열거나 직접 푸시하지 않습니다. |
 
 [PR 양식](../../.github/pull_request_template.md "결정과 근거, 검증 결과를 기록하는 순서")을 사용합니다. WBS 작업은 커밋 본문과 PR의 Verification에 `WBS: <ID>` 한 줄을 적고 PR에 검증 환경과 해당 보고서 링크를 함께 남깁니다. 최종 결정은 `git log origin/develop`에서 확인합니다.
 
-변경 위험에 맞는 검사만 로컬에서 실행합니다. 입력과 환경이 같으면 통과한 결과를 재사용합니다. [부트스트랩 워크플로](../../.github/workflows/bootstrap.yml "수동 실행 조건과 검사 항목 확인하기")는 수동 요청으로만 실행됩니다. 소유자가 요청하기 전까지 GitHub Actions 자동 실행은 꺼 둡니다. 건너뛴 검사는 검증 근거에 포함하지 않습니다.
+변경 위험에 맞는 검사만 로컬에서 실행합니다. 입력과 환경이 같으면 통과한 결과를 재사용합니다. [부트스트랩 워크플로](../../.github/workflows/bootstrap.yml "수동 실행 조건과 검사 항목 확인하기")는 수동 요청으로만 실행됩니다. 자동으로 실행되는 것은 [Policy 워크플로](../../.github/workflows/policy.yml "대상 브랜치와 브랜치 이름, PR 제목·본문 검사")뿐입니다. PR마다 검사하며 통과해야 병합할 수 있습니다. 그 밖의 자동 실행은 소유자가 요청하기 전까지 꺼 둡니다. 건너뛴 검사는 검증 근거에 포함하지 않습니다.
 
 <a id="docs"></a>
 

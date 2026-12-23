@@ -1,0 +1,45 @@
+name: Release
+
+# Run by hand after the pull request that raises MARKETING_VERSION is merged.
+# Fast-forwards main to develop, tags the commit and creates a GitHub Release.
+# It does not build or attach the app. Every step can run again after a failure.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify the release can proceed
+        id: verify
+        shell: bash
+        run: ./scripts/ci/check-release.sh >> "$GITHUB_OUTPUT"
+
+      - name: Fast-forward main, tag and create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.verify.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git push origin HEAD:refs/heads/main
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes

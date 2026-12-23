@@ -23,36 +23,13 @@ while read -r source new target old; do
 
   develop=$(git rev-parse --verify refs/remotes/origin/develop) || reject 'Fetch origin/develop first.'
   case "$target" in
-    refs/heads/develop)
-      # One-time, explicitly approved migration from a main-only release baseline.
-      [ "${STELLAR_BOOTSTRAP_DEVELOP:-}" = 1 ] && [ "$1" = origin ] &&
-        [ "$source" = refs/heads/develop ] && [ "$old" = "$develop" ] ||
-        reject 'Use an approved pull request into develop.'
-      release=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
-      [ "$new" = "$release" ] || reject 'Initial alignment must use the exact remote main revision.'
-      continue
-      ;;
-    refs/heads/main)
-      case "$source" in
-        refs/heads/develop|refs/remotes/origin/develop) ;;
-        *) reject 'Only develop can be promoted to main.' ;;
-      esac
-      [ "$new" = "$develop" ] || reject 'Promote the exact origin/develop revision.'
-      remote_tip=$(git ls-remote --exit-code "$1" refs/heads/develop | cut -f1)
-      [ "$new" = "$remote_tip" ] || reject 'Fetch and review the current remote develop revision.'
-      continue
-      ;;
+    refs/heads/develop) reject 'Use an approved pull request into develop.' ;;
+    refs/heads/main) reject 'Only the Release workflow updates main.' ;;
   esac
 
   [ "$target" = "$source" ] || reject 'Push the work branch under its own name.'
   printf '%s\n' "${target#refs/heads/}" | grep -Eq '^(feat|fix|refactor|test|docs|chore)/[a-z0-9]+(-[a-z0-9]+)*$' ||
     reject 'Use a work branch such as docs/product-design.'
-  # While adopting develop, do not revalidate the existing release history as new work.
-  if released=$(git rev-parse --verify --quiet refs/remotes/origin/main) &&
-     git merge-base --is-ancestor "$develop" "$released" &&
-     git merge-base --is-ancestor "$released" "$new"; then
-    develop=$released
-  fi
   fork=$(git merge-base "$develop" "$new") || reject 'No common history with develop.'
   [ "$fork" != "$new" ] || reject 'No work to publish relative to develop.'
   merges=$(git rev-list --merges --max-count=1 "$fork..$new")

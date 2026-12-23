@@ -78,20 +78,20 @@ Start with the [product roadmap](./docs/roadmap/README.md#first "Choose a starti
 
 This workflow applies to the Stellar source repository. New design projects created in Stellar still start on `main`.
 
-**When adopting this workflow**, stop if the two branches have diverged. If `origin/develop` is an ancestor of `origin/main`, fast-forward local `develop` to the release revision to prepare work. Obtain separate approval for the remote alignment before the first PR. For that initial alignment, the [push hook](./.githooks/pre-push "Shared branch protection and initial alignment") accepts `STELLAR_BOOTSTRAP_DEVELOP=1` only for the exact remote `main` revision.
+Branches, pull requests and releases follow the [shared workflow](https://github.com/taeyoon0137/configs/blob/v0.1.2/docs/WORKFLOW.md "Branch and release rules shared by the owner's repositories"). The table below adds the rules that apply only to Stellar.
 
 | Step | Rule |
 | --- | --- |
-| Branch | Branch from the latest `develop`. Direct commits to `develop` are reserved for initial setup. Use `feat/`, `fix/`, `refactor/`, `test/`, `docs/` or `chore/` with a lowercase hyphenated name. Keep history linear. |
+| Branch | Branch from the latest `develop`. `develop` is the default branch and changes only through PRs. Use `feat/`, `fix/`, `refactor/`, `test/`, `docs/` or `chore/` with a lowercase hyphenated name. Keep history linear. |
 | Approval | Commit only within the explicitly approved scope. Owner approval of a [reviewed change](./docs/roadmap/README.md#review "Review material and actions covered by approval") covers pushing it, opening its PR and merging into `develop`. Honor narrower instructions. History rewrites require separate approval. |
 | Commit | Write code, commits and PRs in English. Capitalize the type and first word of the summary, as in `Docs: Clarify the editing workflow`. |
 | Pull request | Choose [one work table row](./docs/roadmap/weights.md#selection "Scope and acceptance of an implementation PR") per implementation PR. Keep follow-up commits in the same PR. Use a separate support ID for documentation or tooling. Match the title type to the branch. Start **Decision** with `Roadmap: <ID>`, leave a blank line and explain the change. Add **Why** and **Verification** using the [review guide](./docs/roadmap/coverage.md#report "Scope, evidence and credited progress"). |
-| Merge | Recheck the base and head SHAs and the diff from a clean working tree. Squash approved prerequisites first, preserving the PR title and body in `develop`. Present any change to the reviewed content for review again. |
-| Release | Only on an explicit release request, fast-forward `main` to the exact commit on `origin/develop`. Do not create a separate release commit on `main`. |
+| Merge | Recheck the base and head SHAs and the diff from a clean working tree. Squash approved prerequisites first, preserving the PR title with its number and the body in `develop`. GitHub deletes the merged branch. Present any change to the reviewed content for review again. |
+| Release | Only on an explicit release request. Raise `MARKETING_VERSION` in a PR, then run the [Release workflow](./.github/workflows/release.yml "Checks, tag and GitHub Release") on `develop`. It fast-forwards `main`, tags the commit and creates a GitHub Release. It does not build or attach the app. Do not open PRs into `main` or push to it. |
 
 Use the [PR template](./.github/pull_request_template.md "Record the decision, rationale and verification"). For WBS work, add a separate `WBS: <ID>` line to the commit body and the PR Verification section. Include the verification environment and a link to the matching report in the PR. Review final decisions with `git log origin/develop`.
 
-Choose local checks for the risks in the change. Reuse passing results while inputs and environment stay the same. The [bootstrap workflow](./.github/workflows/bootstrap.yml "Review manual workflow triggers and checks") runs only on manual request. Leave automatic GitHub Actions runs off unless the owner requests them. Skipped checks provide no evidence.
+Choose local checks for the risks in the change. Reuse passing results while inputs and environment stay the same. The [bootstrap workflow](./.github/workflows/bootstrap.yml "Review manual workflow triggers and checks") runs only on manual request. The [Policy workflow](./.github/workflows/policy.yml "Base branch, branch name, title and body checks") is the only automatic run. It checks each PR and must pass before a merge. Leave other automatic runs off unless the owner requests them. Skipped checks provide no evidence.
 
 <a id="docs"></a>
 
