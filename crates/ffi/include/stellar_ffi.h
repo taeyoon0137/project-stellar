@@ -398,6 +398,23 @@ StellarStatus stellar_window_agent_connections(uint64_t handle, uint64_t session
 /* Applies one decision to the connection with this StableId. APPROVE and ALLOW_PROPOSALS need a trusted project. A
  * failure changes nothing and sets stellar_last_error. QUEUE_FULL can be retried. */
 StellarStatus stellar_window_agent_connection_decide(uint64_t handle, uint64_t session, const uint8_t connection[16], uint32_t decision);
+/* Agent requests of a window that wait for the user. All three calls wait for the document thread: call them from a
+ * worker thread. The buffer rules are those of stellar_window_agent_connections. The list, oldest first:
+ *   {"requests":[{"id":string,"session":string,"kind":"lock"|"change"}]} */
+StellarStatus stellar_window_agent_requests(uint64_t handle, uint64_t session, uint8_t *buf, size_t capacity, size_t *out_len);
+/* What one request would do. Fields that do not apply are null.
+ *   {"review":string,"problem":string|null,"flows":[{"id","name"}]|null, ...}
+ * lock adds "targets":[{"object","name","view"}] and "shared":[{"kind","object"}]. change adds "changes":[{"kind",
+ * "object","object_kind","name","view","old_parent","new_parent","property","old","new","old_text","new_text",
+ * "properties"}]. A part such as a modifier has the name of its element. The parents are names, for a moved element.
+ * properties is [{"property","new"}], for something added. flows lists the saved Flows that show an affected View, and
+ * is null if they cannot be read right now. A request with a problem cannot be allowed. Every call hands out a new
+ * review and makes the earlier one useless. */
+StellarStatus stellar_window_agent_request_review(uint64_t handle, uint64_t session, const uint8_t request[16], uint8_t *buf, size_t capacity, size_t *out_len);
+/* Allows the request as this review showed it. A null review refuses the request. INVALID_ARGUMENT with
+ * stellar_last_error means that the request ended or would now do something else. Nothing is written then, except that
+ * a change of more than 512 commands can stop partway. The written part can be undone. */
+StellarStatus stellar_window_agent_request_answer(uint64_t handle, uint64_t session, const uint8_t request[16], const uint8_t *review);
 
 /* 창 session 닫기를 요청합니다(문서 state·history·선택 폐기, 저장하지 않음). */
 StellarStatus stellar_window_session_close(uint64_t handle, uint64_t session, uint64_t *out_request);

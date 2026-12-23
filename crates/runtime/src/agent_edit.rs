@@ -49,6 +49,7 @@ use stellar_ops::revision::{ProjectRevision, StyleDefaultsKey};
 use stellar_ops::snapshot::text_revision;
 use stellar_ops::validate::Definitions;
 use stellar_project::document_io::session::OpenPlan;
+use stellar_storage::hash::ContentHash;
 
 use crate::app::{AppRuntime, JobPublisher, WindowSessionHandle};
 use crate::command_queue::SubmitOptions;
@@ -79,6 +80,8 @@ pub struct WindowAgentEdit {
     /// 판정으로 닫힌 lease 요청(사용자 거부, 겹침, 대기 상한). 승인 대기 tool 호출이 결과를 읽습니다(XIX.9.5).
     pub(crate) lease_outcomes:
         std::collections::BTreeMap<LeaseId, stellar_agent_edit::verdict::Verdict>,
+    /// Requests that wait for the user, by request ID (ADR-0225).
+    pub(crate) waiting: std::collections::BTreeMap<StableId, crate::app::agent_reviews::Waiting>,
 }
 
 impl WindowAgentEdit {
@@ -329,6 +332,10 @@ impl<'a> AgentWindow<'a> {
             let _ = self.agent.leases_mut(self.session)?.release(lease);
             return Err(AgentEditError::Session(error));
         }
+        if state == LeaseState::AwaitingApproval {
+            let request = crate::app::agent_reviews::Request::Lock(lease, targets.clone());
+            self.agent.wait_for_user(id, request);
+        }
         Ok(state)
     }
 
@@ -406,10 +413,14 @@ impl<'a> AgentWindow<'a> {
         id: AgentSessionId,
         transaction: CommandTransaction,
     ) -> Result<ProposalId, AgentEditError> {
-        self.agent
+        let proposal = self
+            .agent
             .sessions
             .queue_proposal(id, transaction)
-            .map_err(AgentEditError::Session)
+            .map_err(AgentEditError::Session)?;
+        let request = crate::app::agent_reviews::Request::Change(proposal);
+        self.agent.wait_for_user(id, request);
+        Ok(proposal)
     }
 
     /// 사용자가 거부한 제안을 버립니다(앱 사용자 UI 전용).
@@ -844,19 +855,7 @@ impl AppRuntime {
         proposal: ProposalId,
         ui: UserUiAction,
     ) -> Result<std::sync::mpsc::Receiver<ProposalApplied>, AgentJobError> {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        submit_batch(
-            self.job_publisher(),
-            BatchJob {
-                window,
-                session,
-                proposal,
-                ui,
-                applied: Vec::new(),
-                sender,
-            },
-        )?;
-        Ok(receiver)
+        apply_proposal(self.job_publisher(), window, session, proposal, None, ui)
     }
 
     /// 창의 Undo·Redo 메뉴 동작 이름(에이전트 항목은 `AgentEntryLabels` 이름).
@@ -889,12 +888,41 @@ pub enum AgentApplyError {
     Edit(AgentEditError),
     /// 다음 batch job을 넣지 못했습니다.
     Job(AgentJobError),
+    /// The proposal no longer does what the user reviewed (ADR-0225). Nothing was written.
+    Changed,
+}
+
+/// Starts writing a proposal in batches. With `reviewed`, the first batch is written only if the proposal still does what
+/// that review described. Later batches follow the usual rebase and validation, so an edit elsewhere cannot stop them.
+pub(crate) fn apply_proposal(
+    publisher: JobPublisher,
+    window: WindowSessionHandle,
+    session: AgentSessionId,
+    proposal: ProposalId,
+    reviewed: Option<ContentHash>,
+    ui: UserUiAction,
+) -> Result<std::sync::mpsc::Receiver<ProposalApplied>, AgentJobError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    submit_batch(
+        publisher,
+        BatchJob {
+            window,
+            session,
+            proposal,
+            reviewed,
+            ui,
+            applied: Vec::new(),
+            sender,
+        },
+    )?;
+    Ok(receiver)
 }
 
 struct BatchJob {
     window: WindowSessionHandle,
     session: AgentSessionId,
     proposal: ProposalId,
+    reviewed: Option<ContentHash>,
     ui: UserUiAction,
     applied: Vec<AgentBatchId>,
     sender: std::sync::mpsc::Sender<ProposalApplied>,
@@ -912,13 +940,23 @@ fn submit_batch(publisher: JobPublisher, job: BatchJob) -> Result<(), AgentJobEr
                 window,
                 session,
                 proposal,
+                reviewed,
                 ui,
                 mut applied,
                 sender,
             } = job;
+            if reviewed.is_some_and(|digest| !agent.still_as_reviewed(session, proposal, digest)) {
+                let _ = sender.send(ProposalApplied {
+                    applied,
+                    error: Some(AgentApplyError::Changed),
+                });
+                return;
+            }
             let error =
                 match agent.apply_proposal_chunk(session, proposal, PROPOSAL_BATCH_COMMANDS, ui) {
                     Ok(chunk) => {
+                        // Only now: a failure before the first write can leave the proposal waiting for an answer.
+                        agent.agent.start_writing(session, proposal);
                         applied.push(chunk.batch);
                         if chunk.remaining == 0 {
                             None
@@ -927,6 +965,7 @@ fn submit_batch(publisher: JobPublisher, job: BatchJob) -> Result<(), AgentJobEr
                                 window,
                                 session,
                                 proposal,
+                                reviewed: None,
                                 ui,
                                 applied,
                                 sender,
