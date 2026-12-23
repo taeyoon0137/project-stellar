@@ -8,6 +8,7 @@
 //! - 빠진 node(headless Text 등)가 있으면 실패하고 파일을 쓰지 않습니다. `--omit-skipped`로 빼고 그리는 것을 확인합니다.
 //! - 확인이 필요한 사전 진단(없는 이미지, 검사하지 못한 target profile)은 `--accept-issues`로 확인합니다.
 //! - `--profile`(srgb·display-p3)은 PNG 출력 색 profile입니다. SVG는 받지 않습니다(사용법 오류).
+//! - `--variant <id>`는 저장된 View Variant 하나를 적용한 화면을 냅니다(ADR-0220).
 //! - 프로젝트 파일은 바꾸지 않습니다.
 
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use crate::json::JsonValue;
 use crate::output::{CliError, Success};
 use crate::views;
 
-const USAGE: &str = "render에는 <프로젝트 경로> <문서 id> <View id> --output <파일> [--format png|svg] [--scale <배율>] [--profile srgb|display-p3] [--background <CSS 색>] [--accept-issues] [--omit-skipped]가 필요합니다";
+const USAGE: &str = "render에는 <프로젝트 경로> <문서 id> <View id> --output <파일> [--format png|svg] [--scale <배율>] [--profile srgb|display-p3] [--background <CSS 색>] [--variant <Variant id>] [--accept-issues] [--omit-skipped]가 필요합니다";
 
 /// 이미지 형식.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +169,7 @@ fn parse(
         match fixed {
         None => CliError::usage(USAGE),
         Some(format) => CliError::usage(format!(
-            "export {}에는 <프로젝트 경로> <문서 id> <View id> --output <파일> [--scale <배율>]{} [--background <CSS 색>] [--accept-issues] [--omit-skipped]가 필요합니다",
+            "export {}에는 <프로젝트 경로> <문서 id> <View id> --output <파일> [--scale <배율>]{} [--background <CSS 색>] [--variant <Variant id>] [--accept-issues] [--omit-skipped]가 필요합니다",
             format.name(),
             if format == ImageFormat::Png {
                 " [--profile srgb|display-p3]"
@@ -184,6 +185,7 @@ fn parse(
     let mut scale = None;
     let mut profile = None;
     let mut background = None;
+    let mut variant = None;
     let mut accept_issues = false;
     let mut omit_skipped = false;
     let mut iter = args.iter();
@@ -201,6 +203,7 @@ fn parse(
             "--scale" => value(&mut scale)?,
             "--profile" => value(&mut profile)?,
             "--background" => value(&mut background)?,
+            "--variant" => value(&mut variant)?,
             "--accept-issues" if !accept_issues => accept_issues = true,
             "--omit-skipped" if !omit_skipped => omit_skipped = true,
             "--accept-issues" | "--omit-skipped" => {
@@ -243,6 +246,10 @@ fn parse(
     let request = ViewExportRequest {
         document: parse_id(document, "문서 id")?,
         view: parse_id(view, "View id")?,
+        variant: variant
+            .as_deref()
+            .map(|id| parse_id(id, "Variant id"))
+            .transpose()?,
         scale,
         background,
         output: absolute(&output)?,
@@ -259,13 +266,88 @@ fn parse(
     ))
 }
 
+/// PNG of one saved View Variant. The base View goes through [`crate::export_png`].
+fn variant_png(args: &RenderArgs, variant: StableId) -> Result<Success, CliError> {
+    use stellar_ops::export_png::view::{
+        export_variant_png, SaveFailure, ViewPngError, ViewPngRequest,
+    };
+    use stellar_ops::export_png::PngSaveError;
+    let path = args.path.as_str();
+    let request = &args.request;
+    let snapshot = stellar_ops::snapshot::open_snapshot(Path::new(path))
+        .map_err(|e| views::open_error(&e).with_context(path))?;
+    let png = ViewPngRequest {
+        document: request.document,
+        view: request.view,
+        scale: request.scale,
+        profile: args.profile.clone(),
+        background: request.background.clone(),
+        output: request.output.clone(),
+        accept_issues: request.accept_issues,
+        omit_skipped: request.omit_skipped,
+    };
+    let outcome = export_variant_png(&snapshot, &png, variant).map_err(|error| {
+        // stdout JSON carries no paths, so the output path goes to stderr.
+        if let ViewPngError::Save(PngSaveError::Write { path, error }) = &error {
+            let message = format!("PNG를 저장하지 못했습니다: {error}");
+            return CliError::new(ExitStatus::CantCreate, SaveFailure::Write.code(), message)
+                .with_context(path.display().to_string());
+        }
+        let failure = error.save_failure().unwrap_or(SaveFailure::Render);
+        let message = error.to_string();
+        match error.into_prepare() {
+            Ok(prepare) => prepare_error(prepare, ImageFormat::Png, path),
+            Err(_) => {
+                let status = match failure {
+                    SaveFailure::Write => ExitStatus::CantCreate,
+                    SaveFailure::Render => ExitStatus::Software,
+                    _ => ExitStatus::Failure,
+                };
+                CliError::new(status, failure.code(), message).with_context(path)
+            }
+        }
+    })?;
+    let saved = &outcome.saved;
+    let ids = |nodes: &[StableId]| JsonValue::Array(nodes.iter().copied().map(views::id).collect());
+    let output = saved.path.to_string_lossy().into_owned();
+    Ok(Success {
+        result: JsonValue::object(vec![
+            ("revision", views::revision(snapshot.revision())),
+            ("document", views::id(request.document)),
+            ("view", views::id(request.view)),
+            ("path", JsonValue::string(output)),
+            ("bytes", views::uint(saved.bytes)),
+            ("width", views::uint(u64::from(saved.width))),
+            ("height", views::uint(u64::from(saved.height))),
+            ("profile", JsonValue::string(saved.profile.name())),
+            (
+                "gamut",
+                JsonValue::object(vec![
+                    ("clipped_colors", views::uint(saved.gamut.clipped_colors)),
+                    ("clipped_nodes", ids(&saved.gamut.clipped_nodes)),
+                    ("extended_colors", views::uint(saved.gamut.extended_colors)),
+                    ("extended_nodes", ids(&saved.gamut.extended_nodes)),
+                ]),
+            ),
+            ("skipped", skipped_json(&outcome.skipped)),
+            ("accepted_issues", strings(&outcome.accepted)),
+        ]),
+        diagnostics: views::issue_diagnostics(&snapshot.issues()),
+    })
+}
+
 fn execute(format: ImageFormat, args: RenderArgs) -> Result<Success, CliError> {
-    let mut success = match format {
-        ImageFormat::Png => crate::export_png::execute(&args)?,
-        ImageFormat::Svg => crate::export_svg::execute(&args)?,
+    let variant = args.request.variant;
+    let mut success = match (format, variant) {
+        (ImageFormat::Png, Some(variant)) => variant_png(&args, variant)?,
+        (ImageFormat::Png, None) => crate::export_png::execute(&args)?,
+        (ImageFormat::Svg, _) => crate::export_svg::execute(&args)?,
     };
     if let JsonValue::Object(fields) = &mut success.result {
         fields.insert(3, ("format".to_string(), JsonValue::string(format.name())));
+        if let Some(variant) = variant {
+            fields.insert(3, ("variant".to_string(), views::id(variant)));
+        }
     }
     Ok(success)
 }

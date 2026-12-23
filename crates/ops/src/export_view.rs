@@ -6,6 +6,9 @@
 //!
 //! # 규칙
 //!
+//! - **View Variant (ADR-0220)**: a request may name one saved Variant. Its equality terms choose the variables, the other
+//!   variables keep their defaults, and every rule that then matches applies. Patches the scene cannot show need
+//!   confirmation like any other value. [`preview_node`] reads one element from the same scene without writing a file.
 //! - **입력은 저장 generation뿐입니다.** 앱의 미저장 편집·활성 View Variant는 입력이 아닙니다. 텍스트 원본이 있는
 //!   프로젝트를 cache 없이(또는 손상·뒤처진 cache 대신) 원본에서 연 snapshot(FromText)은 원본의 문서와 원본 catalog의
 //!   이미지 record를 입력으로 씁니다. 같은 원본이면 cache가 있을 때와 같은 결과입니다(ADR-0152 개정).
@@ -53,6 +56,13 @@ use crate::core_types::reference::AssetRef;
 use crate::core_types::revision::DocumentRevision;
 use stellar_assets::record::AssetRecord;
 use stellar_assets::store::AssetStore;
+use stellar_document::context::overrides::{variant_values, with_overrides};
+use stellar_document::context::set::ContextKeys;
+use stellar_document::model::DocumentModel;
+use stellar_document::view_variant::condition::{Assignment, ConditionTerm};
+use stellar_document::view_variant::resolver::{
+    resolve_variants, PatchKey, VariantResolution, ViewVariantId,
+};
 use stellar_export::capture::{
     AssetRevision, CaptureError, EncodedImage, ExportAssetSource, ExportCapture, FontRevision,
     ImageMedia, ResourcePins, SceneSource,
@@ -73,6 +83,7 @@ use stellar_scene::document::{
 };
 use stellar_scene::handle::SnapshotHandle;
 use stellar_scene::incremental::IncrementalScene;
+use stellar_scene::node::Visibility;
 use stellar_scene::SceneResourceRef;
 use stellar_storage::chunk::kinds::KIND_ASSET_METADATA;
 use stellar_storage::chunk::store::ChunkStore;
@@ -101,6 +112,8 @@ pub struct ViewExportRequest {
     pub document: StableId,
     /// View.
     pub view: StableId,
+    /// Saved View Variant to show. `None` exports the base View.
+    pub variant: Option<StableId>,
     /// 출력 배율(1 = scene 단위 1 → 1 pixel).
     pub scale: f32,
     /// 배경 CSS 색(없으면 투명).
@@ -301,8 +314,237 @@ pub(crate) struct PreparedView {
     pub skipped: Vec<SkippedNode>,
     /// 확인한 사전 진단(표시 문장). 반영하지 못한 값이 앞에 옵니다.
     pub accepted: Vec<String>,
-    /// 적용하지 않은 View Variant patch 수(저장 View는 Variant를 쓰지 않으므로 보통 0).
+    /// 적용하지 않은 View Variant patch 수(Variant를 고르지 않으면 0).
     pub unapplied_variant_patches: usize,
+}
+
+/// The scene that a saved View shows, before any image format is involved.
+struct ViewScene {
+    snapshot: SnapshotHandle,
+    /// Variants that apply, in resolution order.
+    matched: Vec<StableId>,
+    skipped: Vec<SkippedNode>,
+    /// Values that could not be applied.
+    issues: Vec<String>,
+    unapplied_variant_patches: usize,
+}
+
+/// Everything that applies when the variables take the values that `variant` asks for. A more specific rule may win over
+/// `variant`, exactly as it does in the View. Two equally specific rules that disagree are refused.
+fn resolve_variant(
+    model: &DocumentModel,
+    view: StableId,
+    variant: StableId,
+) -> Result<VariantResolution, ViewExportError> {
+    let definition = model.view_variants(view);
+    let Some((definition, selected)) =
+        definition.and_then(|d| Some((d, d.variant(ViewVariantId::new(variant))?)))
+    else {
+        return Err(ViewExportError::Rejected(format!(
+            "View {view}에 Variant {variant}가 없습니다"
+        )));
+    };
+    selected
+        .condition
+        .validate(definition.variables())
+        .map_err(|error| {
+            ViewExportError::Rejected(format!(
+                "Variant {variant}의 조건이 잘못되었습니다: {error}"
+            ))
+        })?;
+    let mut assignment = Assignment::new();
+    for (variable, term) in selected.condition.terms() {
+        if let ConditionTerm::Equals(value) = term {
+            assignment = assignment.with(variable, value.clone());
+        }
+    }
+    let resolution = resolve_variants(definition.variants(), &assignment, definition.variables());
+    if let Some(conflict) = resolution.conflicts.first() {
+        let target = match &conflict.key {
+            PatchKey::Property(path) => path.root(),
+            PatchKey::Structure(node) | PatchKey::Slot(node, _) => *node,
+        };
+        let rules: Vec<String> = conflict.variants.iter().map(ToString::to_string).collect();
+        return Err(ViewExportError::Rejected(format!(
+            "node {target}의 같은 항목을 우선순위가 같은 Variant들이 다르게 바꿉니다: {}",
+            rules.join(", ")
+        )));
+    }
+    Ok(resolution)
+}
+
+/// Builds the scene of a saved View, with `variant` applied when one is named.
+fn view_scene(
+    snapshot: &ProjectSnapshot,
+    document: StableId,
+    view: StableId,
+    variant: Option<StableId>,
+    profile: Option<&stellar_target_profile::spec::TargetProfile>,
+    generation_number: u64,
+) -> Result<ViewScene, ViewExportError> {
+    let mut model = snapshot
+        .document_model(document)
+        .map_err(ViewExportError::Document)?;
+    // 배치는 scene이 쓰는 모델의 활성 세트 거울 하나로 정합니다. 그 세트를 풀지 못하면 다른 세트로 바꾸지 않고
+    // 거부합니다. 내장 세트를 고른 프로젝트는 관계없는 사용자 세트 파일이 깨져도 앱 캔버스처럼 그립니다(ADR-0154
+    // 결정 2).
+    if let Err(error) = model.style_set() {
+        return Err(ViewExportError::Rejected(format!(
+            "활성 기본값 세트를 풀 수 없습니다({}): {error}",
+            error.code()
+        )));
+    }
+    let root = model
+        .definition()
+        .pages
+        .iter()
+        .flat_map(|page| &page.views)
+        .find(|candidate| candidate.id == view)
+        .map(|view| view.root_frame)
+        .ok_or(ViewExportError::UnknownView(view))?;
+    let resolution = match variant {
+        Some(variant) => resolve_variant(&model, view, variant)?,
+        None => VariantResolution::default(),
+    };
+    let mut overrides = resolution.effective_overrides();
+    // Context values of the Variant reach the elements through their bindings, not as element patches.
+    let provided = variant_values(&resolution);
+    if !provided.is_empty() {
+        let context = with_overrides(
+            model.context(),
+            &ContextKeys::new(model.context()),
+            provided.iter().map(|(path, (_, value))| (path, value)),
+        )
+        .map_err(|error| ViewExportError::Rejected(error.to_string()))?;
+        for path in provided.keys() {
+            overrides.remove_property(path);
+        }
+        model.replace_context(context);
+    }
+    // 컴포넌트 원본을 읽지 못하면 instance는 변환이 skip으로 남깁니다(빠진 node 보고).
+    let library = crate::component_source::resolved_library(snapshot)
+        .ok()
+        .map(|(library, _)| library);
+    let values =
+        crate::node_values::snapshot_values(snapshot, &model, library.as_ref(), root, profile)
+            .map_err(ViewExportError::Rejected)?;
+    let options = || SceneSourceOptions {
+        library: library.as_ref(),
+        values: values.inputs(),
+        variant: variant.map(|_| &overrides),
+        ..SceneSourceOptions::default()
+    };
+    let built = document_scene_source(&model, root, options())
+        .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
+    // 반영하지 못한 값만 있는 기록(그린 node)은 빠진 node가 아니라 확인이 필요한 진단입니다(ADR-0163).
+    let skipped: Vec<SkippedNode> = built
+        .skipped
+        .iter()
+        .filter(|(_, reason)| !reason.drawn())
+        .map(|(key, reason)| SkippedNode {
+            node: key.id(),
+            reason: *reason,
+        })
+        .collect();
+    let unapplied = if built.skipped.values().any(|reason| reason.drawn()) {
+        unapplied_values(&model, root, options())
+    } else {
+        Vec::new()
+    };
+    let mut issues: Vec<String> = unapplied
+        .iter()
+        .map(|value| format!("{}: {value}", value.reason.code()))
+        .collect();
+    issues.extend(values.unreadable_bindings.iter().map(|binding| {
+        format!(
+            "binding-evaluation-failed: binding {binding}를 읽지 못해 binding 없는 값으로 그립니다"
+        )
+    }));
+    let unapplied_variant_patches = built.unapplied_variant_patches;
+    if unapplied_variant_patches > 0 {
+        issues.push(format!(
+            "variant-patch-unapplied: 선택한 Variant의 변경 {unapplied_variant_patches}개를 반영하지 못해 기본 값으로 그립니다"
+        ));
+    }
+    let (scene, _) = IncrementalScene::build(
+        built.source,
+        DocumentRevision(generation_number),
+        &ManualClock::new(0),
+    )
+    .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
+    Ok(ViewScene {
+        snapshot: SnapshotHandle::new(scene.snapshot().clone()),
+        matched: resolution.matched.iter().map(|id| id.stable_id()).collect(),
+        skipped,
+        issues,
+        unapplied_variant_patches,
+    })
+}
+
+/// One element as a saved View shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewNode {
+    /// Variants that apply, in resolution order.
+    pub matched: Vec<StableId>,
+    /// Whether the element and all of its ancestors are visible.
+    pub visible: bool,
+    /// Paint order. A higher number is drawn later.
+    pub paint_order: u64,
+    /// Left, top, right and bottom of the layout box in View coordinates, before clipping.
+    pub bounds: [f32; 4],
+    /// Values of the View that could not be applied.
+    pub issues: Vec<String>,
+    /// Elements of the View that cannot be drawn without the app.
+    pub skipped: Vec<SkippedNode>,
+}
+
+/// Reads one element from the scene that [`prepare_view`] exports. Writes no file.
+pub fn preview_node(
+    snapshot: &ProjectSnapshot,
+    document: StableId,
+    view: StableId,
+    node: StableId,
+    variant: Option<StableId>,
+) -> Result<PreviewNode, ViewExportError> {
+    let profile = crate::node_values::project_profile(snapshot)
+        .map_err(|issue| ViewExportError::Rejected(issue.to_string()))?;
+    let scene = view_scene(snapshot, document, view, variant, profile.as_ref(), 0)?;
+    let mut found = scene
+        .snapshot
+        .snapshot()
+        .iter_preorder()
+        .filter(|candidate| candidate.source() == node);
+    let Some(current) = found.next() else {
+        if let Some(skipped) = scene.skipped.iter().find(|skipped| skipped.node == node) {
+            return Err(ViewExportError::SkippedNodes(vec![*skipped]));
+        }
+        return Err(ViewExportError::Rejected(format!(
+            "View {view}의 화면에 node {node}가 없습니다"
+        )));
+    };
+    if found.next().is_some() {
+        return Err(ViewExportError::Rejected(format!(
+            "node {node}가 View {view}에 두 번 이상 나옵니다"
+        )));
+    }
+    let bounds = stellar_scene::bounds::Aabb::from_rect(current.layout_rect())
+        .transformed(&current.world_transform())
+        .ok_or_else(|| {
+            ViewExportError::Rejected(format!("node {node}의 위치를 계산할 수 없습니다"))
+        })?;
+    Ok(PreviewNode {
+        visible: current.hit().visibility == Visibility::Visible,
+        paint_order: current.z().0,
+        bounds: [
+            bounds.min_x(),
+            bounds.min_y(),
+            bounds.max_x(),
+            bounds.max_y(),
+        ],
+        matched: scene.matched,
+        issues: scene.issues,
+        skipped: scene.skipped,
+    })
 }
 
 /// 저장 View를 `format` 내보내기 진행 허가까지 준비합니다(모듈 문서 규칙). 이미지 asset은 `parsers` 위치에서
@@ -349,79 +591,23 @@ pub(crate) fn prepare_view(
     )
     .map_err(|error| ViewExportError::InvalidRequest(error.to_string()))?;
 
-    let model = snapshot
-        .document_model(request.document)
-        .map_err(ViewExportError::Document)?;
-    // 배치는 scene이 쓰는 모델의 활성 세트 거울 하나로 정합니다. 그 세트를 풀지 못하면 다른 세트로 바꾸지 않고
-    // 거부합니다. 내장 세트를 고른 프로젝트는 관계없는 사용자 세트 파일이 깨져도 앱 캔버스처럼 그립니다(ADR-0154
-    // 결정 2).
-    if let Err(error) = model.style_set() {
-        return Err(ViewExportError::Rejected(format!(
-            "활성 기본값 세트를 풀 수 없습니다({}): {error}",
-            error.code()
-        )));
-    }
-    let root = model
-        .definition()
-        .pages
-        .iter()
-        .flat_map(|page| &page.views)
-        .find(|view| view.id == request.view)
-        .map(|view| view.root_frame)
-        .ok_or(ViewExportError::UnknownView(request.view))?;
-    // 컴포넌트 원본을 읽지 못하면 instance는 변환이 skip으로 남깁니다(빠진 node 보고).
-    let library = crate::component_source::resolved_library(snapshot)
-        .ok()
-        .map(|(library, _)| library);
-    let values = crate::node_values::snapshot_values(
+    let ViewScene {
+        snapshot: scene,
+        skipped,
+        issues: value_issues,
+        unapplied_variant_patches,
+        ..
+    } = view_scene(
         snapshot,
-        &model,
-        library.as_ref(),
-        root,
+        request.document,
+        request.view,
+        request.variant,
         resolved.as_ref().ok().and_then(Option::as_ref),
-    )
-    .map_err(ViewExportError::Rejected)?;
-    let options = || SceneSourceOptions {
-        library: library.as_ref(),
-        values: values.inputs(),
-        ..SceneSourceOptions::default()
-    };
-    let built = document_scene_source(&model, root, options())
-        .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
-    // 반영하지 못한 값만 있는 기록(그린 node)은 빠진 node가 아니라 확인이 필요한 진단입니다(ADR-0163).
-    let skipped: Vec<SkippedNode> = built
-        .skipped
-        .iter()
-        .filter(|(_, reason)| !reason.drawn())
-        .map(|(key, reason)| SkippedNode {
-            node: key.id(),
-            reason: *reason,
-        })
-        .collect();
+        generation_number,
+    )?;
     if !skipped.is_empty() && !request.omit_skipped {
         return Err(ViewExportError::SkippedNodes(skipped));
     }
-    let unapplied = if built.skipped.values().any(|reason| reason.drawn()) {
-        unapplied_values(&model, root, options())
-    } else {
-        Vec::new()
-    };
-    let mut value_issues: Vec<String> = unapplied
-        .iter()
-        .map(|value| format!("{}: {value}", value.reason.code()))
-        .collect();
-    value_issues.extend(values.unreadable_bindings.iter().map(|binding| {
-        format!(
-            "binding-evaluation-failed: binding {binding}를 읽지 못해 binding 없는 값으로 그립니다"
-        )
-    }));
-    let unapplied_variant_patches = built.unapplied_variant_patches;
-    let (scene, _) = IncrementalScene::build(
-        built.source,
-        DocumentRevision(generation_number),
-        &ManualClock::new(0),
-    )
-    .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
     let records = match generation {
         Some(generation) => AssetRecords::Chunks(
             generation
@@ -451,7 +637,7 @@ pub(crate) fn prepare_view(
         SceneSource {
             view: request.view,
             target_profile: profile.clone(),
-            snapshot: SnapshotHandle::new(scene.snapshot().clone()),
+            snapshot: scene,
         },
         ResourcePins {
             fonts: FontRevision(generation_number),

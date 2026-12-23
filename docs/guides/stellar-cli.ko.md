@@ -553,6 +553,23 @@ stellar query . component-uses 0195c530-3acd-7bc1-8414-c213f61cb965
 - 저장된 프로젝트와 일치하는 텍스트 원본이 필요합니다. 로컬 cache가 원본보다 새것이면 조회를 거부합니다.
 - CLI는 항목을 모두 반환합니다. MCP는 headless 세션에서만 페이지로 나누어 반환합니다.
 
+<a id="preview-variant"></a>
+
+### View Variant 확인하기
+
+저장 View에서 보이는 그대로 node 하나를 읽고, 같은 Variant를 내보냅니다.
+
+```sh
+stellar query . preview DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID
+stellar render . DOCUMENT_UUID VIEW_UUID --variant VARIANT_UUID --output /tmp/variant.png
+```
+
+- 결과의 `visible`은 표시 여부, `paint_order`는 그리는 순서(클수록 나중), `bounds`는 View 좌표의 왼쪽·위·오른쪽·아래(클립 전)입니다. `--variant`가 없으면 기본 View를 설명합니다.
+- Variant의 같음 조건이 변수 값을 정하고 나머지 변수는 기본값입니다. 그 값에 맞는 Variant를 모두 적용하며 `matched_variants`에 나열합니다.
+- 우선순위가 같은 Variant들이 같은 항목을 다르게 바꾸거나 View에 없는 ID이면 실패합니다.
+- `issues`는 화면에 반영하지 못한 값입니다. 이런 값이 있는 내보내기는 `--accept-issues`가 필요합니다.
+- 저장된 파일만 읽습니다. 같은 일을 하는 MCP 도구는 아직 없습니다.
+
 ### 저장된 문서의 진단 조회
 
 현재 headless 서버는 `initialize`에서 `resources`와 `tools`를 광고합니다. `tools/list`에 있는 `document.validate`는 CLI `stellar validate`와 같은 validator를 사용합니다. `document`를 생략하면 이 세션의 프로젝트 전체, 지정하면 해당 문서만 검사합니다.
@@ -627,6 +644,7 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
   오류 code는 형식 접두어만 다릅니다(`png-skipped-nodes`, `svg-skipped-nodes` 등).
 - headless 도구에는 래스터 경계 rasterizer가 없습니다. shadow·blur·Normal이 아닌 blend가 있는 View는 PNG가
   `png-unsupported`, SVG가 `svg-rejected`로 실패하고 파일을 쓰지 않습니다. 근사하거나 조용히 빼지 않습니다.
+- `--variant <Variant id>`는 저장된 Variant 하나를 적용한 View를 그립니다. [View Variant 확인하기](#preview-variant "저장한 Variant의 node 조회와 내보내기")를 참고하세요.
 - `--profile`은 PNG 색 profile(srgb·display-p3)입니다. SVG에 주면 사용법 오류입니다.
 - 이미지 asset의 PNG는 신뢰하지 않은 프로젝트에서 기본으로 별도 worker process(`stellar-parser-worker`)가 먼저
   해석합니다([ADR-0160 해석 격리](../adr/ADR-0160-parser-isolation-call-sites-and-trust-default.md#decision "신뢰하지 않은 프로젝트의 이미지 해석 정책")). worker는 `stellar`와 같은 폴더에서 찾고, 환경 변수 `STELLAR_PARSER_WORKER`(절대 경로)로 바꿀 수

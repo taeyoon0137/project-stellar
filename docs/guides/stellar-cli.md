@@ -542,6 +542,23 @@ stellar query . component-uses 0195c530-3acd-7bc1-8414-c213f61cb965
 - The query needs text sources that match the saved project. If the local cache is newer than the sources, the query is refused.
 - The CLI returns every entry. MCP returns pages, and only in a headless session.
 
+<a id="preview-variant"></a>
+
+### Check a View Variant
+
+Read one element as a saved View shows it, then export the same Variant.
+
+```sh
+stellar query . preview DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID
+stellar render . DOCUMENT_UUID VIEW_UUID --variant VARIANT_UUID --output /tmp/variant.png
+```
+
+- The result has `visible`, `paint_order` (a higher number is drawn later) and `bounds` as left, top, right and bottom in View coordinates, before clipping. Without `--variant` it describes the base View.
+- The equality conditions of the Variant choose the variables. Other variables keep their defaults. Every Variant that then matches applies, and `matched_variants` lists them.
+- If equally specific Variants set the same item to different values, or the ID is not in the View, the command fails.
+- `issues` lists values that the screen could not show. An export with such values needs `--accept-issues`.
+- This command reads saved files only. MCP has no equivalent yet.
+
 ### Read diagnostics for saved documents
 
 The current headless server advertises `resources` and `tools` during `initialize`.
@@ -627,6 +644,7 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
   Preflight issues that require review cause failure unless you pass `--accept-issues`. Error codes differ only by the format prefix, as in `png-skipped-nodes` and `svg-skipped-nodes`.
 - The headless tool lacks a rasterizer for raster boundaries. A View with shadows, blur or a blend mode other than Normal fails with `png-unsupported` for PNG or `svg-rejected` for SVG.
   The tool writes no file and never approximates or silently omits these effects.
+- `--variant VARIANT_UUID` draws the View with one saved Variant. See [Check a View Variant](#preview-variant "Read an element and export a saved Variant").
 - The `--profile` option sets the PNG color profile (srgb or display-p3). Passing it for SVG produces a usage error.
 - For untrusted projects, a separate worker process (`stellar-parser-worker`) decodes PNG image assets first by default ([ADR-0160 on parser isolation](../adr/ADR-0160-parser-isolation-call-sites-and-trust-default.md#decision "Image decoding in untrusted projects")).
   The CLI searches for the worker next to `stellar`. Set the `STELLAR_PARSER_WORKER` environment variable to an absolute path to override the location.
