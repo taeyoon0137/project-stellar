@@ -561,8 +561,9 @@ impl CanvasScene {
             if let Some(NodePayload::ComponentInstance(instance)) = payload {
                 let start = result.frames.len();
                 let entry = library.and_then(|lib| lib.get(instance.component()));
+                // The canvas cannot draw Slot content yet, so an instance that replaces it stays out.
                 let projected = entry
-                    .filter(|_| instance.has_no_overrides())
+                    .filter(|_| instance.slot_overrides().next().is_none())
                     .and_then(|entry| {
                         component::project(
                             &mut result,
@@ -575,6 +576,7 @@ impl CanvasScene {
                             model
                                 .layout_record(id)
                                 .filter(|_| is_free_instance(model, root, id)),
+                            instance,
                             entry,
                         )
                     });
