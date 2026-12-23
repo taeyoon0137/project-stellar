@@ -68,7 +68,8 @@ fi
 
 # --- 서명 자료는 저장소에 두지 않습니다(XVI.9.3): 추적 파일에 인증서·키·profile이 있으면 중단 ---
 if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  TRACKED_SECRETS="$(git -C "$REPO_ROOT" ls-files \
+  TRACKED_FILES="$(git -C "$REPO_ROOT" -c core.quotePath=false ls-files)"
+  TRACKED_SECRETS="$(printf '%s\n' "$TRACKED_FILES" \
     | grep -Ei '\.(p12|pfx|cer|crt|der|pem|key|p8|keychain|keychain-db|mobileprovision|provisionprofile)$' || true)"
   if [ -n "$TRACKED_SECRETS" ]; then
     echo "✖ 저장소에 서명 자료로 보이는 파일이 추적되고 있습니다:" >&2
@@ -105,25 +106,25 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 
 # pipefail에서 `grep -q` 조기 종료가 SIGPIPE 실패로 보이지 않도록 출력을 먼저 캡처합니다.
 SIGNATURE_INFO="$(codesign -dvv "$APP" 2>&1)"
-if ! printf '%s\n' "$SIGNATURE_INFO" | grep -q "flags=.*runtime"; then
+if ! grep -q "flags=.*runtime" <<< "$SIGNATURE_INFO"; then
   echo "✖ Hardened Runtime 플래그가 없습니다." >&2
   exit 1
 fi
 if [ "$MODE" = "developer-id" ]; then
   # 배포 서명: Developer ID Application 인증서 체인, Apple 보안 timestamp, team 식별자.
-  if ! printf '%s\n' "$SIGNATURE_INFO" | grep -q "^Authority=Developer ID Application:"; then
+  if ! grep -q "^Authority=Developer ID Application:" <<< "$SIGNATURE_INFO"; then
     echo "✖ Developer ID Application 인증서로 서명되지 않았습니다." >&2
     exit 1
   fi
-  if ! printf '%s\n' "$SIGNATURE_INFO" | grep -q "^Authority=Developer ID Certification Authority"; then
+  if ! grep -q "^Authority=Developer ID Certification Authority" <<< "$SIGNATURE_INFO"; then
     echo "✖ Developer ID 인증서 체인이 없습니다." >&2
     exit 1
   fi
-  if ! printf '%s\n' "$SIGNATURE_INFO" | grep -q "^Timestamp="; then
+  if ! grep -q "^Timestamp=" <<< "$SIGNATURE_INFO"; then
     echo "✖ Apple 보안 timestamp가 없습니다." >&2
     exit 1
   fi
-  if printf '%s\n' "$SIGNATURE_INFO" | grep -q "^TeamIdentifier=not set"; then
+  if grep -q "^TeamIdentifier=not set" <<< "$SIGNATURE_INFO"; then
     echo "✖ TeamIdentifier가 없습니다." >&2
     exit 1
   fi

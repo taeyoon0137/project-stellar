@@ -61,7 +61,7 @@ dependencies:
     replaceable: true
 
 # 네이티브 셸(cargo 밖) 직접 의존성. 필드는 위와 같습니다.
-# `cargo xtask validate-dependencies`는 현재 `dependencies`(xtask cargo 직접 의존성 대조)만 검사하므로,
+# `cargo xtask validate-dependencies`는 `dependencies`만 모든 workspace member의 외부 cargo 직접 의존성과 대조하므로,
 # cargo가 아닌 의존성은 이 목록에 따로 기록합니다(ADR-0017).
 platform_dependencies:
   - name: Sparkle

@@ -171,6 +171,13 @@ fn decode_record(value: &YamlValue, index: usize) -> Result<TaskStatusRecord, De
         )
     })?;
 
+    if id.trim().is_empty() {
+        return Err(DecodeError::new(
+            "missing-id",
+            format!("tasks[{index}] id가 없습니다"),
+        ));
+    }
+
     let mut record = TaskStatusRecord::new(id, title, status);
     record.owner = owner;
     record.depends_on = depends_on;
@@ -325,6 +332,16 @@ mod tests {
         assert_eq!(r.evidence.len(), 1);
         assert_eq!(r.evidence[0].environment, VerificationEnvironment::CiMac);
         assert_eq!(r.report.as_deref(), Some("docs/task-reports/I.1.10.md"));
+    }
+
+    #[test]
+    fn rejects_a_missing_or_empty_id() {
+        for task in [
+            "tasks:\n  - title: t\n    status: verified\n",
+            "tasks:\n  - id: \"\"\n    title: t\n    status: verified\n",
+        ] {
+            assert_eq!(decode(task).unwrap_err().code, "missing-id", "{task}");
+        }
     }
 
     #[test]

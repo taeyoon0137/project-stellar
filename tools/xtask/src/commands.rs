@@ -424,9 +424,20 @@ fn cmd_validate_crate_graph(repo_root: &Path) -> Result<(), i32> {
     }
 }
 
+/// 생성 명령의 인자입니다. `--check` 하나만 받습니다(오타가 파일 쓰기로 이어지지 않게 함).
+fn check_flag(command: &str, rest: &[String]) -> Result<bool, i32> {
+    match rest {
+        [] => Ok(false),
+        [flag] if flag == "--check" => Ok(true),
+        _ => Err(usage_err(&format!(
+            "사용법: cargo xtask {command} [--check]"
+        ))),
+    }
+}
+
 fn cmd_generate_command_schema(repo_root: &Path, rest: &[String]) -> Result<(), i32> {
     let path = crate::command_schema::SCHEMA_PATH;
-    let check = rest.iter().any(|a| a == "--check");
+    let check = check_flag("generate-command-schema", rest)?;
     match crate::command_schema::generate_file(repo_root, check) {
         Ok(true) if check => {
             println!("CommandTransaction schema drift 없음: {path}");
@@ -445,7 +456,7 @@ fn cmd_generate_command_schema(repo_root: &Path, rest: &[String]) -> Result<(), 
 
 fn cmd_generate_ffi_header(repo_root: &Path, rest: &[String]) -> Result<(), i32> {
     let path = crate::ffi_header::HEADER_PATH;
-    let check = rest.iter().any(|a| a == "--check");
+    let check = check_flag("generate-ffi-header", rest)?;
     if check {
         match generate_header(repo_root, true) {
             Ok(true) => {
@@ -504,6 +515,18 @@ mod tests {
             let count = text.matches(&format!("    {command}\n")).count();
             assert_eq!(count, 1, "{command}");
         }
+    }
+
+    #[test]
+    fn generators_reject_unknown_arguments_without_writing() {
+        let tmp = TempDir::new("generator-args");
+        for command in ["generate-ffi-header", "generate-command-schema"] {
+            for extra in [&["--chek"][..], &["--check", "--check"]] {
+                let list = [&[command][..], extra].concat();
+                assert_eq!(run(&args(&list), &tmp.0), EXIT_USAGE, "{list:?}");
+            }
+        }
+        assert_eq!(std::fs::read_dir(&tmp.0).unwrap().count(), 0);
     }
 
     #[test]

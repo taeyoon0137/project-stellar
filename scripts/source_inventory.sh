@@ -23,7 +23,7 @@ files_file=$(mktemp)
 ext_table=$(mktemp)
 trap 'rm -f "$files_file" "$ext_table"' EXIT
 
-git ls-files | LC_ALL=C sort > "$files_file"
+git -c core.quotePath=false ls-files | LC_ALL=C sort > "$files_file"
 
 total=$(grep -c '' "$files_file" || true)
 gen=$(grep -cE "$GEN_RE" "$files_file" || true)
