@@ -12,6 +12,7 @@
 //! | 자신·자손이 dirty가 아니고, preview가 아니며, scope와 시작 z-order가 같음 | 이전 node `Arc`를 그대로 씀 | `shared` |
 //! | 위와 같지만 앞쪽 구조 변경으로 시작 z-order만 다름 | content·paint·clip `Arc`를 공유한 채 z만 다시 매김 | `renumbered` |
 //! | 자신이 dirty·preview·[`SceneDirtyKind::Subtree`] 아래이거나 scope가 다름 | builder로 다시 평가 | `rebuilt` |
+//! | 자신은 깨끗하고 scope만 다른 잎(Boolean 제외) | 위치·clip·숨김·잠금만 다시 계산하고 content·paint는 공유 | `rebuilt` |
 //! | 자손만 dirty | 자기 값은 다시 평가하되 깨끗한 자식은 공유 | `copied` |
 //!
 //! z-order는 [`crate::builder`]와 같은 pre-order 연속 번호입니다. 그래서 전체 build와 증분 build의 결과는 같은
@@ -540,6 +541,21 @@ impl IncrementalScene {
                 );
                 return Ok(());
             }
+            // Only the inherited scope changed. A Boolean leaf is evaluated again, because it also reports failures.
+            let leaf = self
+                .source
+                .get(key)
+                .filter(|source| !source.kind.allows_children() && source.boolean.is_none())
+                .and_then(|source| source.kind.node_input());
+            if let (Some(input), Some(previous)) = (leaf, self.built.get_mut(&key)) {
+                if let [node] = previous.output.as_mut_slice() {
+                    *node = builder.refresh_leaf(parent, input, node)?;
+                    previous.scope = scope;
+                    previous.first_z = first_z;
+                    pass.stats.rebuilt += 1;
+                    return Ok(());
+                }
+            }
         }
         let evaluated = forced
             || dirty.is_some()
@@ -810,4 +826,80 @@ fn renumber(
         children.push(renumber(child, builder)?);
     }
     Ok(Arc::new(SceneNode::new(spec, children)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::{FrameClipInput, FrameInput, NodeInput, StrokeInput};
+    use crate::node::CornerRadii;
+    use crate::stack::Paint;
+    use stellar_core_types::clock::ManualClock;
+    use stellar_core_types::color::{Color, ColorSpace};
+    use stellar_core_types::ids::StableId;
+    use stellar_core_types::value::{Size2, Vec2};
+
+    #[test]
+    fn changed_parent_scope_matches_a_full_build() {
+        let [parent, child] = [1, 2].map(|n| StableId::new_v7(0, 0, n));
+        let kind = |id, x, visible, clip| {
+            let transform = Transform2D::new(1.5, 0.5, 0.0, 1.0, x, 0.3).unwrap();
+            let mut node = NodeInput::new(id, transform);
+            node.visible = visible;
+            node.locked = !visible;
+            SourceKind::Frame(FrameInput {
+                node,
+                size: Size2::new(20.0, 10.0).unwrap(),
+                corner_radii: CornerRadii::ZERO,
+                background: None,
+                border: None,
+                clip,
+            })
+        };
+        let leaf = {
+            let mut node = NodeInput::new(child, Transform2D::identity());
+            node.paint.strokes = vec![StrokeInput {
+                paint: Paint::Solid(Color::new(ColorSpace::Srgb, 1.0, 0.0, 0.0, 1.0).unwrap()),
+                width: 2.0,
+            }];
+            SourceKind::Path(PathInput {
+                node,
+                layout_rect: stellar_core_types::value::Rect::new(
+                    Vec2::ZERO,
+                    Size2::new(5.0, 5.0).unwrap(),
+                ),
+                geometry: crate::geometry::PathGeometry::new(vec![
+                    crate::geometry::PathCommand::MoveTo(Vec2::ZERO),
+                    crate::geometry::PathCommand::LineTo(Vec2::new(5.0, 5.0).unwrap()),
+                ])
+                .unwrap(),
+                fill_rule: FillRule::NonZero,
+            })
+        };
+        let [parent_key, child_key] = [parent, child].map(SceneKey::node);
+        let parent_node = |kind| SourceNode::with_children(kind, vec![child_key]);
+        let clock = ManualClock::new(0);
+        let build = |kind| {
+            let nodes = [
+                (parent_key, parent_node(kind)),
+                (child_key, SourceNode::leaf(leaf.clone())),
+            ];
+            let source = SceneSource::from_nodes(vec![parent_key], nodes).unwrap();
+            IncrementalScene::build(source, DocumentRevision(1), &clock)
+                .unwrap()
+                .0
+        };
+        let mut scene = build(kind(parent, 0.1, true, FrameClipInput::None));
+        for (x, visible) in [(7.7, true), (0.1, false), (3.3, true)] {
+            let next = kind(parent, x, visible, FrameClipInput::Bounds);
+            let edit = SourceEdit::upsert(parent_key, parent_node(next.clone()));
+            scene
+                .update(DocumentRevision(2), &[edit], &SceneDirtySet::new(), &clock)
+                .unwrap();
+            assert_eq!(
+                scene.snapshot().semantic_hash(),
+                build(next).snapshot().semantic_hash()
+            );
+        }
+    }
 }

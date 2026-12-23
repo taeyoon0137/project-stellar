@@ -598,6 +598,28 @@ impl SceneBuilder {
         root.nodes
     }
 
+    /// Places an unchanged leaf under a changed parent scope. Content and paint do not depend on the parent, so they are
+    /// shared. The transform comes from the input, because moving the old world transform would add up rounding errors.
+    pub(crate) fn refresh_leaf(
+        &mut self,
+        parent: &mut SceneScope,
+        input: &NodeInput,
+        previous: &SceneNode,
+    ) -> Result<Arc<SceneNode>, SceneBuildError> {
+        let leaf = Arc::new(SceneNode::leaf(SceneNodeSpec {
+            source: input.source,
+            content: previous.content().clone(),
+            world_transform: world_of(parent, input)?,
+            layout_rect: previous.layout_rect(),
+            clip: parent.clip.clone(),
+            paint: previous.paint().clone(),
+            z: self.allocate_z()?,
+            hit: hit_of(parent, input),
+        }));
+        parent.nodes.push(Arc::clone(&leaf));
+        Ok(leaf)
+    }
+
     fn leaf(
         &mut self,
         parent: &mut SceneScope,
