@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
+use common::git::write_manifest;
 use common::golden::golden_document;
 use common::TempDir;
 use stellar_commands::command::Command as EditCommand;
@@ -54,6 +55,7 @@ fn project(tag: &str) -> (TempDir, StableId, StableId) {
         images: BTreeMap::new(),
     };
     write_new(&dir.path.join(DESIGN_DIR), &encode(&text).unwrap()).unwrap();
+    write_manifest(&dir.path, "text-session");
     (dir, nodes[0], nodes[nodes.len() - 1])
 }
 

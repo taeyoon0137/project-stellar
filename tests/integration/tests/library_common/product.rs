@@ -174,7 +174,9 @@ pub fn product_project(dir: &TempDir) -> Option<PathBuf> {
             ("ds", library_id(DS_ID), &ds.url, "v1"),
             ("chips", library_id(CHIPS_ID), &chips_repo.url, "v1"),
         ],
-    );
+    )
+    // Tests save this project, so it needs the version that can be written. The libraries are only read.
+    .replacen("schema_version: 4", "schema_version: 1", 1);
     let project = using_project(&dir.path, &manifest);
     std::fs::create_dir_all(project.join(".git")).unwrap();
     let encoded = encode(&TextProject {
