@@ -21,6 +21,7 @@ use stellar_project::document_io::session::{
     active_style_defaults, convert_saved, decode_source_with_extras, observe, read_source,
     DiskSource, ObserveError, OpenPlan, SourceBase, SourceFiles, SourceLibrary,
 };
+use stellar_project::document_io::source_v4::project::DOCUMENT_PATH;
 use stellar_project::document_io::text_source::TextSourceError;
 use stellar_project::external_change::source::diagnose;
 use stellar_project::identity::ProjectIdentity;
@@ -43,7 +44,11 @@ pub(crate) enum ReadMode {
     /// 다시 불러오기·외부 변경 반영. 원본에서 읽으면 옛 cache 문서를 읽어 다음 저장의 base로 삼습니다(맞춤 쓰기는 다음
     /// 저장이 함, 기술 아키텍처 §6.4). cache를 읽을 수 없으면 오류입니다(외부 변경 반영 0, UX.4.4). 다시 열면
     /// [`ReadMode::Open`]이 원본에서 읽고 cache를 고칩니다.
-    Reload,
+    Reload {
+        /// The window already read a text document, so a missing one is an error and not a project that still
+        /// has to move from the cache to text files (ADR-0188).
+        require_document: bool,
+    },
 }
 
 /// 원본에서 읽은 상태로 cache만 다시 만들 입력(ADR-0152 결정 6). 첫 root 문서는 작업 문서이고 문서 밖 의미는
@@ -75,6 +80,15 @@ pub(crate) enum SourceMode {
 }
 
 impl SourceMode {
+    /// How to read the disk again for a window in this state.
+    pub(crate) fn reload_mode(&self) -> ReadMode {
+        ReadMode::Reload {
+            require_document: self
+                .base()
+                .is_some_and(|base| base.files().contains_key(DOCUMENT_PATH)),
+        }
+    }
+
     /// 텍스트 원본 base(chunk 전용이면 `None`).
     pub(crate) fn base(&self) -> Option<&SourceBase> {
         match self {
@@ -196,6 +210,13 @@ pub(crate) fn read_disk_state(
         ObserveError::Pointer(error) => pointer_error(error),
         ObserveError::Journal(error) => WindowSessionLoadError::Journal(error.to_string()),
     })?;
+    let require_document = ReadMode::Reload {
+        require_document: true,
+    };
+    if mode == require_document && text.is_none() {
+        let error = TextSourceError::Invalid("The project document is missing".to_owned());
+        return Err(source_error(None, &error.at(DOCUMENT_PATH, None, None)));
+    }
     let mut state = match plan {
         OpenPlan::Empty => DiskState {
             plan,
@@ -342,8 +363,8 @@ fn from_text(
             BTreeSet::new(),
             Some(CacheRebuild { extras, current }),
         ),
-        (ReadMode::Reload, None) => (None, BTreeSet::new(), None),
-        (ReadMode::Reload, Some(_)) => {
+        (ReadMode::Reload { .. }, None) => (None, BTreeSet::new(), None),
+        (ReadMode::Reload { .. }, Some(_)) => {
             match read_disk_document(identity, DocumentPick::Document(document_id)) {
                 Ok(Some(disk)) => (
                     Some(disk.loaded),

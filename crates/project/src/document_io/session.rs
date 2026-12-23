@@ -223,7 +223,8 @@ pub fn read_source(root: &Path) -> Result<Option<SourceFiles>, TextSourceError> 
             if let Some(orphan) = document_source_without_document(&design)? {
                 return Err(TextSourceError::Invalid(format!(
                     "{DOCUMENT_PATH} 없이 문서 원본 파일이 있습니다: {orphan}"
-                )));
+                ))
+                .at(DOCUMENT_PATH, None, None));
             }
             return Ok(None);
         }

@@ -210,7 +210,7 @@ pub(crate) struct WindowAutosave {
     /// 자동 저장 schedule이 없는 runtime에서 이번 stale 구간의 알림을 이미 꺼냈는지(XII.7.7). stale이 풀리면
     /// 지웁니다. schedule이 있으면 [`AutosaveSchedule::take_stale_alert`]가 같은 일을 합니다.
     stale_alert_taken: bool,
-    /// 마지막으로 반영을 거부한 외부 변경의 진단(UX.4.4). 다음 정상 반영에서 지웁니다.
+    /// 마지막으로 반영을 거부한 외부 변경의 진단(UX.4.4). 원본이 정상으로 돌아오면 지웁니다.
     rejection: Option<String>,
     /// 최근 자동 저장 trace(XIII.1.7).
     traces: std::collections::VecDeque<AutosaveTrace>,
@@ -452,7 +452,7 @@ fn sync_session(
     let command = external_command_id(&entry.session);
     match entry.session.sync_external_hinted(command, hint) {
         ExternalSync::Unchanged => {
-            entry.autosave.external_deferred = false;
+            source_matches_again(entry);
             false
         }
         ExternalSync::Deferred => {
@@ -460,7 +460,7 @@ fn sync_session(
             false
         }
         ExternalSync::StyleDefaults => {
-            entry.autosave.external_deferred = false;
+            source_matches_again(entry);
             true
         }
         ExternalSync::Applied { .. } => {
@@ -468,10 +468,7 @@ fn sync_session(
             entry.autosave.rejection = None;
             // reconciliation 결과는 새 base 위의 미저장 편집일 수 있습니다. stale을 풀고 자동 저장 일정을 새로 시작해
             // 그 결과를 쓰게 합니다(XIII.3.4 자동 저장 재개, ADR-0110 결정 2).
-            if entry.autosave.stale.take().is_some() {
-                entry.autosave.clear_stale();
-                entry.autosave.schedule = None;
-            }
+            resume_autosave(entry);
             true
         }
         ExternalSync::Stale { resolution, .. } => {
@@ -488,6 +485,24 @@ fn sync_session(
             entry.autosave.rejection = Some(rejection.to_string());
             false
         }
+    }
+}
+
+/// A repair can bring back the same bytes. The earlier error is over then, and so is the pause of a save that met the
+/// missing files. The disk is judged again first, because a file list covers only the files it names.
+fn source_matches_again(entry: &mut WindowEntry) {
+    entry.autosave.external_deferred = false;
+    entry.autosave.rejection = None;
+    if entry.autosave.stale.is_some() && matches!(entry.session.stale_state(), Ok(None)) {
+        resume_autosave(entry);
+    }
+}
+
+/// Ends a stale pause and starts a new autosave schedule, so the edits that waited are written.
+fn resume_autosave(entry: &mut WindowEntry) {
+    if entry.autosave.stale.is_some() {
+        entry.autosave.clear_stale();
+        entry.autosave.schedule = None;
     }
 }
 
