@@ -1,0 +1,71 @@
+format: stellar-view
+schema_version: "4"
+view:
+  id: "00000000-02bf-7000-8000-0000000002bf"
+  display_name: View
+  root_frame: "00000000-02c6-7000-8000-0000000002c6"
+nodes:
+  -
+    id: "00000000-02c6-7000-8000-0000000002c6"
+    parent: none
+    order_key: "10"
+    visible: "true"
+    locked: "false"
+    display_name: root
+    kind: frame
+    payload:
+      transform: none
+      clipping: frame-bounds
+      background-color: transparent
+      border-top-width: medium
+      border-top-style: none
+      border-top-color: currentcolor
+      border-right-width: medium
+      border-right-style: none
+      border-right-color: currentcolor
+      border-bottom-width: medium
+      border-bottom-style: none
+      border-bottom-color: currentcolor
+      border-left-width: medium
+      border-left-style: none
+      border-left-color: currentcolor
+      layout-mode: none
+      width: "0px"
+      height: "0px"
+      border-top-left-radius: "0px"
+      border-top-right-radius: "0px"
+      border-bottom-right-radius: "0px"
+      border-bottom-left-radius: "0px"
+    modifiers: []
+  -
+    id: "00000000-02c7-7000-8000-0000000002c7"
+    parent: "00000000-02c6-7000-8000-0000000002c6"
+    order_key: "12"
+    visible: "true"
+    locked: "false"
+    display_name: ""
+    kind: frame
+    payload:
+      transform: none
+      clipping: frame-bounds
+      background-color: transparent
+      border-top-width: medium
+      border-top-style: none
+      border-top-color: currentcolor
+      border-right-width: medium
+      border-right-style: none
+      border-right-color: currentcolor
+      border-bottom-width: medium
+      border-bottom-style: none
+      border-bottom-color: currentcolor
+      border-left-width: medium
+      border-left-style: none
+      border-left-color: currentcolor
+      layout-mode: none
+      width: "0px"
+      height: "0px"
+      border-top-left-radius: "0px"
+      border-top-right-radius: "0px"
+      border-bottom-right-radius: "0px"
+      border-bottom-left-radius: "0px"
+    modifiers: []

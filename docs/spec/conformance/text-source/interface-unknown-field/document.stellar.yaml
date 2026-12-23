@@ -1,0 +1,11 @@
+format: stellar-document
+schema_version: "4"
+document:
+  id: "00000000-02bd-7000-8000-0000000002bd"
+  display_name: "문서"
+pages:
+  -
+    id: "00000000-02be-7000-8000-0000000002be"
+    display_name: "페이지"
+    views:
+      - "pages/page-432adf379991/view.stellar.yaml"

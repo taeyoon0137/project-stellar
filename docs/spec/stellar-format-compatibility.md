@@ -3,7 +3,7 @@
 - 문서 종류: 규범(normative) 명세와 현재 구현 기록.
 - WBS: XXVIII.2.4
 - 기준 commit: `78a574a` 위의 구현(§2·§4.6·§8의 YAML 항목은 `24728e3`, §2·§4.2·§5의 chunk pointer 스키마·kind·문서
-  ChunkId family 항목은 `ef0a622`에 맞춰 갱신). 형식은 [`stellar-format.md`](stellar-format.md)(이하 "형식 명세"),
+  ChunkId family 항목은 `ef0a622`, §2의 storage 스키마·텍스트 원본·corpus 행과 §4.2·§6·§8·§9는 `58976e0`에 맞춰 갱신). 형식은 [`stellar-format.md`](stellar-format.md)(이하 "형식 명세"),
   보안 한도는 [`stellar-format-security.md`](stellar-format-security.md)(이하 "보안 문서")에 있습니다.
 - 표기: 형식 명세 §0과 같습니다.
 - 이 문서의 정책은 이미 Accepted된 ADR(ADR-0004, ADR-0007, ADR-0008, ADR-0010, ADR-0011, ADR-0012)의
@@ -22,7 +22,7 @@
 |---|---|---|---|---|
 | chunk envelope format version | `.starchunk` header | 1 | `storage::chunk::envelope::CHUNK_FORMAT_VERSION` | 정확히 일치. 아니면 `UnsupportedVersion` |
 | generation manifest format version | `.starmanifest` header | 1 | `storage::generation::manifest::MANIFEST_FORMAT_VERSION` | 정확히 일치. 아니면 `UnsupportedVersion` |
-| storage 문서 스키마 버전 | manifest `schema_version` | 최신 2 | `xtask::migration_fixtures::LATEST_SCHEMA` | 열기에서 비교하지 않음(§4.2) |
+| storage 문서 스키마 버전(제품 schema) | manifest `schema_version` | 1 | `project::migration::PRODUCT_SCHEMA_VERSION`(= `xtask::migration_fixtures::LATEST_SCHEMA`). 제품 step 표 `PRODUCT_STEPS`는 비어 있음 | 열기 판정 `project::migration::decide`: 같으면 편집 가능, 낮고 경로가 있으면 메모리 migration 읽기 전용, 경로가 없거나 높으면 거부(§4.2) |
 | chunk payload 스키마 버전 | chunk pointer `schema_version` | DocumentManifest 1·2·3(payload 내용으로 정함, 형식 명세 §9.2), 그 밖의 문서 chunk 1 | `project::document_io::manifest::DocumentManifestChunk::schema_version`, `project::document_io::DOCUMENT_CHUNK_SCHEMA_VERSION` | DocumentManifest는 payload로 정한 값과 같아야 함. 아니면 `UnsupportedSchema`. 그 밖은 비교하지 않음(§4.2) |
 | content hash 알고리즘 | hash 문자열 prefix | `sha256` | `storage::hash::HashAlgorithm` | 모르는 이름은 `UnknownAlgorithm` |
 | chunk kind code | envelope·pointer `kind` | 7종(초기 6종과 `context-set`) | `storage::chunk::kinds::INITIAL_KINDS` | 읽기에서 pointer kind와 envelope kind가 같아야 함. registry 해석은 열기에서 쓰지 않음(§4.3) |
@@ -31,7 +31,10 @@
 | `stellar.lock.yaml` 스키마 버전 | `schema_version` | 1 | `project::lock::CURRENT_LOCK_SCHEMA_VERSION`(= `dependencies::lock::LOCK_SCHEMA_VERSION`) | 정확히 1. 엄격 정수가 아니면 `InvalidValue`(`InvalidInteger`), 다른 값이면 `InvalidValue`(`UnsupportedVersion`)(ADR-0021) |
 | 복구 스냅샷 버전(앱 로컬) | 첫 `u32` | 1 | `project::recovery_payload::RECOVERY_PAYLOAD_VERSION` | 정확히 일치 |
 | 신뢰 목록 스키마 버전(앱 로컬) | YAML `schema_version` | 1 | `project::trust_store::TRUST_STORE_SCHEMA_VERSION` | 정확히 일치. 아니면 `Schema` 오류 |
-| 텍스트 원본 저장 기록 버전(프로젝트 로컬 cache) | `.stellar/cache/text-source.layout` 첫 줄과 인코더 지문 | 3(인코더 판 `ENCODER_REVISION` 2) | `project::document_io::session::SourceLayout`, 지문 `project::document_io::source_v4::incremental::encoder_fingerprint` | View마다 나뉜 Frame과 묶음 첫 자식을 담음. 첫 줄·인코더 지문·끝 hash가 맞지 않으면(버전 1·2, 판 1 포함) 기록 없음으로 봄(오류 아님). 인코더 출력이 바뀌면 `ENCODER_REVISION`을 올림(ADR-0150 개정) |
+| 텍스트 원본 파일 schema 버전(Git 원본) | 각 `design/**/*.stellar.yaml` 머리 `schema_version` | 쓰기 `"4"`. 식 문장·View 변수·Variant 목록과 새 값 리터럴이 있는 token set·Context·interface·View 파일만 `"5"` | `project::document_io::source_v4::{VERSION, FORMULA_VERSION}`, catalog `CATALOG_VERSION` | 형식마다 받는 값: 문서·Frame·묶음·catalog·추가 문서 목록은 `"4"`, View·token set·Context·interface는 `"4"`·`"5"`(그 파일의 표기와 맞아야 함), 컴포넌트 정의(`stellar-component`)는 `"4"`(쓰기)와 읽기 전용 `"1"`\~`"3"`(`project::document_io::component_source`의 `COMPONENT_VERSION`과 `decode`). 그 밖의 값은 모르는 버전으로 거부. 단일 View v1·v2도 읽기 전용(텍스트 원본 명세) |
+| 텍스트 원본 파일 형식 이름(Git 원본) | 각 파일 머리 `format` | `stellar-document`, `stellar-view`, `stellar-frame`, `stellar-part`, `stellar-component`, `stellar-component-interface`, `stellar-tokens`, `stellar-asset-catalog`, `stellar-context`, `stellar-documents` | `project::document_io::source_v4`의 각 모듈 상수 | 그 자리의 형식과 정확히 같아야 함. 아니면 거부(오독 없음) |
+| 적합성 corpus manifest 형식 | `docs/spec/conformance/manifest.yaml` `schema_version` | 2 | `xtask::conformance::corpus::MANIFEST_SCHEMA_VERSION` | runner는 1·2를 읽음. 1은 텍스트 원본 항목과 `generate`를 담을 수 없음(ADR-0171) |
+| 텍스트 원본 저장 기록 버전(프로젝트 로컬 cache) | `.stellar/cache/text-source.layout` 첫 줄과 인코더 지문 | 4(인코더 판 `ENCODER_REVISION` 2) | `project::document_io::session::SourceLayout`, 지문 `project::document_io::source_v4::incremental::encoder_fingerprint` | View마다 나뉜 Frame과 묶음 첫 자식, 원본 전체 digest 뒤 문서 파일만의 digest(버전 4)를 담음. 첫 줄·인코더 지문·끝 hash가 맞지 않으면(버전 1\~3, 판 1 포함) 기록 없음으로 봄(오류 아님). 인코더 출력이 바뀌면 `ENCODER_REVISION`을 올림(ADR-0150 개정) |
 
 형식 계약인 numeric registry(버전 번호는 아니지만 바꾸면 호환성이 깨짐):
 
@@ -97,14 +100,17 @@ ADR-0009).
 
 | data | 동작 |
 |---|---|
-| manifest `schema_version` = 아무 `u32` | 열기 성공. 값을 비교하지 않습니다(기준 commit에서 99로 재현) |
-| 저장 | base 세대의 `schema_version`을 그대로 씁니다(`project::external_change`) |
+| manifest `schema_version` = 제품 schema(1) | 편집 가능(`SchemaDecision::Current`) |
+| manifest `schema_version` < 제품 schema, 제품 registry에 경로 있음 | `project::saved_project`·`ops::snapshot`(cache에서 읽는 열기)은 메모리에서만 migration한 읽기 전용(`MigrateInMemory`), 앱 창 cache 열기(`runtime::window_session`)는 편집 가능이 아니면 열지 않음. 디스크는 바꾸지 않음. 지금은 제품 step이 없어 도달하지 않음 |
+| manifest `schema_version` < 제품 schema, 경로 없음, 또는 > 제품 schema | 열기 거부(`SchemaRejection::NoPath`·`Newer`). 위 세 경로가 같은 판정 함수를 씀 |
+| 저장 | base 세대가 있으면 그 `schema_version`을 그대로 씀. 없으면 1(형식 명세 §13.1) |
 | migration 목표 < 현재 | `NoPath`(다운그레이드 경로 없음) |
 | migration 목표 > 현재, step 경로 있음 | 새 세대로 변환. 원본 불변 |
 | migration 경로 끊김 | `NoPath { stuck_at, target }`, 아무것도 쓰지 않음 |
 | chunk pointer `schema_version` | DocumentManifest pointer는 payload로 정한 값(1·2·3)과 같아야 하고, 다르거나 1·2·3이 아니면 `UnsupportedSchema`로 읽기 실패(형식 명세 §9.2). 그 밖의 pointer는 읽기에서 비교하지 않습니다. migration step이 바꾸지 않은 pointer의 payload 스키마 버전은 그대로 보존합니다 |
 
-따라서 현재 구현은 기술 아키텍처 §36의 "새 스키마를 구버전에서 편집 금지"를 강제하지 않습니다(§9).
+따라서 제품 schema보다 새 세대는 구버전 앱이 열지 않습니다. 읽기 전용으로 여는 길은 없습니다(manifest에 최소 reader 버전 선언이
+없어 안전한지 알 수 없음, ADR-0077 결정 4). §3의 판정 함수는 여전히 열기 경로가 부르지 않습니다(§9 G2).
 
 ### 4.3 chunk kind
 
@@ -192,8 +198,9 @@ ADR-0009).
 
 | 검증 | 대상 | 고정하는 호환성 |
 |---|---|---|
-| `cargo xtask test-migrations` | `v1-minimal`, `v1-two-views` | storage 스키마 1인 과거 fixture가 등록된 경로(noop v1→v2)로 `LATEST_SCHEMA` = 2에 도달하고 payload snapshot이 기대값과 같음 |
-| `migration_git_fixture.rs` | v1 세대 | migration 뒤 Git 변화가 `design/current` 수정과 새 manifest 추가뿐 |
+| `cargo xtask test-migrations` | `v1-minimal`, `v1-two-views` | storage 스키마 1인 과거 fixture가 제품 registry로 `LATEST_SCHEMA`(= 제품 schema 1)에 도달하고(지금은 step 없음) payload snapshot이 기대값과 같으며 결과가 제품 열기 판정에서 편집 가능 |
+| `migration_git_fixture.rs` | v1 세대 | storage 시험용 noop v1→v2 migration 뒤 Git working tree가 바뀌지 않음(cache는 Git 밖, `git status`가 빔) |
+| conformance corpus `text-source` 항목(`cargo xtask conformance`) | 텍스트 원본 `design` 폴더 | schema `"4"` hex 표기 파일 읽기(`text-source-schema-4-hex`), 모르는 버전 거부, 다시 쓴 bytes(ADR-0171) |
 | `storage::chunk::envelope` `golden_header_bytes_are_fixed` | format 1 header | format version 1 envelope bytes가 바뀌지 않음 |
 | `storage::generation::manifest` `golden_header_layout_is_fixed`, `golden_round_trip` | format 1 manifest | encoder 출력이 형식 명세 §10.1 순서로 직접 조립한 bytes와 같고, decode 뒤 재인코딩이 byte-identical |
 | `storage::chunk::path` `golden_path_for_known_hash` | object 경로 | chunk 경로 형식이 바뀌지 않음 |
@@ -226,7 +233,7 @@ ADR-0009).
 아래는 어떤 ADR도 정하지 않았습니다. 정하려면 새 ADR이 필요합니다.
 
 1. `minimum_reader_version`·`minimum_writer_version`을 디스크 어디에 기록할지(ADR-0011).
-2. 열기 경로가 §3 판정, manifest `schema_version`, chunk kind registry를 언제 적용할지.
+2. 열기 경로가 §3 판정과 chunk kind registry를 언제 적용할지. manifest `schema_version`은 제품 판정(§4.2)으로 적용합니다(ADR-0077 결정 4).
 3. 과거 스키마 버전 지원 기간과, 오래된 migration step을 제거할 수 있는 조건.
 4. 형식 요소를 deprecated로 표시하는 방법(경고, 진단, 문서 표기).
 5. 앱 release 번호와 형식·스키마 버전의 대응, 공개 형식 버전 동결(XXVIII.3.1, XXVIII.3.3).
@@ -238,6 +245,6 @@ ADR-0009).
 | ID | §36 요구 | 현재 구현 |
 |---|---|---|
 | G1 | 프로젝트에 네 버전 기록 | manifest에 `schema_version`만 기록 |
-| G2 | 새 스키마를 구버전에서 편집 금지, 안전한 경우 읽기 전용 | 열기가 스키마 버전과 required kind를 검사하지 않아 구버전 앱이 새 스키마 세대를 편집 가능 상태로 엶 |
-| G3 | 최신 앱은 이전 프로젝트를 결정론적으로 migration | migration 실행기와 fixture runner는 있으나, `run_migration`을 부르는 제품 코드가 없음(호출자는 `xtask::migration_fixtures`와 테스트뿐) |
+| G2 | 새 스키마를 구버전에서 편집 금지, 안전한 경우 읽기 전용 | 새 제품 schema 세대는 열기 판정이 거부함(편집도 읽기도 안 됨, §4.2). 읽기 전용으로 열 근거(최소 reader 버전 선언)가 없음. 모르는 required chunk kind는 열기가 거부하지 않음(§4.3) |
+| G3 | 최신 앱은 이전 프로젝트를 결정론적으로 migration | 열기는 낮은 schema를 메모리에서만 migration한 읽기 전용으로 열고, 디스크 migration은 명시 명령 `stellar migrate`(`ops::migrate`, `run_migration`)만 함. 제품 step이 아직 없음 |
 | G4 | migration 원자적, 실패 시 원본 불변, 자동 다운그레이드·자동 commit 금지 | 충족(§4.2, §6) |

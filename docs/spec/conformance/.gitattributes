@@ -1,0 +1,3 @@
+# text-source-merge-conflict 항목의 입력은 남은 Git 병합 충돌 표시를 일부러 담습니다(텍스트 원본 명세 "읽기 오류와 위치").
+# git diff --check가 그 표시를 남은 충돌로 보지 않게 표시 길이 기준을 늘립니다. 입력 bytes는 바뀌지 않습니다.
+text-source/merge-conflict/** conflict-marker-size=40

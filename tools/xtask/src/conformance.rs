@@ -19,6 +19,7 @@
 pub mod corpus;
 pub mod error_name;
 pub mod external;
+pub mod input;
 pub mod official;
 
 use std::collections::BTreeSet;
@@ -28,9 +29,10 @@ use std::time::Duration;
 use stellar_storage::hash::ContentHash;
 
 use corpus::{
-    decode_hex_text, expected_result_schema, hex_comment_expect, parse_manifest, Corpus, Entry,
-    Expect, Origin,
+    expected_result_schema, hex_comment_expect, parse_manifest, tree_digest, Corpus, Entry, Expect,
+    Origin,
 };
+use input::PreparedInput;
 use official::{Implementation, Official, Outcome};
 
 /// 기본 corpus manifest(저장소 root 기준).
@@ -38,6 +40,9 @@ pub const DEFAULT_MANIFEST: &str = "docs/spec/conformance/manifest.yaml";
 
 /// 입력 파일을 두는 corpus 하위 디렉터리.
 pub const INPUT_DIRS: [&str; 2] = ["binary", "yaml"];
+
+/// 디렉터리 입력(`text-source`)을 두는 corpus 하위 디렉터리. 바로 아래 항목은 모두 어떤 항목의 입력 디렉터리입니다.
+pub const DIRECTORY_INPUT_DIR: &str = "text-source";
 
 /// 항목 하나의 판정.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,16 +116,10 @@ pub fn judge(entry: &Entry, outcome: &Outcome, strict_error_names: bool) -> Vec<
     failures
 }
 
-/// 항목 입력 bytes(binary는 `.hex`를 푼 bytes).
-pub fn entry_input(corpus: &Corpus, entry: &Entry) -> Result<Vec<u8>, String> {
-    let path = corpus.dir.join(&entry.file);
-    let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", entry.file))?;
-    if entry.target.is_binary() {
-        let text = String::from_utf8(raw).map_err(|_| format!("{}: UTF-8이 아님", entry.file))?;
-        decode_hex_text(&text).map_err(|e| format!("{}: {e}", entry.file))
-    } else {
-        Ok(raw)
-    }
+/// 항목 입력: binary는 `.hex`를 푼 bytes, YAML은 파일 bytes, 디렉터리 대상은 `generate`까지 만든 임시 사본
+/// ([`input::prepare`]).
+pub fn entry_input(corpus: &Corpus, entry: &Entry) -> Result<PreparedInput, String> {
+    input::prepare(corpus, entry)
 }
 
 /// corpus 파일 무결성(README §7의 3~6)을 검사합니다.
@@ -131,6 +130,14 @@ pub fn check_corpus_files(corpus: &Corpus, repo_root: &Path) -> Vec<String> {
     for entry in &corpus.entries {
         referenced.insert(PathBuf::from(&entry.file));
         let path = corpus.dir.join(&entry.file);
+        if entry.target.is_directory() {
+            match tree_digest(&path) {
+                Ok(digest) if digest == entry.sha256 => {}
+                Ok(_) => errors.push(format!("{}: sha256이 디렉터리 digest와 다름", entry.id)),
+                Err(e) => errors.push(format!("{}: 입력 디렉터리를 읽지 못함({e})", entry.id)),
+            }
+            continue;
+        }
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -186,6 +193,28 @@ pub fn check_corpus_files(corpus: &Corpus, repo_root: &Path) -> Vec<String> {
             }
         }
     }
+    // 디렉터리 입력 폴더 바로 아래 항목은 모두 어떤 항목의 입력 디렉터리임.
+    if let Ok(read) = std::fs::read_dir(corpus.dir.join(DIRECTORY_INPUT_DIR)) {
+        let mut names: Vec<(String, bool)> = read
+            .filter_map(Result::ok)
+            .map(|e| {
+                let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                (e.file_name().to_string_lossy().into_owned(), is_dir)
+            })
+            .collect();
+        names.sort();
+        for (name, is_dir) in names {
+            let relative = PathBuf::from(DIRECTORY_INPUT_DIR).join(&name);
+            if !is_dir {
+                errors.push(format!("{}: 디렉터리가 아닌 항목", relative.display()));
+            } else if !referenced.contains(&relative) {
+                errors.push(format!(
+                    "{}: 어떤 항목에도 없는 입력 디렉터리",
+                    relative.display()
+                ));
+            }
+        }
+    }
     // seed 디렉터리(`fuzz_corpus/` 아래)의 모든 파일은 복사했거나 excluded에 있음.
     let excluded: BTreeSet<String> = corpus.excluded.iter().map(|e| e.source.clone()).collect();
     for source in &excluded {
@@ -227,7 +256,7 @@ pub fn run_corpus(corpus: &Corpus, implementation: &dyn Implementation) -> Vec<E
         .iter()
         .map(|entry| {
             let outcome = match entry_input(corpus, entry) {
-                Ok(input) => implementation.run(entry.target, &input),
+                Ok(input) => implementation.run(entry.target, input.as_input()),
                 Err(e) => Outcome::Failed(e),
             };
             let failures = judge(entry, &outcome, implementation.strict_error_names());
@@ -289,7 +318,7 @@ pub fn bless_manifest(text: &str, dir: &Path) -> Result<(String, Vec<String>), V
     let mut errors = Vec::new();
     for (entry, item) in corpus.entries.iter().zip(items.iter_mut()) {
         let outcome = match entry_input(&corpus, entry) {
-            Ok(input) => Official.run(entry.target, &input),
+            Ok(input) => Official.run(entry.target, input.as_input()),
             Err(e) => Outcome::Failed(e),
         };
         if let Some(reason) = outcome.undecided_reason() {

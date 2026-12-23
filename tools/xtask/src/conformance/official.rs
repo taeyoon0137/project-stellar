@@ -1,10 +1,11 @@
-//! reader·writer 구현 경계와 공식 구현 (XXVIII.2.2, ADR-0144 결정 1).
+//! reader·writer 구현 경계와 공식 구현 (XXVIII.2.2, ADR-0144 결정 1, ADR-0171).
 //!
-//! [`Implementation`]은 corpus runner가 부르는 경계입니다. 입력 하나를 대상 형식의 reader로 읽고, 받아들였으면
-//! writer로 다시 써서 입력과 같은 bytes인지 돌려줍니다. [`Official`]은 저장소의 제품 reader·writer를 그대로
-//! 부릅니다(판정 절차는 `docs/spec/conformance/README.md` §5.1). 다른 구현은 [`super::external`]의 실행 파일
-//! 규약으로 붙입니다.
+//! [`Implementation`]은 corpus runner가 부르는 경계입니다. 입력 하나([`Input`]: 파일 bytes 또는 디렉터리)를 대상
+//! 형식의 reader로 읽고, 받아들였으면 writer로 다시 써서 입력과 같은 bytes인지 돌려줍니다. [`Official`]은 저장소의
+//! 제품 reader·writer를 그대로 부릅니다(판정 절차는 `docs/spec/conformance/README.md` §5.1). 다른 구현은
+//! [`super::external`]의 실행 파일 규약으로 붙입니다.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -13,6 +14,12 @@ use stellar_document::definitions::DocumentDefinition;
 use stellar_document::modifier::ModifierStack;
 use stellar_document::record_codec::SubtreeRecords;
 use stellar_project::document_io::manifest::DocumentManifestChunk;
+use stellar_project::document_io::session::{
+    decode_source_with_extras, read_source_dir, SourceBase, SourceFiles,
+};
+use stellar_project::document_io::source_v4::{documents, project};
+use stellar_project::document_io::text_source::TextSourceError;
+use stellar_project::external_change::source::diagnose;
 use stellar_project::lock::Lockfile;
 use stellar_project::manifest::Manifest;
 use stellar_project::yaml::load_restricted;
@@ -55,6 +62,15 @@ impl Outcome {
     }
 }
 
+/// 구현에 넘기는 입력 하나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input<'a> {
+    /// 파일 bytes(binary 대상은 `.hex`를 푼 bytes, YAML 대상은 파일 bytes 그대로).
+    Bytes(&'a [u8]),
+    /// 디렉터리(`text-source`: `design` 폴더 하나). runner가 만든 임시 사본이라 구현이 바꿔도 corpus는 그대로입니다.
+    Directory(&'a Path),
+}
+
 /// reader·writer 구현.
 pub trait Implementation {
     /// 보고서에 쓰는 이름.
@@ -64,8 +80,8 @@ pub trait Implementation {
     /// 맞으면 됩니다(README §5.2: 이름 자체는 형식 계약이 아님).
     fn strict_error_names(&self) -> bool;
 
-    /// 입력 bytes를 대상 형식으로 판정합니다.
-    fn run(&self, target: Target, input: &[u8]) -> Outcome;
+    /// 입력 하나를 대상 형식으로 판정합니다.
+    fn run(&self, target: Target, input: Input<'_>) -> Outcome;
 }
 
 /// 저장소 제품 reader·writer.
@@ -297,6 +313,56 @@ impl Official {
     }
 }
 
+/// 텍스트 원본 읽기 오류의 corpus 이름(README §5.2): 진단 code와 위치 `<code>@<경로>[:<줄>[:<열>]]`, 위치가 없으면
+/// code만. 진단은 열기·외부 변경과 같은 함수(`external_change::source::diagnose`)로 만듭니다. `files`는 읽은 원본 파일
+/// 집합이고, 목록·크기 단계에서 읽기가 실패했으면 비어 있습니다.
+pub fn text_source_error_name(files: &BTreeMap<String, String>, error: &TextSourceError) -> String {
+    let diagnostic = diagnose(files, &BTreeSet::new(), error);
+    let mut name = diagnostic.code.to_owned();
+    if let Some(path) = &diagnostic.path {
+        name.push('@');
+        name.push_str(path);
+        if let Some(line) = diagnostic.line {
+            name.push_str(&format!(":{line}"));
+            if let Some(column) = diagnostic.column {
+                name.push_str(&format!(":{column}"));
+            }
+        }
+    }
+    name
+}
+
+impl Official {
+    /// `design` 폴더 하나(README §5.1 `text-source`): `stellar text-source check-project`와 같은 원본 집합
+    /// (`style-defaults/`·AppleDouble 파일 제외)과 검증으로 읽고, 받아들였으면 첫 문서·프로젝트 의미와 추가 root 문서를
+    /// 다시 써서 읽은 원본 파일 집합과 경로·bytes가 모두 같은지 봅니다. 프로젝트 열기(`session::read_source`)가 그 앞에
+    /// 하는 문서 파일 없음 판정(ADR-0152 결정 4)은 하지 않습니다(ADR-0171 결정 1).
+    fn text_source(design: &Path) -> Outcome {
+        let empty = BTreeMap::new();
+        let files = match read_source_dir(design) {
+            Ok(files) => files,
+            Err(e) => return Outcome::Rejected(text_source_error_name(&empty, &e)),
+        };
+        let source = SourceFiles {
+            base: SourceBase::of(&files),
+            files,
+        };
+        let (decoded, extras) = match decode_source_with_extras(&source) {
+            Ok(decoded) => decoded,
+            Err(e) => return Outcome::Rejected(text_source_error_name(&source.files, &e)),
+        };
+        let mut written = match project::encode(&decoded) {
+            Ok(encoded) => encoded.files,
+            Err(e) => return Outcome::Failed(format!("재인코딩: {e}")),
+        };
+        match documents::encode(decoded.document.document_id(), &extras) {
+            Ok(more) => written.extend(more),
+            Err(e) => return Outcome::Failed(format!("추가 root 문서 재인코딩: {e}")),
+        }
+        accepted(written == source.files)
+    }
+}
+
 impl Implementation for Official {
     fn name(&self) -> String {
         "official".to_owned()
@@ -306,7 +372,17 @@ impl Implementation for Official {
         true
     }
 
-    fn run(&self, target: Target, input: &[u8]) -> Outcome {
+    fn run(&self, target: Target, input: Input<'_>) -> Outcome {
+        let input = match (target.is_directory(), input) {
+            (true, Input::Directory(dir)) => return Official::text_source(dir),
+            (false, Input::Bytes(bytes)) => bytes,
+            (_, input) => {
+                return Outcome::Failed(format!(
+                    "{} 대상에 맞지 않는 입력 {input:?}",
+                    target.as_str()
+                ))
+            }
+        };
         match target {
             Target::ChunkFile => Official::chunk_file(input),
             Target::Envelope => Official::envelope(input),
@@ -321,6 +397,7 @@ impl Implementation for Official {
             Target::RestrictedYaml => Official::restricted_yaml(input),
             Target::StellarYaml => Official::stellar_yaml(input),
             Target::StellarLockYaml => Official::stellar_lock_yaml(input),
+            Target::TextSource => unreachable!("디렉터리 대상은 위에서 판정합니다"),
         }
     }
 }

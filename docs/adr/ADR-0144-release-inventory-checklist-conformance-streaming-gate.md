@@ -275,3 +275,19 @@ Accepted (2026-11-24). engine lane `release-inventory`의 결정입니다. 계�
 2026-12-16 [앱 내 세션·외부 MCP·스킬을 첫 출시에 포함한 결정](ADR-0005-agent-tool-layers.md#initial-release "제품 범위와 기존 권한 경계")에 따라 [기존 비노출 판정](#release-feature-inventory-xvi118 "기능별 링크 상태와 실행 파일 확인 방식")을 변경합니다. 현재 검사기는 두 기능이 꺼져 있어야 통과하므로 과거 결과로 첫 출시를 승인할 수 없습니다.
 
 [전환 작업](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#agent-release "출시 후보 번들과 증빙의 변경 순서")에서 실제 앱의 패널과 번들된 MCP 브리지, 사용 가능한 작업 스킬을 확인합니다. 앱에 들어갈 필수 기능과 여전히 제외할 기능을 각각 검증해야 합니다. 에이전트 지원을 이유로 별도 터미널·플러그인 등의 노출을 허용하지 않습니다. 사용자 컴퓨터에 외부 스킬이 설치되어 있어야 한다는 조건도 두지 않습니다. 이 개정은 판정 기준을 정하며 검사기와 번들 전환은 아직 미완료입니다.
+
+## 개정(2026-12-01, spec-conformance: 텍스트 원본 대상)
+
+[ADR-0171](ADR-0171-text-source-conformance-corpus-and-spec-alignment.md)이 결정 1·2·3을 넓힙니다.
+
+1. **runner 경계.** 결정 1의 `Implementation::run(target, input)`의 입력은 `Input`(파일 bytes 또는 디렉터리)입니다. Git 원본인
+   텍스트 원본 대상 `text-source`는 `design` 폴더 하나를 입력으로 받고, runner가 corpus 디렉터리를 임시 사본으로 만들어 넘깁니다.
+   외부 실행 파일 규약은 `<exe> <target> <입력 경로>` 그대로이며 `text-source`의 입력 경로는 그 폴더입니다.
+2. **기대 결과 schema.** 결정 2의 schema는 manifest 형식 2(`stellar.conformance-expected-result.v2`)입니다. 디렉터리 항목의
+   `sha256`은 디렉터리 digest, 새 항목 키 `generate`(디렉터리 대상만)는 저장소에 둘 수 없는 입력(sparse 0x00 파일, symlink,
+   macOS 도구가 메타데이터로 다루는 `._` 이름 파일)을 임시 사본에 만드는 지시입니다. 디렉터리 항목은 `origin: generated`만
+   받습니다. runner는 형식 1도 읽습니다.
+3. **오류 이름.** 결정 3의 `Debug` 규칙은 `text-source`에 쓰지 않습니다. 그 대상의 이름은 열기 진단의 code와 위치
+   `<code>@<경로>[:<줄>[:<열>]]`입니다.
+
+- 호환성: 파일 대상의 경계·규약·이름은 그대로입니다. `baseline_commit`은 `58976e0`입니다.

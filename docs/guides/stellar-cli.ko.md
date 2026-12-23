@@ -431,6 +431,10 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
   `worker`로 읽습니다.
 - 검사의 worker 메모리 상한은 PNG 해석 상한에서 계산합니다. 그래서 해석 상한 안의 이미지(최대 8192×8192 16-bit RGBA
   등)는 worker 메모리 상한으로 거부되지 않습니다.
+- 최적화 없는(debug) build의 worker는 경계 크기 이미지(8192×8192 16-bit RGBA)의 검사가 시간 상한(10초)을 넘겨
+  `png-rejected`가 될 수 있습니다. debug `stellar`를 쓸 때는 `STELLAR_PARSER_WORKER`에 release worker
+  (`cargo build --release -p stellar-parser-worker`로 만든 `target/release/stellar-parser-worker`의 절대 경로)를 지정합니다.
+  release `stellar`는 같은 폴더의 release worker를 씁니다.
 - `web|styles|swiftui|appkit|compose`는 `--out-dir`이 없으면 지금처럼 JSON에 생성 결과를 담습니다. `--out-dir`이 있으면
   같은 생성 결과를 생성 파일(`index.html`, `styles.js`, `StellarView.swift`, `stellar/generated/StellarView.kt`)로 씁니다.
   `export styles --out-dir`는 `--target react-native`만 받습니다(Web CSS는 `export web`의 `index.html`에 있음).
