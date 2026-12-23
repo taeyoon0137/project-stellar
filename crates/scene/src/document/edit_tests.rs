@@ -19,9 +19,10 @@ use stellar_core_types::property::PropertyPath;
 use stellar_core_types::reference::{ComponentRef, NodeRef};
 use stellar_core_types::value::FiniteF32;
 use stellar_document::component::definition::{
-    ComponentDefinition, DefinitionNode, DefinitionTree,
+    ComponentDefinition, ComponentSlotId, DefinitionNode, DefinitionTree,
 };
-use stellar_document::component::instance::ComponentInstancePayload;
+use stellar_document::component::instance::{ComponentInstancePayload, SlotOverride};
+use stellar_document::component::slot::{ComponentSlot, SlotCardinality};
 use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
 use stellar_document::fragment::FragmentPayload;
 use stellar_document::frame::FramePayload;
@@ -127,11 +128,23 @@ fn library() -> (ComponentLibrary, ComponentRef) {
         frame(20., 10., 30., 10.),
     ))
     .unwrap();
+    let slot = ComponentSlotId::new(sid(504));
+    let mut definition =
+        ComponentDefinition::new(sid(500), "버튼".to_string(), NodeRef::new(sid(501)));
+    definition.add_slot(slot).unwrap();
     let mut library = ComponentLibrary::new();
+    library.insert(definition, tree).unwrap();
+    let host = NodeRef::new(sid(503));
     library
-        .insert(
-            ComponentDefinition::new(sid(500), "버튼".to_string(), NodeRef::new(sid(501))),
-            tree,
+        .add_slot(
+            component,
+            ComponentSlot::new(
+                slot,
+                host,
+                [NodeKind::Shape],
+                SlotCardinality::unbounded(),
+                Vec::new(),
+            ),
         )
         .unwrap();
     (library, component)
@@ -437,7 +450,11 @@ struct Session {
 
 impl Session {
     fn new(component: ComponentRef, library: &ComponentLibrary) -> Session {
-        let state = DocumentState::new(world(component));
+        Session::of(world(component), library)
+    }
+
+    fn of(model: DocumentModel, library: &ComponentLibrary) -> Session {
+        let state = DocumentState::new(model);
         let variant = VariantOverrideSet::new();
         let built =
             document_scene_source(state.model(), sid(10), options(library, &variant)).unwrap();
@@ -766,4 +783,97 @@ fn boolean_modifier(host: StableId, operands: &[u64]) -> ModifierEntry {
             operands: operands.iter().map(|n| NodeRef::new(sid(*n))).collect(),
         },
     }
+}
+
+#[test]
+fn slot_content_keeps_its_own_style_place_and_text() {
+    let (library, component) = library();
+    let mut model = world(component);
+    // Slot content of instance 15: shape 70 cut by shape 71, instance 72 and text 73.
+    let content = [70, 71, 72, 73].map(sid).to_vec();
+    let mut payload = ComponentInstancePayload::new(component);
+    payload.set_slot_override(
+        ComponentSlotId::new(sid(504)),
+        SlotOverride::new(content).unwrap(),
+    );
+    model
+        .set_payload(sid(15), NodePayload::ComponentInstance(payload))
+        .unwrap();
+    let nested = NodePayload::ComponentInstance(ComponentInstancePayload::new(component));
+    for (n, key, payload) in [
+        (70, 0x10, rectangle(20., 20.)),
+        (71, 0x20, rectangle(5., 5.)),
+        (72, 0x30, nested),
+        (73, 0x40, NodePayload::Text(TextPayload::empty(0))),
+    ] {
+        model.insert_node(record(n, 15, key, payload)).unwrap();
+        let mut stack = ModifierStack::new(sid(n));
+        stack.insert(transform_modifier(n, n as f32)).unwrap();
+        if n == 70 {
+            let color = Color::new(ColorSpace::Srgb, 1.0, 0.0, 0.0, 1.0).unwrap();
+            stack
+                .insert(ModifierEntry {
+                    id: ModifierId::new(sid(30_070)),
+                    order: OrderKey::from_bytes(vec![0x50]).unwrap(),
+                    kind: ModifierKind::Fill,
+                    enabled: true,
+                    payload: ModifierPayload::Fill { color },
+                })
+                .unwrap();
+            stack.insert(boolean_modifier(sid(70), &[71])).unwrap();
+        }
+        model.set_modifier_stack(stack).unwrap();
+    }
+
+    let mut session = Session::of(model, &library);
+    let source = &session.built.source;
+    let shape = source.get(SceneKey::node(sid(70))).unwrap();
+    let input = shape.kind.node_input().unwrap();
+    assert_eq!(input.transform, translate(70., 7.));
+    assert_eq!(input.paint.fills.len(), 1);
+    assert_eq!(shape.boolean.as_ref().unwrap().operands.len(), 1);
+    assert!(source.get(SceneKey::node(sid(71))).is_none());
+    let nested = source.get(SceneKey::virtual_node(&[sid(72)], sid(501)));
+    let nested = nested.unwrap().kind.node_input().unwrap();
+    assert_eq!(nested.transform, translate(72., 7.));
+    // Only the text is missing, because this conversion has no Text hook.
+    let text = SceneKey::node(sid(73));
+    assert_eq!(
+        session.built.skipped,
+        BTreeMap::from([(text, SkipReason::Text)])
+    );
+    let mut hook = |id, _: &TextPayload, stack: Option<&ModifierStack>, _, _| {
+        Some(TextInput {
+            node: NodeInput::new(id, shape_style(stack)?.transform),
+            layout: crate::node::TextLayoutKey::from_bytes(id.to_bytes()),
+            size: Size2::new(1., 1.).ok()?,
+        })
+    };
+    let with_text = document_scene_source(
+        session.state.model(),
+        sid(10),
+        SceneSourceOptions {
+            text: Some(&mut hook),
+            ..options(&library, &session.variant)
+        },
+    )
+    .unwrap();
+    let input = with_text.source.get(text).unwrap().kind.node_input();
+    assert_eq!(input.unwrap().transform, translate(73., 7.));
+
+    // A Variant hides the shape, then an edit moves the operand. Both match a full conversion.
+    let path = PropertyPath::with_keys(sid(70), vec![node_keys::VISIBLE]);
+    session
+        .variant
+        .set_property(path, TypedValue::Boolean(false));
+    session.run(Vec::new(), 0, &library, "variant").unwrap();
+    session.check(&library, "variant");
+    let shape = session.built.source.get(SceneKey::node(sid(70))).unwrap();
+    assert!(!shape.kind.node_input().unwrap().visible);
+    let remove = Command::RemoveModifier(RemoveModifier {
+        node: sid(71),
+        modifier: transform_modifier(71, 0.).id,
+    });
+    session.run(vec![remove], 1, &library, "operand").unwrap();
+    session.check(&library, "operand");
 }
