@@ -160,9 +160,9 @@ pub const APPLY_COMMANDS: ToolDef = ToolDef {
 pub const FLOW_HANDOFF: ToolDef = ToolDef {
     name: "document.flow_handoff",
     title: "Flow handoff",
-    description: "저장된 Flow 목록을 페이지로 읽습니다. flow를 주면 그 Flow의 원본을, scenario까지 주면 기대와 실제 방문의 비교를 돌려줍니다. visit는 0부터 세는 방문 번호로 표시할 줄만 좁힙니다(실행하거나 쓰지 않음)",
+    description: "저장된 Flow 목록을 페이지로 읽습니다. flow를 주면 그 Flow의 원본을, scenario까지 주면 기대와 실제 방문의 비교를 돌려줍니다. visit는 0부터 세는 방문 번호로 표시할 줄만 좁힙니다. expected_sources에 앞선 비교의 sources를 넣으면 그 뒤 바뀐 Flow가 있을 때 stale로 거부합니다(실행하거나 쓰지 않음)",
     input_schema: concat!(
-        r#"{"type":"object","additionalProperties":false,"properties":{"flow":{"type":"string"},"scenario":{"type":"string"},"visit":{"type":"integer","minimum":0},"#,
+        r#"{"type":"object","additionalProperties":false,"properties":{"flow":{"type":"string"},"scenario":{"type":"string"},"visit":{"type":"integer","minimum":0},"expected_sources":{"type":"array","minItems":1,"items":{"type":"object","required":["flow","hash"],"properties":{"flow":{"type":"string"},"path":{"type":"string"},"hash":{"type":"string"}}}},"#,
         page_args!(),
         r#"}}"#
     ),
