@@ -12,6 +12,7 @@
 //! 경계를 넘지 않고 정수 handle·고정 POD 구조체·버전형 바이트만 씁니다. `AppRuntime`(document
 //! thread)은 handle의 첫 프로젝트·문서 요청에서 시작합니다.
 
+mod agent_connections;
 pub mod canvas;
 mod canvas_gesture;
 mod canvas_text;

@@ -399,6 +399,21 @@ StellarStatus stellar_window_session_open(uint64_t handle, uint64_t project, uin
  * PROJECT_TRUST event: request u64, project u64, trusted u8. */
 StellarStatus stellar_project_trust(uint64_t handle, uint64_t project, uint32_t action, uint64_t *out_request);
 
+/* External agent connections of a window. Both calls wait for the document thread: call them from a worker thread.
+ * The list is UTF-8 JSON without a NUL terminator:
+ *   {"trusted":bool,"connections":[{"id":string,"name":string,"state":string,"proposals":string}]}
+ * state is pending, approved or refused. proposals is not-requested, pending, allowed or refused. name is what the
+ * client reported and does not identify it. out_len always gets the full length. A null buf only asks for it. */
+StellarStatus stellar_window_agent_connections(uint64_t handle, uint64_t session, uint8_t *buf, size_t capacity, size_t *out_len);
+#define STELLAR_AGENT_CONNECTION_APPROVE 1          /* a waiting connection, for reading only */
+#define STELLAR_AGENT_CONNECTION_REFUSE 2           /* a waiting connection */
+#define STELLAR_AGENT_CONNECTION_ALLOW_PROPOSALS 3  /* an approved connection may ask for a lock and propose changes */
+#define STELLAR_AGENT_CONNECTION_REFUSE_PROPOSALS 4 /* a waiting request to propose changes */
+#define STELLAR_AGENT_CONNECTION_REVOKE 5           /* ends the session, its lock and all its permissions */
+/* Applies one decision to the connection with this StableId. APPROVE and ALLOW_PROPOSALS need a trusted project. A
+ * failure changes nothing and sets stellar_last_error. QUEUE_FULL can be retried. */
+StellarStatus stellar_window_agent_connection_decide(uint64_t handle, uint64_t session, const uint8_t connection[16], uint32_t decision);
+
 /* 창 session 닫기를 요청합니다(문서 state·history·선택 폐기, 저장하지 않음). */
 StellarStatus stellar_window_session_close(uint64_t handle, uint64_t session, uint64_t *out_request);
 

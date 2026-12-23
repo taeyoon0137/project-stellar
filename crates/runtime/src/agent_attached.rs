@@ -135,6 +135,8 @@ impl AttachedHost for AppAgentHost {
         permission: Permission,
     ) -> Result<(), HostRefusal> {
         let bound = self.connections.get(&connection).ok_or(UNBOUND)?;
+        // The document thread decides for an external connection when it handles the request (ADR-0224). Looking the
+        // permission up here could fail while the app is busy and make a known tool look unknown.
         let Some(mode) = bound.mode else {
             return Ok(());
         };
@@ -182,6 +184,7 @@ pub fn refusal(error: &AgentIoError) -> HostRefusal {
         AgentIoError::ConnectionNotApproved(state) => {
             verdict_refusal(Verdict::of_connection(*state).unwrap_or(Verdict::ConnectionPending))
         }
+        AgentIoError::Refused(verdict) => verdict_refusal(*verdict),
         AgentIoError::Edit(e) => edit_refusal(e),
     }
 }

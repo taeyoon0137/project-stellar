@@ -39,7 +39,11 @@ use stellar_commands::agent_revert::RevertItem;
 use stellar_commands::agent_sink::AppliedRevert;
 use stellar_commands::id::CommandId;
 use stellar_commands::lock::lease::{LeaseId, LeaseTable};
+use stellar_commands::state::DocumentState;
 use stellar_commands::transaction::CommandTransaction;
+use stellar_core_types::ids::StableId;
+use stellar_document::definitions::DocumentDefinition;
+use stellar_document::model::DocumentModel;
 use stellar_history::agent::{AgentEntryLabels, WindowAgentHistory};
 use stellar_ops::revision::{ProjectRevision, StyleDefaultsKey};
 use stellar_ops::snapshot::text_revision;
@@ -68,6 +72,8 @@ pub struct WindowAgentEdit {
     pub(crate) leases: Option<AgentEditLeases>,
     /// 앱이 시작한 세션(agent-host AgentSession)과 편집 세션 id 대응(ADR-0124 결정 1).
     pub(crate) hosted: crate::agent_session::HostedSessions,
+    /// Live sessions of external bridge connections and the name each client reported (ADR-0224).
+    pub(crate) external: std::collections::BTreeMap<AgentSessionId, String>,
     /// 직접 파일 편집 경고 기록(XIX.8.2, ADR-0139 결정 3).
     pub(crate) direct_edit: crate::agent_direct_edit::DirectEditState,
     /// 판정으로 닫힌 lease 요청(사용자 거부, 겹침, 대기 상한). 승인 대기 tool 호출이 결과를 읽습니다(XIX.9.5).
@@ -283,6 +289,9 @@ impl<'a> AgentWindow<'a> {
             .sessions
             .start(id, key.clone(), origin, name, now_ms)
             .map_err(AgentEditError::Session)?;
+        if origin == SessionOrigin::ExternalClient {
+            self.agent.external.insert(id, name.to_string());
+        }
         Ok(self.agent.permissions.connect(key))
     }
 
@@ -521,9 +530,48 @@ impl<'a> AgentWindow<'a> {
             // 편집을 요청한 적 없는 세션도 같은 절차로 끝냅니다(권한 폐기·진단).
             self.agent.leases_mut(self.session)?;
         }
-        split!(self, |sessions, ctx, sink| sessions
+        // A window without a document has no batch to confirm, but the session's permissions still have to end.
+        let mut blank;
+        let doc = match self.session.document.as_mut() {
+            Some(document) => &mut document.state,
+            None => {
+                blank = DocumentState::new(DocumentModel::new(DocumentDefinition::new(
+                    StableId::NIL,
+                    String::new(),
+                )));
+                &mut blank
+            }
+        };
+        let agent = &mut *self.agent;
+        let mut ctx = SessionContext {
+            leases: agent.leases.as_mut().ok_or(AgentEditError::NoDocument)?,
+            permissions: &mut agent.permissions,
+            provenance: &mut agent.provenance,
+        };
+        let mut sink = WindowAgentHistory {
+            window: &mut self.session.history,
+            doc,
+            labels: &mut agent.labels,
+        };
+        let report = agent
+            .sessions
             .end(id, reason, &mut ctx, &mut sink, entry_id, now_ms)
-            .map_err(AgentEditError::Session))
+            .map_err(AgentEditError::Session)?;
+        agent.external.remove(&id);
+        Ok(report)
+    }
+
+    /// Ends an external connection's session. The connection keeps no permission even if settling its edit fails.
+    pub(crate) fn end_external(
+        &mut self,
+        id: AgentSessionId,
+        reason: EndReason,
+        entry_id: CommandId,
+    ) -> Result<SessionEndReport, AgentEditError> {
+        let key = self.permission_key(id);
+        let report = self.end(id, reason, entry_id, monotonic_ms());
+        self.agent.permissions.end_session(&key);
+        report
     }
 
     /// bridge 연결 종료(외부 클라이언트 세션은 종료 절차, 앱 시작 세션은 유지).
@@ -533,6 +581,11 @@ impl<'a> AgentWindow<'a> {
         entry_id: CommandId,
         now_ms: u64,
     ) -> Result<Option<SessionEndReport>, AgentEditError> {
+        if self.agent.external.contains_key(&id) {
+            return self
+                .end_external(id, EndReason::McpDisconnected, entry_id)
+                .map(Some);
+        }
         if self.agent.leases.is_none() {
             self.agent.leases_mut(self.session)?;
         }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use stellar_agent_edit::agent_history::SessionOrigin;
 use stellar_agent_edit::lease::LeaseTargets;
-use stellar_agent_edit::permission::{AgentSessionId, ConnectionApproval};
+use stellar_agent_edit::permission::AgentSessionId;
 use stellar_agent_edit::provenance::UserUiAction;
 use stellar_commands::id::CommandId;
 use stellar_commands::lock::lease::LeaseId;
@@ -13,6 +13,7 @@ use stellar_ops::apply::CommandInput;
 use stellar_ops::revision::ProjectRevision;
 
 use super::*;
+use crate::app::agent_connections::ConnectionDecision;
 use crate::app::AppRuntime;
 use crate::app_window_tests::{open_project, open_window};
 use crate::window_session::test_fixtures::{locks_at, saved_project, sid, TempDir};
@@ -64,6 +65,7 @@ fn app(tag: &str) -> App {
     let app = AppRuntime::start().unwrap();
     let owner = open_project(&app, project.path());
     let (window, _, _) = open_window(&app, owner);
+    app.trust_in(owner, locks.path());
     let dir = locks.path().to_path_buf();
     let mut ticket = app
         .with_agent_edit(window, move |agent| {
@@ -92,20 +94,13 @@ fn base(app: &App) -> ProjectRevision {
 
 /// 사용자가 첫 연결을 승인합니다(앱 UI 경로).
 fn approve_connection(app: &App, session: AgentSessionId) {
-    let mut ticket = app
-        .app
-        .with_agent_edit(app.window, move |agent| {
-            let key = agent.permission_key(session);
-            agent
-                .agent
-                .permissions_mut(UserUiAction::from_user_interface())
-                .respond_connection(&key, true)
-        })
-        .unwrap();
-    assert_eq!(
-        ticket.wait_timeout(WAIT).unwrap().unwrap().unwrap(),
-        Ok(ConnectionApproval::Approved)
-    );
+    let connections = app.app.agent_connections(app.window);
+    for decision in [
+        ConnectionDecision::Approve,
+        ConnectionDecision::AllowProposals,
+    ] {
+        assert_eq!(connections.decide(session.0, decision), Ok(()));
+    }
 }
 
 /// `until`이 참이 될 때까지 최대 [`WAIT`] 기다립니다.

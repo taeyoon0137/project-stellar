@@ -32,7 +32,10 @@ use stellar_agent_edit::agent_history::{
 };
 use stellar_agent_edit::attached::edit::{decode_proposal, AttachedEditError, DecodedProposal};
 use stellar_agent_edit::lease::{LeaseState, LeaseTargets};
-use stellar_agent_edit::permission::{AgentSessionId, ConnectionApproval};
+use stellar_agent_edit::permission::{
+    AgentSessionId, BackendPolicy, Confirmation, ConnectionApproval, Permission,
+};
+use stellar_agent_edit::verdict::Verdict;
 use stellar_agent_host::session::SessionEvent;
 use stellar_commands::id::CommandId;
 use stellar_commands::lock::lease::LeaseId;
@@ -173,6 +176,9 @@ pub enum AgentIoError {
     Edit(AgentEditError),
     /// 그 세션의 첫 연결 승인이 아직 없거나 거부됐습니다(XIX.3.3, ADR-0124 결정 3). lease 요청·제안을 받지 않습니다.
     ConnectionNotApproved(ConnectionApproval),
+    /// The external connection may not propose changes: the project is not trusted, or the user has not allowed
+    /// proposals for this connection (ADR-0224).
+    Refused(Verdict),
 }
 
 impl std::fmt::Display for AgentIoError {
@@ -188,6 +194,7 @@ impl std::fmt::Display for AgentIoError {
             AgentIoError::ConnectionNotApproved(state) => {
                 write!(f, "에이전트 연결이 승인되지 않았습니다({state:?})")
             }
+            AgentIoError::Refused(verdict) => f.write_str(verdict.code()),
         }
     }
 }
@@ -318,12 +325,45 @@ fn require_connection(
     }
 }
 
-/// document thread job 안에서 검증된 요청을 처리합니다.
-fn run(window: &mut AgentWindow<'_>, prepared: Prepared) -> Result<AgentReply, AgentIoError> {
+/// Approving an external connection allows reading only. Before it may lock or propose anything, the project must still be
+/// trusted and the user must allow proposals for this connection (ADR-0093, ADR-0224). The first attempt asks the user.
+/// The mode the user chose bounds a session the app started, so it needs no second confirmation.
+fn require_proposals(
+    window: &mut AgentWindow<'_>,
+    session: AgentSessionId,
+    trusted: bool,
+) -> Result<(), AgentIoError> {
+    require_connection(window, session)?;
+    if !window.agent().external.contains_key(&session) {
+        return Ok(());
+    }
+    if !trusted {
+        let entry_id = CommandId::from_stable_id(crate::agent_session::fresh_id());
+        let _ = window.end_external(session, EndReason::TrustRevoked, entry_id);
+        return Err(AgentIoError::Refused(Verdict::ProjectNotTrusted));
+    }
+    let key = window.permission_key(session);
+    let permissions = &mut window.agent.permissions;
+    if permissions.confirmation(&key, Permission::Propose) == Confirmation::NotRequested {
+        let _ = permissions.request(&key, Permission::Propose);
+    }
+    let policy = BackendPolicy::Attached { trusted };
+    match Verdict::of_decision(permissions.decide(policy, &key, Permission::Propose)) {
+        None => Ok(()),
+        Some(verdict) => Err(AgentIoError::Refused(verdict)),
+    }
+}
+
+/// document thread job 안에서 검증된 요청을 처리합니다. `trusted`는 접수할 때 다시 확인한 프로젝트 신뢰입니다.
+fn run(
+    window: &mut AgentWindow<'_>,
+    prepared: Prepared,
+    trusted: bool,
+) -> Result<AgentReply, AgentIoError> {
     let edit = AgentIoError::Edit;
     match &prepared {
         Prepared::BeginEdit { session, .. } | Prepared::Propose { session, .. } => {
-            require_connection(window, *session)?;
+            require_proposals(window, *session, trusted)?;
         }
         _ => {}
     }
@@ -480,6 +520,11 @@ impl AgentIo {
         } else {
             Some(self.reserve().ok_or(AgentIoError::Busy)?)
         };
+        // Another process may have revoked trust, so look at the store itself, here rather than on the document thread.
+        let trusted = matches!(
+            prepared,
+            Prepared::BeginEdit { .. } | Prepared::Propose { .. }
+        ) && self.publisher.window_trusted(window);
         // 상태 조회는 판정 신호를 깨우지 않습니다(기다리는 쪽이 자기 조회로 깨지 않게, XIX.9.5).
         let notify = !matches!(prepared, Prepared::Status { .. });
         submit_window_job_with(
@@ -489,7 +534,7 @@ impl AgentIo {
             notify,
             move |agent: &mut AgentWindow<'_>| {
                 let _slot = slot;
-                run(agent, prepared)
+                run(agent, prepared, trusted)
             },
         )
         .map_err(AgentIoError::from)
