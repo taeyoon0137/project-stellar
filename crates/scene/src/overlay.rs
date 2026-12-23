@@ -14,9 +14,8 @@
 //! - **색·크기**: 외곽선·handle 색과 크기는 [`OverlayStyle`]로 셸이 넘깁니다(운영체제 강조색·HIG 크기). 코어는 기본
 //!   모양을 정하지 않습니다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
 
 use stellar_core_types::color::Color;
 use stellar_core_types::ids::StableId;
@@ -27,7 +26,7 @@ use crate::builder::{
     SceneBuilder, StrokeInput,
 };
 use crate::geometry::{FillRule, PathCommand, PathGeometry};
-use crate::node::{CornerRadii, SceneNode, SceneTreeError};
+use crate::node::{CornerRadii, SceneNode, SceneTreeError, Visibility};
 use crate::snapshot::SceneSnapshot;
 use crate::stack::Paint;
 use crate::transient::{HandleMetrics, TransientLayer};
@@ -109,7 +108,7 @@ pub struct SelectionOverlay {
 }
 
 impl SelectionOverlay {
-    /// scene에 있는 선택 node의 표시 상자(선택 순서). scene에 없는 선택 id는 빠집니다.
+    /// scene에 보이는 선택 node의 표시 상자(선택 순서). scene에 없거나 숨긴 선택 id는 빠집니다.
     pub fn targets(&self) -> &[OverlayTarget] {
         &self.targets
     }
@@ -135,19 +134,26 @@ impl SelectionOverlay {
     }
 }
 
-/// scene snapshot에서 source id → 첫 scene node(paint 순서) 표.
-fn nodes_by_source(scene: &SceneSnapshot) -> BTreeMap<StableId, Arc<SceneNode>> {
-    let mut out = BTreeMap::new();
-    let mut stack: Vec<Arc<SceneNode>> = scene.roots().cloned().collect();
-    stack.reverse();
-    while let Some(node) = stack.pop() {
-        out.entry(node.source())
-            .or_insert_with(|| Arc::clone(&node));
-        let mut children: Vec<Arc<SceneNode>> = node.children().cloned().collect();
-        children.reverse();
-        stack.extend(children);
+/// The first visible scene node of each selected id, in paint order. Projected nodes can share one source, so a hidden
+/// one does not stand for the others.
+fn selected_nodes<'a>(
+    scene: &'a SceneSnapshot,
+    selection: &[StableId],
+) -> BTreeMap<StableId, &'a SceneNode> {
+    let wanted: BTreeSet<StableId> = selection.iter().copied().collect();
+    let mut nodes = BTreeMap::new();
+    if wanted.is_empty() {
+        return nodes;
     }
-    out
+    for node in scene.iter_preorder() {
+        if node.hit().visibility != Visibility::Hidden && wanted.contains(&node.source()) {
+            nodes.entry(node.source()).or_insert(node);
+            if nodes.len() == wanted.len() {
+                break;
+            }
+        }
+    }
+    nodes
 }
 
 fn quad_of(transform: &Transform2D, rect: Rect) -> Option<[Vec2; 4]> {
@@ -181,7 +187,7 @@ fn bounds_of(quad: &[Vec2; 4]) -> Option<Rect> {
 
 /// 문서 scene·선택·camera로 selection overlay를 만듭니다(모듈 문서).
 ///
-/// `primary`가 scene에 있으면 그 상자에 handle을 둡니다. 없으면(또는 `None`) 마지막으로 찾은 선택 node가 primary입니다.
+/// Hidden elements get no box. The visible `primary` receives the handles. Otherwise the last visible selection does.
 /// overlay layer의 revision은 문서 scene snapshot과 같습니다.
 pub fn build_selection_overlay(
     scene: &SceneSnapshot,
@@ -190,16 +196,14 @@ pub fn build_selection_overlay(
     viewport: &Viewport,
     style: &OverlayStyle,
 ) -> Result<SelectionOverlay, OverlayError> {
-    let nodes = nodes_by_source(scene);
+    let mut nodes = selected_nodes(scene, selection);
     let view = viewport.view();
     let mut targets: Vec<OverlayTarget> = Vec::new();
     for &id in selection {
-        let Some(node) = nodes.get(&id) else {
+        // Taking the node also skips a repeated id.
+        let Some(node) = nodes.remove(&id) else {
             continue;
         };
-        if targets.iter().any(|target| target.node == id) {
-            continue;
-        }
         let world_quad = quad_of(&node.world_transform(), node.layout_rect())
             .ok_or(OverlayError::NonFinite { node: id })?;
         let view_quad = match world_quad.map(|p| view.apply(p).ok()) {
@@ -297,4 +301,51 @@ pub fn build_selection_overlay(
         hit,
         handle_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stellar_core_types::color::ColorSpace;
+    use stellar_core_types::revision::{DocumentRevision, SceneRevision};
+
+    #[test]
+    fn hidden_selection_gets_no_box_or_handles() {
+        let size = Size2::new(10.0, 10.0).unwrap();
+        let [shown, hidden] = [1, 2].map(|n| StableId::new_v7(0, 0, n));
+        let mut builder = SceneBuilder::new();
+        let mut root = builder.root_scope();
+        for id in [shown, hidden] {
+            let mut node = NodeInput::new(id, Transform2D::identity());
+            node.visible = id == shown;
+            let input = FrameInput {
+                node,
+                size,
+                corner_radii: CornerRadii::ZERO,
+                background: None,
+                border: None,
+                clip: FrameClipInput::None,
+            };
+            let frame = builder.begin_frame(&root, &input).unwrap();
+            builder.finish_frame(&mut root, frame).unwrap();
+        }
+        let scene = SceneSnapshot::new(DocumentRevision(0), SceneRevision(1), builder.finish(root))
+            .unwrap();
+        let white = Color::new(ColorSpace::Srgb, 1.0, 1.0, 1.0, 1.0).unwrap();
+        let style = OverlayStyle {
+            outline: white,
+            outline_width: 1.0,
+            handle_fill: white,
+            handle_stroke: white,
+            handle_stroke_width: 1.0,
+            handle_half: 3.0,
+            hit: HandleMetrics::new(5.0, 3.0, 8.0).unwrap(),
+        };
+        let viewport = Viewport::new(size, Transform2D::identity()).unwrap();
+        let selection = [shown, hidden];
+        let overlay =
+            build_selection_overlay(&scene, &selection, Some(hidden), &viewport, &style).unwrap();
+        let targets = overlay.targets().iter().map(|t| (t.node, t.primary));
+        assert_eq!(targets.collect::<Vec<_>>(), [(shown, true)]);
+    }
 }

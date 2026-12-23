@@ -174,10 +174,14 @@ impl CanvasGeometry {
         CanvasGeometry::default()
     }
 
-    /// scene snapshot의 모든 node 상자(pre-order). 같은 source의 상자는 함께 모읍니다.
+    /// scene snapshot의 보이는 node 상자(pre-order). 같은 source의 상자는 함께 모읍니다. 숨긴 node는 부모나 선택의 bounds를
+    /// 넓히지 않습니다.
     pub fn from_snapshot(snapshot: &SceneSnapshot) -> CanvasGeometry {
         let mut geometry = CanvasGeometry::new();
-        for node in snapshot.iter_preorder() {
+        let visible = snapshot
+            .iter_preorder()
+            .filter(|node| node.hit().visibility != Visibility::Hidden);
+        for node in visible {
             geometry.insert(
                 node.source(),
                 NodeBox {
