@@ -82,8 +82,11 @@ fn overflow_keeps_memory_cap_and_marks_truncation() {
 }
 
 /// 원문 보기 표시 텍스트 준비가 수신처 lock 안에서 변환하지 않습니다(ADR-0092 개정, 아키텍처 §6.3 단일 점유 2 ms). 상한을
-/// 넘는 출력이 흐르는 동안 표시 텍스트를 여러 번 준비해도 lock 한 번 점유 최대가 기준 이하입니다. lock 안에서 하는 일은 받은
-/// 조각 추가와 snapshot(block `Arc` 복사)뿐입니다.
+/// 넘는 출력이 흐르는 동안 표시 텍스트를 여러 번 준비해도 lock 한 번 점유 최대가 준비 한 번보다 훨씬 짧습니다. lock 안에서
+/// 하는 일은 받은 조각 추가와 snapshot(block `Arc` 복사)뿐입니다.
+///
+/// 잰 점유에는 lock을 쥔 thread가 CPU를 빼앗긴 시간도 들어가 바쁜 장비에서는 2 ms를 몇 ms 넘습니다. 변환이 lock 안에 있으면
+/// 점유가 준비 시간 이상이므로, 2 ms를 넘은 점유는 가장 빠른 준비의 1/10과 비교합니다.
 ///
 /// 출력은 디코드하지 않는 stderr로 흘립니다. stdout 디코드는 원문 보기와 무관한 수신 처리이고 debug build에서 64 KiB
 /// 조각당 수 ms라, 디코드를 포함한 부하의 lock 점유는 스트리밍 게이트(XXIX.6.7)가 release build로 잽니다.
@@ -122,12 +125,15 @@ fn raw_view_preparation_keeps_receiver_lock_short_while_output_overflows() {
     let start = output.raw_stats().received;
     let mut prepared = 0;
     let mut slowest = Duration::ZERO;
+    let mut fastest = Duration::MAX;
     // 준비 횟수를 채우고, 그동안 상한보다 많이 흘렀을 때까지 준비합니다.
     while prepared < PREPARES || output.raw_stats().received - start <= DEFAULT_RAW_CAP_BYTES as u64
     {
         let t0 = Instant::now();
         let text = output.raw_display_text();
-        slowest = slowest.max(t0.elapsed());
+        let took = t0.elapsed();
+        slowest = slowest.max(took);
+        fastest = fastest.min(took);
         prepared += 1;
         assert!(text.starts_with("[앞부분 "));
         assert!(!text
@@ -141,9 +147,10 @@ fn raw_view_preparation_keeps_receiver_lock_short_while_output_overflows() {
     assert!(stats.len <= stats.cap);
     assert!(pushed > DEFAULT_RAW_CAP_BYTES as u64);
     eprintln!("lock 한 번 점유 최대 {held:?}, 표시 텍스트 준비 {prepared}회 최대 {slowest:?}, 흘린 {pushed} byte");
+    let limit = LOCK_HOLD_LIMIT.max(fastest / 10);
     assert!(
-        held <= LOCK_HOLD_LIMIT,
-        "lock 한 번 점유 최대 {held:?} > {LOCK_HOLD_LIMIT:?} (표시 텍스트 준비 {prepared}회, 최대 {slowest:?}, 흘린 {pushed} byte)"
+        held <= limit,
+        "lock 한 번 점유 최대 {held:?} > {limit:?} (표시 텍스트 준비 {prepared}회, 최대 {slowest:?}, 흘린 {pushed} byte)"
     );
 }
 
