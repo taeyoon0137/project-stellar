@@ -77,8 +77,8 @@ Transform을 순서대로 합성합니다. 자식은 정의의 상대 좌표와 
 (선언·공개·타입·직접 접근)을 지키면, 그 값을 속성 registry(`SetProperty`와 같은 쓰기 경로)로 정의 node에 쓴 뒤
 배치합니다. 캔버스·`render`와 같은 함수·같은 쓰기 경로라 같은 값입니다. 배치를 받는 정의 root의 크기처럼 layout이
 읽는 속성은 인스턴스 상자라 아직 반영하지 않습니다. 반영하지 못한 override는 아래 표의 이유 code로 오류이고, 정의
-값으로 조용히 내지 않습니다. 연결 저장은 컴포넌트 원본 쪽 후속이라 지금 원본에는 연결이 없으므로, override가 있는
-인스턴스는 `unlinked-override`(규칙 위반이면 `invalid-override`)로 실패합니다. 정의 node의 연결이 아닌 binding(식
+값으로 조용히 내지 않습니다. Property 선언은 `design/interfaces/`에서, 연결은 `design/components/`에서 읽습니다. 연결이
+없는 override는 `unlinked-override`, 규칙 위반은 `invalid-override`로 실패합니다. 정의 node의 연결이 아닌 binding(식
 binding)은 아직 평가하지 않으므로 그 정의 node를 펼친 인스턴스는 `binding-not-evaluated`로 실패합니다. 라이브러리 검증은 기존 프로젝트 안 경로·4,096개 파일·64 MiB 총량 제한을 사용합니다.
 캔버스처럼 배치된 각 Frame의 누적 affine은 역변환 가능해야 합니다.
 작은 정의의 반복 배치로 출력이 증폭되는 것을 막기 위해 한 View에서 펼친 컴포넌트 Frame 총합은

@@ -321,7 +321,7 @@ pub(crate) fn project_frame(
                 .is_some_and(|payload| matches!(payload, NodePayload::ComponentInstance(_)))
         });
     let value_library = needs_library
-        .then(|| crate::component_source::project_library(snapshot).ok())
+        .then(|| crate::component_source::resolved_library(snapshot).ok())
         .flatten()
         .map(|(library, _)| library);
     let values = match crate::node_values::view_values(
@@ -449,7 +449,7 @@ pub(crate) fn project_frame(
                 continue;
             }
             if components.library.is_none() {
-                let library = crate::component_source::project_library(snapshot).and_then(
+                let library = crate::component_source::resolved_library(snapshot).and_then(
                     |(library, files)| {
                         let hash = stellar_project::document_io::component_source::source_set_hash(
                             files.into_values(),

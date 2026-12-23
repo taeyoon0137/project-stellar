@@ -585,6 +585,7 @@ For fixed-size Free Frames and Fragments, it projects dimensions, affine transfo
 It omits the root’s canvas translation and adjusts child coordinates for the parent’s border. It flattens Fragments while preserving visibility and OrderKey paint order.
 Rectangle Shapes use the same CSS for dimensions, per-corner radii and supported modifiers. The modifier sequence may contain zero or more active Transforms followed by at most one solid Fill.
 Placed Free Frame component instances expand from their definitions in `design/components/`.
+Overrides of the public properties declared in `design/interfaces/` are applied. `render` draws the same values.
 Save first and specify the document and View IDs. Export does not read the unsaved active document or the app’s active window.
 
 Unsupported input returns a diagnostic with the node ID, exit code 1 and `html: null`. This includes Text, layout references, Frame modifiers, other Rectangle modifiers (including Stroke),

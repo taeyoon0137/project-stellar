@@ -262,7 +262,7 @@ pub fn export_project(
         &model.definition().text_styles,
     )
     .map_err(|error| TextSourceOperationError::Invalid(error.to_string()))?;
-    let (yaml, _) = crate::component_source::project_library(&snapshot)?;
+    let (yaml, _) = crate::component_source::resolved_library(&snapshot)?;
     let text = text_project::from_saved(generation, model, yaml)?;
     let encoded = text_project::encode(&text)?;
     text_project::write_new(output, &encoded)?;
