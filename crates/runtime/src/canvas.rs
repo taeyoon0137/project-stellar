@@ -208,6 +208,33 @@ fn is_free_instance(model: &DocumentModel, root: StableId, id: StableId) -> bool
         .is_ok_and(|set| placement(model, set, root, id) == Placement::Free)
 }
 
+/// Whether the canvas can draw a default instance of this component. Uses the same projection as the canvas itself.
+pub(crate) fn draws_component(
+    entry: &stellar_document::component::definition::ComponentEntry,
+) -> bool {
+    let reference = entry.definition().reference();
+    let mut scene = CanvasScene::default();
+    let mut builder = SceneBuilder::new();
+    let scope = builder.root_scope();
+    component::project(
+        &mut scene,
+        &mut builder,
+        &scope,
+        None,
+        reference.id(),
+        false,
+        None,
+        None,
+        &stellar_document::component::instance::ComponentInstancePayload::new(reference),
+        entry,
+    )
+    .is_some()
+        && scene
+            .frames
+            .first()
+            .is_some_and(|row| !row.geometry.rect.size().is_empty())
+}
+
 impl CanvasCache {
     pub(crate) fn new(fonts: Arc<text::fonts::FaceLoader>) -> Self {
         Self {
@@ -217,6 +244,26 @@ impl CanvasCache {
             latest: None,
             library: None,
         }
+    }
+
+    /// Whether every visible character of a new text has a glyph in the loaded fonts.
+    pub(crate) fn can_draw_text(
+        &mut self,
+        session: &ProjectWindowSession,
+        payload: &stellar_document::text::TextPayload,
+    ) -> bool {
+        let Some(document) = session.document() else {
+            return false;
+        };
+        let styles = &document.model().definition().text_styles;
+        self.fonts.sync_registrations(styles);
+        let root = session.identity().canonical_target();
+        let mut engine = Default::default();
+        self.fonts
+            .layout_input(root, StableId::NIL, payload, styles, None, &mut engine)
+            .is_some_and(|(text, _, _)| {
+                !text.glyphs.is_empty() && !text.has_missing_visible_glyph(payload.content())
+            })
     }
 
     /// 새 글꼴 face를 읽었습니다. 대체 글꼴로 만든 layout과 게시한 scene을 버립니다. 버린 scene이 있으면 true입니다.

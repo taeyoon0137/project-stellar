@@ -3,8 +3,11 @@
 
 use stellar_core_types::clock::MonotonicClock;
 use stellar_core_types::color::{Color, ColorSpace};
-use stellar_core_types::value::Transform2D;
-use stellar_runtime::app::WindowSessionHandle;
+use stellar_core_types::ids::StableId;
+use stellar_core_types::revision::DocumentRevision;
+use stellar_core_types::value::{Transform2D, Vec2};
+use stellar_runtime::app::text_input::MAX_CONFIRMED_TEXT_BYTES;
+use stellar_runtime::app::{ScreenContent, WindowSessionHandle};
 use stellar_runtime::canvas::CanvasFrame;
 
 use crate::input::{InputEvent, InputEventKind, Modifiers, WheelDeltaUnit};
@@ -258,6 +261,109 @@ pub unsafe extern "C" fn stellar_window_canvas(
             }
         }
         StellarStatus::Ok
+    })
+}
+
+/// Writes the loaded components that the canvas can draw as UTF-8 JSON `[{"id", "name"}]`. `out_len` always gets the full
+/// length. A null `buf` only asks for it. Reads the published state without waiting for the document thread.
+/// # Safety
+/// `buf` must be null or writable for `capacity` bytes, and `out_len` writable for one usize.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_canvas_components(
+    handle: u64,
+    session: u64,
+    buf: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if out_len.is_null() {
+            return StellarStatus::NullPointer;
+        }
+        unsafe { out_len.write(0) };
+        let state = {
+            let Ok(reg) = registry().lock() else {
+                return StellarStatus::Internal;
+            };
+            let Some(runtime) = reg.live.get(&handle) else {
+                return StellarStatus::InvalidHandle;
+            };
+            let Some(app) = &runtime.app else {
+                return StellarStatus::InvalidArgument;
+            };
+            app.state()
+        };
+        let Some(rows) = state.canvas_components(WindowSessionHandle(session)) else {
+            return StellarStatus::InvalidArgument;
+        };
+        unsafe { out_len.write(rows.len()) };
+        if buf.is_null() {
+            return StellarStatus::Ok;
+        }
+        if capacity < rows.len() {
+            return StellarStatus::BufferTooSmall;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(rows.as_ptr(), buf, rows.len()) };
+        StellarStatus::Ok
+    })
+}
+
+/// Places one component or one text at `(x, y)` in the root Frame of the active screen and selects it with one Undo entry.
+/// Give either `component` or a nonempty `text`. Completion is `WINDOW_VIEW_CHANGED` or `REQUEST_FAILED`.
+/// # Safety
+/// `view` must cover 16 readable bytes, `component` must be null or cover 16, and `text` must cover `text_len` readable
+/// bytes. `out_request` must be null or writable for one u64.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_add_content(
+    handle: u64,
+    session: u64,
+    view: *const [u8; 16],
+    revision: u64,
+    x: f32,
+    y: f32,
+    component: *const [u8; 16],
+    text: *const u8,
+    text_len: usize,
+    out_request: *mut u64,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if !out_request.is_null() {
+            unsafe { out_request.write(0) };
+        }
+        if view.is_null() {
+            return StellarStatus::NullPointer;
+        }
+        let Ok(origin) = Vec2::new(x, y) else {
+            return StellarStatus::InvalidArgument;
+        };
+        let content = match (unsafe { component.as_ref() }, text_len) {
+            (Some(id), 0) => ScreenContent::Component(StableId::from_bytes(*id)),
+            (None, 1..=MAX_CONFIRMED_TEXT_BYTES) => {
+                match unsafe { crate::decode_utf8_owned(text, text_len) } {
+                    Ok(text) => ScreenContent::Text(text),
+                    Err(status) => return status,
+                }
+            }
+            _ => return StellarStatus::InvalidArgument,
+        };
+        let view = StableId::from_bytes(unsafe { *view });
+        let Ok(mut reg) = registry().lock() else {
+            return StellarStatus::Internal;
+        };
+        let Some(rt) = reg.live.get_mut(&handle) else {
+            return StellarStatus::InvalidHandle;
+        };
+        let result = match rt.app() {
+            Ok(app) => app.add_screen_content(
+                WindowSessionHandle(session),
+                view,
+                DocumentRevision(revision),
+                origin,
+                content,
+            ),
+            Err(status) => return status,
+        };
+        unsafe { rt.finish_request(result, out_request) }
     })
 }
 

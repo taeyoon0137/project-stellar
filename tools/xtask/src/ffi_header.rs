@@ -464,6 +464,13 @@ StellarStatus stellar_window_text_parts(uint64_t handle, uint64_t session, Stell
 StellarStatus stellar_window_text_hit(uint64_t handle, uint64_t session, StellarCanvasTextQuery query, float x, float y, uint32_t *offset, uint32_t *upstream);
 StellarStatus stellar_window_text_rects(uint64_t handle, uint64_t session, StellarCanvasTextQuery query, uint32_t start, uint32_t end, uint32_t upstream, float (*rects)[4], size_t capacity, size_t *count);
 StellarStatus stellar_window_canvas(uint64_t handle, uint64_t session, float width, float height, StellarCanvasInfo *info, StellarCanvasFrame *rows, size_t capacity);
+/* The loaded components that the canvas can draw: UTF-8 JSON [{"id":string,"name":string}] without a NUL terminator.
+ * out_len always gets the full length. A null buf only asks for it. Does not wait for the document thread. */
+StellarStatus stellar_window_canvas_components(uint64_t handle, uint64_t session, uint8_t *buf, size_t capacity, size_t *out_len);
+/* Places one component from that list or one text at (x, y) in the root Frame of the active screen and selects it (one
+ * Undo entry). Give either component or a nonempty UTF-8 text of at most 32768 bytes and leave the other null/0.
+ * Completion is WINDOW_VIEW_CHANGED or REQUEST_FAILED. Content that cannot be drawn or saved fails and changes nothing. */
+StellarStatus stellar_window_add_content(uint64_t handle, uint64_t session, const uint8_t view[16], uint64_t revision, float x, float y, const uint8_t *component, const uint8_t *text, size_t text_len, uint64_t *out_request);
 
 /* 캔버스 Text 편집(ADR-0067 §6). 조합 상태는 코어 창 session이 소유하고, 셸은 begin의 out_request(token)만 씁니다.
  * begin·mark·commit·cancel·replace는 비동기 요청이며 완료는 event queue로 옵니다. 범위는 문서 Unicode scalar입니다.

@@ -177,6 +177,29 @@ fn edit_failure(error: TextEditError) -> Failure {
     Failure::new(failure, error.to_string())
 }
 
+/// Longest text of one confirmed edit in bytes. The source reader takes no longer value.
+pub const MAX_CONFIRMED_TEXT_BYTES: usize =
+    stellar_project::yaml::loader::MAX_EVENT_LOOKAHEAD_CHARS;
+
+/// Refuses a text that is blank or that the source reader could not open again after a save. Escaping can lengthen the
+/// saved value, so the check writes and reads it.
+pub(super) fn check_storable_text(text: &str) -> Result<(), Failure> {
+    use stellar_project::yaml::{write_canonical_checked, YamlValue};
+    let refuse = |message: &str| Err(Failure::new(RequestFailure::UnknownView, message));
+    if text.trim().is_empty() {
+        return refuse("보이는 글자를 입력하세요");
+    }
+    // In the real file the reader also takes in the indentation and the next key with the value, so leave room for them.
+    let padded = format!("{text}{}", " ".repeat(256));
+    let field = (YamlValue::scalar("content"), YamlValue::scalar(padded));
+    if text.len() > MAX_CONFIRMED_TEXT_BYTES
+        || write_canonical_checked(&YamlValue::Mapping(vec![field])).is_err()
+    {
+        return refuse("글이 너무 길거나 저장할 수 없는 글자가 있습니다. 나누어 입력하세요");
+    }
+    Ok(())
+}
+
 fn entry_mut(
     ctx: &mut DocumentContext,
     session: WindowSessionHandle,
