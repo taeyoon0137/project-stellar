@@ -152,7 +152,7 @@ pub mod text_input;
 pub use canvas_gesture::{
     CanvasEdit, CanvasNodeKind, CanvasPick, CanvasSelectionItem, PickPhase, RadiusHandles,
 };
-pub use frame_insert::ShapePaint;
+pub use frame_insert::{ScreenContent, ShapePaint};
 pub use node_delete::{SelectionEdit, SelectionEditTarget};
 pub use stellar_document::model::SiblingOrder;
 pub use stellar_document::shape::ShapeKind;

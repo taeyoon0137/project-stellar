@@ -98,6 +98,28 @@ impl PartialEq for DocumentText {
 impl Eq for DocumentText {}
 
 impl DocumentText {
+    /// Whether a visible character of `content`, the text of this layout, fell back to the missing glyph.
+    pub(in crate::canvas) fn has_missing_visible_glyph(&self, content: &str) -> bool {
+        use stellar_text::{font_runs::is_default_ignorable, shaping::GlyphId};
+        let paragraphs: Vec<&str> = content.split('\n').collect();
+        self.layout.lines.iter().any(|line| {
+            let text_of = |glyph: usize| {
+                let cluster = line.order.cluster_at(glyph)?;
+                let range = line.order.clusters().get(cluster)?;
+                paragraphs.get(line.paragraph)?.get(range.clone())
+            };
+            line.glyphs
+                .iter()
+                .filter(|glyph| glyph.glyph == GlyphId::NOTDEF)
+                .any(|glyph| {
+                    text_of(glyph.cluster as usize).is_none_or(|text| {
+                        text.chars()
+                            .any(|c| !c.is_whitespace() && !is_default_ignorable(c))
+                    })
+                })
+        })
+    }
+
     fn position(&self, offset: u32, affinity: Affinity) -> Option<TextPosition> {
         let index = self
             .offsets

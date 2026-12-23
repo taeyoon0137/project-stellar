@@ -1,4 +1,5 @@
-//! 자유 배치 Frame에 새 Frame 또는 Shape를 삽입하고 선택합니다. Text 생성은 `text_input`의 첫 확정이 합니다.
+//! 자유 배치 Frame에 새 Frame, Shape, 컴포넌트 인스턴스 또는 완성된 Text를 삽입하고 선택합니다. 캔버스에서 입력하는 Text는
+//! `text_input`의 첫 확정이 만듭니다.
 
 use super::frame_move::{command_id, editable_frame, fresh_ids};
 use super::*;
@@ -7,13 +8,17 @@ use stellar_commands::{
 };
 use stellar_core_types::color::{Color, ColorSpace};
 use stellar_core_types::order_key::OrderKey;
+use stellar_core_types::reference::ComponentRef;
 use stellar_core_types::value::{Angle, FiniteF32, Rect, Size2, Transform2D, Vec2};
+use stellar_document::component::instance::ComponentInstancePayload;
 use stellar_document::frame::{CornerRadius, FramePayload};
+use stellar_document::layout_record::{LayoutLonghand, LayoutRecord};
 use stellar_document::modifier::{ModifierEntry, ModifierId, ModifierPayload, ModifierStack};
 use stellar_document::records::{NodePayload, NodeRecord};
 use stellar_document::shape::{
     EllipseParams, LineCap, LineParams, PolygonParams, RectangleParams, ShapeGeometry,
 };
+use stellar_document::text::{edit_text, TextPayload, TextRange};
 
 /// 새 도형의 단색 칠(D7). 셸이 앱 설정 값을 넘기고 코어는 기본 색을 두지 않습니다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +29,22 @@ pub struct ShapePaint {
     pub stroke: Option<(Color, FiniteF32)>,
 }
 
+/// Finished content to place on a screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScreenContent {
+    /// One instance of a component from [`RuntimeState::canvas_components`].
+    Component(StableId),
+    /// One text with the default style of the document.
+    Text(String),
+}
+
 enum CanvasItem {
     Frame(Rect),
+    Content {
+        origin: Vec2,
+        name: String,
+        payload: Box<NodePayload>,
+    },
     Shape {
         origin: Vec2,
         geometry: ShapeGeometry,
@@ -33,7 +52,49 @@ enum CanvasItem {
     },
 }
 
+impl RuntimeState {
+    /// The loaded components that the canvas of this window can draw, as JSON `[{"id", "name"}]`. `None` for an unknown
+    /// window.
+    pub fn canvas_components(&self, session: WindowSessionHandle) -> Option<String> {
+        use stellar_agent_host::json::{self, JsonValue as Json};
+        let library = self.window(session)?.component_library.as_ref();
+        let rows = library
+            .into_iter()
+            .flat_map(|library| library.definitions.iter())
+            .filter(|entry| crate::canvas::draws_component(entry))
+            .map(|entry| {
+                let definition = entry.definition();
+                Json::object(vec![
+                    ("id", Json::string(definition.reference().id().to_string())),
+                    ("name", Json::string(definition.display_name())),
+                ])
+            });
+        Some(json::write(&Json::Array(rows.collect())))
+    }
+}
+
 impl AppRuntime {
+    /// Places finished content at `origin`, a point in the root Frame of the active screen, and selects it with one
+    /// Undo entry (ADR-0206). Content that the canvas cannot draw is refused before it reaches the history.
+    pub fn add_screen_content(
+        &self,
+        session: WindowSessionHandle,
+        view: StableId,
+        revision: DocumentRevision,
+        origin: Vec2,
+        content: ScreenContent,
+    ) -> Result<RequestId, RequestError> {
+        self.submit(move |ctx, request| {
+            let entry = ctx
+                .app_sessions_mut()
+                .windows
+                .get_mut(&session)
+                .ok_or_else(|| unknown_window(session))?;
+            place_content(entry, request, view, revision, origin, content)?;
+            Ok(RuntimeEvent::WindowViewChanged { request, session })
+        })
+    }
+
     /// 부모의 local 공간에서 그린 영역에 Frame을 삽입하고 선택합니다.
     pub fn insert_canvas_frame(
         &self,
@@ -144,6 +205,79 @@ fn shape_from_points(
     })
 }
 
+fn place_content(
+    entry: &mut WindowEntry,
+    request: RequestId,
+    view: StableId,
+    revision: DocumentRevision,
+    origin: Vec2,
+    content: ScreenContent,
+) -> Result<StableId, Failure> {
+    let refuse = |message: &str| Failure::new(RequestFailure::UnknownView, message);
+    let window = &mut entry.session;
+    if entry.text.is_some() || window.edit_in_progress() {
+        return Err(refuse("진행 중인 편집을 마친 뒤 추가하세요"));
+    }
+    if window.revision() != revision || window.tabs().active_view() != Some(view) {
+        return Err(refuse("화면이 바뀌었습니다. 다시 시도하세요"));
+    }
+    let model = window
+        .document()
+        .ok_or_else(|| refuse("열린 문서가 없습니다"))?
+        .model();
+    let parent = super::canvas_gesture::view_root(model, view)
+        .ok_or_else(|| refuse("화면이 문서에 없습니다"))?;
+    let root =
+        editable_frame(model, view, parent).ok_or_else(|| refuse("편집할 수 없는 화면입니다"))?;
+    let visible = model
+        .runtime_id(parent)
+        .and_then(|id| model.columns().get(id))
+        .is_some_and(|fields| fields.visible);
+    let inside = |at: f32, length: f32| (0.0..length).contains(&at);
+    if !visible || !inside(origin.x(), root.size.width()) || !inside(origin.y(), root.size.height())
+    {
+        return Err(refuse("보이는 화면 안의 위치를 고르세요"));
+    }
+    let (name, payload) = match content {
+        ScreenContent::Component(id) => {
+            let reference = ComponentRef::new(id);
+            let definition = entry
+                .canvas
+                .library
+                .as_ref()
+                .and_then(|library| library.definitions.get(reference))
+                .filter(|definition| crate::canvas::draws_component(definition))
+                .ok_or_else(|| refuse("이 컴포넌트를 찾을 수 없거나 캔버스에 그릴 수 없습니다"))?;
+            (
+                definition.definition().display_name().to_owned(),
+                NodePayload::ComponentInstance(ComponentInstancePayload::new(reference)),
+            )
+        }
+        ScreenContent::Text(text) => {
+            super::text_input::check_storable_text(&text)?;
+            let style = model.definition().text_styles.resolve(0, None);
+            if style.is_none_or(|style| style.typography.record().is_err()) {
+                return Err(refuse("문서에 새 글이 쓸 기본 글자 스타일이 없습니다"));
+            }
+            let start = TextRange::new(0, 0).expect("empty range");
+            let payload = edit_text(&TextPayload::empty(0), start, &text, &[])
+                .map_err(|error| refuse(&error.to_string()))?;
+            if !entry.canvas.can_draw_text(window, &payload) {
+                return Err(refuse(
+                    "글꼴을 아직 읽고 있거나 이 글자를 그릴 글꼴이 없습니다. 잠시 뒤에도 같으면 글자를 바꾸세요",
+                ));
+            }
+            ("Text".into(), NodePayload::Text(payload))
+        }
+    };
+    let item = CanvasItem::Content {
+        origin,
+        name,
+        payload: Box::new(payload),
+    };
+    insert_item(window, request, view, revision, parent, item)
+}
+
 fn insert_item(
     window: &mut ProjectWindowSession,
     request: RequestId,
@@ -168,14 +302,19 @@ fn insert_item(
     let [node, transform_id, fill_id, stroke_id] = fresh_ids()?;
     let origin = match &item {
         CanvasItem::Frame(bounds) if !bounds.is_empty() => bounds.origin(),
-        CanvasItem::Shape { origin, .. } => *origin,
+        CanvasItem::Shape { origin, .. } | CanvasItem::Content { origin, .. } => *origin,
         _ => return Err(invalid()),
     };
     let transform =
         Transform2D::new(1.0, 0.0, 0.0, 1.0, origin.x(), origin.y()).map_err(|_| invalid())?;
     let (name, payload, modifiers) = match item {
+        CanvasItem::Content { name, payload, .. } => (
+            name,
+            *payload,
+            [Some(ModifierPayload::Transform(transform)), None, None],
+        ),
         CanvasItem::Frame(bounds) => (
-            "Frame",
+            "Frame".to_owned(),
             NodePayload::Frame(FramePayload {
                 size: bounds.size(),
                 transform,
@@ -197,7 +336,7 @@ fn insert_item(
             };
             // 캔버스 평가 순서(Transform → Fill → Stroke)대로 쌓습니다.
             (
-                name,
+                name.to_owned(),
                 NodePayload::Shape(geometry),
                 [
                     Some(ModifierPayload::Transform(transform)),
@@ -209,15 +348,25 @@ fn insert_item(
             )
         }
     };
+    // The same width as a text typed on the canvas.
+    let layout = matches!(payload, NodePayload::Text(_)).then(|| {
+        let mut layout = LayoutRecord::new(node);
+        layout
+            .set(LayoutLonghand::Width, crate::canvas::text::edit::AUTO_WIDTH)
+            .map(|_| layout)
+    });
     let mut insert = InsertNode::single(NodeRecord {
         id: node,
         parent: Some(parent),
         order_key: model.next_child_order_key(parent),
         visible: true,
         locked: false,
-        display_name: name.into(),
+        display_name: name,
         payload,
     });
+    if let Some(layout) = layout {
+        insert.layout_records.push(layout.map_err(|_| invalid())?);
+    }
     let mut stack = ModifierStack::new(node);
     for (modifier, payload) in [transform_id, fill_id, stroke_id]
         .into_iter()
@@ -253,9 +402,12 @@ fn insert_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window_session::test_fixtures::{identity, saved_project, sid, window};
+    use crate::window_session::test_fixtures::{
+        identity, sample_document, saved_project, saved_project_with, sid, window,
+    };
     use stellar_commands::selection::Selection;
     use stellar_core_types::value::{Size2, Vec2};
+    use stellar_document::text_styles::DocumentTextStyles;
 
     /// Settings ▸ 캔버스 초기값과 같은 칠(#D9D9D9 채우기, #000000 1px 선).
     fn settings_paint(kind: ShapeKind) -> ShapePaint {
@@ -383,5 +535,37 @@ mod tests {
             assert_eq!(model.payload(id), Some(&NodePayload::Shape(shape)));
             assert_eq!(model.modifier_stack(id), Some(&stack));
         }
+    }
+
+    /// Text without a glyph would be saved as a layer that nobody can see.
+    #[test]
+    fn only_drawable_text_is_placed_and_it_survives_reopening() {
+        let mut model = sample_document();
+        model.replace_text_styles(DocumentTextStyles::initial(sid(900)));
+        let project = saved_project_with("place-text", &[&model]);
+        let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
+        let mut canvas = crate::canvas::CanvasCache::default();
+        let text = |content: &str| {
+            let start = TextRange::new(0, 0).unwrap();
+            edit_text(&TextPayload::empty(0), start, content, &[]).unwrap()
+        };
+        assert!(!canvas.can_draw_text(&session, &text("a\u{10FFFD}")));
+        let hello = text("안녕\nHello");
+        assert!(canvas.can_draw_text(&session, &hello));
+        let item = CanvasItem::Content {
+            origin: Vec2::new(20., 30.).unwrap(),
+            name: "Text".into(),
+            payload: Box::new(NodePayload::Text(hello.clone())),
+        };
+        let revision = session.revision();
+        let node = insert_item(&mut session, RequestId(9), sid(3), revision, sid(10), item)
+            .ok()
+            .unwrap();
+        session.save_now().unwrap();
+        let reopened = ProjectWindowSession::load(identity(project.path()), window(2)).unwrap();
+        let model = reopened.document().unwrap().model();
+        assert_eq!(model.payload(node), Some(&NodePayload::Text(hello)));
+        // The reader refused this length only inside the whole file, so every later save of the document failed.
+        assert!(crate::app::text_input::check_storable_text(&"a b".repeat(10_922)).is_err());
     }
 }
