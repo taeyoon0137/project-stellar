@@ -149,6 +149,7 @@ project-stellar
 ├── planning/               # Generated task ledger
 ├── scripts/                # Documentation, CI and macOS build tools
 ├── sdk/                    # Plugin SDK
+├── skills/                 # Design guide for external agents
 ├── tests/                  # Cross-crate integration tests
 ├── tools/                  # xtask, stellar and MCP bridge
 ├── .gitattributes          # File attributes and line endings
