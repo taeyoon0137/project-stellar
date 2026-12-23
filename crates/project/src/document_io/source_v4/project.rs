@@ -84,9 +84,10 @@ impl SplitLimits {
     };
 }
 
-/// 다중 파일 원본 전체 크기 상한(`design/` 아래 모든 `.stellar.yaml` bytes 합). 읽기와 쓰기가 같은 값을 씁니다
-/// (ADR-0148).
-pub const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
+/// 다중 파일 원본 전체 크기 상한(`design/` 아래 모든 `.stellar.yaml` bytes 합, 1 GiB). 읽기와 쓰기가 같은 값을 씁니다
+/// (ADR-0148). 프로젝트 전체 1,000,000 node 규모(아키텍처 §5.3, 실측 project-1m 716,096,461 bytes)가 들어가는 값입니다
+/// (ADR-0164 결정 2).
+pub const MAX_PROJECT_BYTES: u64 = 1024 * 1024 * 1024;
 /// 다중 파일 원본 파일 수 상한(`design/` 아래 모든 `.stellar.yaml`). 읽기와 쓰기가 같은 값을 씁니다(ADR-0148).
 pub const MAX_PROJECT_FILES: usize = 32_768;
 /// `components/` 바로 아래 컴포넌트 정의 파일 수 상한. 컴포넌트 원본만 읽는 경로(병합 적용, HEAD 컴포넌트 라이브러리,
@@ -102,6 +103,12 @@ pub(super) const FRAME_FORMAT: &str = "stellar-frame";
 pub(super) const PART_FORMAT: &str = "stellar-part";
 /// 파일 머리(형식·버전·`frame`·`parent` 줄)와 크기 어림의 여유(bytes).
 pub(super) const FILE_MARGIN: usize = 1024;
+/// View 파일에서 `$ref`를 따라갈 수 있는 횟수 상한(ADR-0164 결정 4). 하위 파일 root(또는 묶음의 자식)는 참조한 파일
+/// node의 자식이라 `$ref` 한 번에 node 깊이가 하나 이상 늘지만, 묶음 파일이 참조한 Frame 하위 파일은 root가 그 묶음의
+/// `parent` 자식이라 묶음 자식과 같은 깊이입니다(ADR-0147 결정 2·5). 그래서 `$ref` 두 번에 node 깊이가 하나 이상 늘고,
+/// 문서 깊이 상한(View root 0, 상한 64) 안의 문서는 `$ref`를 최대 2 × 64번 따라갑니다(깊이 64 Frame을 묶음 다음 하위
+/// 파일로 나눈 경우). reader와 encoder의 파일 사이 확인이 같은 값을 씁니다.
+pub(super) const MAX_REF_DEPTH: u32 = 2 * MAX_NODE_DEPTH;
 /// `$ref` 항목 하나의 bytes 상한. 경로는 View slug(최대 77자)와 하위 파일 이름(최대 108자: 둘째 이후 묶음 파일)이라
 /// 이 안에 듭니다.
 pub(super) const REF_BYTES: usize = 256;
@@ -665,18 +672,43 @@ pub fn spans(files: &BTreeMap<String, String>) -> SpanTable {
     span_table(files, node_spans)
 }
 
+/// 파일 집합에서 node 하나의 위치(V.10.10, `--source-span`). node가 한 파일에만 있는 원본(읽기 검증을 통과한 원본)에서는
+/// [`spans`]의 그 node 항목과 같습니다.
+///
+/// 위치 tree 읽기는 파일 bytes에 비례해 비쌉니다(ADR-0149 개정: View 50개·node 45,000개에서 약 0.8~1 s). 그래서 node
+/// StableId의 정규 표기(소문자)가 든 파일만 먼저 읽고, 거기서 그 node 항목을 찾지 못하면(대문자·escape 같은 다른
+/// 표기로 쓴 손 편집, 없는 node) 나머지 파일을 모두 읽습니다. 같은 node가 여러 파일에 있으면 [`spans`]처럼 경로 순서로
+/// 마지막 파일입니다(그런 원본은 읽기가 거부합니다).
+pub fn node_span(files: &BTreeMap<String, String>, node: StableId) -> Option<SourceSpan> {
+    let needle = node.to_string();
+    let find = |candidate: bool| {
+        span_files(files)
+            .filter(|(_, text)| text.contains(needle.as_str()) == candidate)
+            .flat_map(|(path, text)| node_spans(path, text))
+            .filter(|(id, _)| *id == node)
+            .map(|(_, span)| span)
+            .last()
+    };
+    find(true).or_else(|| find(false))
+}
+
+/// node 위치 표가 보는 파일: View·Frame·묶음 파일, 컴포넌트 정의, 추가 root 문서의 View 파일.
+fn span_files(
+    files: &BTreeMap<String, String>,
+) -> impl Iterator<Item = (&String, &String)> + Clone {
+    files.iter().filter(|(path, _)| {
+        path.starts_with("pages/")
+            || path.starts_with("components/")
+            || (documents::is_documents_path(path) && path.contains("/pages/"))
+    })
+}
+
 /// `scan`으로 node가 있는 파일의 위치 표를 만듭니다. [`encode`]는 방금 쓴 canonical 텍스트라 빠른 줄 스캔을 씁니다.
 fn span_table(
     files: &BTreeMap<String, String>,
     scan: fn(&str, &str) -> Vec<(StableId, SourceSpan)>,
 ) -> SpanTable {
-    files
-        .iter()
-        .filter(|(path, _)| {
-            path.starts_with("pages/")
-                || path.starts_with("components/")
-                || (documents::is_documents_path(path) && path.contains("/pages/"))
-        })
+    span_files(files)
         .flat_map(|(path, text)| scan(path, text))
         .collect()
 }
@@ -859,11 +891,11 @@ impl Reader<'_> {
         depth: u32,
     ) -> Result<(), TextSourceError> {
         let files = self.files;
-        // 하위 파일 root(또는 묶음의 자식)는 참조한 파일 node의 자식이라 한 번 따라갈 때마다 node 깊이가 하나 이상
-        // 늘어납니다. 문서 깊이 상한보다 깊은 참조는 올바른 문서가 아니므로 재귀 전에 거부합니다.
-        if depth > MAX_NODE_DEPTH + 1 {
+        // `$ref` 두 번에 node 깊이가 하나 이상 늘어납니다([`MAX_REF_DEPTH`]). 그보다 깊은 참조는 문서 깊이 상한 안의
+        // 문서가 아니므로 재귀 전에 거부합니다.
+        if depth > MAX_REF_DEPTH {
             return Err(invalid(format!(
-                "$ref를 {depth}번 따라왔습니다(문서 깊이 상한 {MAX_NODE_DEPTH})"
+                "$ref를 {depth}번 따라왔습니다(상한 {MAX_REF_DEPTH}: 문서 깊이 상한 {MAX_NODE_DEPTH}의 두 배)"
             ))
             .at(path, None, None));
         }
@@ -1190,23 +1222,27 @@ pub(super) fn parse_view_head(
         .into_iter()
         .chain(super::view_data::VIEW_KEYS)
         .collect();
-    let (view_definition, variant_fields) = (|| {
-        let view = field(value, "view")?;
-        let mut view_keys = VIEW_REQUIRED_KEYS.to_vec();
-        view_keys.extend(
-            super::view_data::VIEW_KEYS
-                .iter()
-                .filter(|k| view.get(k).is_some()),
-        );
-        fields(view, &view_keys)?;
-        let root = css::parse_id(get(view, "root_frame")?)?;
-        let view_id = css::parse_id(get(view, "id")?)?;
-        Ok((
-            ViewDefinition::new(view_id, get(view, "display_name")?.to_owned(), root),
-            super::view_data::read_variant_fields(view)?,
-        ))
-    })()
-    .map_err(|e| at_view(&[Step::Key("view")], Some(&view_allowed), e))?;
+    let at_mapping = |e| at_view(&[Step::Key("view")], Some(&view_allowed), e);
+    let view = field(value, "view").map_err(at_mapping)?;
+    let mut view_keys = VIEW_REQUIRED_KEYS.to_vec();
+    view_keys.extend(
+        super::view_data::VIEW_KEYS
+            .iter()
+            .filter(|k| view.get(k).is_some()),
+    );
+    fields(view, &view_keys).map_err(at_mapping)?;
+    // 값 오류는 그 키 줄입니다(ADR-0149 개정). 고치기 전에는 `view` 줄이었습니다.
+    let at_key =
+        |key: &'static str| move |e| at_view(&[Step::Key("view"), Step::Key(key)], None, e);
+    let root = get(view, "root_frame")
+        .and_then(css::parse_id)
+        .map_err(at_key("root_frame"))?;
+    let view_id = get(view, "id")
+        .and_then(css::parse_id)
+        .map_err(at_key("id"))?;
+    let display_name = get(view, "display_name").map_err(at_key("display_name"))?;
+    let view_definition = ViewDefinition::new(view_id, display_name.to_owned(), root);
+    let variant_fields = super::view_data::read_variant_fields(view).map_err(at_mapping)?;
     // 표기와 버전이 맞지 않으면 `schema_version` 줄입니다.
     get(value, "schema_version")
         .and_then(|version| variant_fields.check_version(version))
@@ -1261,6 +1297,17 @@ pub(super) fn decode_library(
     decode_library_with(files, false)
 }
 
+/// 파일 집합의 library 부분(컴포넌트 정의·interface·token set 파일)만 [`decode`]와 같은 규칙으로 읽습니다. 다른 경로는
+/// 건너뜁니다. [`decode`]는 library 밖 단계(문서·View·catalog·Context·참조 규칙)가 interface 파일에 기대지 않으므로,
+/// interface 파일 하나만 다른 원본 집합들은 "interface 파일을 모두 뺀 집합이 [`decode`]로 읽힘"과 "이 함수가 읽힘"이 함께
+/// 참일 때만 [`decode`]로 읽힙니다. merge driver의 interface 판정이 프로젝트 해석을 한 번만 하도록 씁니다(ADR-0164 결정
+/// 9).
+pub fn decode_library_files(
+    files: &BTreeMap<String, String>,
+) -> Result<(ComponentLibrary, Vec<TokenSetSource>), TextSourceError> {
+    decode_library_with(files, false)
+}
+
 /// [`decode_library`]. `lenient`이면 컴포넌트 정의가 집합에 없는 interface 파일은 건너뜁니다([`decode_lenient`]).
 fn decode_library_with(
     files: &BTreeMap<String, String>,
@@ -1277,7 +1324,11 @@ fn decode_library_with(
                 .add_to(&mut components)
                 .map_err(at_file)?;
         } else if path.starts_with("tokens/") {
-            token_sets.push(token::decode(source).map_err(at_file)?);
+            // 최상위 허용 키를 넘겨, 모르는 최상위 키가 안쪽 정상 키와 이름이 같아도 그 줄을 찾습니다(ADR-0149 개정).
+            token_sets.push(
+                token::decode(source)
+                    .map_err(|e| locate_error(files, path, &[], Some(&token::FILE_KEYS), e))?,
+            );
             token_paths.push(path);
         }
     }
@@ -1288,7 +1339,7 @@ fn decode_library_with(
                 continue;
             }
             interface::apply(&mut components, path, source)
-                .map_err(|e| locate_error(files, path, &[], None, e))?;
+                .map_err(|e| locate_error(files, path, &[], Some(&interface::FILE_KEYS), e))?;
             interfaces = true;
         }
     }
@@ -1396,8 +1447,9 @@ fn decode_files(
             .add_page(page_definition)
             .map_err(|e| at_document(&page_at, None, invalid(e)))?;
     }
-    // catalog·컴포넌트·token·interface·Context 파일은 해석 함수가 안에서 키를 검사하므로 허용 키 목록을 넘기지
-    // 않습니다(`None`). 모르는 키 위치는 그 이름이 한 곳에만 있을 때 정하고, 아니면 파일만 붙입니다.
+    // catalog·token·interface·Context 파일은 해석 함수가 안에서 키를 검사합니다. 오류 위치 찾기에는 그 모듈의 최상위
+    // 허용 키(`FILE_KEYS`)를 넘깁니다. 그래서 모르는 최상위 키가 안쪽 정상 키와 이름이 같아도 그 줄입니다(ADR-0149
+    // 개정). 안쪽 mapping의 모르는 키는 그 이름이 안쪽 한 곳에만 있을 때 정하고, 아니면 파일만 붙입니다.
     let at_catalog =
         |steps: &[Step<'_>], error| locate_error(files, CATALOG_PATH, steps, None, error);
     let catalog = catalog::decode(
@@ -1405,7 +1457,7 @@ fn decode_files(
             .get(CATALOG_PATH)
             .ok_or_else(|| invalid("asset catalog가 없습니다").at(CATALOG_PATH, None, None))?,
     )
-    .map_err(|e| at_catalog(&[], e))?;
+    .map_err(|e| locate_error(files, CATALOG_PATH, &[], Some(&catalog::FILE_KEYS), e))?;
     reader.used.insert(CATALOG_PATH.to_owned());
     for document_id in catalog.text_styles.keys() {
         if *document_id != definition.id {
@@ -1438,8 +1490,9 @@ fn decode_files(
     let context_set = match files.get(CONTEXT_PATH) {
         Some(source) => {
             reader.used.insert(CONTEXT_PATH.to_owned());
-            let set = context::decode(source)
-                .map_err(|e| locate_error(files, CONTEXT_PATH, &[], None, e))?;
+            let set = context::decode(source).map_err(|e| {
+                locate_error(files, CONTEXT_PATH, &[], Some(&context::FILE_KEYS), e)
+            })?;
             if set.is_empty() {
                 return Err(invalid("빈 Context 원본은 쓰지 않습니다").at(
                     CONTEXT_PATH,
@@ -1492,7 +1545,8 @@ struct SourceEntry {
 enum Symlinks {
     /// 거부합니다(읽기).
     Reject,
-    /// 세지 않고 건너뜁니다(쓰기 한도 검사: 그런 원본은 읽기가 어차피 거부합니다).
+    /// 세지 않고 건너뜁니다(쓰기 한도 검사: 그런 원본은 읽기가 어차피 거부합니다). 목록 오류(UTF-8이 아닌 이름 포함)는
+    /// I/O 오류입니다.
     Skip,
 }
 
@@ -1551,7 +1605,16 @@ fn collect(
     for entry in entries {
         let Ok(name) = entry.file_name().into_string() else {
             let lossy = join(prefix, &entry.file_name().to_string_lossy());
-            return Err(invalid("UTF-8이 아닌 파일 이름").at(lossy, None, None));
+            // 쓰기 한도 검사에서는 문서 내용이 아니라 디스크 목록 문제라 I/O 오류(InvalidData)로 냅니다. 저장은 이것을
+            // 쓰기 실패로 분류합니다(`session::write_limit`, ADR-0164 결정 1). 읽기는 원본 오류(Invalid) 그대로입니다.
+            let error = match symlinks {
+                Symlinks::Reject => invalid("UTF-8이 아닌 파일 이름"),
+                Symlinks::Skip => TextSourceError::from(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "UTF-8이 아닌 파일 이름",
+                )),
+            };
+            return Err(error.at(lossy, None, None));
         };
         let path = entry.path();
         let relative = join(prefix, &name);
@@ -1665,7 +1728,7 @@ impl SourceSize {
                 self.files
             ),
             SizeLimit::Bytes => format!(
-                "텍스트 원본 전체 크기 {} bytes가 전체 상한 {MAX_PROJECT_BYTES} bytes(512 MiB)를 넘습니다",
+                "텍스트 원본 전체 크기 {} bytes가 전체 상한 {MAX_PROJECT_BYTES} bytes(1 GiB)를 넘습니다",
                 self.bytes
             ),
             SizeLimit::ComponentFiles => format!(

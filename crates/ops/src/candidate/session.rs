@@ -473,8 +473,10 @@ fn index_stages(
     Ok(out)
 }
 
-/// 두 쪽이 모두 바꿨는데 unmerged가 아닌 경로(Git이 내용을 병합해 stage 0에 둠): 세 쪽 blob과 index blob.
+/// 두 쪽이 모두 바꿨는데 unmerged가 아닌 경로(Git이 내용을 병합해 stage 0에 둠): 프로젝트 기준 경로, 세 쪽 blob과 index
+/// blob.
 struct MergedEntry {
+    path: String,
     sides: [Option<ObjectId>; 3],
     index: ObjectId,
 }
@@ -517,6 +519,7 @@ fn index_matches_sides(
         match (expected, stage(0)) {
             (Some(expected), actual) if expected == actual => {}
             (None, Some(index)) => merged.push(MergedEntry {
+                path: path.to_owned(),
                 sides: [b.cloned(), o.cloned(), t.cloned()],
                 index: index.clone(),
             }),
@@ -534,7 +537,8 @@ fn index_matches_sides(
 /// - 사용자가 원본을 손으로 해결·수정함: resolve-undo 기록, 작업 트리가 index와 다름([`sources_changed_by_hand`]).
 /// - index가 세 쪽 commit으로 설명되지 않음([`index_matches_sides`]): stage한 손 편집·`git rm`, Git이 다른 세 쪽으로
 ///   병합함. 두 쪽이 모두 바꿨는데 unmerged가 아닌 경로는 index 내용이 세 쪽 blob의 줄 병합 결과(driver 없는 Git이
-///   쓰는 bytes)와 같아야 합니다. driver의 의미 병합 결과도 여기서 다르게 보여 물러섭니다.
+///   쓰는 bytes)이거나, 세 쪽 commit으로 다시 계산한 driver 결과([`driver_result`]: ours commit 원본을 driver 문맥으로
+///   씀)와 같아야 합니다(ADR-0164 결정 6). 그래서 driver가 의미 병합으로 써 둔 경로가 있어도 세 쪽 commit을 씁니다.
 pub fn read_side_files(
     git: &GatedGitRunner,
     worktree: &Path,
@@ -607,8 +611,8 @@ pub fn read_side_files(
         .collect();
     // 한 쪽 상한은 작업 트리 원본 읽기와 같은 MAX_PROJECT_BYTES라(열 수 있는 원본은 병합도 할 수 있음) 전체는 세 쪽과
     // 줄 병합을 확인할 index blob까지 그 4배입니다. 한 번의 `cat-file --batch` 출력 buffer는 전체 상한과 따로 64 MiB로
-    // 둡니다(BlobLimits::IN_MEMORY와 같음). MAX_PROJECT_BYTES를 그대로 쓰면 한도가 512 MiB로 오르며 batch 하나가 512 MiB
-    // buffer와 그 복사본을 함께 잡았습니다(ADR-0148 개정).
+    // 둡니다(BlobLimits::IN_MEMORY와 같음). MAX_PROJECT_BYTES를 그대로 쓰면 batch 하나가 원본 한도만 한 buffer와 그
+    // 복사본을 함께 잡습니다(ADR-0148 개정).
     let limits = BlobLimits {
         max_blob_bytes: stellar_project::yaml::loader::MAX_INPUT_BYTES as u64,
         max_batch_bytes: BlobLimits::IN_MEMORY.max_batch_bytes,
@@ -616,22 +620,43 @@ pub fn read_side_files(
     };
     let blobs = read_blobs_with_limits(git, worktree, &oids, &limits)
         .map_err(|e| GitPortError(e.to_string()))?;
-    let content = |oid: Option<&ObjectId>| -> Result<&[u8], GitPortError> {
-        match oid {
-            None => Ok(&[]),
-            Some(oid) => blobs
-                .get(oid)
-                .map(Vec::as_slice)
-                .ok_or_else(|| GitPortError(format!("blob을 읽지 못했습니다: {oid}"))),
-        }
-    };
-    for entry in &merged {
-        let [b, o, t] = [0, 1, 2].map(|side| entry.sides[side].as_ref());
-        let lines = merge_lines(content(b)?, content(o)?, content(t)?);
-        if lines.clean() != Some(content(Some(&entry.index))?) {
-            return Ok(None);
+    {
+        let content = |oid: Option<&ObjectId>| -> Result<&[u8], GitPortError> {
+            match oid {
+                None => Ok(&[]),
+                Some(oid) => blobs
+                    .get(oid)
+                    .map(Vec::as_slice)
+                    .ok_or_else(|| GitPortError(format!("blob을 읽지 못했습니다: {oid}"))),
+            }
+        };
+        // driver 문맥(ours commit 원본)은 줄 병합으로 설명되지 않는 경로가 있을 때만 만듭니다.
+        let mut context: Option<crate::merge_text::Files> = None;
+        for entry in &merged {
+            let [b, o, t] = [0, 1, 2].map(|side| content(entry.sides[side].as_ref()));
+            let (b, o, t) = (b?, o?, t?);
+            let index = content(Some(&entry.index))?;
+            if merge_lines(b, o, t).clean() == Some(index) {
+                continue;
+            }
+            if context.is_none() {
+                let ours = listed[1]
+                    .iter()
+                    .map(|(path, oid)| Ok((path.clone(), content(Some(oid))?.to_vec())))
+                    .collect::<Result<BTreeMap<String, Vec<u8>>, GitPortError>>()?;
+                match design_files(ours) {
+                    Ok(files) => context = Some(files),
+                    Err(_) => return Ok(None),
+                }
+            }
+            let context = context.as_ref().expect("위에서 만듦");
+            if driver_result(context, &entry.path, b, o, t).as_deref() != Some(index) {
+                return Ok(None);
+            }
         }
     }
+    // 쪽마다 blob을 복사합니다. 세션의 최대 메모리는 그 뒤 세 쪽 해석 단계가 정하므로(측정, ADR-0164 결정 7) 복사를
+    // 줄여도 최대값은 그대로입니다.
     let mut sides: SideFiles = Default::default();
     for (side, files) in sides.iter_mut().zip(listed) {
         let mut total = 0u64;
@@ -650,36 +675,63 @@ pub fn read_side_files(
     Ok(Some(sides))
 }
 
-/// 세 쪽 commit에서 읽은 파일(프로젝트 기준 경로 → bytes)을 텍스트 원본 파일 집합(`design/` 기준, 기본값 세트 제외)으로
+/// 세 쪽 commit의 한 경로(`path`, 프로젝트 기준)를 merge driver가 병합했다면 쓴 bytes. driver와 같은 함수로 계산하고
+/// 문맥은 `context`(ours commit 원본, driver가 불릴 때의 작업 트리)입니다. driver가 병합하지 않는 경로이거나 병합하지
+/// 못하면(conflict·오류·삭제) `None`입니다.
+fn driver_result(
+    context: &crate::merge_text::Files,
+    path: &str,
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+) -> Option<Vec<u8>> {
+    use super::file_merge::{merge_semantic_file, FileMergeOutcome};
+    let project_path = Path::new(path);
+    let outcome = if is_text_source_path(project_path)
+        || crate::git_merge_sources::is_unit_source_path(project_path)
+    {
+        let relative = design_relative(project_path)?;
+        crate::git_merge_sources::merge_source_file(context, &relative, base, ours, theirs).ok()?
+    } else {
+        merge_semantic_file(project_path, base, ours, theirs).ok()?
+    };
+    match outcome {
+        FileMergeOutcome::Merged(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
+/// commit 한 쪽에서 읽은 파일(프로젝트 기준 경로 → bytes)을 텍스트 원본 파일 집합(`design/` 기준, 기본값 세트 제외)으로
 /// 바꿉니다. 작업 트리 원본 읽기([`read_source_dir`](stellar_project::document_io::session::read_source_dir))와 같은
 /// 파일만 담습니다.
-fn tree_sides(sides: SideFiles) -> Result<TextSides, String> {
-    let convert = |files: BTreeMap<String, Vec<u8>>| -> Result<BTreeMap<String, String>, String> {
-        let mut out = BTreeMap::new();
-        for (path, bytes) in files {
-            // 커밋에 들어간 AppleDouble 파일(`._` 이름과 그 머리)은 작업 트리 읽기처럼 원본이 아닙니다(ADR-0149 결정 7 개정).
-            if stellar_storage::source_file::is_apple_double_bytes(path.as_bytes(), &bytes) {
-                continue;
-            }
-            let Some(relative) = design_relative(Path::new(&path)) else {
-                continue;
-            };
-            if relative.starts_with(stellar_project::document_io::session::STYLE_DEFAULTS_PREFIX)
-                || stellar_project::document_io::flow_source::is_flow_path(&relative)
-            {
-                continue;
-            }
-            let text =
-                String::from_utf8(bytes).map_err(|_| format!("UTF-8이 아닌 원본: {path}"))?;
-            out.insert(relative, text);
+fn design_files(files: BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (path, bytes) in files {
+        // 커밋에 들어간 AppleDouble 파일(`._` 이름과 그 머리)은 작업 트리 읽기처럼 원본이 아닙니다(ADR-0149 결정 7 개정).
+        if stellar_storage::source_file::is_apple_double_bytes(path.as_bytes(), &bytes) {
+            continue;
         }
-        Ok(out)
-    };
+        let Some(relative) = design_relative(Path::new(&path)) else {
+            continue;
+        };
+        if relative.starts_with(stellar_project::document_io::session::STYLE_DEFAULTS_PREFIX)
+            || stellar_project::document_io::flow_source::is_flow_path(&relative)
+        {
+            continue;
+        }
+        let text = String::from_utf8(bytes).map_err(|_| format!("UTF-8이 아닌 원본: {path}"))?;
+        out.insert(relative, text);
+    }
+    Ok(out)
+}
+
+/// 세 쪽 commit에서 읽은 파일을 텍스트 원본 파일 집합으로 바꿉니다([`design_files`]).
+fn tree_sides(sides: SideFiles) -> Result<TextSides, String> {
     let [base, ours, theirs] = sides;
     Ok(TextSides {
-        base: convert(base)?,
-        ours: convert(ours)?,
-        theirs: convert(theirs)?,
+        base: design_files(base)?,
+        ours: design_files(ours)?,
+        theirs: design_files(theirs)?,
     })
 }
 

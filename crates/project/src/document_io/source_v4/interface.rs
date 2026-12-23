@@ -79,6 +79,17 @@ use crate::yaml::{load_restricted, write_canonical_checked, YamlValue};
 pub const INTERFACES_DIR: &str = "interfaces/";
 /// 파일 형식 이름.
 pub const INTERFACE_FORMAT: &str = "stellar-component-interface";
+/// interface 파일 최상위에 허용하는 키. 읽기 검사와 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
+pub(crate) const FILE_KEYS: [&str; 8] = [
+    "format",
+    "schema_version",
+    "component",
+    "properties",
+    "slots",
+    "actions",
+    "variables",
+    "transitions",
+];
 
 /// `design/` 기준 경로가 interface 파일인지(폴더 바로 아래 `.stellar.yaml`).
 pub fn is_interface_path(path: &str) -> bool {
@@ -397,19 +408,7 @@ pub fn apply(
     source: &str,
 ) -> Result<(), TextSourceError> {
     let value = load_restricted(source).map_err(|e| invalid(format!("{path}: {e}")))?;
-    fields(
-        &value,
-        &[
-            "format",
-            "schema_version",
-            "component",
-            "properties",
-            "slots",
-            "actions",
-            "variables",
-            "transitions",
-        ],
-    )?;
+    fields(&value, &FILE_KEYS)?;
     if text(field(&value, "format")?)? != INTERFACE_FORMAT {
         return Err(unsupported("컴포넌트 interface 원본 형식"));
     }

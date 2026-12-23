@@ -1139,13 +1139,13 @@ entries:
     file: "text-source/total-too-large"
     target: text-source
     validity: invalid
-    expect: "error:file-too-large@style-defaults/z00511.stellar.yaml"
-    spec: "text-source-v4.md 크기 한도(전체 512 MiB), ADR-0148"
-    description: "style-defaults/에 1 MiB 파일 512개(generate 지시, 0x00). 바탕 파일과 합쳐 512 MiB를 넘는 첫 파일"
+    expect: "error:file-too-large@style-defaults/z01023.stellar.yaml"
+    spec: "text-source-v4.md 크기 한도(전체 1 GiB), ADR-0164 결정 2"
+    description: "style-defaults/에 1 MiB 파일 1,024개(generate 지시, 0x00). 바탕 파일과 합쳐 1 GiB를 넘는 첫 파일"
     origin: generated
     sha256: "sha256:adac29d6423b219d7c756dec380f4188aba4c0888ceee90a019bf819edd1a4fb"
     generate:
-      - "zeros style-defaults 512 1048576"
+      - "zeros style-defaults 1024 1048576"
   -
     id: text-source-component-bytes-too-large
     file: "text-source/component-bytes-too-large"
@@ -1357,10 +1357,6 @@ related_fixtures:
     path: "docs/fixtures/storage/canonical-primitives.yaml"
     check: "cargo xtask validate-storage-fixtures"
     spec: "stellar-format.md §3"
-  -
-    path: "crates/project/tests/text_project_layout.rs"
-    check: "cargo test -p stellar-project --test text_project_layout"
-    spec: "text-source-v4.md 크기 한도(파일 수 32,768개, 컴포넌트 몫 4,096개), stellar-format-security.md §4.1"
   -
     path: "crates/project/tests/text_source_spec_keys.rs"
     check: "cargo test -p stellar-project --test text_source_spec_keys"

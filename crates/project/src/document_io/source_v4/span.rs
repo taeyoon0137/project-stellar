@@ -8,7 +8,10 @@
 //! - 항목 시작 줄은 항목 표시 `-`가 있는 줄입니다(`-`와 첫 내용 사이에는 공백·빈 줄·주석만 올 수 있음). `-`가 없는 flow
 //!   항목은 첫 내용 줄입니다.
 //! - 항목 끝 줄은 다음 항목(또는 목록 다음 token) 앞의 마지막 내용 줄입니다. 빈 줄과 주석만 있는 줄은 넣지 않습니다.
-//!   flow 항목은 닫는 괄호 줄이고, 마지막 값이 block scalar(`|`, `>`)면 `#`로 시작하는 내용 줄도 넣습니다.
+//!   flow 항목은 닫는 괄호 줄입니다. 마지막 값이 block scalar(`|`, `>`)면 내용 들여쓰기 이상인 `#` 줄은 내용이라 넣고,
+//!   그보다 덜 들여쓴 `#` 줄은 주석이라 뺍니다. 내용 들여쓰기는 위치 tree가 주는 첫 내용 줄의 열입니다(명시 들여쓰기
+//!   표시 `|N`도 scanner가 그 열에서 내용을 시작함). 마지막 값이 여러 줄 따옴표 문자열이면 닫는 따옴표 줄까지 넣습니다
+//!   (그 안의 `#`로 시작하는 줄도 문자열 내용).
 //!
 //! [`canonical_node_spans`]는 writer가 방금 쓴 텍스트 전용의 빠른 줄 스캔입니다. canonical writer는 항목을 `  -` 한 줄로
 //! 시작하고 첫 키 `    id: "<StableId>"`를 쓰며 문자열을 한 줄로 escape하므로, 같은 텍스트에서 [`node_spans`]와 같은
@@ -80,14 +83,39 @@ impl<'a> Lines<'a> {
         )
     }
 
-    /// 항목의 마지막 값이 block scalar(`|`, `>`)면 그 내용의 마지막 줄(`limit`까지). 내용은 부모(키 또는 표시가 있는
-    /// 줄)보다 더 들여쓴 줄과 빈 줄이 이어지는 동안이고, 그 안의 `#`로 시작하는 줄은 주석이 아니라 내용입니다.
-    fn block_scalar_end(&self, item: &Located, limit: usize) -> Option<usize> {
+    /// 항목의 마지막 값이 여러 줄에 걸칠 수 있는 스칼라면 그 마지막 줄(`limit`까지): block scalar(`|`, `>`)는
+    /// [`Lines::block_scalar_end`], 따옴표 문자열은 닫는 따옴표 줄입니다. 그 밖의 스칼라는 `None`입니다(plain 스칼라의
+    /// 이어진 줄은 `#`로 시작할 수 없어 마지막 내용 줄 판정으로 충분합니다).
+    fn scalar_end(&self, item: &Located, limit: usize) -> Option<usize> {
         let (at, key) = last_scalar(item)?;
-        // 위치 tree의 block scalar 위치는 첫 내용 줄입니다. 표시는 그 위의 첫 공백 아닌 줄 끝에 있습니다.
-        let header = (1..at.line)
-            .rev()
-            .find(|line| !self.line(*line).trim().is_empty())?;
+        if let Some(end) = self.block_scalar_end(at, key, limit) {
+            return Some(end);
+        }
+        match self.char_at(at)? {
+            quote @ ('"' | '\'') => self.quoted_end(at, quote, limit),
+            _ => None,
+        }
+    }
+
+    /// `at`의 스칼라가 block scalar(`|`, `>`)면 그 내용의 마지막 줄(`limit`까지). 표시는 mapping 값이면 키 줄부터 첫 내용
+    /// 줄 앞까지에서 주석을 뗀 마지막 공백 아닌 줄(키 줄이나 그 다음 줄), 항목이면 위의 첫 공백 아닌 줄 끝에 있습니다.
+    /// 위치 tree의 block scalar 위치는 첫 내용 줄의 내용 시작 열이라 그 열 - 1이 내용 들여쓰기입니다. 표시가 없으면 첫 내용
+    /// 줄의 들여쓰기이고, 명시 표시 `|N`이면 부모 + N입니다(scanner가 그 열에서 내용을 시작하고 남은 공백은 내용으로 둠).
+    /// 내용은 그 들여쓰기 이상인 줄과 빈 줄이 이어지는 동안이고, 그 안의 `#`로 시작하는 줄은 주석이 아니라 내용입니다.
+    /// 그보다 덜 들여쓴 줄은 주석이거나 다음 token입니다. 내용이 없으면(위치가 부모보다 들여쓰지 않은 다음 줄) 표시
+    /// 줄입니다.
+    fn block_scalar_end(&self, at: Position, key: Option<Position>, limit: usize) -> Option<usize> {
+        let header = match key {
+            Some(key) => (key.line..at.line)
+                .rev()
+                .find(|line| !strip_comment(self.line(*line)).trim().is_empty())?,
+            None => (1..at.line)
+                .rev()
+                .find(|line| !self.line(*line).trim().is_empty())?,
+        };
+        if header >= at.line {
+            return None;
+        }
         let indicator = strip_comment(self.line(header))
             .split_whitespace()
             .next_back()?;
@@ -101,18 +129,57 @@ impl<'a> Lines<'a> {
             Some(key) => key.col.saturating_sub(1),
             None => indent(self.line(header)),
         };
+        let content_indent = at.col.saturating_sub(1);
+        if content_indent <= parent_indent {
+            return Some(header);
+        }
         let mut end = header;
         for line in header + 1..=limit {
             let text = self.line(line);
             if text.trim().is_empty() {
                 continue;
             }
-            if indent(text) <= parent_indent {
+            if indent(text) < content_indent {
                 break;
             }
             end = line;
         }
         Some(end)
+    }
+
+    /// `at`에서 여는 따옴표 문자열(`quote`)의 닫는 따옴표 줄(`limit`까지). 큰따옴표 안의 `\`는 다음 문자를 escape하고,
+    /// 작은따옴표 안의 `''`는 따옴표 하나입니다. `limit`까지 닫히지 않으면 `None`입니다.
+    fn quoted_end(&self, at: Position, quote: char, limit: usize) -> Option<usize> {
+        let mut escaped = false;
+        let mut pending_single = false;
+        for line in at.line..=limit {
+            let text = self.line(line);
+            let skip = if line == at.line { at.col } else { 0 };
+            for c in text.chars().skip(skip) {
+                if quote == '"' {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        return Some(line);
+                    }
+                } else if pending_single {
+                    pending_single = false;
+                    if c != '\'' {
+                        return Some(line);
+                    }
+                } else if c == '\'' {
+                    pending_single = true;
+                }
+            }
+            // 큰따옴표 줄 끝의 `\`는 줄바꿈을 escape합니다. 작은따옴표가 줄 끝에서 닫혔으면 그 줄입니다.
+            escaped = false;
+            if pending_single {
+                return Some(line);
+            }
+        }
+        None
     }
 
     /// `at` 앞(같은 줄)이 공백뿐인지.
@@ -175,8 +242,8 @@ impl<'a> Lines<'a> {
             Some(boundary) if self.only_space_before(boundary) => {
                 let limit = boundary.line.saturating_sub(1);
                 let content = self.last_content(limit, start);
-                self.block_scalar_end(item, limit)
-                    .map_or(content, |block| content.max(block))
+                self.scalar_end(item, limit)
+                    .map_or(content, |scalar| content.max(scalar))
             }
             Some(boundary) => boundary.line,
             None => item.first().line,

@@ -32,6 +32,8 @@ use crate::yaml::{load_restricted, write_canonical_checked, YamlValue};
 
 /// token set 파일 형식 이름.
 pub const TOKENS_FORMAT: &str = "stellar-tokens";
+/// token set 파일 최상위에 허용하는 키. 읽기 검사와 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
+pub(crate) const FILE_KEYS: [&str; 4] = ["format", "schema_version", "set", "tokens"];
 
 /// 리터럴 기본값을 가진 token 하나.
 #[derive(Debug, Clone, PartialEq)]
@@ -196,7 +198,7 @@ pub fn encode(set: &TokenSetSource) -> Result<String, TextSourceError> {
 /// token set 텍스트를 읽습니다.
 pub fn decode(source: &str) -> Result<TokenSetSource, TextSourceError> {
     let value = load_restricted(source).map_err(invalid)?;
-    fields(&value, &["format", "schema_version", "set", "tokens"])?;
+    fields(&value, &FILE_KEYS)?;
     if text(field(&value, "format")?)? != TOKENS_FORMAT {
         return Err(unsupported("token set 형식"));
     }

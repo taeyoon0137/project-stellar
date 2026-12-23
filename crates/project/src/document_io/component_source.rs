@@ -617,7 +617,7 @@ fn metadata_total(paths: &[PathBuf]) -> u64 {
 
 /// 컴포넌트 원본 하나(`dir`의 `filename`, 새 크기 `len`)를 쓰기 전에 읽기 한도를 검사합니다(ADR-0148 개정). 폴더가
 /// 프로젝트의 `design/components`이면(프로젝트 root에 `stellar.yaml`) 원본 저장과 같은 `check_write_sizes`로 `design/`
-/// 전체(512 MiB·32,768개)와 컴포넌트 몫(64 MiB·4,096개)을, 프로젝트 밖 폴더면 컴포넌트 몫만 셉니다. 같은 이름의 옛
+/// 전체(1 GiB·32,768개)와 컴포넌트 몫(64 MiB·4,096개)을, 프로젝트 밖 폴더면 컴포넌트 몫만 셉니다. 같은 이름의 옛
 /// 파일은 새 크기로 바꿔 셉니다. 넘으면 쓰지 않습니다.
 fn check_write_limit(dir: &Path, filename: &str, len: u64) -> Result<(), TextSourceError> {
     let relative = format!("components/{filename}");

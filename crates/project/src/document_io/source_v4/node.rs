@@ -1239,8 +1239,16 @@ pub(super) fn inner_place<'a>(
                 Some(id) => format!("modifier {}({id})", index + 1),
                 None => format!("modifier {}", index + 1),
             };
+            let mut steps = vec![Step::Key("modifiers"), Step::Index(index)];
+            // 값 오류면 그 값 줄입니다. 값 해석 오류 문장은 그 값을 담으므로, 문장에 낱말로 나오는 값을 가진 키가 하나뿐일
+            // 때 그 키로 정합니다(ADR-0149 개정). 모르는 키 오류는 키 이름으로 따로 찾습니다.
+            if super::super::text_codec::unknown_key_name(error).is_none() {
+                if let Some(name) = value_key(entry, &message) {
+                    steps.push(Step::Key(name));
+                }
+            }
             return Some(InnerPlace {
-                steps: vec![Step::Key("modifiers"), Step::Index(index)],
+                steps,
                 keys,
                 context,
             });
@@ -1270,6 +1278,25 @@ pub(super) fn inner_place<'a>(
         keys: Some(LayoutLonghand::ALL.iter().map(|l| l.name()).collect()),
         context: "layout".into(),
     })
+}
+
+/// mapping `entry`에서 값 해석 오류 문장 `message`에 낱말로(앞뒤가 문장 끝이거나 ASCII 영숫자가 아님)나오는 값을 가진
+/// 키. 그런 키가 정확히 하나일 때만입니다(값이 문장에 없는 오류, 우연히 같은 낱말이 둘 이상이면 `None`).
+fn value_key<'a>(entry: &'a YamlValue, message: &str) -> Option<&'a str> {
+    let word = |value: &str| {
+        message.match_indices(value).any(|(at, _)| {
+            let before = message[..at].chars().next_back();
+            let after = message[at + value.len()..].chars().next();
+            !before.is_some_and(|c| c.is_ascii_alphanumeric())
+                && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+        })
+    };
+    let mut found = entry.as_mapping()?.iter().filter_map(|(key, value)| {
+        let value = value.as_scalar()?;
+        (!value.is_empty() && word(value)).then_some(key.as_scalar()?)
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
 }
 
 /// [`parse_node`] 결과: node 레코드, 비어 있지 않은 modifier stack, 명시 layout record.

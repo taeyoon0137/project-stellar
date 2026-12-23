@@ -27,8 +27,8 @@ use crate::candidate::file_merge::FileMergeOutcome;
 use crate::core_types::ids::StableId;
 use crate::core_types::reference::ComponentRef;
 use crate::merge_text::{
-    checked_line_merge, design_relative, merge_text_file, reads_leniently_with, reads_with, Files,
-    TextMergeError,
+    checked_line_merge, design_relative, library_files, library_reads_with, merge_text_file,
+    reads_leniently_with, Files, TextMergeError,
 };
 
 /// merge driver 등록이 `.gitattributes`에 더하는 경로 pattern([`is_unit_source_path`]와 같은 집합).
@@ -100,7 +100,23 @@ pub fn merge_source_file(
     // 표기(schema 4)와 식 문장(schema 5)이 섞인 결과(머리 "5"에 hex 항목)를 깨끗이 낼 수 있기 때문입니다(ADR-0161). 세 쪽
     // 중 하나라도 문맥과 함께 읽히지 않으면(작업 트리에 없는 다른 쪽 정의를 참조하는 등) 결과가 문맥에 없는 대상만 빼고
     // 읽힐 때 받습니다([`merge_text_file`]과 같은 규칙, ADR-0153 개정 3: 결과 자체의 오류는 받지 않음).
-    let readable = |bytes: &[u8]| reads_with(context, relative, bytes);
+    //
+    // 판정은 결과와 세 쪽, 최대 네 bytes를 봅니다. 프로젝트 해석은 interface 파일을 뺀 문맥으로 한 번만 하고, bytes마다
+    // library 파일만 다시 읽습니다(`decode`의 library 밖 단계는 interface 파일에 기대지 않음, ADR-0164 결정 9). 고치기
+    // 전에는 bytes마다 프로젝트 전체를 해석해 큰 프로젝트에서 수 초가 걸렸습니다.
+    let rest = std::cell::OnceCell::new();
+    let library = std::cell::OnceCell::new();
+    let readable = |bytes: &[u8]| {
+        *rest.get_or_init(|| {
+            let mut files = context.clone();
+            files.retain(|path, _| !interface::is_interface_path(path));
+            project::decode(&files).is_ok()
+        }) && library_reads_with(
+            library.get_or_init(|| library_files(context)),
+            relative,
+            bytes,
+        )
+    };
     or_clean_lines(
         merge_interface(context, relative, base, ours, theirs),
         base,
