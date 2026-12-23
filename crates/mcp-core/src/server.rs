@@ -371,11 +371,12 @@ impl Server {
             (
                 "instructions",
                 JsonValue::string(if self.headless.is_some() {
-                    instructions::HEADLESS_INSTRUCTIONS
+                    instructions::with_design_guide(instructions::HEADLESS_INSTRUCTIONS)
                 } else if self.attached.is_some() {
-                    crate::attached_backend::ATTACHED_INSTRUCTIONS
+                    let session = crate::attached_backend::ATTACHED_INSTRUCTIONS;
+                    instructions::with_design_guide(session)
                 } else {
-                    instructions::BRIDGE_INSTRUCTIONS
+                    instructions::BRIDGE_INSTRUCTIONS.to_string()
                 }),
             ),
         ]))

@@ -206,7 +206,8 @@ Omit the hash only for a new ID. For an update, append the entire `result.hash` 
 - An empty `notice: ""` leaves the wording undecided. Omit `notice` for no message. `retry: same-call` points to the same call site.
 - A missing verification definition produces `missing-target` and the call ID in `issues`. `not-directly-declared` marks an outcome that neither the definition nor a Flow below it can produce.
 - Keep the same `id` when moving a source into a subfolder of `design/flows/` or renaming it. In `show` and `put`, `targets` lists each directly called definition once with its current name, path and hash. For a broken link, use the call ID and the zero-based `source_field` in `issues`, such as `calls[0].target`.
-- Headless MCP can [list, read and compare saved Flows](#mcp-flows "Read saved Flows through MCP"). Only the CLI writes them. App sessions and task skills have no access.
+- Headless MCP can [list, read and compare saved Flows](#mcp-flows "Read saved Flows through MCP"). Only the CLI writes them. Sessions attached to the app cannot read or write them.
+- The [design guide for agents](../../skills/stellar-design/SKILL.md "Read a journey, compare a Scenario and change a design safely") explains these steps in order. Headless and attached MCP sessions receive the same text in `instructions` after `initialize`. It gives no permission.
 
 <a id="flow-notice"></a>
 

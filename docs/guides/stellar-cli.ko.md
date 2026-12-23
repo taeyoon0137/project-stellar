@@ -207,7 +207,8 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 - `on`의 `notice: ""`는 문구 미정입니다. `notice`를 생략하면 안내가 없습니다. `retry: same-call`은 재시도 시 같은 호출 위치를 가리킵니다.
 - 인증 정의가 없으면 `issues`에 `missing-target`과 호출 ID가 남습니다. `not-directly-declared`는 그 정의와 아래에서 호출한 Flow 어디에서도 낼 수 없는 결과입니다.
 - `design/flows/` 안에서 파일을 하위 폴더로 옮기거나 이름을 바꿔도 `id`는 유지합니다. `show`와 `put`의 `targets`는 직접 호출한 정의별로 현재 이름·파일·해시를 한 번씩 보여 줍니다. 참조가 끊기면 `issues`의 호출 ID와 `source_field`(`calls[0].target` 등)로 고칠 위치를 찾습니다. 인덱스는 0부터 시작합니다.
-- headless MCP는 [저장된 Flow를 읽고 비교](#mcp-flows "MCP로 저장된 Flow 읽기")할 수 있습니다. 쓰기는 CLI에서만 합니다. 앱 내 세션과 작업 스킬에는 권한이 없습니다.
+- headless MCP는 [저장된 Flow를 읽고 비교](#mcp-flows "MCP로 저장된 Flow 읽기")할 수 있습니다. 쓰기는 CLI에서만 합니다. 앱에 연결된 세션은 Flow를 읽거나 쓸 수 없습니다.
+- [에이전트용 디자인 안내](../../skills/stellar-design/SKILL.ko.md "경로를 읽고 Scenario를 비교하며 디자인을 안전하게 바꾸는 방법")가 이 순서를 설명합니다. headless와 앱에 연결된 MCP 세션은 `initialize` 결과의 `instructions`로 같은 안내를 받습니다. 이 안내는 권한을 주지 않습니다.
 
 <a id="flow-notice"></a>
 
