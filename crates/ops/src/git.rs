@@ -1628,6 +1628,14 @@ pub struct SemanticPage {
     pub unstaged_total: usize,
     /// 이 page의 변경(staged 먼저, 각 영역은 canonical 순서).
     pub entries: Vec<ChangeEntry>,
+    /// staged Flow 변경 수.
+    pub flow_staged_total: usize,
+    /// unstaged Flow 변경 수.
+    pub flow_unstaged_total: usize,
+    /// 이 page의 Flow 변경. 문서 변경이 끝난 뒤 이어집니다.
+    pub flow_changes: Vec<(StatusArea, crate::flow_review::Change)>,
+    /// Flow를 읽지 못한 쪽과 이유. 문서 변경은 그대로 있습니다.
+    pub flow_errors: Vec<String>,
     /// 다음 page cursor.
     pub next_cursor: Option<String>,
 }
@@ -1874,7 +1882,7 @@ impl GitSession {
         };
         let semantic = self
             .semantic_status(head, &index)
-            .map(|status| page(&status, offset, request.limit, &revision));
+            .map(|(status, flows)| page(&status, flows, offset, request.limit, &revision));
         Ok(GitStatusReport {
             revision,
             location: self.location.clone(),
@@ -1894,15 +1902,17 @@ impl GitSession {
         &self,
         head: Option<&ObjectId>,
         index: &IndexSnapshot,
-    ) -> Result<SemanticStatus, String> {
+    ) -> Result<(SemanticStatus, crate::flow_review::Review), String> {
         if index.has_conflicts() {
             return Err("index conflict가 있어 semantic status를 계산하지 않습니다".into());
         }
         let temp = self.temp().map_err(|e| e.to_string())?;
         let store = crate::snapshot_store::SemanticStore::user();
         let loader = SavedProjectLoader::for_materialized_snapshot();
-        let (head_entries, head_semantic) = match head {
-            None => (Vec::new(), SemanticSnapshot::new()),
+        // Flow는 문서와 따로 읽어, 읽지 못해도 문서 변경은 그대로 보입니다(ADR-0194).
+        let flows = |root: &Path| crate::flow_review::saved(root);
+        let (head_entries, head_semantic, head_flows) = match head {
+            None => (Vec::new(), SemanticSnapshot::new(), Ok(BTreeMap::new())),
             Some(commit) => {
                 let entries =
                     read_tree_entries(&self.git, &self.root, commit).map_err(|e| e.to_string())?;
@@ -1910,23 +1920,26 @@ impl GitSession {
                     .map_err(|e| e.to_string())?;
                 let semantic = cached_semantic_of(tree.root(), &loader, store.as_ref())
                     .map_err(|e| format!("HEAD: {e}"))?;
-                (entries, semantic)
+                (entries, semantic, flows(tree.root()))
             }
         };
-        let index_semantic = if same_entries(&head_entries, &index.entries) {
-            head_semantic.clone()
+        let (index_semantic, index_flows) = if same_entries(&head_entries, &index.entries) {
+            (head_semantic.clone(), None)
         } else {
             let tree = materialize_snapshot(&self.git, &self.root, &index.entries, temp.path())
                 .map_err(|e| e.to_string())?;
-            cached_semantic_of(tree.root(), &loader, store.as_ref())
-                .map_err(|e| format!("Index: {e}"))?
+            let semantic = cached_semantic_of(tree.root(), &loader, store.as_ref())
+                .map_err(|e| format!("Index: {e}"))?;
+            (semantic, Some(flows(tree.root())))
         };
         let working = cached_semantic_of(&self.root, &SavedProjectLoader::new(), store.as_ref())
             .map_err(|e| format!("WorkingTree: {e}"))?;
-        Ok(SemanticStatus::classify(
-            &head_semantic,
-            &index_semantic,
-            &working,
+        // 중단된 저장은 위의 작업 트리 읽기가 복구했습니다.
+        let review =
+            crate::flow_review::Review::new(&head_flows, index_flows.as_ref(), &flows(&self.root));
+        Ok((
+            SemanticStatus::classify(&head_semantic, &index_semantic, &working),
+            review,
         ))
     }
 }
@@ -1955,6 +1968,7 @@ fn parse_cursor(cursor: &str, revision: &ContentHash) -> Result<usize, GitError>
 
 fn page(
     status: &SemanticStatus,
+    flows: crate::flow_review::Review,
     offset: usize,
     limit: usize,
     revision: &ContentHash,
@@ -1971,7 +1985,20 @@ fn page(
         .take(limit)
         .map(|(area, change)| ChangeEntry::of(area, change))
         .collect();
-    let end = offset.saturating_add(entries.len());
+    let flow_offset = offset.saturating_sub(total);
+    let (flow_staged_total, flow_unstaged_total) = (flows.staged.len(), flows.unstaged.len());
+    let total = total + flow_staged_total + flow_unstaged_total;
+    let staged_flows = flows.staged.into_iter().map(|c| (StatusArea::Staged, c));
+    let unstaged_flows = flows
+        .unstaged
+        .into_iter()
+        .map(|c| (StatusArea::Unstaged, c));
+    let flow_changes: Vec<_> = staged_flows
+        .chain(unstaged_flows)
+        .skip(flow_offset)
+        .take(limit - entries.len())
+        .collect();
+    let end = offset.saturating_add(entries.len() + flow_changes.len());
     let rev = revision.to_string();
     let next_cursor = (end < total).then(|| {
         format!(
@@ -1983,6 +2010,10 @@ fn page(
         staged_total: staged.len(),
         unstaged_total: unstaged.len(),
         entries,
+        flow_staged_total,
+        flow_unstaged_total,
+        flow_changes,
+        flow_errors: flows.errors,
         next_cursor,
     }
 }

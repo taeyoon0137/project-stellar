@@ -219,11 +219,16 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         diff.target_revision,
         redaction,
     );
-    let document = summary_json(&summary);
+    let (flow_changes, diagnostics) =
+        crate::project_cmds::flow_changes(&diff.flow_changes, include_content);
+    let mut document = summary_json(&summary);
+    if let JsonValue::Object(fields) = &mut document {
+        fields.push(("flow_changes".into(), flow_changes));
+    }
     let Some(output) = output else {
         return Ok(Success {
             result: document,
-            diagnostics: Vec::new(),
+            diagnostics,
         });
     };
     let mut bytes = json::write(&document).into_bytes();
@@ -247,8 +252,14 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
                     .unwrap_or(JsonValue::Null),
             ),
             ("total", views::count(summary.entries.len())),
+            (
+                "flow_total",
+                diff.flow_changes
+                    .as_ref()
+                    .map_or(JsonValue::Null, |changes| views::count(changes.len())),
+            ),
             ("redacted_values", views::count(summary.redacted_values)),
         ]),
-        diagnostics: Vec::new(),
+        diagnostics,
     })
 }

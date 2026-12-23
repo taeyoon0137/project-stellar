@@ -1,4 +1,4 @@
-//! 고정 HEAD·working generation·프로젝트 컴포넌트 YAML 집합의 변경 페이지.
+//! 고정 HEAD·working generation·프로젝트 컴포넌트·Flow YAML 집합의 변경 페이지.
 use super::{fail, id, invalid, opt_id, read_error, revision, uint, CachedRead, Kind};
 use crate::catalog::paging::{self, PageRequest, PageSource};
 use crate::json::{self, JsonLimits, JsonValue};
@@ -8,17 +8,44 @@ use stellar_ops::diff::{DiffEntry, DiffPosition, DiffReport};
 use stellar_ops::query::OpsValue;
 use stellar_ops::revision::ProjectRevision;
 use stellar_ops::trusted::{TrustedProject, TrustedReadError};
+use stellar_ops::{flow_review, flow_source};
 
 #[derive(Debug)]
 pub(super) struct DiffPage {
     base: HeadDiffBase,
     revision: ProjectRevision,
     component_source_hash: String,
+    flow_source_hash: String,
     report: DiffReport,
+    flow_changes: Result<Vec<flow_review::Change>, String>,
 }
 
-fn cursor_revision(head: &str, revision: ProjectRevision, component_source_hash: &str) -> String {
-    format!("{head}-{}-{component_source_hash}", revision.token())
+fn cursor_revision(
+    head: &str,
+    revision: ProjectRevision,
+    component_source_hash: &str,
+    flow_source_hash: &str,
+) -> String {
+    format!(
+        "{head}-{}-{component_source_hash}-{flow_source_hash}",
+        revision.token()
+    )
+}
+
+type Flows = Result<flow_source::Library, String>;
+
+/// The project revision and the component hash do not cover Flow files.
+fn flow_hash(flows: &Flows) -> String {
+    let mut text = String::new();
+    match flows {
+        Ok(library) => {
+            for source in library.values() {
+                text.push_str(&source.hash.to_string());
+            }
+        }
+        Err(reason) => text.push_str(reason),
+    }
+    stellar_ops::summary::artifact_hash(text.as_bytes())
 }
 
 impl PageSource for DiffPage {
@@ -30,13 +57,14 @@ impl PageSource for DiffPage {
             self.base.commit(),
             self.revision,
             &self.component_source_hash,
+            &self.flow_source_hash,
         )
     }
     fn revision_json(&self) -> JsonValue {
         revision(self.revision)
     }
     fn total(&self) -> usize {
-        self.report.entries.len()
+        self.report.entries.len() + self.flow_changes.as_ref().map_or(0, Vec::len)
     }
     fn header(&self) -> Vec<(&'static str, JsonValue)> {
         vec![
@@ -45,10 +73,25 @@ impl PageSource for DiffPage {
                 "component_source_hash",
                 JsonValue::string(&self.component_source_hash),
             ),
+            (
+                "flow_error",
+                JsonValue::opt_string(self.flow_changes.as_ref().err().map(String::as_str)),
+            ),
         ]
     }
     fn item(&self, index: usize) -> JsonValue {
-        diff_entry(&self.report.entries[index])
+        // Flow 변경은 문서·컴포넌트 변경 뒤에 이어집니다.
+        match self.report.entries.get(index) {
+            Some(entry) => diff_entry(entry),
+            None => self
+                .flow_changes
+                .as_ref()
+                .ok()
+                .and_then(|changes| changes.get(index - self.report.entries.len()))
+                .map_or(JsonValue::Null, |change| {
+                    JsonValue::object(JsonValue::flow_change(change, true))
+                }),
+        }
     }
 }
 
@@ -80,12 +123,15 @@ pub(super) fn page(
         .take()
         .filter(|page| page.base.commit() == head.commit());
     let observe = || working_components(&cached.snapshot).map_err(|_| unavailable());
+    let saved_flows = || flow_review::saved(cached.snapshot.root());
     let mut observed_sources = None;
     if let Some(page) = current.as_ref() {
         // 페이지를 준비한 뒤 마지막에 작업 파일을 확인해 cache hit에 중복 I/O를 하지 않습니다.
         let page_result = paging::build_page(page, request);
         let checked = observe()?;
-        if page.component_source_hash == checked.hash().to_string() {
+        if page.component_source_hash == checked.hash().to_string()
+            && page.flow_source_hash == flow_hash(&saved_flows())
+        {
             if !head.is_current().map_err(|_| unavailable())? {
                 return Err(unavailable());
             }
@@ -100,9 +146,11 @@ pub(super) fn page(
     };
     let source_hash = observed.hash();
     let tag = source_hash.to_string();
+    let flows = saved_flows();
+    let flow_tag = flow_hash(&flows);
     paging::validate_request(
         "semantic-diff",
-        &cursor_revision(head.commit(), revision, &tag),
+        &cursor_revision(head.commit(), revision, &tag, &flow_tag),
         request,
     )
     .map_err(|e| super::Failure::failure(&e))?;
@@ -117,13 +165,18 @@ pub(super) fn page(
         return Err(unavailable());
     }
     let page = DiffPage {
+        flow_changes: base.flow_changes(&flows),
         base,
         revision,
         component_source_hash: tag,
+        flow_source_hash: flow_tag,
         report,
     };
     let body = paging::build_page(&page, request).map_err(|e| super::Failure::failure(&e))?;
-    if observe()?.hash() != source_hash || !head.is_current().map_err(|_| unavailable())? {
+    if observe()?.hash() != source_hash
+        || flow_hash(&saved_flows()) != page.flow_source_hash
+        || !head.is_current().map_err(|_| unavailable())?
+    {
         return Err(unavailable());
     }
     cached.comparison = Some(page);

@@ -70,10 +70,10 @@ Run `stellar --help` to see command-specific options.
 | `query` | None | `<path> <target>`, `<design-folder> --source-span <node-id>` | Queries for project, tree, node, tokens, components and individual definitions by component ID. `--source-span` [finds the source lines of a node](#query-source-span "File and line range of a node in the text source"). |
 | `validate` | None | `<path>` | Validation of saved documents |
 | `diagnose` | None | `<path> [--kind <kind>]... [--severity info\|warning\|error] [--document <id>\|--project] [--source <id>] [--limit <n>] [--cursor <c>]` | One page of integrity diagnostics, filtered by kind, minimum severity, document or source. Finding diagnostics still exits with 0. |
-| `semantic-diff` | None | `<base> <target>` | Semantic differences |
+| `semantic-diff` | None | `<base> <target>` | Semantic differences, with [Flow changes](#flow-changes "Fields and errors of Flow changes") |
 | `semantic-merge` | None | `<base> <ours> <theirs>` | In-memory merge and conflicts |
 | `migrate` | None | `<path> [--check]` | Schema migration or migration check |
-| `diff-summary` | None | `<base> <target> [--output <file>] [--include-content]` | Summary artifact |
+| `diff-summary` | None | `<base> <target> [--output <file>] [--include-content]` | Summary artifact, with [Flow changes](#flow-changes "Fields and errors of Flow changes") |
 | `ci` | None | `<path>` | Lockfile, document and migration checks |
 | `apply` | None | `<path> <input-file or -> [--dry-run]` | Transaction validation followed by a save or a diff |
 | `css` | None | `copy <path> <document-id> <node-id>`, `paste <path> <document-id> <node-id,...> <input-file or -> [--dry-run]` | Copy node properties as CSS longhand declarations, or paste declarations in one transaction. Rejected declarations are skipped with a reason. |
@@ -436,6 +436,29 @@ These are the key response fields from an isolated trusted project at [commit `b
 To read another page, pass the returned `next_cursor` as `cursor` on the same document URI.
 A `null` value for `next_cursor` marks the last page. This mode reads only saved data.
 It never exposes the current editor selection or unsaved edits.
+
+<a id="flow-changes"></a>
+
+### Review Flow changes
+
+Git status and diffs name the exact place in a Flow that changed. Moving a file, or changing the order of its keys, is not a change.
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `add`, `remove` or `change` |
+| `caller`, `caller_name` | The Flow that owns the field |
+| `call` | The call inside that Flow, or `null` |
+| `outcome` | The result, such as `cancelled`, or `null` |
+| `property` | The field, such as `notice`, `target` or `scenario.expected` |
+| `key` | The screen, input or ID of the action, route or Scenario, or `null` |
+| `before`, `after` | The values. `null` means the field was absent |
+
+- `semantic-diff` lists them in `flow_changes`. If a Flow cannot be read, `flow_changes` is `null` and a `flow-changes-unavailable` warning gives the reason.
+- `diff-summary` also has `flow_changes`. Its `total` and `by_kind` count document and component changes only. Without `--include-content`, names, outcomes, keys and values are left out.
+- `git status` lists them in `semantic.flows` with `area` (`staged` or `unstaged`), without values. They follow the document changes on the same pages. `errors` names each side that could not be read. Document changes stay visible.
+- MCP `git.status` returns the same `semantic.flows`. MCP `document.semantic_diff` lists Flow changes after the document changes in `items`, with values, and gives the reason in `flow_error` when a Flow cannot be read.
+
+To stage a Flow, use its source unit from `units`. A single Flow field cannot be staged.
 
 <a id="mcp-flows"></a>
 

@@ -104,8 +104,14 @@ pub(super) fn read_git_summary(cached: &CachedRead) -> Result<J, RpcError> {
         ("revision", revision(cached.snapshot.revision())),
         ("branch", branch),
         ("clean", J::Bool(clean)),
-        ("staged", count(semantic.staged_total)),
-        ("unstaged", count(semantic.unstaged_total)),
+        (
+            "staged",
+            count(semantic.staged_total + semantic.flow_staged_total),
+        ),
+        (
+            "unstaged",
+            count(semantic.unstaged_total + semantic.flow_unstaged_total),
+        ),
         ("conflicted", uint(counts.conflicted)),
     ]))
 }

@@ -179,19 +179,51 @@ fn compare_error(error: &CompareError) -> CliError {
     }
 }
 
+/// Flow changes of a diff. Without content, only stable IDs and field names stay.
+pub(crate) fn flow_changes(
+    changes: &Result<Vec<stellar_ops::flow_review::Change>, String>,
+    content: bool,
+) -> (JsonValue, Vec<Diagnostic>) {
+    let changes = match changes {
+        Ok(changes) => changes,
+        Err(reason) => {
+            return (
+                JsonValue::Null,
+                vec![Diagnostic {
+                    severity: Severity::Warning,
+                    code: "flow-changes-unavailable",
+                    message: reason.clone(),
+                }],
+            )
+        }
+    };
+    let items = changes
+        .iter()
+        .map(|change| {
+            let mut fields = JsonValue::flow_change(change, content);
+            fields
+                .retain(|(name, _)| content || !matches!(*name, "caller_name" | "outcome" | "key"));
+            JsonValue::object(fields)
+        })
+        .collect();
+    (JsonValue::Array(items), Vec::new())
+}
+
 /// `semantic-diff <base 경로> <target 경로>`.
 pub fn semantic_diff(args: &[String]) -> Result<Success, CliError> {
     let p = paths(args, &["<base 경로>", "<target 경로>"], "semantic-diff")?;
     let context = format!("{} -> {}", p[0].display(), p[1].display());
     let diff =
         semantic_diff_projects(p[0], p[1]).map_err(|e| compare_error(&e).with_context(context))?;
+    let (flow_changes, diagnostics) = flow_changes(&diff.flow_changes, true);
     Ok(Success {
         result: JsonValue::object(vec![
             ("base_revision", views::revision(diff.base_revision)),
             ("target_revision", views::revision(diff.target_revision)),
             ("changes", views::diff_report(&diff.report)),
+            ("flow_changes", flow_changes),
         ]),
-        diagnostics: Vec::new(),
+        diagnostics,
     })
 }
 

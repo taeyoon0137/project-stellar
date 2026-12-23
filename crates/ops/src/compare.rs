@@ -24,6 +24,8 @@ use crate::diff::{
     DocumentSource,
 };
 use crate::error::{DocumentReadError, OpenError};
+use crate::flow_review;
+use crate::flow_source;
 use crate::query::{property_path_label, OpsValue};
 use crate::revision::ProjectRevision;
 use crate::snapshot::{open_snapshot, ProjectSnapshot};
@@ -196,6 +198,8 @@ pub struct ProjectDiff {
     pub target_revision: ProjectRevision,
     /// base → target 변경.
     pub report: DiffReport,
+    /// 저장된 Flow의 변경. 한쪽 Flow를 읽지 못하면 그 이유입니다(문서 변경은 그대로 있음).
+    pub flow_changes: Result<Vec<flow_review::Change>, String>,
 }
 
 /// 같은 프로젝트의 두 상태(예: 두 worktree·checkout) 사이 semantic diff.
@@ -203,10 +207,16 @@ pub fn semantic_diff_projects(base: &Path, target: &Path) -> Result<ProjectDiff,
     let base = open_side(base, "base")?;
     let target = open_side(target, "target")?;
     same_project(&base, &target, "target")?;
+    let flows = |side: &Side, name: &str| {
+        flow_review::saved(side.snapshot.root()).map_err(|error| format!("{name}: {error}"))
+    };
+    let flow_changes = flows(&base, "base")
+        .and_then(|before| flow_review::compare(&before, &flows(&target, "target")?));
     Ok(ProjectDiff {
         base_revision: base.snapshot.revision(),
         target_revision: target.snapshot.revision(),
         report: diff_snapshots(&base.semantic, &target.semantic),
+        flow_changes,
     })
 }
 
@@ -235,6 +245,8 @@ pub struct HeadDiffBase {
     /// 문서별 Context requirement·Slot 공개 목록(단일 컴포넌트 비교용).
     members: Vec<(StableId, ContextSet)>,
     semantic: SemanticSnapshot,
+    /// HEAD에 저장된 Flow. 읽지 못해도 문서·컴포넌트는 비교합니다.
+    flows: Result<flow_source::Library, String>,
 }
 
 impl HeadDiffBase {
@@ -275,6 +287,7 @@ impl HeadDiffBase {
             root: target.root().into(),
             project: target.project_id(),
             manifest_hash: base.manifest_hash,
+            flows: flow_review::saved(base.root()),
             components: base
                 .component_files
                 .into_iter()
@@ -285,6 +298,16 @@ impl HeadDiffBase {
             members: context_members(&documents),
             semantic: builder.finish(),
         })
+    }
+
+    /// HEAD에서 `working`까지의 Flow 변경.
+    pub fn flow_changes(
+        &self,
+        working: &Result<flow_source::Library, String>,
+    ) -> Result<Vec<flow_review::Change>, String> {
+        let base = self.flows.as_ref().map_err(|e| format!("HEAD: {e}"))?;
+        let target = working.as_ref().map_err(|e| format!("WorkingTree: {e}"))?;
+        flow_review::compare(base, target)
     }
 
     /// 이 비교 기준의 commit ID.

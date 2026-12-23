@@ -71,10 +71,10 @@ cargo run -q -p stellar-cli -- --help
 | `query` | 없음 | `<경로> <대상>`, `<design 폴더> --source-span <node id>` | project·tree·node·tokens·components 및 component ID별 정의 조회. `--source-span`은 [node의 원본 줄 찾기](#query-source-span "텍스트 원본에서 node의 파일과 줄 범위") |
 | `validate` | 없음 | `<경로>` | 저장 문서 검증 |
 | `diagnose` | 없음 | `<경로> [--kind <종류>]... [--severity info\|warning\|error] [--document <id>\|--project] [--source <id>] [--limit <n>] [--cursor <c>]` | 종류·최소 심각도·문서·source로 거른 무결성 진단 한 페이지. 진단이 있어도 종료 코드는 0 |
-| `semantic-diff` | 없음 | `<base> <target>` | 의미 차이 |
+| `semantic-diff` | 없음 | `<base> <target>` | 의미 차이와 [Flow 변경](#flow-changes "Flow 변경의 필드와 오류") |
 | `semantic-merge` | 없음 | `<base> <ours> <theirs>` | 메모리 내 merge·conflict |
 | `migrate` | 없음 | `<경로> [--check]` | 스키마 migration 또는 판정 |
-| `diff-summary` | 없음 | `<base> <target> [--output <파일>] [--include-content]` | 요약 artifact |
+| `diff-summary` | 없음 | `<base> <target> [--output <파일>] [--include-content]` | 요약 artifact와 [Flow 변경](#flow-changes "Flow 변경의 필드와 오류") |
 | `ci` | 없음 | `<경로>` | lockfile·문서·migration 검사 |
 | `apply` | 없음 | `<경로> <입력 파일 또는 -> [--dry-run]` | transaction 검증·저장 또는 diff |
 | `css` | 없음 | `copy <경로> <문서 id> <node id>`, `paste <경로> <문서 id> <node id,…> <입력 파일 또는 -> [--dry-run]` | node 속성을 CSS longhand 선언으로 복사하거나 선언을 한 transaction으로 붙여넣기. 받지 못한 선언은 이유와 함께 건너뜀 |
@@ -456,6 +456,29 @@ stellar-mcp --connection-info --project /path/to/project
 다음 페이지가 필요하면 같은 문서 URI의 `cursor`에 반환된 `next_cursor`를 넣습니다.
 `next_cursor`가 `null`이면 마지막 페이지입니다. 이 모드는 저장된 데이터만 읽으며
 에디터의 현재 선택이나 미저장 편집은 노출하지 않습니다.
+
+<a id="flow-changes"></a>
+
+### Flow 변경 검토
+
+Git 상태와 비교 결과는 Flow에서 바뀐 위치를 정확히 알려 줍니다. 파일을 옮기거나 키 순서만 바꾼 것은 변경으로 보지 않습니다.
+
+| 필드 | 의미 |
+| --- | --- |
+| `kind` | `add`(추가), `remove`(삭제), `change`(변경) |
+| `caller`, `caller_name` | 필드가 속한 Flow |
+| `call` | 그 Flow 안의 호출. 없으면 `null` |
+| `outcome` | `cancelled` 같은 결과. 없으면 `null` |
+| `property` | `notice`, `target`, `scenario.expected` 같은 필드 |
+| `key` | 화면, 입력 이름 또는 액션·경로·Scenario의 ID. 없으면 `null` |
+| `before`, `after` | 이전 값과 이후 값. `null`은 필드가 없었다는 뜻 |
+
+- `semantic-diff`는 `flow_changes`에 담습니다. Flow를 읽지 못하면 `flow_changes`는 `null`이고 `flow-changes-unavailable` 경고에 이유가 있습니다.
+- `diff-summary`에도 `flow_changes`가 있습니다. `total`과 `by_kind`는 문서·컴포넌트 변경만 셉니다. `--include-content`가 없으면 이름, 결과, 키와 값을 뺍니다.
+- `git status`는 `semantic.flows`에 `area`(`staged` 또는 `unstaged`)와 함께 담고 값은 싣지 않습니다. 같은 페이지에서 문서 변경 다음에 이어집니다. `errors`는 읽지 못한 쪽을 알려 줍니다. 문서 변경은 그대로 보입니다.
+- MCP `git.status`도 같은 `semantic.flows`를 돌려줍니다. MCP `document.semantic_diff`는 `items`에서 문서 변경 다음에 Flow 변경을 값과 함께 담고, Flow를 읽지 못하면 `flow_error`에 이유를 적습니다.
+
+Flow를 스테이징하려면 `units`에 있는 원본 단위를 고릅니다. Flow 필드 하나만 스테이징할 수는 없습니다.
 
 <a id="mcp-flows"></a>
 

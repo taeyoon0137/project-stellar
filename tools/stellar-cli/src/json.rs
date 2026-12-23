@@ -648,6 +648,37 @@ fn write_into(value: &JsonValue, out: &mut String) {
     }
 }
 
+impl JsonValue {
+    /// One saved Flow change. Values are left out where only the location matters.
+    pub fn flow_change(
+        change: &stellar_ops::flow_review::Change,
+        values: bool,
+    ) -> Vec<(&'static str, JsonValue)> {
+        let field = &change.field;
+        let mut out = vec![
+            ("kind", JsonValue::string(change.kind())),
+            ("caller", JsonValue::string(field.caller.to_string())),
+            ("caller_name", JsonValue::string(&*change.caller_name)),
+            (
+                "call",
+                JsonValue::opt_string(field.call.map(|id| id.to_string()).as_deref()),
+            ),
+            ("outcome", JsonValue::opt_string(field.outcome.as_deref())),
+            ("property", JsonValue::string(field.property)),
+            ("key", JsonValue::opt_string(field.key.as_deref())),
+        ];
+        if values {
+            for (name, value) in [("before", &change.before), ("after", &change.after)] {
+                out.push((
+                    name,
+                    value.as_ref().map_or(JsonValue::Null, JsonValue::from),
+                ));
+            }
+        }
+        out
+    }
+}
+
 fn write_string(s: &str, out: &mut String) {
     out.push('"');
     for c in s.chars() {
