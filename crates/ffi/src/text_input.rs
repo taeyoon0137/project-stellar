@@ -3,7 +3,7 @@
 use crate::{decode_utf8_owned, ffi_guard, registry, StellarStatus};
 use stellar_core_types::{ids::StableId, revision::DocumentRevision, value::Vec2};
 use stellar_runtime::app::{
-    text_input::{TextRange, TextTarget},
+    text_input::{TextRange, TextTarget, MAX_CONFIRMED_TEXT_BYTES},
     AppRuntime, RequestError, RequestId, WindowSessionHandle,
 };
 
@@ -193,6 +193,51 @@ pub unsafe extern "C" fn stellar_text_replace(
         let node = StableId::from_bytes(unsafe { *node });
         with_app(handle, out_request, |app| {
             app.replace_canvas_text(
+                WindowSessionHandle(session),
+                view,
+                DocumentRevision(revision),
+                node,
+                range,
+                value,
+            )
+        })
+    })
+}
+
+/// Replaces a scalar range of the only selected Text as one Undo entry of its own, without starting a canvas editor.
+/// # Safety
+/// `view` and `node` must each cover 16 readable bytes, `text` must cover `len`, and `out_request` must be writable for one
+/// u64.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_text_replace_once(
+    handle: u64,
+    session: u64,
+    view: *const [u8; 16],
+    node: *const [u8; 16],
+    revision: u64,
+    start: u32,
+    end: u32,
+    text: *const u8,
+    len: usize,
+    out_request: *mut u64,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if view.is_null() || node.is_null() || out_request.is_null() {
+            return StellarStatus::NullPointer;
+        }
+        unsafe { out_request.write(0) };
+        let Some(range) = TextRange::new(start, end).filter(|_| len <= MAX_CONFIRMED_TEXT_BYTES)
+        else {
+            return StellarStatus::InvalidArgument;
+        };
+        let value = match unsafe { decode_utf8_owned(text, len) } {
+            Ok(s) => s,
+            Err(status) => return status,
+        };
+        let view = StableId::from_bytes(unsafe { *view });
+        let node = StableId::from_bytes(unsafe { *node });
+        with_app(handle, out_request, |app| {
+            app.replace_canvas_text_once(
                 WindowSessionHandle(session),
                 view,
                 DocumentRevision(revision),
