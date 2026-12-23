@@ -144,6 +144,7 @@ pub use image_place::ImagePlacement;
 /// 속성 패널 행 게시와 CSS 값 편집(UX.2.2).
 pub mod inspector;
 mod library_properties;
+mod library_restore;
 mod node_delete;
 mod node_duplicate;
 mod node_order;
@@ -158,6 +159,7 @@ pub use canvas_gesture::{
     CanvasEdit, CanvasNodeKind, CanvasPick, CanvasSelectionItem, PickPhase, RadiusHandles,
 };
 pub use frame_insert::{ScreenContent, ShapePaint};
+pub use library_restore::WindowLibraryRestore;
 pub use node_delete::{SelectionEdit, SelectionEditTarget};
 pub use stellar_document::model::SiblingOrder;
 pub use stellar_document::shape::ShapeKind;

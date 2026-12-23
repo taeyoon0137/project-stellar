@@ -135,3 +135,86 @@ pub unsafe extern "C" fn stellar_window_set_library_color(
         unsafe { rt.finish_request(result, out_request) }
     })
 }
+
+fn library_restore(
+    handle: u64,
+    session: u64,
+) -> Result<stellar_runtime::app::WindowLibraryRestore, StellarStatus> {
+    let reg = registry().lock().map_err(|_| StellarStatus::Internal)?;
+    let app = reg
+        .live
+        .get(&handle)
+        .and_then(|rt| rt.app.as_ref())
+        .ok_or(StellarStatus::InvalidHandle)?;
+    Ok(app.library_restore(WindowSessionHandle(session)))
+}
+
+fn refuse(handle: u64, reason: String) -> StellarStatus {
+    if let Ok(mut reg) = registry().lock() {
+        if let Some(rt) = reg.live.get_mut(&handle) {
+            rt.last_error = Some((StellarStatus::InvalidArgument, reason));
+        }
+    }
+    StellarStatus::InvalidArgument
+}
+
+/// Lists the locked libraries of a trusted project as UTF-8 JSON before anything is downloaded. Does not connect.
+/// `out_len` always gets the full length. A null `buf` only asks for it. Call it from a worker thread.
+/// # Safety
+/// `buf` must be null or writable for `capacity` bytes, and `out_len` writable for one usize.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_library_review(
+    handle: u64,
+    session: u64,
+    buf: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if out_len.is_null() {
+            return StellarStatus::NullPointer;
+        }
+        unsafe { out_len.write(0) };
+        let text = match library_restore(handle, session).map(|libraries| libraries.review()) {
+            Ok(Ok(text)) => text,
+            Ok(Err(reason)) => return refuse(handle, reason),
+            Err(status) => return status,
+        };
+        unsafe { out_len.write(text.len()) };
+        if buf.is_null() {
+            return StellarStatus::Ok;
+        }
+        if capacity < text.len() {
+            return StellarStatus::BufferTooSmall;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), buf, text.len()) };
+        StellarStatus::Ok
+    })
+}
+
+/// Downloads the missing libraries of the reviewed list and checks all of them. Waits for Git and the network, so call it
+/// from a worker thread.
+/// # Safety
+/// `revision` must cover `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_library_restore(
+    handle: u64,
+    session: u64,
+    revision: *const u8,
+    len: usize,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if len > 128 {
+            return StellarStatus::InvalidArgument;
+        }
+        let revision = match unsafe { decode_utf8_owned(revision, len) } {
+            Ok(revision) => revision,
+            Err(status) => return status,
+        };
+        match library_restore(handle, session).map(|libraries| libraries.restore(&revision)) {
+            Ok(Ok(())) => StellarStatus::Ok,
+            Ok(Err(reason)) => refuse(handle, reason),
+            Err(status) => status,
+        }
+    })
+}
