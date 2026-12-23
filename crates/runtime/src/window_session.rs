@@ -111,6 +111,7 @@ use stellar_project::migration::{decide, MigrationPolicy, SchemaDecision};
 use stellar_project::window_session::{
     record_app_window_save, writer_provenance, StaleResolution, StaleSaveChoice, WriterProvenance,
 };
+mod screen;
 mod source;
 use source::{
     document_moved_in, document_source_moved, hinted_unchanged, library_moved_in, observe_source,
@@ -1350,6 +1351,8 @@ pub struct ProjectWindowSession {
     pub(crate) document: Option<WindowDocument>,
     pub(crate) history: WindowHistory,
     history_labels: BTreeMap<HistorySequence, u8>,
+    /// Tabs to follow when the insertion of a screen is undone or redone. Sequences are never reused in one history.
+    screen_tabs: BTreeMap<HistorySequence, screen::ScreenTab>,
     pub(crate) loaded: Option<LoadedGeneration>,
     pub(crate) asset_chunks: std::sync::Arc<std::collections::BTreeMap<StableId, ContentHash>>,
     pub(crate) image_records:
@@ -1719,6 +1722,7 @@ impl ProjectWindowSession {
             document: None,
             history: WindowHistory::new(window),
             history_labels: BTreeMap::new(),
+            screen_tabs: BTreeMap::new(),
             loaded: None,
             asset_chunks: Default::default(),
             image_records: Default::default(),
@@ -2184,6 +2188,7 @@ impl ProjectWindowSession {
     pub(crate) fn replace_history(&mut self, history: WindowHistory) {
         self.history = history;
         self.history_labels.clear();
+        self.screen_tabs.clear();
     }
 
     /// Undo 맨 위 항목의 이름표. 세션 밖에서 만든 항목은 0입니다.
@@ -2749,8 +2754,12 @@ impl ProjectWindowSession {
             self.history.redo(&mut document.state)
         } else {
             self.history.undo(&mut document.state)
-        };
-        replayed.map_err(WindowSessionEditError::History)
+        }
+        .map_err(WindowSessionEditError::History)?;
+        if let Some(outcome) = &replayed {
+            self.follow_screen(outcome.entry.sequence, redo);
+        }
+        Ok(replayed)
     }
 
     /// 작업 문서를 지금 저장합니다(모듈 문서 "Undo·Redo·Save Now"). 캡처·쓰기·반영을 이 thread에서 차례로 합니다.

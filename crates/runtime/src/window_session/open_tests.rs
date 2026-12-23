@@ -151,3 +151,35 @@ fn opening_an_ahead_cache_with_unreproducible_damage_refuses_without_writing() {
     assert_eq!(source_bytes(root), source);
     assert_eq!(stellar_project::cache::quarantine_count(root), 0);
 }
+
+#[test]
+fn the_first_screen_of_an_empty_project_survives_undo_redo_save_and_reopen() {
+    let locks = TempDir::new("first-screen-locks");
+    let project = unsaved_project("first-screen");
+    let mut a = open(&project, &locks, 1);
+    assert!(a.document().is_none());
+    let command = |n| CommandId::from_stable_id(StableId::new_v7(n, 0x0c0c, n));
+    let ids = |n: u64| [n, n + 1, n + 2, n + 3, n + 4].map(sid);
+    a.create_screen(command(900), "로그인".into(), ids(100))
+        .unwrap();
+    a.create_screen(command(901), "홈".into(), ids(200))
+        .unwrap();
+    assert_eq!(a.tabs().active_view(), Some(sid(200)));
+    assert!(a.undo().unwrap());
+    assert_eq!(a.tabs().active_view(), Some(sid(100)));
+    assert!(a.undo().unwrap());
+    assert_eq!(a.tabs().active_view(), None);
+    assert!(a.redo().unwrap());
+    assert!(a.redo().unwrap());
+    assert_eq!(a.tabs().active_view(), Some(sid(200)));
+    a.save_now().unwrap();
+
+    let b = open(&project, &locks, 2);
+    assert_eq!(json(&b), json(&a));
+    assert_eq!(
+        b.document().unwrap().model().definition().pages[0]
+            .views
+            .len(),
+        2
+    );
+}
