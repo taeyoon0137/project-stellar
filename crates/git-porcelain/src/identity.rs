@@ -195,23 +195,22 @@ fn field_resolves(
     }
 }
 
-/// 한 필드의 config 원천을 읽습니다(`git config -z --get-regexp`, 실행 1회).
-fn read_field_sources<G: GitExec + ?Sized>(
+/// 이름과 이메일의 config 원천을 읽습니다(`git config -z --get-regexp`, 실행 1회). 없으면 빈 출력입니다.
+fn read_identity_config<G: GitExec + ?Sized>(
     git: &G,
     worktree: &Path,
-    field: Field,
-) -> Result<FieldSources, IdentityReadError> {
-    let pattern = format!("^(user|author|committer)\\.{}$", field.suffix());
+) -> Result<Vec<u8>, IdentityReadError> {
+    let pattern = "^(user|author|committer)\\.(name|email)$";
     let output = git
         .exec(
-            &argv(["config", "-z", "--get-regexp", pattern.as_str()]),
+            &argv(["config", "-z", "--get-regexp", pattern]),
             worktree,
             None,
         )
         .map_err(IdentityReadError::Gate)?;
     match output.exit_code {
-        Some(0) => Ok(parse_field_sources(&output.stdout, field)),
-        Some(1) => Ok(FieldSources::default()),
+        Some(0) => Ok(output.stdout),
+        Some(1) => Ok(Vec::new()),
         _ => Err(IdentityReadError::Git(GitCommandFailure {
             exit_code: output.exit_code,
             stdout: output.stdout,
@@ -220,15 +219,16 @@ fn read_field_sources<G: GitExec + ?Sized>(
     }
 }
 
-/// author·committer identity가 모두 명시적으로 해석되는지 확인합니다(읽기 전용, Git 실행 2회).
+/// author·committer identity가 모두 명시적으로 해석되는지 확인합니다(읽기 전용, Git 실행 1회).
 ///
 /// 모두 해석되면 `None`, 하나라도 없으면 누락 항목을 반환합니다. config를 쓰지 않습니다.
 pub fn resolve_commit_identity<G: GitExec + ?Sized>(
     git: &G,
     worktree: &Path,
 ) -> Result<Option<MissingIdentity>, IdentityReadError> {
-    let names = read_field_sources(git, worktree, Field::Name)?;
-    let emails = read_field_sources(git, worktree, Field::Email)?;
+    let config = read_identity_config(git, worktree)?;
+    let names = parse_field_sources(&config, Field::Name);
+    let emails = parse_field_sources(&config, Field::Email);
     let env = |name: &str| git.child_env_var(name);
     let resolves = |sources: &FieldSources, field: Field| {
         [Role::Author, Role::Committer]

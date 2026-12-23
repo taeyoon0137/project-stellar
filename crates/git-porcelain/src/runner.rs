@@ -35,6 +35,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::cancel::{kill_leader_only, terminate_process_tree, GitCancelToken};
+use crate::snapshot::index_cache::IndexCache;
 use crate::trace::{
     GitCommandKind, GitCommandTrace, GitDebugLine, GitTraceExit, GitTraceSink, TraceSinkHandle,
 };
@@ -171,6 +172,16 @@ impl ParentEnv {
     }
 }
 
+/// `/usr/bin/git`이 실행할 Git(`xcode-select`로 고른 개발 도구). 고른 값이 없거나 파일이 없으면 `None`입니다.
+fn selected_developer_git(git: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") || git != Path::new("/usr/bin/git") {
+        return None;
+    }
+    let developer = std::fs::read_link("/var/db/xcode_select_link").ok()?;
+    let git = developer.join("usr/bin/git");
+    (git.is_absolute() && git.is_file()).then_some(git)
+}
+
 /// argv·cwd·env allowlist·timeout으로 Git을 실행하는 실행기.
 ///
 /// `Clone`한 실행기는 spawn 계측 카운터를 **공유**합니다(같은 실행기의 사본으로 취급).
@@ -183,6 +194,7 @@ pub struct GitRunner {
     timeout: Duration,
     spawn_count: Arc<AtomicU64>,
     trace_sink: Option<TraceSinkHandle>,
+    index_cache: IndexCache,
 }
 
 impl GitRunner {
@@ -196,7 +208,35 @@ impl GitRunner {
             timeout,
             spawn_count: Arc::new(AtomicU64::new(0)),
             trace_sink: None,
+            index_cache: IndexCache::default(),
         }
+    }
+
+    /// 사본과 함께 쓰는 index 보관값.
+    pub(crate) fn index_cache(&self) -> &IndexCache {
+        &self.index_cache
+    }
+
+    /// 실행할 프로그램. macOS의 `/usr/bin/git`은 선택한 개발 도구의 Git을 찾아 실행하는 중계 프로그램이라 시작마다
+    /// 시간이 더 듭니다. hook·filter를 부르지 않는 명령은 그 Git을 바로 실행합니다. 나머지(fsmonitor hook을
+    /// 부를 수 있는 `status`·`ls-files` 포함)는 hook·filter가 보는 환경(`SDKROOT` 등)이 달라지지 않게 중계 프로그램으로 실행합니다.
+    fn program(&self, args: &[OsString]) -> PathBuf {
+        use GitCommandKind as Kind;
+        let direct = matches!(
+            GitCommandKind::from_argv(args),
+            Kind::CatFile
+                | Kind::Config
+                | Kind::HashObject
+                | Kind::LsTree
+                | Kind::Remote
+                | Kind::RevParse
+        );
+        if direct && self.child_env_var("DEVELOPER_DIR").is_none() {
+            if let Some(git) = selected_developer_git(&self.git_path) {
+                return git;
+            }
+        }
+        self.git_path.clone()
     }
 
     /// 실행 trace를 받을 sink를 연결합니다(XIV.1.6). 사본은 같은 sink를 공유합니다.
@@ -435,7 +475,7 @@ impl GitRunner {
     ) -> Result<GitOutput, GitRunError> {
         let cancelled = || cancel.is_some_and(GitCancelToken::is_cancelled);
 
-        let mut command = Command::new(&self.git_path);
+        let mut command = Command::new(self.program(args));
         command
             .args(args)
             .current_dir(cwd)

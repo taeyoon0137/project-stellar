@@ -39,6 +39,7 @@ use stellar_core_types::ids::StableId;
 use stellar_document::model::DocumentModel;
 use stellar_document::records::NodePayload;
 use stellar_git_porcelain::runner::argv;
+use stellar_git_porcelain::snapshot::index::read_located_index;
 use stellar_git_porcelain::trust::GatedGitRunner;
 use stellar_storage::chunk::envelope::ChunkKindCode;
 use stellar_storage::chunk::id::ChunkId;
@@ -1659,7 +1660,27 @@ pub fn untrack_legacy(git: &GatedGitRunner, root: &Path) -> Result<Vec<String>, 
     }
     let mut list = vec!["ls-files", "-z", "--cached", "--"];
     list.extend(LEGACY_PATHS);
-    let listed = run(list)?;
+    // 저장소 root면 이미 읽은 index를 다시 씁니다. 하위 폴더면 `root` 기준 pathspec으로 묻습니다.
+    let listed =
+        match read_located_index(git, root).map_err(|error| CacheError::Git(error.to_string()))? {
+            Some(index) => {
+                let (entries, unmerged) = (&index.entries, &index.unmerged);
+                let paths = entries.iter().map(|e| &e.path);
+                let mut listed = Vec::new();
+                for path in paths.chain(unmerged.iter().map(|e| &e.path)) {
+                    let path = path.as_bytes();
+                    if LEGACY_PATHS.iter().any(|legacy| {
+                        path.strip_prefix(legacy.trim_end_matches('/').as_bytes())
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+                    }) {
+                        listed.extend_from_slice(path);
+                        listed.push(0);
+                    }
+                }
+                listed
+            }
+            None => run(list)?,
+        };
     if !listed.is_empty() {
         let mut remove = vec!["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"];
         remove.extend(LEGACY_PATHS);
