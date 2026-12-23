@@ -25,7 +25,9 @@ use super::*;
 use crate::agent_edit::AgentWindow;
 use crate::window_session::history_label::CHANGE_PROPERTY;
 use stellar_commands::id::CommandOrigin;
-use stellar_commands::inspector::{edit_commands, inspector_rows, InspectorSnapshot, NodeClass};
+use stellar_commands::inspector::{
+    edit_commands, flags, inspector_rows, supplied_styles, InspectorSnapshot, NodeClass,
+};
 use stellar_commands::kind::CommandKind;
 use stellar_commands::transaction::CommandTransaction;
 use stellar_core_types::clock::MonotonicClock;
@@ -98,7 +100,16 @@ pub(crate) fn snapshot(
     );
     if cache.key.as_ref() != Some(&key) {
         cache.snapshot = Arc::new(match session.document() {
-            Some(document) if !selection.is_empty() => inspector_rows(document.model(), selection),
+            Some(document) if !selection.is_empty() => {
+                let mut snapshot = inspector_rows(document.model(), selection);
+                let supplied = supplied_styles(document.model(), selection);
+                for row in &mut snapshot.rows {
+                    if supplied.contains(&row.property) {
+                        row.flags |= flags::READ_ONLY;
+                    }
+                }
+                snapshot
+            }
             Some(document) => InspectorSnapshot {
                 display_name: view
                     .and_then(|view| page_summary(document.model(), view))
@@ -223,6 +234,12 @@ fn edit_property(
             .map_err(history_failure)?;
     }
     let selection = window.history.view().selection().ids().to_vec();
+    if supplied_styles(document.state.model(), &selection).contains(&property) {
+        return Err(Failure::new(
+            RequestFailure::UnknownView,
+            "Binding이나 글자별 스타일이 정하는 값은 여기서 바꿀 수 없습니다",
+        ));
+    }
     // 새 Fill·Stroke·위치 Transform modifier ID는 UUIDv7(OS 난수)입니다. 연속 조작은 단계마다 시작 상태에서 다시
     // 계산하므로 단계마다 새 ID여도 확정되는 문서에는 마지막 단계의 ID 하나만 남습니다.
     let mut ids = FreshIds::default();
@@ -316,4 +333,76 @@ pub(super) fn repeat_key(
         target,
         key: Some(property.key(class)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window_session::test_fixtures::{identity, saved_project, sid, window};
+    use stellar_commands::binding_edit::{BindingEdit, EditBinding};
+    use stellar_commands::command::Command;
+    use stellar_commands::document::binding_record::{BindingOwner, BindingRecord};
+    use stellar_commands::document::expressions::ast::{ExprNode, ExprNodeId, ExpressionAst};
+    use stellar_commands::document::expressions::types::{ExpressionType, TypeSpec};
+    use stellar_commands::document::frame::keys::BORDER_TOP_LEFT_RADIUS;
+    use stellar_commands::selection::Selection;
+    use stellar_core_types::property::PropertyPath;
+    use stellar_core_types::typed_value::TypedValue;
+    use stellar_core_types::value::Length;
+
+    #[test]
+    fn a_bound_corner_cannot_be_typed_over() {
+        let project = saved_project("bound-corner");
+        let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
+        let node = sid(11);
+        let root = ExprNodeId::new(sid(901));
+        let eight = TypedValue::Length(Length::new(8.).unwrap());
+        let binding = BindingRecord {
+            id: sid(900),
+            target: PropertyPath::with_keys(node, vec![BORDER_TOP_LEFT_RADIUS]),
+            value_type: TypeSpec::required(ExpressionType::Length),
+            owner: BindingOwner::Node(node),
+            source: ExpressionAst::new(root, vec![ExprNode::literal(root, eight)]).unwrap(),
+        };
+        let bind = CommandTransaction::new(
+            command_id(session.window(), RequestId(1)),
+            CommandOrigin::User,
+        )
+        .with_command(
+            session.revision(),
+            Command::EditBinding(Box::new(EditBinding {
+                edit: BindingEdit::Create(binding),
+            })),
+        );
+        session.apply(&bind, CHANGE_PROPERTY).unwrap();
+        session.select(Selection::new([node], None)).unwrap();
+
+        let rows = snapshot(&mut InspectorCache::default(), &session);
+        let mut edit = |property, value| {
+            let target = SelectionEditTarget {
+                session: WindowSessionHandle(1),
+                view: sid(3),
+                revision: session.revision(),
+                history_sequence: session.history_sequence(),
+            };
+            let input = InspectorInput::Set(parse_input(property, value).unwrap());
+            let edited = edit_property(
+                &mut session,
+                RequestId(2),
+                target,
+                property,
+                &input,
+                PropertyEditPhase::Commit,
+            );
+            let row = rows.rows.iter().find(|row| row.property == property);
+            (row.unwrap().flags & flags::READ_ONLY != 0, edited.is_err())
+        };
+        for bound in [
+            InspectorProperty::BorderRadius,
+            InspectorProperty::Corner(0),
+        ] {
+            assert_eq!(edit(bound, "4px"), (true, true));
+        }
+        assert_eq!(edit(InspectorProperty::Corner(1), "4px"), (false, false));
+    }
 }

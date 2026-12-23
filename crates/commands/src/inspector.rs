@@ -18,6 +18,8 @@
 //! - node마다 modifier stack을 한 번만 훑어 요약하고 속성 행은 그 요약에서 읽습니다(속성 수만큼 stack을 다시
 //!   훑거나 복제하지 않음).
 
+use std::collections::HashSet;
+
 use stellar_core_types::color::{Color, ColorSpace};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::property::PropertyKey;
@@ -29,6 +31,7 @@ use stellar_document::modifier_metadata::keys as modifier_keys;
 use stellar_document::payload_metadata::{image_keys, shape_keys};
 use stellar_document::records::{NodePayload, NodeRecord};
 use stellar_document::shape::ShapeGeometry;
+use stellar_document::text::StyleRun;
 
 use crate::change::node_keys;
 use crate::command::Command;
@@ -43,7 +46,7 @@ use crate::property::{read_property, PropertyValue, SetProperty};
 pub mod flags {
     /// 선택한 node들의 값이 다름.
     pub const MIXED: u32 = 1;
-    /// 편집할 수 없음(잠김).
+    /// 편집할 수 없음(잠김, 또는 Binding·글자별 스타일이 정하는 값).
     pub const READ_ONLY: u32 = 1 << 1;
     /// 값이 색(견본 표시).
     pub const COLOR: u32 = 1 << 2;
@@ -683,6 +686,56 @@ pub fn inspector_rows(model: &DocumentModel, selection: &[StableId]) -> Inspecto
         });
     }
     snapshot
+}
+
+/// Style rows of `selection` whose value comes from a binding or a character style. A direct value
+/// typed there would be hidden by the binding, or would hide the colors of single characters.
+/// Reads all bindings once.
+pub fn supplied_styles(
+    model: &DocumentModel,
+    selection: &[StableId],
+) -> HashSet<InspectorProperty> {
+    use InspectorSection as S;
+    let mut supplied = HashSet::new();
+    let selected: HashSet<StableId> = selection.iter().copied().collect();
+    for binding in model.all_bindings() {
+        if !selected.contains(&binding.node()) {
+            continue;
+        }
+        let Some(class) = model.payload(binding.node()).map(NodeClass::of) else {
+            continue;
+        };
+        let keys = binding.target.keys();
+        for property in ORDER {
+            let style = matches!(
+                property.section(),
+                S::Typography | S::Background | S::FillStroke | S::Border
+            );
+            // Files saved before the corners were separate can bind all four with one key.
+            let all_corners = matches!(property, P::Corner(_))
+                && class == NodeClass::Frame
+                && keys.contains(&frame_keys::CORNER_RADIUS);
+            if style
+                && property.applies(class)
+                && (all_corners || keys.contains(&property.key(class)))
+            {
+                supplied.insert(property);
+                if matches!(property, P::Corner(_)) {
+                    supplied.insert(P::BorderRadius);
+                }
+            }
+        }
+    }
+    let runs = &model.definition().text_styles.runs;
+    for id in selection {
+        if let Some(NodePayload::Text(text)) = model.payload(*id) {
+            let colored = |run: &StyleRun| runs.get(&run.style).is_some_and(|s| s.fill.is_some());
+            if text.style_runs().iter().any(colored) && !has_fill(model, *id) {
+                supplied.insert(P::Color);
+            }
+        }
+    }
+    supplied
 }
 
 /// 편집 입력.
