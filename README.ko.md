@@ -157,6 +157,7 @@ project-stellar
 ├── planning/               # 작업 상태 ledger (생성 결과물)
 ├── scripts/                # README 생성, CI 정책 검사, macOS 빌드·서명·smoke 스크립트
 ├── sdk/                    # 플러그인 SDK
+├── skills/                 # 외부 에이전트용 디자인 작업 안내
 ├── tests/                  # crate 사이 종단 시나리오 통합 테스트
 ├── tools/                  # 저장소 작업 도구(xtask), stellar 명령, MCP 브리지
 ├── .gitattributes          # 줄바꿈·속성 규칙
