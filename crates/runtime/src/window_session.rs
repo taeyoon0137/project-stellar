@@ -1279,17 +1279,6 @@ pub enum ExternalSync {
     StyleDefaults,
 }
 
-/// 사용자 기본값 세트 다시 읽기 결과([`ProjectWindowSession::sync_external_hinted`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StyleRefresh {
-    /// 세트 파일을 읽지 않았거나 모델 거울과 같습니다.
-    Unchanged,
-    /// 모델 거울을 새 세트로 바꿨습니다.
-    Changed,
-    /// 바뀌었지만 제스처(history preview) 중이라 미뤘습니다.
-    Deferred,
-}
-
 /// 다시 불러온 문서에 이전 탭 가운데 남은 View를 viewport와 함께 다시 엽니다. 하나도 없으면 첫 View를 엽니다.
 fn reopen_tabs(history: &mut WindowHistory, model: &DocumentModel, old: &ViewTabs) {
     let tabs = history.view_mut().tabs_mut();
@@ -2603,6 +2592,11 @@ impl ProjectWindowSession {
         self.gesture.is_some()
     }
 
+    /// Whether a drag or an edit preview is still open. Either one can start or end before the other.
+    pub(crate) fn edit_in_progress(&self) -> bool {
+        self.gesture_active() || self.history.history().preview_active()
+    }
+
     /// 작업 문서에 transaction을 실행하고 이 창 history에 기록합니다. 작업 문서가 없으면
     /// [`WindowSessionEditError::NoDocument`].
     ///
@@ -3208,7 +3202,7 @@ impl ProjectWindowSession {
     /// | 상태 | 결과 |
     /// |---|---|
     /// | current pointer·원본 = 이 창 base(자기 저장 event 포함) | [`ExternalSync::Unchanged`] |
-    /// | 제스처(history preview) 진행 중 | [`ExternalSync::Deferred`]. 제스처가 끝난 뒤 다시 부릅니다 |
+    /// | 조작이나 편집 미리보기 진행 중 | [`ExternalSync::Deferred`]. 컴포넌트·token만 바뀌어도 미루고, 끝난 뒤 다시 부릅니다 |
     /// | 미저장 편집 있음, 다른 앱 창이 씀 | [`ExternalSync::Stale`](두 선택지). 문서는 그대로 |
     /// | 미저장 편집 있음, 외부 writer가 씀 | semantic reconciliation(XIII.3.4): 자동 병합되면 [`ExternalSync::Applied`](결과가 디스크와 다르면 미저장 편집으로 남음), 겹치면 [`ExternalSync::Stale`](두 선택지, [`ProjectWindowSession::external_conflict`]) |
     /// | clean, 새 디스크 상태가 정상 | [`ApplyExternalSnapshot`] 하나를 이 창 history에 기록하고 base를 바꿉니다. Undo 한 번이 외부 변경 전체를 되돌립니다. 선택은 남은 node만 유지합니다. 원본·cache 가운데 뒤처진 쪽을 맞춰 씁니다 |
@@ -3232,11 +3226,23 @@ impl ProjectWindowSession {
         command: CommandId,
         hint: Option<&BTreeSet<String>>,
     ) -> ExternalSync {
-        let style = match self.refresh_style_sets(hint) {
-            StyleRefresh::Deferred => return ExternalSync::Deferred,
-            StyleRefresh::Changed => true,
-            StyleRefresh::Unchanged => false,
-        };
+        // Shared components, tokens and style sets change what a drag shows, so hold them back as well. Files
+        // that are known to match, such as this window's own save, need no second look.
+        if self.edit_in_progress() {
+            return match hint {
+                Some(paths)
+                    if self.disk_matches_base
+                        && !paths
+                            .iter()
+                            .any(|path| path.starts_with(STYLE_DEFAULTS_PREFIX))
+                        && self.unchanged_by_hint(paths) =>
+                {
+                    ExternalSync::Unchanged
+                }
+                _ => ExternalSync::Deferred,
+            };
+        }
+        let style = self.refresh_style_sets(hint);
         let source_hint: Option<BTreeSet<String>> = hint.map(|paths| {
             paths
                 .iter()
@@ -3260,17 +3266,17 @@ impl ProjectWindowSession {
     /// 외부에서 바뀐 사용자 기본값 세트 파일을 모델 거울에 받습니다(ADR-0154 개정). 감시 event가 알린 파일(`hint`)에 세트
     /// 파일이 없으면 읽지 않습니다. 세트 이름은 이 창 모델의 값을 그대로 둡니다(창이 바꿔 아직 쓰지 않은 이름을 잃지
     /// 않고, 외부에서 바뀐 `stellar.yaml` 이름을 되쓰지도 않음). 거울은 영속 레코드 밖이라 history에 남기지 않고, 캔버스
-    /// scene이 새 세트로 다시 풀리도록 문서 revision을 하나 올립니다. clean 창은 clean으로 남습니다.
-    fn refresh_style_sets(&mut self, hint: Option<&BTreeSet<String>>) -> StyleRefresh {
+    /// scene이 새 세트로 다시 풀리도록 문서 revision을 하나 올립니다. clean 창은 clean으로 남습니다. 바꿨으면 `true`입니다.
+    fn refresh_style_sets(&mut self, hint: Option<&BTreeSet<String>>) -> bool {
         if hint.is_some_and(|paths| {
             !paths
                 .iter()
                 .any(|path| path.starts_with(STYLE_DEFAULTS_PREFIX))
         }) {
-            return StyleRefresh::Unchanged;
+            return false;
         }
         let Some(document) = self.document.as_ref() else {
-            return StyleRefresh::Unchanged;
+            return false;
         };
         let current = document.state.model().style_defaults_state();
         let next = stellar_document::css::style_defaults::ActiveStyleDefaults::from_read(
@@ -3278,10 +3284,7 @@ impl ProjectWindowSession {
             source::read_user_sets(self.identity.canonical_target()),
         );
         if next == *current {
-            return StyleRefresh::Unchanged;
-        }
-        if self.history.history().preview_active() {
-            return StyleRefresh::Deferred;
+            return false;
         }
         let document = self.document.as_mut().expect("문서를 확인함");
         let clean = document.saved_revision == document.state.revision();
@@ -3296,7 +3299,7 @@ impl ProjectWindowSession {
         if clean {
             document.saved_revision = revision;
         }
-        StyleRefresh::Changed
+        true
     }
 
     /// [`ProjectWindowSession::sync_external_hinted`]의 원본·generation 판정과 반영(세트 파일을 뺀 `hint`).
@@ -3330,9 +3333,6 @@ impl ProjectWindowSession {
             Ok(Some(state)) => state,
             Err(error) => return ExternalSync::Rejected(ExternalRejection::Pointer(error)),
         };
-        if self.history.history().preview_active() {
-            return ExternalSync::Deferred;
-        }
         let (mark, writer, resolution) = current;
         if self.has_unsaved_changes() {
             if resolution == StaleResolution::ReconciliationPending {
