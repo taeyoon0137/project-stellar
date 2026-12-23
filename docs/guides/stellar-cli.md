@@ -196,6 +196,8 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 
 Omit the hash only for a new ID. For an update, append the entire `result.hash` from `show`. A different saved hash blocks the write. Reads include saved sources only. They cannot see unsaved edits in the app.
 
+- `put` writes one Flow and keeps the saved key order, so a Git diff shows only your edit. If nothing changed, the file keeps its exact bytes. The first edit of a file you formatted by hand rewrites it in the standard format and drops its comments.
+- A screen that you add or change under `screens` must be in the saved project. Older broken links do not block an unrelated edit.
 - `outcomes` maps direct results to `completion` or `failure`. Callers may handle `cancelled`, a shared failure that definitions cannot redeclare.
 - An empty `notice: ""` leaves the wording undecided. Omit `notice` for no message. `retry: same-call` points to the same call site.
 - A missing verification definition produces `missing-target` and the call ID in `issues`. `not-directly-declared` marks an outcome that neither the definition nor a Flow below it can produce.
