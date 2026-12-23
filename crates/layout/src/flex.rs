@@ -987,12 +987,12 @@ fn resolve_flexible_lengths(
         }
         // min·max 위반 처리.
         let mut total_violation: i64 = 0;
-        let mut violation = vec![0i64; items.len()];
+        let mut violation = Vec::with_capacity(unfrozen.len());
         for &n in &unfrozen {
             let item = &mut items[n];
             let clamped = clamp(item.target, item.min_main, item.max_main).max(LayoutUnit::ZERO);
             let delta = i64::from(clamped.raw()) - i64::from(item.target.raw());
-            violation[n] = delta;
+            violation.push(delta);
             total_violation += delta;
             item.target = clamped;
         }
@@ -1003,15 +1003,15 @@ fn resolve_flexible_lengths(
                 }
             }
             std::cmp::Ordering::Greater => {
-                for &n in &unfrozen {
-                    if violation[n] > 0 {
+                for (&n, &delta) in unfrozen.iter().zip(&violation) {
+                    if delta > 0 {
                         items[n].frozen = true;
                     }
                 }
             }
             std::cmp::Ordering::Less => {
-                for &n in &unfrozen {
-                    if violation[n] < 0 {
+                for (&n, &delta) in unfrozen.iter().zip(&violation) {
+                    if delta < 0 {
                         items[n].frozen = true;
                     }
                 }

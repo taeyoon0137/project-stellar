@@ -182,17 +182,13 @@ pub fn line_break_opportunities(text: &str, options: &LineBreakOptions) -> Vec<B
                 added.push(offset);
             }
         }
-        for offset in added {
-            if let Err(pos) = breaks.binary_search_by_key(&offset, |b| b.offset) {
-                breaks.insert(
-                    pos,
-                    BreakOpportunity {
-                        offset,
-                        kind: BreakKind::Allowed,
-                    },
-                );
-            }
-        }
+        // 정렬이 안정적이므로 같은 위치에서는 앞에 있던 기회(필수 줄바꿈 포함)가 남습니다.
+        breaks.extend(added.into_iter().map(|offset| BreakOpportunity {
+            offset,
+            kind: BreakKind::Allowed,
+        }));
+        breaks.sort_by_key(|b| b.offset);
+        breaks.dedup_by_key(|b| b.offset);
     }
 
     if options.word_break == WordBreak::KeepAll {

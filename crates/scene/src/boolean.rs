@@ -527,34 +527,24 @@ fn link_loops(edges: Vec<(P, P)>) -> PathGeometry {
     PathGeometry::new(commands).unwrap_or_else(|_| PathGeometry::empty())
 }
 
-/// 한 직선 위 같은 방향으로 이어지는 꼭짓점을 지웁니다(닫힌 loop).
-fn simplify(mut points: Vec<P>) -> Vec<P> {
-    loop {
-        let n = points.len();
-        if n < 3 {
-            return points;
-        }
-        let mut removed = false;
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            let prev = points[(i + n - 1) % n];
-            let here = points[i];
-            let next = points[(i + 1) % n];
-            let straight = orient(prev, here, next) == 0
-                && (i128::from(here.0 - prev.0) * i128::from(next.0 - here.0)
-                    + i128::from(here.1 - prev.1) * i128::from(next.1 - here.1))
-                    > 0;
-            if straight && !removed {
-                removed = true;
-                continue;
-            }
-            out.push(here);
-        }
-        if !removed {
-            return out;
-        }
-        points = out;
+/// 한 직선 위 같은 방향으로 이어지는 꼭짓점을 지웁니다(닫힌 loop). 같은 방향의 두 변을 합쳐도 방향이 그대로이므로,
+/// 처음 이웃만 보고 한 번에 지워도 하나씩 지운 결과와 같습니다.
+fn simplify(points: Vec<P>) -> Vec<P> {
+    let n = points.len();
+    if n < 3 {
+        return points;
     }
+    let turns = |i: usize| {
+        let prev = points[(i + n - 1) % n];
+        let here = points[i];
+        let next = points[(i + 1) % n];
+        let straight = orient(prev, here, next) == 0
+            && (i128::from(here.0 - prev.0) * i128::from(next.0 - here.0)
+                + i128::from(here.1 - prev.1) * i128::from(next.1 - here.1))
+                > 0;
+        !straight
+    };
+    (0..n).filter(|&i| turns(i)).map(|i| points[i]).collect()
 }
 
 fn to_vec2(p: P) -> Vec2 {
