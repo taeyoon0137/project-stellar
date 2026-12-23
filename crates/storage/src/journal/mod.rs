@@ -158,8 +158,8 @@ impl JournalChange {
 }
 
 /// journal 오류. 어떤 오류에서도 대상은 앞 세대 그대로이거나(되돌림 완료), 다음 [`recover`]가 앞 세대로
-/// 맞출 수 있는 상태입니다. 단 marker 기록 뒤 오류는 새 세대로 확정될 수 있으므로 호출자는 오류 뒤 실제
-/// 파일을 다시 읽어야 합니다.
+/// 맞출 수 있는 상태입니다. 단 marker 기록 뒤 오류는 새 세대로 확정될 수 있으므로 호출자는 I/O
+/// 오류 뒤 [`recover_and_confirm`]으로 결과를 확인해야 합니다.
 #[derive(Debug)]
 pub enum JournalError {
     /// 경로 규칙 위반(절대 경로, `..`, `.git`, `.stellar/` 등).
@@ -379,6 +379,43 @@ pub mod fault {
 /// 남은 거래를 모두 앞 세대 또는 새 세대로 맞춥니다. 프로젝트를 열 때 부릅니다.
 pub fn recover(root: &Path) -> Result<RecoveryReport, JournalError> {
     recover_observed(root, &mut Uninterrupted).map_err(Failure::into_error)
+}
+
+/// Settle a failed [`commit`] and report whether every change is on disk.
+///
+/// Recovery and the check run under one journal lock, so no other save can come between them. An unfinished
+/// transaction may show the new bytes and still be rolled back, so recovery has to end first. The lock can be
+/// held for a moment by a child process that inherited it (ADR-0072), so a busy lock is retried for about 100 ms.
+pub fn recover_and_confirm(
+    root: &Path,
+    changes: &[JournalChange],
+    limit: u64,
+) -> Result<bool, JournalError> {
+    let planned = plan(changes, limit)?;
+    let root = root.canonicalize().map_err(|e| io_error(root, e))?;
+    let mut tries = 0;
+    let journal = loop {
+        match open_journal(&root) {
+            Err(JournalError::Busy) if tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            opened => break opened?,
+        }
+    };
+    recover_locked(&root, &journal, &mut Uninterrupted).map_err(Failure::into_error)?;
+    for item in planned {
+        let expected = match &item.change.kind {
+            ChangeKind::Write(bytes) => State::Present(Content::of(bytes)),
+            ChangeKind::Delete => State::Absent,
+        };
+        let found = state(&root, &item.components, limit)
+            .map_err(|e| io_error(&join(&root, &item.components), e))?;
+        if found != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// 복구할 거래(`tx-<id>` 디렉터리)가 있는지 잠금 없이 봅니다(ADR-0152 결정 5). journal 폴더가 없으면 `false`이고,
