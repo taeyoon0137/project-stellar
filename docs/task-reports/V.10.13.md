@@ -1,6 +1,7 @@
 # [V.10.13 · 화면 없는 Flow를 저장하고 다시 읽는 명령](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#v10-의미-단위-텍스트-원본-전환-adr-0059 "화면 없는 Flow 구현 작업표")
 
 - WBS: V.10.13
+- 상태: 부분 완료 (`[~]`) — 계획서 표기와 같습니다. 남은 범위는 아래 남은 위험에 적었습니다.
 - [2A.1 · 화면 없는 Flow](../roadmap/engine.ko.md#unit-2a-1 "화면 없는 Flow 검증 조건") · [분리 기준 a4785750](https://github.com/taeyoon0137/project-stellar/commit/a4785750ad95b8876045dfe41a283437490bbe9a "develop") · `feat/screenless-flow-storage`
 - [작업표](../roadmap/weights.ko.md#credit "병합한 제품 결과의 집계")에서 첫 출시 0.82%, 전체 0.74%입니다. 같은 행의 보고서는 한 번만 집계합니다.
 
@@ -18,7 +19,7 @@
 
 ## 실행한 명령 / 검증
 
-| 명령 | 종료 코드와 결과 |
+| 명령 | 결과 |
 | --- | --- |
 | `cargo check --locked --offline -p stellar-cli` | 0. 개발용 컴파일 |
 | `cargo build --offline --locked -p stellar-cli` | 0. 이 작업 트리의 CLI 생성 |
@@ -51,10 +52,14 @@ ID의 공통 부분은 `0195c530-3acd-7bc1-8414-c213f61cb`입니다.
 
 ## 남은 위험
 
-도움말 목록에 명령이 추가됐습니다. [기대 파일](../../tools/stellar-cli/tests/fixtures/help.txt "기존 CLI 도움말")과 차이가 남으며 테스트 및 기대값을 수정하지 않았습니다. 앱과 MCP 및 스킬에서 같은 작업을 수행하는 경로는 아직 없습니다.
+앱과 MCP 및 스킬에서 같은 작업을 수행하는 경로는 아직 없습니다.
 
 ## 분리한 작업본에서 확인한 범위
 
 DEV-MAC · `cargo build --locked --offline -p stellar-cli` · `git diff --check`
 
 문서와 캐시 없이 두 호출자와 공통 정의를 다시 읽었습니다. 각 복귀 위치와 미정인 만료 안내를 보존했고, 이전 해시로 덮어쓰는 요청은 거부했습니다.
+
+## 보완
+
+[원래 PR 9](https://github.com/taeyoon0137/project-stellar/pull/9 "화면 없는 Flow를 저장하고 다시 여는 변경") 병합 뒤 `help_runs_without_app_gui_or_environment`와 `no_command_imports_generated_code_back`이 실패했습니다. [도움말 기대 파일](../../tools/stellar-cli/tests/fixtures/help.txt "CLI 도움말 전체 문구")과 명령 목록에 `flow-source`를 넣었습니다. 생성된 HTML·JavaScript·Swift 파일을 `flow-source put`에 넘겨도 프로젝트 파일이 그대로인지도 같은 테스트에서 확인합니다. 보고서의 상태 줄과 명령 표 머리글도 양식에 맞췄습니다.
