@@ -37,7 +37,7 @@
 //!   alias slot을 받아 backend가 메모리를 재사용할 수 있습니다.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::fmt;
 
 use stellar_scene::FiniteF32;
@@ -553,12 +553,6 @@ pub struct LiveRange {
     pub last: usize,
 }
 
-impl LiveRange {
-    fn overlaps(&self, other: &LiveRange) -> bool {
-        self.first <= other.last && other.first <= self.last
-    }
-}
-
 /// compile 결과 resource 수명.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResourceLiveness {
@@ -619,6 +613,27 @@ impl CompiledRenderGraph {
     /// graph output.
     pub fn output(&self) -> Option<ResourceVersion> {
         self.graph.output
+    }
+
+    /// `graph`를 compile합니다. `previous`의 원본 graph와 같으면 검증·실행 순서·수명을 다시 계산하지 않고 그 결과를
+    /// 쓰고 참을 함께 돌려줍니다. compile은 graph만으로 정해지므로 결과는 [`RenderGraph::compile`]과 같습니다
+    /// (ADR-0169).
+    pub(crate) fn compile_like(
+        graph: RenderGraph,
+        previous: Option<&CompiledRenderGraph>,
+    ) -> Result<(CompiledRenderGraph, bool), RenderGraphError> {
+        match previous {
+            Some(previous) if previous.graph == graph => Ok((
+                CompiledRenderGraph {
+                    graph,
+                    order: previous.order.clone(),
+                    liveness: previous.liveness.clone(),
+                    alias_slots: previous.alias_slots,
+                },
+                true,
+            )),
+            _ => graph.compile().map(|compiled| (compiled, false)),
+        }
     }
 }
 
@@ -936,7 +951,14 @@ impl RenderGraph {
                 });
             }
         }
-        // 처음 사용 단계 순으로 slot을 배정합니다(같은 descriptor, 겹치지 않는 구간 재사용).
+        // 처음 사용 단계 순으로 slot을 배정합니다(같은 descriptor, 겹치지 않는 구간 재사용). 고를 수 있는 slot 중
+        // 번호가 가장 작은 slot을 씁니다.
+        //
+        // 구간은 처음 단계 오름차순으로 배정하므로 slot이 이미 받은 구간은 모두 새 구간보다 먼저(또는 같은 단계에)
+        // 시작합니다. 그래서 새 구간 [first, last]가 slot의 어느 구간과도 겹치지 않는 것은 slot이 받은 구간의 마지막
+        // 단계 최댓값이 `first`보다 작은 것과 같습니다. descriptor마다 쓰는 중인 slot(마지막 단계 오름차순)과 빈
+        // slot(번호 오름차순)을 나눠 두면 받은 구간을 모두 훑지 않고 같은 slot을 고릅니다(ADR-0169). mask texture가
+        // 수천 개인 frame에서 구간끼리 모두 비교하던 비용(제곱)을 없앱니다.
         let mut transients: Vec<(usize, LiveRange)> = ranges
             .iter()
             .enumerate()
@@ -944,24 +966,35 @@ impl RenderGraph {
             .filter_map(|(index, range)| range.map(|range| (index, range)))
             .collect();
         transients.sort_by_key(|(index, range)| (range.first, *index));
-        let mut slots: Vec<(TextureDesc, Vec<LiveRange>)> = Vec::new();
+        /// descriptor 하나의 slot.
+        #[derive(Default)]
+        struct SlotPool {
+            /// 쓰는 중인 slot: (받은 구간 마지막 단계 최댓값, slot 번호).
+            busy: BinaryHeap<Reverse<(usize, u32)>>,
+            /// 빈 slot 번호.
+            free: BinaryHeap<Reverse<u32>>,
+        }
+        let mut pools: HashMap<TextureDesc, SlotPool> = HashMap::new();
+        let mut slot_count = 0u32;
         let mut assigned: Vec<Option<u32>> = vec![None; self.resources.len()];
         for (index, range) in transients {
-            let desc = self.resources[index].desc;
-            let reuse = slots.iter().position(|(slot_desc, used)| {
-                *slot_desc == desc && used.iter().all(|other| !other.overlaps(&range))
-            });
-            let slot = match reuse {
-                Some(slot) => {
-                    slots[slot].1.push(range);
-                    slot
+            let pool = pools.entry(self.resources[index].desc).or_default();
+            while let Some(&Reverse((last, slot))) = pool.busy.peek() {
+                if last >= range.first {
+                    break;
                 }
+                pool.busy.pop();
+                pool.free.push(Reverse(slot));
+            }
+            let slot = match pool.free.pop() {
+                Some(Reverse(slot)) => slot,
                 None => {
-                    slots.push((desc, vec![range]));
-                    slots.len() - 1
+                    slot_count += 1;
+                    slot_count - 1
                 }
             };
-            assigned[index] = Some(slot as u32);
+            pool.busy.push(Reverse((range.last, slot)));
+            assigned[index] = Some(slot);
         }
         let liveness = self
             .resources
@@ -975,7 +1008,7 @@ impl RenderGraph {
                 },
             })
             .collect();
-        (liveness, slots.len() as u32)
+        (liveness, slot_count)
     }
 }
 

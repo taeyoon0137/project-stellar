@@ -270,3 +270,28 @@ frame마다 가시 후보 목록을 다시 계산해 넘깁니다(계산 시간�
 대부분 넘는 것과, frame마다 하는 가시 후보 계산(3\~5 ms)이 모든 시나리오의 T3→T4를 단계 상한 밖으로 미는 것은 계약 밖 상태로
 후속 과제(render graph Pan·Zoom 비용과 가시 후보 계산 묶음)의 기준값으로 넘깁니다. culling은 재생 runner에만 있고 앱 그리기
 경로는 `visible: None`입니다(ADR-0158). 이번 보완에서 이 값들을 다시 재지 않았습니다.
+
+## 개정(2026-12-01, ADR-0169: 재현 가능한 측정, 목록 없는 Pan, Pan·Zoom 상한)
+
+- **측정 재현.** Performance의 card scene 표와 "화면 밖 node가 많은 문서" 표는 저장소 밖 점검 시험으로 잰 값이었습니다. 같은
+  구성의 측정을 저장소 benchmark(`benchmarks/fixtures/tests/frame_compiler_pan_benchmark.rs`)로 옮겼습니다. 경우는 clip
+  capability `X1`·`X4` × 가시 후보 목록 있음·없음 × 화면 밖 card 0·20,000개입니다(ADR-0169 결정 1). 실행 명령:
+
+  ```text
+  cargo test --release -p stellar-bench-fixtures --test frame_compiler_pan_benchmark -- --ignored --nocapture
+  ```
+
+- **측정 조건.** 위 두 표의 증분 Pan 시간에는 직전 plan 해제가 들어가고 한 번짜리 compile 시간에는 들어가지 않았습니다. 새
+  benchmark는 두 시간 모두 해제를 빼고, 해제를 따로 잽니다.
+- **가시 후보 목록이 없을 때 증분 Pan이 한 번짜리 compile보다 느립니다(시작점 58976e04).** 같은 조건(해제 제외, 화면 밖 card
+  2만 개, 목록 없음, 1분 load average 19\~25)에서 증분 Pan p50은 `X1` 16.14\~17.07 ms, 한 번짜리 12.88\~14.49 ms였고, `X4`는
+  12.94\~14.23 ms 대 10.39\~13.85 ms였습니다. 원인은 결정 1의 "지금 그리지 않는 후보도 구간에 남긴다"입니다. 목록이 없으면 구간을
+  건너뛸 수 없어, 증분은 구간에 남긴 그리지 않는 후보(화면 밖 card 자식 18만 개)까지 frame마다 다시 정하고, 그리는 draw를 펼칠
+  때 그 배열을 한 번 더 훑었습니다. 구간 항목마다 arena를 다시 찾았고 main target 항목 목록을 frame마다 키웠습니다. 한 번짜리
+  compile은 그리지 않는 후보를 남기지 않습니다. ADR-0169 결정 6·9가 펼칠 때 그리는 항목 범위만 보게 하고, 화면 밖 후보가
+  대부분이면 목록 없는 Pan frame은 구간 대신 scene을 걷게 했습니다(이후 증분 10.73\~11.82 ms, 한 번짜리 10.78\~12.48 ms,
+  `X1`).
+- **Pan·Zoom 상한.** Consequences의 "이 결정으로 다 풀리지 않았다"와 Alternatives의 "대안 1을 다시 판단해야 한다"는 ADR-0169
+  결정 10이 이어받습니다. card scene `X1` 증분 Pan p50은 4.26\~4.86 ms에서 1.03\~1.33 ms로, `X4`·목록 있음은 1.09\~1.50 ms에서
+  0.82\~1.06 ms로 줄었고, 재생 pan.warm render graph p99는 1.48 · 1.39 · 3.97 ms에서 1.28 · 1.22 · 1.33 ms가 됐습니다(개발 장비,
+  부하 있음). 남은 비용은 draw 수에 비례하며, 대안 1은 앱 render thread를 이을 때 기준 장비 측정으로 채택을 정합니다.

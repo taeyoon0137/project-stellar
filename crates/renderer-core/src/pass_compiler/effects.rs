@@ -52,7 +52,7 @@ use crate::render_graph::{
     ResourceVersion, StoreOp, TextureDesc, TextureFormat,
 };
 
-use super::{DrawSource, LayerId, PlannedDraw, LAYER_FORMAT};
+use super::{AddrBuild, DrawSource, LayerId, PlannedDraw, LAYER_FORMAT};
 
 /// clip mask texture format(coverage).
 pub const MASK_FORMAT: TextureFormat = TextureFormat::R8Unorm;
@@ -250,9 +250,13 @@ pub(super) struct EffectBuilder<'v> {
     pub(super) blend_diagnostics: Vec<BlendDiagnostic>,
     pub(super) diagnostics: Vec<EffectDiagnostic>,
     /// (clip stack 저장소 주소, 복합 clip 목록) → mask. snapshot이 stack을 붙잡은 compile 동안만 씁니다.
-    masks: HashMap<(usize, Arc<[usize]>), ResourceVersion>,
+    masks: HashMap<(usize, Arc<[usize]>), ResourceVersion, AddrBuild>,
+    /// 바로 앞 draw의 mask 조회(`masks`에 있는 항목). 형제 draw는 같은 stack·같은 목록을 연속으로 묻습니다.
+    last_mask: Option<(usize, Arc<[usize]>, ResourceVersion)>,
     /// 이미 read를 건 (pass, mask).
-    mask_reads: HashSet<(PassId, ResourceVersion)>,
+    mask_reads: HashSet<(PassId, ResourceVersion), AddrBuild>,
+    /// 바로 앞에 read를 확인한 (pass, mask)(`mask_reads`에 있음).
+    last_read: Option<(PassId, ResourceVersion)>,
 }
 
 impl<'v> EffectBuilder<'v> {
@@ -264,8 +268,10 @@ impl<'v> EffectBuilder<'v> {
             layers: Vec::new(),
             blend_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
-            masks: HashMap::new(),
-            mask_reads: HashSet::new(),
+            masks: HashMap::default(),
+            last_mask: None,
+            mask_reads: HashSet::default(),
+            last_read: None,
         }
     }
 
@@ -521,26 +527,41 @@ impl<'v> EffectBuilder<'v> {
                 ClipPlan::Mask { clips, .. } => {
                     let node = draw.source.node();
                     // 같은 clip stack·같은 복합 clip 목록의 draw는 mask 하나를 같이 씁니다(형제 draw가 많아도 texture 하나).
-                    let key = (node.clip().storage_addr(), Arc::clone(clips));
-                    let mask = match self.masks.get(&key) {
-                        Some(mask) => *mask,
-                        None => {
-                            let mask = self.pass(
-                                builder,
-                                "clip mask",
-                                MASK_FORMAT,
-                                &[],
-                                EffectStep::Mask {
-                                    node: Arc::clone(node),
-                                    clips: Arc::clone(clips),
-                                },
-                            )?;
-                            self.masks.insert(key, mask);
+                    let addr = node.clip().storage_addr();
+                    let mask = match &self.last_mask {
+                        Some((last, list, mask))
+                            if *last == addr && (Arc::ptr_eq(list, clips) || list == clips) =>
+                        {
+                            *mask
+                        }
+                        _ => {
+                            let key = (addr, Arc::clone(clips));
+                            let mask = match self.masks.get(&key) {
+                                Some(mask) => *mask,
+                                None => {
+                                    let mask = self.pass(
+                                        builder,
+                                        "clip mask",
+                                        MASK_FORMAT,
+                                        &[],
+                                        EffectStep::Mask {
+                                            node: Arc::clone(node),
+                                            clips: Arc::clone(clips),
+                                        },
+                                    )?;
+                                    self.masks.insert(key, mask);
+                                    mask
+                                }
+                            };
+                            self.last_mask = Some((addr, Arc::clone(clips), mask));
                             mask
                         }
                     };
-                    if self.mask_reads.insert((pass, mask)) {
-                        builder.read(pass, mask)?;
+                    if self.last_read != Some((pass, mask)) {
+                        if self.mask_reads.insert((pass, mask)) {
+                            builder.read(pass, mask)?;
+                        }
+                        self.last_read = Some((pass, mask));
                     }
                     Some(mask)
                 }

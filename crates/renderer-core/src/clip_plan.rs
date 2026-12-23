@@ -26,10 +26,9 @@
 
 use std::sync::Arc;
 
-use stellar_scene::bounds::{path_control_bounds, Aabb};
+use stellar_scene::bounds::Aabb;
 use stellar_scene::stack::{ClipShape, ClipStackRef};
-use stellar_scene::visibility::Viewport;
-use stellar_scene::{Transform2D, Vec2};
+use stellar_scene::visibility::{clip_shape_world_bounds, transformed_bounds, Viewport};
 
 use crate::backend::{DeviceCapabilities, ScissorRect};
 use crate::render_graph::SampleCount;
@@ -364,7 +363,8 @@ impl ClipAnalysis {
     /// 적용한 결과입니다.
     fn push_clip(&mut self, index: usize, clip: &ClipShape, viewport: &Viewport) {
         let view = &viewport.view();
-        let device_bounds = shape_world_bounds(clip)
+        // clip world AABB와 device 변환은 가시 후보 계산과 같은 할당 없는 함수입니다(ADR-0169).
+        let device_bounds = clip_shape_world_bounds(clip)
             .and_then(|world| transformed_bounds(&world, view))
             .map(|aabb| DeviceRect::from_aabb(&aabb));
         let reason = match clip {
@@ -404,36 +404,6 @@ impl ClipAnalysis {
             _ => None,
         };
         self.considered += 1;
-    }
-}
-
-/// [`Aabb::transformed`]와 같은 계산(같은 꼭짓점 순서·변환·합집합)을 목록 할당 없이 합니다. clip 분석은 frame마다
-/// clip stack 수만큼 부르므로 할당을 피합니다(ADR-0156).
-fn transformed_bounds(aabb: &Aabb, transform: &Transform2D) -> Option<Aabb> {
-    let corners = [
-        (aabb.min_x(), aabb.min_y()),
-        (aabb.max_x(), aabb.min_y()),
-        (aabb.min_x(), aabb.max_y()),
-        (aabb.max_x(), aabb.max_y()),
-    ];
-    let mut points = [Vec2::ZERO; 4];
-    for (point, (x, y)) in points.iter_mut().zip(corners) {
-        *point = transform.apply(Vec2::new(x, y).ok()?).ok()?;
-    }
-    Aabb::from_points(points)
-}
-
-/// [`clip_shape_world_bounds`]와 같은 결과를 목록 할당 없이 계산합니다.
-fn shape_world_bounds(clip: &ClipShape) -> Option<Aabb> {
-    match clip {
-        ClipShape::Rect {
-            rect, transform, ..
-        } => transformed_bounds(&Aabb::from_rect(*rect), transform),
-        ClipShape::Path {
-            geometry,
-            transform,
-            ..
-        } => transformed_bounds(&path_control_bounds(geometry)?, transform),
     }
 }
 
