@@ -24,13 +24,17 @@ use super::frame_move::{command_id, FreshIds};
 use super::*;
 use crate::agent_edit::AgentWindow;
 use crate::window_session::history_label::CHANGE_PROPERTY;
-use stellar_commands::id::CommandOrigin;
+use stellar_commands::css_value::CssValue;
+use stellar_commands::id::{CommandId, CommandOrigin};
 use stellar_commands::inspector::{
-    edit_commands, flags, inspector_rows, supplied_styles, InspectorSnapshot, NodeClass,
+    edit_commands, flags, inspector_rows, matching_direct_fills, supplied_styles,
+    InspectorSnapshot, NodeClass,
 };
 use stellar_commands::kind::CommandKind;
+use stellar_commands::state::DocumentState;
 use stellar_commands::transaction::CommandTransaction;
 use stellar_core_types::clock::MonotonicClock;
+use stellar_core_types::color::Color;
 use stellar_history::entry::{CommandSignature, GroupingKey};
 
 pub use stellar_commands::inspector::{parse_input, InspectorInput, InspectorProperty};
@@ -134,6 +138,22 @@ fn page_summary(model: &stellar_document::model::DocumentModel, view: StableId) 
 }
 
 impl AppRuntime {
+    /// Changes the direct fill of `sample` and of every selected shape with exactly the same direct
+    /// fill, as one Undo step. Bound fills and different colors stay as they are (ADR-0204).
+    pub fn replace_matching_fills(
+        &self,
+        target: SelectionEditTarget,
+        sample: StableId,
+        replacement: Color,
+    ) -> Result<RequestId, RequestError> {
+        let session = target.session;
+        self.submit(move |ctx, request| {
+            let window = window_mut(ctx, session)?;
+            replace_fills(window, request, target, sample, replacement)?;
+            Ok(RuntimeEvent::WindowViewChanged { request, session })
+        })
+    }
+
     /// 창의 확정 선택 전체에 속성 값 하나를 적용합니다. `target`은 셸이 표시한 snapshot의 view·revision·history
     /// 위치이고, 연속 조작 중에는 preview가 revision을 바꾸므로 view와 history 위치만 확인합니다.
     pub fn edit_selection_property(
@@ -155,6 +175,63 @@ impl AppRuntime {
             Ok(RuntimeEvent::WindowViewChanged { request, session })
         })
     }
+}
+
+/// Changes the fill of `sample` and of every selected shape with the same direct fill, as one Undo
+/// step. The selection stays as it is.
+fn replace_fills(
+    window: &mut ProjectWindowSession,
+    request: RequestId,
+    target: SelectionEditTarget,
+    sample: StableId,
+    replacement: Color,
+) -> Result<(), Failure> {
+    target.verify(window)?;
+    if window.history.history().preview_active() || window.view().area_selection_active() {
+        return Err(stale());
+    }
+    let state = window.document().ok_or_else(stale)?;
+    let matches = matching_direct_fills(state.model(), window.view().selection().ids(), sample)
+        .map_err(|error| Failure::new(RequestFailure::UnknownView, error.0))?;
+    let transaction = property_transaction(
+        command_id(window.window(), request),
+        state,
+        &matches,
+        InspectorProperty::Fill,
+        &InspectorInput::Set(CssValue::Color(Some(replacement))),
+    )?;
+    if let Some(transaction) = transaction {
+        window
+            .apply(&transaction, CHANGE_PROPERTY)
+            .map_err(view_failure)?;
+    }
+    Ok(())
+}
+
+/// One transaction that applies `input` to `selection`, or `None` when nothing changes.
+fn property_transaction(
+    id: CommandId,
+    state: &DocumentState,
+    selection: &[StableId],
+    property: InspectorProperty,
+    input: &InspectorInput,
+) -> Result<Option<CommandTransaction>, Failure> {
+    // 새 Fill·Stroke·위치 Transform modifier ID는 UUIDv7(OS 난수)입니다. 연속 조작은 단계마다 시작 상태에서 다시
+    // 계산하므로 단계마다 새 ID여도 확정되는 문서에는 마지막 단계의 ID 하나만 남습니다.
+    let mut ids = FreshIds::default();
+    let commands = edit_commands(state.model(), selection, property, input, &mut || {
+        ids.next()
+    });
+    ids.finish()?;
+    let commands = commands.map_err(|error| Failure::new(RequestFailure::UnknownView, error.0))?;
+    if commands.is_empty() {
+        return Ok(None);
+    }
+    let mut transaction = CommandTransaction::new(id, CommandOrigin::User);
+    for command in commands {
+        transaction = transaction.with_command(state.revision(), command);
+    }
+    Ok(Some(transaction))
 }
 
 /// 속성 편집 하나([`edit_property`])와 scrub 조작 표시의 끝(모듈 문서). scrub 단계이거나 preview가 열려 있던 요청 뒤에
@@ -240,26 +317,10 @@ fn edit_property(
             "Binding이나 글자별 스타일이 정하는 값은 여기서 바꿀 수 없습니다",
         ));
     }
-    // 새 Fill·Stroke·위치 Transform modifier ID는 UUIDv7(OS 난수)입니다. 연속 조작은 단계마다 시작 상태에서 다시
-    // 계산하므로 단계마다 새 ID여도 확정되는 문서에는 마지막 단계의 ID 하나만 남습니다.
-    let mut ids = FreshIds::default();
-    let commands = edit_commands(
-        document.state.model(),
-        &selection,
-        property,
-        input,
-        &mut || ids.next(),
-    );
-    ids.finish()?;
-    let commands = commands.map_err(|error| Failure::new(RequestFailure::UnknownView, error.0))?;
-    if commands.is_empty() {
+    let Some(transaction) = property_transaction(id, &document.state, &selection, property, input)?
+    else {
         return Ok(());
-    }
-    let revision = document.state.revision();
-    let mut transaction = CommandTransaction::new(id, CommandOrigin::User);
-    for command in commands {
-        transaction = transaction.with_command(revision, command);
-    }
+    };
     match phase {
         PropertyEditPhase::Commit => {
             window
@@ -338,17 +399,26 @@ pub(super) fn repeat_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window_session::test_fixtures::{identity, saved_project, sid, window};
+    use crate::window_session::test_fixtures::{
+        identity, sample_document, saved_project, saved_project_with, sid, window,
+    };
     use stellar_commands::binding_edit::{BindingEdit, EditBinding};
     use stellar_commands::command::Command;
     use stellar_commands::document::binding_record::{BindingOwner, BindingRecord};
     use stellar_commands::document::expressions::ast::{ExprNode, ExprNodeId, ExpressionAst};
     use stellar_commands::document::expressions::types::{ExpressionType, TypeSpec};
     use stellar_commands::document::frame::keys::BORDER_TOP_LEFT_RADIUS;
+    use stellar_commands::document::modifier::{
+        ModifierEntry, ModifierId, ModifierKind, ModifierPayload, ModifierStack,
+    };
+    use stellar_commands::document::records::NodePayload;
+    use stellar_commands::document::shape::{EllipseParams, ShapeGeometry};
     use stellar_commands::selection::Selection;
+    use stellar_core_types::color::ColorSpace;
+    use stellar_core_types::order_key::OrderKey;
     use stellar_core_types::property::PropertyPath;
     use stellar_core_types::typed_value::TypedValue;
-    use stellar_core_types::value::Length;
+    use stellar_core_types::value::{FiniteF32, Length, Rect, Size2, Vec2};
 
     #[test]
     fn a_bound_corner_cannot_be_typed_over() {
@@ -404,5 +474,86 @@ mod tests {
             assert_eq!(edit(bound, "4px"), (true, true));
         }
         assert_eq!(edit(InspectorProperty::Corner(1), "4px"), (false, false));
+    }
+
+    #[test]
+    fn replacing_a_fill_changes_only_exact_matches_in_one_undo_step() {
+        let red = Color::new(ColorSpace::Srgb, 1., 0., 0., 1.).unwrap();
+        let wide_red = Color::new(ColorSpace::DisplayP3, 1., 0., 0., 1.).unwrap();
+        let blue = Color::new(ColorSpace::Srgb, 0., 0., 1., 1.).unwrap();
+        let ids = [31, 32, 33, 34].map(sid);
+        let bounds = Rect::new(Vec2::ZERO, Size2::new(9., 9.).unwrap());
+        let mut document = sample_document();
+        for (index, fill) in [Some(red), Some(wide_red), None, Some(red)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = ids[index];
+            let order = OrderKey::from_bytes(vec![0x30 + index as u8]).unwrap();
+            let mut record = document.record(sid(11)).unwrap();
+            record.id = id;
+            record.order_key = order.clone();
+            record.payload = NodePayload::Shape(ShapeGeometry::Ellipse(EllipseParams { bounds }));
+            document.insert_node(record).unwrap();
+            if let Some(color) = fill {
+                let mut stack = ModifierStack::new(id);
+                stack
+                    .insert(ModifierEntry {
+                        id: ModifierId::new(sid(41 + index as u64)),
+                        order,
+                        kind: ModifierKind::Fill,
+                        enabled: true,
+                        payload: ModifierPayload::Fill { color },
+                    })
+                    .unwrap();
+                if index == 3 {
+                    // An effect must not hide the fill from the comparison.
+                    stack
+                        .insert(ModifierEntry {
+                            id: ModifierId::new(sid(51)),
+                            order: OrderKey::from_bytes(vec![0x40]).unwrap(),
+                            kind: ModifierKind::Opacity,
+                            enabled: true,
+                            payload: ModifierPayload::Opacity {
+                                value: FiniteF32::new(0.5).unwrap(),
+                            },
+                        })
+                        .unwrap();
+                }
+                document.set_modifier_stack(stack).unwrap();
+            }
+        }
+        let project = saved_project_with("matching-fills", &[&document]);
+        let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
+        session.select(Selection::new(ids, None)).unwrap();
+        let target = SelectionEditTarget {
+            session: WindowSessionHandle(1),
+            view: sid(3),
+            revision: session.revision(),
+            history_sequence: session.history_sequence(),
+        };
+        let fills = |session: &ProjectWindowSession| {
+            let model = session.document().unwrap().model();
+            ids.map(|id| {
+                let mut entries = model.modifier_stack(id)?.active_entries();
+                entries.find_map(|entry| match entry.payload {
+                    ModifierPayload::Fill { color } => Some(color),
+                    _ => None,
+                })
+            })
+        };
+        assert!(replace_fills(&mut session, RequestId(1), target, ids[2], blue).is_err());
+        replace_fills(&mut session, RequestId(2), target, ids[0], blue)
+            .ok()
+            .unwrap();
+        assert_eq!(
+            fills(&session),
+            [Some(blue), Some(wide_red), None, Some(blue)]
+        );
+        session.undo().unwrap();
+        assert_eq!(
+            fills(&session),
+            [Some(red), Some(wide_red), None, Some(red)]
+        );
     }
 }
