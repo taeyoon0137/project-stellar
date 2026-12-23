@@ -29,23 +29,21 @@
 
 use std::fmt;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use stellar_assets::record::AssetRecord;
+use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::model::DocumentModel;
-use stellar_document::records::{DocumentRecords, NodePayload};
+use stellar_document::records::DocumentRecords;
 use stellar_project::document_io::serialize::serialize_document;
 use stellar_project::document_io::session::{
-    commit_files, commit_source_plan, decode_extra_documents, plan_source_save, read_layout,
-    source_images, source_primary, write_stamp, DocumentSave, OpenPlan, SourceCommitError,
-    SourceFiles, SourceTexts, Stamp,
+    commit_files, commit_source_plan, decode_extra_documents, decode_source, plan_source_save,
+    read_layout, source_images, source_primary, write_stamp, DocumentSave, OpenPlan,
+    SourceCommitError, SourceFiles, SourceTexts, Stamp,
 };
 use stellar_project::document_io::source_v4::documents;
 use stellar_project::document_io::source_v4::project::encode;
-use stellar_storage::chunk::id::ChunkId;
-use stellar_storage::chunk::kinds::{
-    KIND_ASSET_METADATA, KIND_CONTEXT_SET, KIND_DOCUMENT_MANIFEST, KIND_VIEW_TREE,
-};
+use stellar_storage::chunk::kinds::{KIND_CONTEXT_SET, KIND_DOCUMENT_MANIFEST, KIND_VIEW_TREE};
 use stellar_storage::chunk::planner::LogicalChunkState;
 use stellar_storage::generation::current::{read_current_pointer, CurrentPointerError};
 use stellar_storage::generation::loader::LoadedGeneration;
@@ -53,7 +51,7 @@ use stellar_storage::save::cancel::{run_save, CancelToken, SaveRunError};
 use stellar_storage::save::commit::SavedGenerationState;
 use stellar_storage::save::executor::SaveExecError;
 use stellar_storage::save::optimistic::BaseCheckError;
-use stellar_storage::save::plan::build_save_plan;
+use stellar_storage::save::plan::{build_save_plan, build_save_plan_without_reuse};
 
 use super::{text_revision, ProjectSnapshot};
 use crate::core_types::ids::StableId;
@@ -121,7 +119,8 @@ impl fmt::Display for SaveError {
 
 impl std::error::Error for SaveError {}
 
-/// snapshot의 root 문서 순서. 원본에서 읽은 snapshot은 원본 문서 하나, 아니면 cache manifest 순서입니다.
+/// snapshot의 root 문서 순서. 원본에서 읽은 snapshot은 원본의 root 문서 순서(첫 문서와 추가 root 문서), 아니면 cache
+/// manifest 순서입니다.
 pub fn root_order(snapshot: &ProjectSnapshot) -> Vec<StableId> {
     match snapshot.generation() {
         Some(generation) if !snapshot.reads_from_text() => {
@@ -175,16 +174,20 @@ fn source_target(snapshot: &ProjectSnapshot) -> Result<Option<SourceTarget<'_>>,
     }))
 }
 
-/// 문서가 참조하는 이미지 asset StableId.
-fn referenced_images(records: &DocumentRecords) -> BTreeSet<StableId> {
-    records
-        .nodes
-        .iter()
-        .filter_map(|node| match &node.payload {
-            NodePayload::Image(image) => Some(image.asset.id()),
-            _ => None,
-        })
-        .collect()
+/// 원본에서 cache를 새로 만드는 쓰기에 담을 컴포넌트 정의(정의 안 이미지의 asset metadata chunk, ADR-0167 결정 3).
+/// 원본에서 읽은 snapshot은 연 때 해석한 정의이고, 아니면(cache 손상을 원본으로 대신 읽은 snapshot) 원본을 해석합니다.
+fn source_components<'a>(
+    snapshot: &'a ProjectSnapshot,
+    files: &SourceFiles,
+) -> Result<std::borrow::Cow<'a, ComponentLibrary>, SaveError> {
+    match snapshot.decoded_library() {
+        Some(library) => Ok(std::borrow::Cow::Borrowed(&library.components)),
+        None => Ok(std::borrow::Cow::Owned(
+            decode_source(files)
+                .map_err(|e| source_failure(files, &e))?
+                .components,
+        )),
+    }
 }
 
 fn write_error(error: SaveRunError) -> SaveError {
@@ -244,15 +247,13 @@ pub fn save_edited_document(
 /// 원본과 cache를 씁니다. 결과 revision은 세트 선택을 더하지 않은 원본·cache revision입니다.
 fn write_documents(
     snapshot: &ProjectSnapshot,
-    mut roots: Vec<StableId>,
-    mut models: Vec<DocumentModel>,
+    roots: Vec<StableId>,
+    models: Vec<DocumentModel>,
     edited: Option<(StableId, &DocumentRecords)>,
 ) -> Result<SaveOutcome, SaveError> {
     let root = snapshot.root();
     // 1·2. 원본 대상과 인코딩(쓰기 전).
     let target = source_target(snapshot)?;
-    // 원본에서 읽은 snapshot은 원본 첫 문서만 담습니다. 원본의 추가 root 문서는 cache를 다시 만들 때 함께 담습니다.
-    let mut source_extras: Vec<DocumentModel> = Vec::new();
     let text = match &target {
         Some(target) => {
             let files = target.files;
@@ -290,16 +291,12 @@ fn write_documents(
                 .filter(|(index, _)| *index != primary)
                 .map(|(_, model)| model)
                 .collect();
-            if snapshot.reads_from_text() {
-                source_extras = decode_extra_documents(files, target.primary)
-                    .map_err(|e| source_failure(files, &e))?;
-            }
-            // 추가 root 문서: 바꾼 문서가 추가 문서이면 씁니다. 무엇을 바꿨는지 모르면 원본과 의미를 비교합니다.
+            // 추가 root 문서: 바꾼 문서가 추가 문서이면 씁니다. 무엇을 바꿨는지 모르면 원본과 의미를 비교합니다. 원본에서
+            // 읽은 snapshot도 모든 root 문서를 담으므로(ADR-0167 결정 1) 같은 규칙입니다.
             let extras_changed = match edited {
                 Some((id, _)) => {
                     id != target.primary && extras.iter().any(|m| m.document_id() == id)
                 }
-                None if snapshot.reads_from_text() => false,
                 None => {
                     let source = decode_extra_documents(files, target.primary)
                         .map_err(|e| source_failure(files, &e))?;
@@ -333,32 +330,20 @@ fn write_documents(
             .expect("generation이 있으면 current가 있음"),
         manifest: generation.manifest().clone(),
     });
-    let rebuild = target.is_some() && snapshot.reads_from_text();
+    // 원본에서 읽은 snapshot(cache가 없거나 뒤처지거나 손상됨)과 문서를 읽다가 cache 손상을 만나 원본으로 대신 읽은
+    // snapshot은 cache를 원본과 같은 규칙으로 새로 만듭니다(ADR-0151 결정 3, ADR-0167 결정 2): 모든 root 문서와 문서·
+    // 컴포넌트 정의가 참조하는 이미지를 Dirty로 두고(`cache::source_cache_states`), base object를 hash만 보고 잇지 않으며
+    // (`build_save_plan_without_reuse`), 같은 hash 자리의 손상 파일은 격리한 뒤 씁니다(`cache::run_save_isolating`).
+    let rebuild =
+        target.is_some() && (snapshot.reads_from_text() || snapshot.read_over_cache_damage());
     let mut states: Vec<LogicalChunkState> = Vec::new();
-    if rebuild {
-        // 원본에서 읽은 snapshot: cache가 원본보다 뒤처졌으므로 `cache rebuild`처럼 원본의 모든 root 문서와 참조 이미지로
-        // 새로 만듭니다(ADR-0151 결정 3). 옛 cache chunk는 잇지 않습니다.
-        let images = &target.as_ref().expect("rebuild는 원본이 있을 때만").images;
-        roots.extend(source_extras.iter().map(DocumentModel::document_id));
-        models.append(&mut source_extras);
-        let mut referenced = BTreeSet::new();
-        for model in &models {
-            referenced.extend(referenced_images(
-                &model
-                    .to_records()
-                    .map_err(|e| SaveError::Invalid(e.to_string()))?,
-            ));
-        }
-        for (id, record) in images.iter().filter(|(id, _)| referenced.contains(*id)) {
-            states.push(LogicalChunkState::Dirty {
-                chunk_id: ChunkId::from_stable_id(*id),
-                kind: KIND_ASSET_METADATA,
-                schema_version: 1,
-                payload: record
-                    .encode()
-                    .map_err(|e| SaveError::Invalid(format!("이미지 record: {e:?}")))?,
-            });
-        }
+    if let Some(target) = target.as_ref().filter(|_| rebuild) {
+        let components = source_components(snapshot, target.files)?;
+        let documents: Vec<&DocumentModel> = models.iter().collect();
+        states =
+            stellar_project::cache::source_cache_states(&documents, &target.images, &components)
+                .map_err(|e| SaveError::Invalid(e.to_string()))?
+                .states;
     } else {
         states.extend(
             base.iter()
@@ -374,20 +359,25 @@ fn write_documents(
                     chunk_id: p.chunk_id,
                 }),
         );
-    }
-    for model in &models {
-        states.extend(
-            serialize_document(model)
-                .map_err(|e| SaveError::Invalid(e.to_string()))?
-                .to_dirty_states(),
-        );
+        for model in &models {
+            states.extend(
+                serialize_document(model)
+                    .map_err(|e| SaveError::Invalid(e.to_string()))?
+                    .to_dirty_states(),
+            );
+        }
     }
     let schema_version = base
         .as_ref()
         .map_or(crate::migrate::CURRENT_SCHEMA_VERSION, |base| {
             base.manifest.schema_version
         });
-    let mut plan = build_save_plan(
+    let build = if rebuild {
+        build_save_plan_without_reuse
+    } else {
+        build_save_plan
+    };
+    let mut plan = build(
         base.as_ref(),
         snapshot.project_id(),
         schema_version,
@@ -395,6 +385,12 @@ fn write_documents(
         roots,
     )
     .map_err(|e| SaveError::Invalid(e.to_string()))?;
+    // 원본에서 cache를 새로 만드는 쓰기에서 current pointer는 읽히지만 그 generation을 열 수 없었으면(manifest 손상·chunk
+    // 누락) base generation 없이 쓰되, 쓰기 직전 base 확인은 그 pointer로 합니다(`cache::plan_text_cache`와 같은 규칙,
+    // ADR-0167 결정 2). 아래 3단계가 디스크 pointer가 이 값과 같은지 먼저 확인합니다.
+    if rebuild && base.is_none() {
+        plan.base_manifest_hash = snapshot.current_manifest();
+    }
     // base 없이 쓰면(current pointer 없음 등) 남은 manifest보다 큰 번호를 씁니다. 번호 1로 쓰면 남은 옛 manifest가 새
     // stamp보다 번호가 커서, 다음 pointer 손상 때 고치기가 그 옛 generation으로 되돌립니다(ADR-0152 결정 1).
     stellar_project::cache::number_after_leftovers(root, &mut plan);
@@ -445,13 +441,21 @@ fn write_documents(
         base.as_ref()
             .map(|base| (base.manifest.generation, base.manifest_hash)),
     );
-    let saved = run_save(root, &plan, &mut memory, &CancelToken::new())
-        .map_err(write_error)
-        .and_then(|_| {
-            memory
-                .saved()
-                .ok_or_else(|| SaveError::Write("저장 결과 generation이 없습니다".into()))
-        });
+    let written = if rebuild {
+        stellar_project::cache::run_save_isolating(root, &plan, &mut memory).map_err(|e| match e {
+            stellar_project::cache::IsolatedSaveError::Run(error) => write_error(error),
+            other => SaveError::Write(other.to_string()),
+        })
+    } else {
+        run_save(root, &plan, &mut memory, &CancelToken::new())
+            .map(|()| Vec::new())
+            .map_err(write_error)
+    };
+    let saved = written.and_then(|_| {
+        memory
+            .saved()
+            .ok_or_else(|| SaveError::Write("저장 결과 generation이 없습니다".into()))
+    });
     let (generation, manifest_hash) = match (saved, &new_base) {
         (Ok(saved), _) => saved,
         (Err(error), None) => return Err(error),

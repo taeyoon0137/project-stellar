@@ -204,3 +204,14 @@ rebuild·gc는 저장 잠금 안에서 4번 함수를, migrate는 옛 배치 이
 <프로젝트>/.stellar/cache/
 └── quarantine/<cache 상대 경로를 _로 이은 이름>.<격리 시각 ns>-<순번>
 ```
+
+## 개정(2026-12-01, ADR-0167)
+
+- 결정 4의 `collect_garbage` 보존 집합에 stamp가 가리키는 정상 세대와 번호가 같거나 큰 정상 세대를 더합니다. 번호가 같거나
+  큰 manifest 파일은 정상 세대가 아니어도(chunk 누락) 남깁니다(그 chunk는 표시하지 않음). cache에만 편집을 이어 쓴 사슬(원본
+  전환에 실패한 앱 창의 chunk 전용 저장 등)의 사이 generation을 지우면, current pointer가 손상됐을 때 그 사슬이 stamp에서
+  이어졌는지 판단할 수 없습니다. stamp와 같은 번호의 다른 계보 manifest를 지우면 그 계보의 다음 manifest가 stamp에서 이어진
+  것처럼 보입니다([ADR-0167](ADR-0167-from-text-snapshot-roots-and-one-cache-rebuild-rule.md) 결정 5). 보존 정책 설정 파일의
+  값은 그대로입니다.
+- 결정 4의 `rebuild_from_text`: 이미지 asset metadata chunk는 문서와 컴포넌트 정의가 참조하는 이미지입니다. `Cache` 계획에서도
+  원본에서 만들 generation과 chunk 집합이 다르면 새 generation을 씁니다(ADR-0167 결정 3, ADR-0152 결정 2의 "fresh" 판정).

@@ -1366,9 +1366,9 @@ pub fn recover_interrupted_saves(root: &Path) -> Result<Vec<RecoveredTransaction
 ///    Git 원본), 원본이 없으면 cache를 읽을 수 없으므로 [`ObserveError::Pointer`]입니다.
 /// 3. current pointer를 읽을 수 없으면 원본이 있을 때는 cache가 없는 것으로 보고([`DiskSource::cache_damage`]에
 ///    이유, 계획은 [`OpenPlan::FromText`]), 원본이 없으면 cache가 유일한 원본이므로 [`ObserveError::Pointer`]입니다
-///    (ADR-0152 결정 1). 다만 원본이 stamp와 같고 stamp가 가리키는 generation보다 번호가 큰 manifest가 남았으면
-///    ([`crate::cache::generations_after_stamp`]) cache에만 있는 편집이 있으므로 `current`가 `None`인
-///    [`OpenPlan::Forward`]입니다.
+///    (ADR-0152 결정 1). 다만 원본이 stamp와 같고 stamp가 가리키는 generation보다 번호가 크며 parent 사슬이 그
+///    generation에 닿는 manifest가 남았으면([`crate::cache::generations_after_stamp`], ADR-0167 결정 5) cache에만 있는
+///    편집이 있으므로 `current`가 `None`인 [`OpenPlan::Forward`]입니다.
 ///
 /// 관찰이 실패해도 1단계의 복구 결과가 필요하면(복구가 원본을 바꾼 바로 그 읽기를 알리려면) [`observe_reporting`]을
 /// 씁니다.
@@ -1411,14 +1411,25 @@ fn observe_recovered(root: &Path) -> Result<DiskSource, ObserveError> {
     let cache_damage = match (cache_damage, stamp, source) {
         // 읽을 수 없는 pointer라도 원본이 stamp와 같으면 stamp보다 새 generation이 남았는지로 cache가 앞섰는지 봅니다.
         // 앞섰으면 원본은 최신이 아니므로 원본에서 읽지 않습니다(ADR-0152 결정 1).
+        // 그 가운데 parent 사슬이 stamp의 generation에 닿는 것만 cache에만 있는 편집으로 봅니다. 사슬이 끊기거나 stamp
+        // 번호에 다른 manifest도 있어 판단할 수 없는 generation만 남았으면 원본에서 읽되 그 편집을 잃을 수 있다고
+        // 알리고, 다른 계보만 남았으면 원본에서 읽습니다(ADR-0167 결정 5).
         (Some(reason), Some(stamp), Some(source)) if stamp.source == source => {
-            match crate::cache::generations_after_stamp(root, &stamp) {
-                Ok(newer) if !newer.is_empty() => {
+            match crate::cache::stamp_lineage(root, &stamp) {
+                Ok(lineage) if !lineage.descendants.is_empty() => {
                     plan = OpenPlan::Forward;
-                    let (newest, _) = newer[newer.len() - 1];
+                    let (newest, _) = lineage.descendants[lineage.descendants.len() - 1];
                     Some(format!(
-                        "{reason}. 원본이 stamp와 같은데 stamp의 generation보다 새 generation(가장 새 것 {newest})이 cache에 \
-                         남아 있어, 원본에 없는 편집이 cache에만 있는 것으로 봅니다"
+                        "{reason}. 원본이 stamp와 같은데 stamp의 generation에서 이어진 새 generation(가장 새 것 {newest})이 \
+                         cache에 남아 있어, 원본에 없는 편집이 cache에만 있는 것으로 봅니다"
+                    ))
+                }
+                Ok(lineage) if !lineage.undetermined.is_empty() => {
+                    cache_edits_unknown = true;
+                    let (newest, _) = lineage.undetermined[lineage.undetermined.len() - 1];
+                    Some(format!(
+                        "{reason}. stamp의 generation보다 새 generation(가장 새 것 {newest})이 남아 있지만 그 사이 manifest가 \
+                         없거나 stamp와 같은 번호의 다른 manifest가 있어 stamp에서 이어진 것인지 판단할 수 없습니다"
                     ))
                 }
                 Ok(_) => Some(reason),

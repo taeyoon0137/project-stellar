@@ -63,8 +63,8 @@ use stellar_document::records::DocumentRecords;
 use stellar_project::document_io::load::LoadDocumentError;
 use stellar_project::document_io::manifest::DocumentManifestChunk;
 use stellar_project::document_io::session::{
-    decode_source, observe, observe_pointer, observe_reporting, source_revision, DiskSource,
-    ObserveError, OpenPlan, SourceBase, SourceFiles, SourceLibrary,
+    decode_source_with_extras, observe, observe_pointer, observe_reporting, source_revision,
+    DiskSource, ObserveError, OpenPlan, SourceBase, SourceFiles, SourceLibrary,
 };
 use stellar_project::external_change::source::{diagnose, SourceDiagnostic};
 use stellar_project::identity::parse_project_id;
@@ -97,13 +97,12 @@ pub struct ChunkKindCount {
     pub count: usize,
 }
 
-/// 원본에서 읽은 문서(FromText).
+/// 원본에서 읽은 문서들(FromText).
 #[derive(Debug)]
 struct TextDocument {
-    /// 문서 레코드(canonical 정렬).
-    records: DocumentRecords,
-    /// 레코드 밖 Component Context(ADR-0099).
-    context: ContextSet,
+    /// 첫 root 문서(`document.stellar.yaml`)와 추가 root 문서(ADR-0131 결정 3)의 레코드(canonical 정렬)와 레코드 밖
+    /// Component Context(ADR-0099). 원본 순서(cache를 원본에서 만들 때의 root 순서)입니다.
+    documents: Vec<(DocumentRecords, ContextSet)>,
     /// 문서 밖 의미(컴포넌트·token·이미지 record).
     library: SourceLibrary,
 }
@@ -395,8 +394,9 @@ impl ProjectSnapshot {
         resolve_key(name, self.user_sets.as_ref(), &self.style_defaults)
     }
 
-    /// 문서 정의. cache에서 읽으면 DocumentManifest chunk 순서(chunk id 오름차순), 원본에서 읽으면 원본의 root
-    /// 문서 하나입니다.
+    /// 문서 정의. cache에서 읽으면 generation root 문서 순서(root 목록에 없는 문서는 그 뒤에 chunk id 오름차순), 원본에서
+    /// 읽으면 원본의 모든 root 문서(첫 문서와 추가 root 문서, 원본 순서)입니다. 원본 순서는 generation root 순서와 같으므로,
+    /// cache가 있든 없든 같은 원본이면 같은 문서 목록(집합과 순서)입니다(ADR-0167 결정 1).
     pub fn documents(&self) -> &[DocumentDefinition] {
         &self.documents
     }
@@ -504,23 +504,17 @@ impl ProjectSnapshot {
             return self.source_chunk_fallback(files, document, error);
         }
         let decoded = self.fallback.get_or_init(|| {
-            let all = || files.files.keys().cloned().collect();
-            let project = decode_source(files).map_err(|e| diagnose(&files.files, &all(), &e))?;
-            let primary = project.document.document_id();
-            let extras =
-                stellar_project::document_io::session::decode_extra_documents(files, primary)
-                    .map_err(|e| diagnose(&files.files, &all(), &e))?;
-            let mut documents = Vec::with_capacity(1 + extras.len());
-            for model in std::iter::once(&project.document).chain(&extras) {
-                let records = model.to_records().map_err(|e| SourceDiagnostic {
+            let all = files.files.keys().cloned().collect();
+            let (project, extras) =
+                decode_source_with_extras(files).map_err(|e| diagnose(&files.files, &all, &e))?;
+            let documents =
+                source_documents(&project.document, &extras).map_err(|cause| SourceDiagnostic {
                     path: None,
                     line: None,
                     column: None,
                     code: "invalid-source",
-                    cause: e.to_string(),
+                    cause,
                 })?;
-                documents.push((records, model.context().live(model)));
-            }
             Ok(SourceFallback { documents })
         });
         let fallback = match decoded {
@@ -580,6 +574,13 @@ impl ProjectSnapshot {
             .fallback_issue
             .set(SnapshotIssue::cache_chunks_replaced(&error.to_string()));
         Ok(model)
+    }
+
+    /// 문서를 읽다가 cache 손상을 만나 원본(cache가 앞서면 원본에서 같은 주소로 만든 chunk)으로 대신 읽었는지(ADR-0152
+    /// 결정 1). 그러면 이 snapshot의 cache generation에 손상이 있음을 알므로, 그 위의 쓰기는 base chunk를 잇지 않고 cache를
+    /// 원본과 같은 규칙으로 새로 만듭니다(ADR-0167 결정 2).
+    pub fn read_over_cache_damage(&self) -> bool {
+        self.fallback_issue.get().is_some()
     }
 
     /// 원본에서 읽은 문서 밖 의미(FromText일 때만). cache로 연 snapshot은 원본을 해석하지 않았으므로 `None`입니다.
@@ -645,12 +646,16 @@ impl ProjectSnapshot {
                 )))
             }
             TextState::Decoded(text) => {
-                if text.records.definition.id != document {
+                let Some((records, context)) = text
+                    .documents
+                    .iter()
+                    .find(|(records, _)| records.definition.id == document)
+                else {
                     return Err(DocumentReadError::UnknownDocument { document });
-                }
-                let (mut model, _) = DocumentModel::from_records(text.records.clone())
+                };
+                let (mut model, _) = DocumentModel::from_records(records.clone())
                     .map_err(|e| DocumentReadError::Records(format!("{e:?}")))?;
-                model.replace_context(text.context.clone());
+                model.replace_context(context.clone());
                 model.replace_style_defaults(self.model_style_defaults());
                 return Ok(model);
             }
@@ -804,6 +809,7 @@ pub(crate) fn open_cache(root: &Path, project_id: StableId) -> Result<CacheView,
             })?;
         documents.push(chunk.definition);
     }
+    in_root_order(&mut documents, &manifest.root_document_ids);
     let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
     for pointer in &manifest.chunk_pointers {
         *counts.entry(pointer.kind.0).or_default() += 1;
@@ -815,6 +821,17 @@ pub(crate) fn open_cache(root: &Path, project_id: StableId) -> Result<CacheView,
         documents,
         chunk_kinds,
     })
+}
+
+/// 문서 정의를 generation root 문서 순서(`roots`, 원본 목록 순서와 같음)로 둡니다. root 목록에 없는 문서는 그 뒤에 원래
+/// 순서(chunk id 오름차순)로 둡니다. cache로 읽든 원본에서 읽든 같은 원본이면 같은 순서가 되게 합니다(ADR-0167 결정 1).
+fn in_root_order(documents: &mut [DocumentDefinition], roots: &[StableId]) {
+    documents.sort_by_key(|definition| {
+        roots
+            .iter()
+            .position(|id| *id == definition.id)
+            .unwrap_or(usize::MAX)
+    });
 }
 
 /// kind code별 개수에 registry 이름을 붙입니다(kind code 오름차순).
@@ -832,19 +849,31 @@ fn kind_counts(counts: BTreeMap<u32, usize>) -> Vec<ChunkKindCount> {
         .collect()
 }
 
-/// 원본 파일을 해석한 상태(FromText).
-fn decode_text(files: &SourceFiles) -> Result<TextState, OpenError> {
-    match decode_source(files) {
-        Ok(project) => {
-            let (model, library) = SourceLibrary::split(project);
-            let context = model.context().live(&model);
-            let mut records = model
-                .to_records()
-                .map_err(|e| OpenError::Document(DocumentReadError::Records(e.to_string())))?;
+/// 원본에서 해석한 첫 root 문서와 추가 root 문서의 레코드(canonical 정렬)와 Context(원본 순서).
+fn source_documents(
+    primary: &DocumentModel,
+    extras: &[DocumentModel],
+) -> Result<Vec<(DocumentRecords, ContextSet)>, String> {
+    std::iter::once(primary)
+        .chain(extras)
+        .map(|model| {
+            let mut records = model.to_records().map_err(|e| e.to_string())?;
             records.sort_canonical();
+            Ok((records, model.context().live(model)))
+        })
+        .collect()
+}
+
+/// 원본 파일을 해석한 상태(FromText). 원본 해석 한 번으로 모든 root 문서(첫 문서와 추가 root 문서)를 올립니다
+/// (ADR-0167 결정 1).
+fn decode_text(files: &SourceFiles) -> Result<TextState, OpenError> {
+    match decode_source_with_extras(files) {
+        Ok((project, extras)) => {
+            let (model, library) = SourceLibrary::split(project);
+            let documents = source_documents(&model, &extras)
+                .map_err(|e| OpenError::Document(DocumentReadError::Records(e)))?;
             Ok(TextState::Decoded(Box::new(TextDocument {
-                records,
-                context,
+                documents,
                 library,
             })))
         }
@@ -960,9 +989,16 @@ pub fn open_snapshot(path: &Path) -> Result<ProjectSnapshot, OpenError> {
                     })?;
             documents.push(manifest.definition);
         }
+        if let Some(generation) = &generation {
+            in_root_order(&mut documents, &generation.manifest().root_document_ids);
+        }
     }
     if let TextState::Decoded(text) = &text {
-        documents = vec![text.records.definition.clone()];
+        documents = text
+            .documents
+            .iter()
+            .map(|(records, _)| records.definition.clone())
+            .collect();
     }
     let revision = if from_text {
         text_revision(
@@ -1054,23 +1090,13 @@ pub fn source_semantic(
 pub fn source_semantic_of(
     files: &stellar_project::document_io::session::SourceFiles,
 ) -> Result<stellar_semantic_diff::snapshot::SemanticSnapshot, String> {
-    let project = decode_source(files).map_err(|e| {
+    // 추가 root 문서(ADR-0131 결정 3)도 원본 의미입니다. cache generation이 모든 root 문서를 담으므로 비교도 모두
+    // 담습니다(ADR-0145 결정 2). 원본 해석은 한 번입니다.
+    let (project, extra) = decode_source_with_extras(files).map_err(|e| {
         let all = files.files.keys().cloned().collect();
         diagnose(&files.files, &all, &e).to_string()
     })?;
-    // 추가 root 문서(ADR-0131 결정 3)도 원본 의미입니다. cache generation이 모든 root 문서를 담으므로 비교도 모두
-    // 담습니다(ADR-0145 결정 2).
-    let extra = stellar_project::document_io::session::decode_extra_documents(
-        files,
-        project.document.document_id(),
-    )
-    .map_err(|e| e.to_string())?;
-    let mut parts = Vec::with_capacity(1 + extra.len());
-    for model in std::iter::once(&project.document).chain(&extra) {
-        let mut records = model.to_records().map_err(|e| e.to_string())?;
-        records.sort_canonical();
-        parts.push((records, model.context().live(model)));
-    }
+    let parts = source_documents(&project.document, &extra)?;
     let inputs: Vec<crate::diff::DocumentInput<'_>> = parts
         .iter()
         .map(|(records, context)| crate::diff::DocumentInput { records, context })

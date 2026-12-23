@@ -390,3 +390,47 @@ cargo test -p stellar-runtime --release --lib window_session::source_bench::meas
   열어 진단을 돌려주지 않으므로 이번에 하지 않았습니다.
 - **cache 없는 열기 뒤 첫 저장.** 결정 6의 원본에서 읽은 열기는 원본을 쓰지 않으므로 저장 기록(ADR-0150 결정 3)을 남기지 않고,
   그 뒤 첫 저장은 전체 인코딩입니다(ADR-0150 교차 검토 개정). 이 결정은 그대로 둡니다.
+
+## 개정(2026-12-01, cache 없는 열기와 복구 판정 후속, ADR-0167)
+
+[ADR-0167](ADR-0167-from-text-snapshot-roots-and-one-cache-rebuild-rule.md)이 다음 문장을 고칩니다.
+
+- **결정 1·3과 Consequences의 "cache가 있든 없든 같은 원본에 같은 판정".** 원본에서 읽은 snapshot은 첫 root 문서만
+  `documents`에 올려, 추가 root 문서가 있는 원본에서는 같은 판정이 아니었습니다. 이제 원본의 모든 root 문서를 올립니다
+  (ADR-0167 결정 1).
+- **결정 1의 읽을 수 없는 current pointer.** "stamp보다 번호가 큰 manifest가 남아 있으면 cache가 원본보다 앞선 것"을
+  "stamp보다 번호가 크고 parent generation 사슬이 stamp의 generation에 닿는 manifest가 남아 있으면"으로 좁힙니다. 사슬이 끊기거나
+  stamp 번호에 stamp의 manifest 말고 다른 manifest도 있어 판단할 수 없으면 원본에서 읽고 `cache_edits_unknown`을 세우며, 다른
+  계보만 남았으면 원본에서 읽습니다. 결정 2의 pointer 되돌리기도 그 사슬의 가장 새 manifest만 고릅니다. GC는 stamp가 가리키는
+  정상 세대와 번호가 같거나 큰 정상 세대를 남기고, 번호가 같거나 큰 manifest 파일은 정상 세대가 아니어도 남깁니다(ADR-0167
+  결정 5). Consequences의 "셋이 겹쳐야 생기는 일이라 받아들입니다"는 사슬이 끊기거나 stamp 번호를 건너뛰는 다른 계보와 stamp
+  번호의 자기 manifest가 남은 다른 계보에는 더 이상 해당하지 않습니다. 다른 계보 manifest가 자기 계보 manifest 없는 번호
+  (stamp 번호 등)나 stamp 위에서 이어진 manifest와 겹친 번호를 parent로 가리키는 경우와, stamp에서 이어진 번호로 남은 멈춘
+  쓰기의 manifest에는 그대로 남습니다(ADR-0167 결정 5·Consequences).
+- **결정 1의 "잠금은 … 최대 2초 기다립니다".** 앱 runtime의 창 열기는 이 대기를 document thread에서 하지 않고 별도 thread에서
+  최대 10초 기다린 뒤 같은 요청으로 엽니다(ADR-0167 결정 7). `ProjectWindowSession::load`를 직접 부르는 경로는 그대로 2초입니다.
+- **결정 6의 "다음 저장은 … 같은 hash의 chunk는 이어 가리킵니다. 그래서 편집하지 않은 손상 chunk는 그 저장 뒤에도 같은
+  hash로 남고".** 열기 맞춤 쓰기가 실패해 짝 manifest를 base로 둔 뒤의 첫 저장은 원본에서 cache를 새로 만드는 쓰기라, 이제
+  base object를 hash만 보고 잇지 않고 같은 hash 자리의 손상 파일을 격리한 뒤 씁니다(ADR-0167 결정 2). 손상 chunk를 다시
+  가리키지 않습니다.
+- **Consequences의 "CLI·MCP 쓰기(`ops::snapshot::save`)는 base chunk를 검증하지 않습니다".** 원본에서 읽은 snapshot과 문서를
+  읽다가 cache 손상을 만난 snapshot 위의 쓰기는 base chunk를 잇지 않고 손상 파일을 격리합니다(ADR-0167 결정 2). 손상을 모르는
+  짝 cache 위의 쓰기는 그대로입니다. ADR-0151과 함께 적용한 개정 절의 "저장 경로는 같은 hash 자리의 손상 파일을 격리하지
+  않습니다"도 원본에서 cache를 새로 만드는 저장에는 해당하지 않습니다.
+- **결정 2의 Cache 계획 "fresh" 판정.** 모든 chunk 검증에 더해 원본에서 만들 generation과 chunk 집합·root 문서·schema가 같아야
+  "fresh"입니다. cache에 담는 이미지는 문서와 컴포넌트 정의가 참조하는 것입니다(ADR-0167 결정 3). 그래서 Performance 표의
+  "짝인 cache의 `rebuild_from_text`(fresh 판정)" 값은 옛 값입니다. 원본 해석·직렬화가 더해진 값은 ADR-0167 Performance에
+  적습니다.
+- **Consequences의 원본에서 읽은 snapshot 위 쓰기.** current manifest가 손상되거나 chunk 파일이 없어 generation을 열지 못한
+  snapshot 위의 쓰기는 열 때 읽은 current pointer를 base 확인 값으로 두어, `cache_stale`로 끝나지 않고 cache를 새로 만듭니다
+  (ADR-0167 결정 2).
+- **결정 6의 "base가 없으면 다음 저장이 디스크의 current와 달라 거부되어"와 Consequences의 "앱 창 열기 맞춤 쓰기가 실패하고
+  … base가 없어 다음 저장이 거부될 수 있습니다".** current pointer가 읽히면 더 이상 해당하지 않습니다. 원본에서 cache를 새로
+  만드는 앱 창 저장은 base generation이 없으면 원본에서 읽을 때 본 current pointer로 base를 확인합니다(ADR-0167 결정 2).
+  current manifest가 손상돼 짝 manifest도 base로 둘 수 없던 창이 그 예입니다. 짝 manifest를 base로 두는 처리는 그대로이고 다음
+  저장이 base 다음 번호와 parent를 씁니다. current pointer를 읽을 수 없으면 그대로 거부됩니다.
+- **교차 검토 보완 개정 절의 남은 부분.** 앱 창 열기 맞춤 쓰기는 덮은 cache 편집의 generation을
+  `ProjectWindowSession::superseded_generation`으로 알립니다(ADR-0167 결정 8). `export png`·`export svg`(`stellar render`)도 결과를
+  만든 뒤 snapshot `issues`를 envelope 진단에 옮깁니다(ADR-0167 결정 6). MCP `document.export_png`는 아직 옮기지 않습니다.
+- **에셋 진단 비용.** `diagnose`는 문서 레코드를 한 번만 읽어 에셋 참조 판정에도 씁니다. node 1만 개 `diagnose_snapshot`의
+  release 7회 중앙값(5번 번갈아 잼)이 34.6\~49.6 ms에서 20.5\~30.3 ms입니다(ADR-0167 Performance, 결정 4).

@@ -1396,23 +1396,168 @@ fn unknown_window(session: WindowSessionHandle) -> Failure {
 }
 
 /// document thread에서 창 session을 엽니다: current generation과 작업 문서를 로드합니다(XII.2.2).
+/// 창 열기가 document thread 밖 cache 고치기를 기다리는 최대 시간. 다른 창의 자동 저장·CLI·에이전트 쓰기와 큰 문서
+/// 저장(50k node 저장 예산 6,000 ms, `config/performance-budgets.yaml`)이 저장 잠금을 놓을 때까지 기다립니다(ADR-0167
+/// 결정 7). 기다리는 동안 document thread는 다른 요청을 처리합니다.
+const OPEN_REPAIR_WAIT: Duration = Duration::from_secs(10);
+
+/// document thread의 창 열기 결과([`open_window_session_on_thread`]).
+enum WindowOpen {
+    /// 완료 event(열었거나 실패).
+    Done(Result<RuntimeEvent, Failure>),
+    /// cache가 원본보다 앞서 손상돼 저장 잠금 안에서 고친 뒤 다시 열어야 합니다(document thread 밖에서 고침).
+    NeedsRepair {
+        /// 열 프로젝트.
+        identity: ProjectIdentity,
+        /// 이유.
+        reason: String,
+    },
+}
+
+/// 창 열기 요청 하나. document thread에서 열고, cache가 앞서 손상됐으면 저장 잠금을 기다리는 고치기를 별도 thread에서 한
+/// 뒤 같은 요청으로 다시 엽니다. 그동안 document thread는 다른 창·문서 요청을 처리합니다(ADR-0167 결정 7).
+struct WindowOpenJob {
+    request: RequestId,
+    project: ProjectSessionId,
+    recovery: Option<recovery::CheckpointConfig>,
+    fonts: Arc<crate::canvas::text::fonts::FaceLoader>,
+    shared: Arc<AppShared>,
+    sender: DocumentSender,
+    /// 고친 뒤 다시 여는지(다시 고치라고 하면 고칠 수 없는 것으로 봄).
+    repaired: bool,
+}
+
+impl WindowOpenJob {
+    fn submit(self) -> Result<(), SubmitError> {
+        let sender = self.sender.clone();
+        sender.submit(move |ctx| self.run(ctx)).map(|_| ())
+    }
+
+    fn finish(&self, event: RuntimeEvent) {
+        self.shared.outbox().push_back(event);
+    }
+
+    fn failed(&self, message: String) -> RuntimeEvent {
+        RuntimeEvent::RequestFailed {
+            request: self.request,
+            failure: RequestFailure::WindowSessionLoadFailed,
+            message,
+        }
+    }
+
+    fn run(self, ctx: &mut DocumentContext) {
+        let opened = open_window_session_on_thread(
+            ctx,
+            self.request,
+            self.project,
+            self.recovery.clone(),
+            Arc::clone(&self.fonts),
+        );
+        match opened {
+            WindowOpen::Done(Ok(event)) => {
+                self.shared.publish_state(build_state(ctx));
+                self.finish(event);
+            }
+            WindowOpen::Done(Err(failure)) => self.finish(RuntimeEvent::RequestFailed {
+                request: self.request,
+                failure: failure.failure,
+                message: failure.message,
+            }),
+            WindowOpen::NeedsRepair { reason, .. } if self.repaired => {
+                let error = crate::window_session::WindowSessionLoadError::CacheAhead(reason);
+                self.finish(self.failed(error.to_string()));
+            }
+            WindowOpen::NeedsRepair { identity, reason } => {
+                self.repair_off_thread(identity, reason)
+            }
+        }
+    }
+
+    /// 저장 잠금을 기다리는 cache 고치기를 별도 thread에서 하고, 고쳤으면 같은 요청으로 다시 엽니다.
+    fn repair_off_thread(self, identity: ProjectIdentity, reason: String) {
+        let shared = Arc::clone(&self.shared);
+        let request = self.request;
+        let spawned = std::thread::Builder::new()
+            .name("stellar-cache-repair".into())
+            .spawn(move || {
+                let repaired = crate::window_session::repair_ahead_cache(
+                    &identity,
+                    &crate::window_session::LockDir::default(),
+                    &reason,
+                    OPEN_REPAIR_WAIT,
+                );
+                match repaired {
+                    Ok(()) => {
+                        let shared = Arc::clone(&self.shared);
+                        let job = WindowOpenJob {
+                            repaired: true,
+                            ..self
+                        };
+                        if let Err(error) = job.submit() {
+                            let message = match error {
+                                SubmitError::QueueFull { .. } => {
+                                    "cache를 고쳤지만 처리 대기 요청이 가득 차 프로젝트를 열지 \
+                                     못했습니다. 다시 여세요"
+                                }
+                                SubmitError::Stopped => {
+                                    "runtime이 멈춰 고친 프로젝트를 열지 못했습니다"
+                                }
+                            };
+                            shared.outbox().push_back(RuntimeEvent::RequestFailed {
+                                request,
+                                failure: RequestFailure::WindowSessionLoadFailed,
+                                message: message.into(),
+                            });
+                        }
+                    }
+                    Err(error) => self.finish(self.failed(error.to_string())),
+                }
+            });
+        if spawned.is_err() {
+            shared.outbox().push_back(RuntimeEvent::RequestFailed {
+                request,
+                failure: RequestFailure::WindowSessionLoadFailed,
+                message: "cache를 고칠 thread를 만들지 못했습니다".into(),
+            });
+        }
+    }
+}
+
 fn open_window_session_on_thread(
     ctx: &mut DocumentContext,
     request: RequestId,
     project: ProjectSessionId,
     recovery: Option<recovery::CheckpointConfig>,
     fonts: Arc<crate::canvas::text::fonts::FaceLoader>,
-) -> Result<RuntimeEvent, Failure> {
+) -> WindowOpen {
     let sessions = ctx.app_sessions_mut();
-    let identity = sessions
+    let Some(identity) = sessions
         .projects
         .get(&project)
         .map(|owner| owner.identity.clone())
-        .ok_or_else(|| unknown_project(project))?;
+    else {
+        return WindowOpen::Done(Err(unknown_project(project)));
+    };
     let window_id = sessions.window_ids.next();
-    let session = ProjectWindowSession::load(identity, window_id).map_err(|error| {
-        Failure::new(RequestFailure::WindowSessionLoadFailed, error.to_string())
-    })?;
+    // cache가 앞서 손상돼 고쳐야 하면 여기서 저장 잠금을 기다리지 않습니다(document thread는 모든 창·문서 요청의 유일한
+    // 작성자). 고치기는 [`WindowOpenJob`]이 별도 thread에서 합니다(ADR-0167 결정 7).
+    let loaded = ProjectWindowSession::load_deferring_repair(
+        identity.clone(),
+        window_id,
+        crate::window_session::LockDir::default(),
+    );
+    let session = match loaded {
+        Ok(crate::window_session::WindowLoad::Opened(session)) => *session,
+        Ok(crate::window_session::WindowLoad::NeedsRepair(reason)) => {
+            return WindowOpen::NeedsRepair { identity, reason }
+        }
+        Err(error) => {
+            return WindowOpen::Done(Err(Failure::new(
+                RequestFailure::WindowSessionLoadFailed,
+                error.to_string(),
+            )))
+        }
+    };
     let document_id = session.document_id().unwrap_or(StableId::NIL);
     let generation = session.generation_number();
     let handle = sessions.allocate_window();
@@ -1434,14 +1579,14 @@ fn open_window_session_on_thread(
     if let Some(owner) = sessions.projects.get_mut(&project) {
         owner.windows.insert(handle);
     }
-    Ok(RuntimeEvent::WindowSessionOpened {
+    WindowOpen::Done(Ok(RuntimeEvent::WindowSessionOpened {
         request,
         project,
         session: handle,
         window_id,
         document_id,
         generation,
-    })
+    }))
 }
 
 fn close_window_session_on_thread(
@@ -2175,10 +2320,26 @@ impl AppRuntime {
                 workers: self.recovery_workers.clone(),
                 debounce: self.recovery_debounce,
             });
-        let fonts = Arc::clone(&self.fonts);
-        self.submit(move |ctx, request| {
-            open_window_session_on_thread(ctx, request, project, recovery, fonts)
-        })
+        let request = self.reserve_request()?;
+        let job = WindowOpenJob {
+            request,
+            project,
+            recovery,
+            fonts: Arc::clone(&self.fonts),
+            shared: Arc::clone(&self.shared),
+            sender: self.sender.clone(),
+            repaired: false,
+        };
+        match job.submit() {
+            Ok(()) => Ok(request),
+            Err(error) => {
+                self.shared.release_one();
+                Err(match error {
+                    SubmitError::QueueFull { .. } => RequestError::QueueFull,
+                    SubmitError::Stopped => RequestError::Stopped,
+                })
+            }
+        }
     }
 
     /// 창 session을 닫습니다. 그 창의 문서 state·history·선택을 폐기합니다(저장하지 않음).

@@ -16,8 +16,8 @@
 //!
 //! - 정리 명령은 텍스트 원본(Git 원본) 전체를 해석합니다([`usage_from_source`]). 원본 안 symlink는 원본 읽기가 거부하므로
 //!   빠진 컴포넌트로 record를 지우지 않습니다.
-//! - 진단은 열린 snapshot의 문서 읽기(cache 부분 로딩 포함), 컴포넌트 원본, catalog 파일만 읽습니다(원본 전체를 다시
-//!   해석하지 않음, ADR-0159 Performance).
+//! - 진단은 열린 snapshot의 문서 레코드(문서별 진단이 이미 읽은 것, cache 부분 로딩 포함), 컴포넌트 원본, catalog 파일만
+//!   읽습니다(원본 전체를 다시 해석하지 않고 문서를 두 번 읽지 않음, ADR-0159 Performance, ADR-0167 결정 4).
 //!
 //! 어느 쪽이든 하나라도 읽지 못하면 판정하지 않습니다.
 //!
@@ -51,8 +51,7 @@ use stellar_integrity::incremental::{origins, IntegrityEngine};
 use stellar_integrity::sources;
 use stellar_project::cache::{rebuild_from_text, Rebuild};
 use stellar_project::document_io::session::{
-    commit_files, decode_extra_documents, decode_source, read_source, SourceCommitError,
-    SourceFiles,
+    commit_files, decode_source_with_extras, read_source, SourceCommitError, SourceFiles,
 };
 use stellar_project::document_io::source_v4::catalog::{self, CATALOG_PATH};
 use stellar_project::document_io::source_v4::project::decode as decode_files;
@@ -212,9 +211,8 @@ fn usage_of(
 /// 텍스트 원본 파일 집합 전체(첫 문서, 추가 root 문서, 컴포넌트, catalog)를 해석해 사용 현황을 만듭니다. 정리 명령
 /// ([`collect`])이 씁니다.
 pub fn usage_from_source(files: &SourceFiles) -> Result<AssetUsage, AssetCleanupError> {
-    let project = decode_source(files).map_err(source_error)?;
-    let extras =
-        decode_extra_documents(files, project.document.document_id()).map_err(source_error)?;
+    // 원본 해석은 한 번입니다(첫 문서와 추가 root 문서를 함께, ADR-0167 결정 1).
+    let (project, extras) = decode_source_with_extras(files).map_err(source_error)?;
     let documents = std::iter::once(&project.document)
         .chain(&extras)
         .map(|document| document.to_records().map_err(source_error))
@@ -222,21 +220,19 @@ pub fn usage_from_source(files: &SourceFiles) -> Result<AssetUsage, AssetCleanup
     usage_of(&documents, &project.components, &project.images)
 }
 
-/// 열린 snapshot에서 사용 현황을 만듭니다(진단). 원본 전체를 다시 해석하지 않고 snapshot의 문서 읽기(부분 로딩 cache
-/// 포함), 컴포넌트 원본, catalog 파일만 읽습니다. 문서 하나라도 읽지 못하면 판정하지 않습니다(`None`).
-fn usage_from_snapshot(snapshot: &ProjectSnapshot) -> Option<AssetUsage> {
+/// 열린 snapshot에서 사용 현황을 만듭니다(진단). 원본 전체를 다시 해석하지 않고, 호출자가 읽은 snapshot의 모든 문서
+/// 레코드(`documents`), 컴포넌트 원본, catalog 파일만 씁니다. 원본이 없거나 하나라도 읽지 못하면 판정하지 않습니다(`None`).
+fn usage_from_snapshot(
+    snapshot: &ProjectSnapshot,
+    documents: &[DocumentRecords],
+) -> Option<AssetUsage> {
     let files = snapshot.source_files()?;
     let images = match files.files.get(CATALOG_PATH) {
         Some(text) => catalog::decode(text).ok()?.images,
         None => BTreeMap::new(),
     };
-    let documents = snapshot
-        .documents()
-        .iter()
-        .map(|definition| snapshot.document_records(definition.id).ok())
-        .collect::<Option<Vec<_>>>()?;
     let (components, _) = crate::component_source::project_library(snapshot).ok()?;
-    usage_of(&documents, &components, &images).ok()
+    usage_of(documents, &components, &images).ok()
 }
 
 /// 지울 목록의 경로에서 content hash를 읽습니다(파일 이름 규칙, `assets::path`).
@@ -323,10 +319,15 @@ pub fn protect_line_endings(root: &Path) -> Result<AttributesReport, AssetCleanu
     Ok(AttributesReport { path, added: true })
 }
 
-/// 저장 snapshot에서 에셋 진단을 모아 `engine`에 넣습니다(프로젝트 단위). 텍스트 원본이 없거나 문서·컴포넌트·catalog를
-/// 하나라도 읽지 못하면 참조 없는 에셋 진단을 내지 않습니다(판정할 수 없음, 읽기 오류는 다른 진단이 알림).
-/// `.gitattributes`를 읽지 못해도 줄 끝 진단을 내지 않습니다.
-pub fn submit_snapshot(snapshot: &ProjectSnapshot, engine: &mut IntegrityEngine) {
+/// 저장 snapshot에서 에셋 진단을 모아 `engine`에 넣습니다(프로젝트 단위). `documents`는 호출자가 읽은 snapshot의 모든 문서
+/// 레코드이고(`integrity::diagnose_snapshot`이 문서별 진단에 쓴 것), 하나라도 읽지 못했으면 `None`입니다. 텍스트 원본이
+/// 없거나 문서·컴포넌트·catalog를 하나라도 읽지 못하면 참조 없는 에셋 진단을 내지 않습니다(판정할 수 없음, 읽기 오류는
+/// 다른 진단이 알림). `.gitattributes`를 읽지 못해도 줄 끝 진단을 내지 않습니다.
+pub fn submit_snapshot(
+    snapshot: &ProjectSnapshot,
+    documents: Option<&[DocumentRecords]>,
+    engine: &mut IntegrityEngine,
+) {
     if let Ok(protected) = line_endings_protected(snapshot.root()) {
         engine.submit(
             None,
@@ -334,7 +335,8 @@ pub fn submit_snapshot(snapshot: &ProjectSnapshot, engine: &mut IntegrityEngine)
             sources::asset_line_endings(protected),
         );
     }
-    let Some(usage) = usage_from_snapshot(snapshot) else {
+    let Some(usage) = documents.and_then(|documents| usage_from_snapshot(snapshot, documents))
+    else {
         return;
     };
     // 진단은 유예 시간과 무관하게 지금 가리키는 record가 없는 파일을 모두 알립니다(임시 파일 제외).
@@ -524,6 +526,8 @@ mod tests {
 
     use crate::core_types::reference::AssetRef;
     use crate::core_types::value::Size2;
+    use crate::integrity::diagnostic::DiagnosticKind;
+    use crate::integrity::index::DiagnosticFilter;
     use crate::test_support::{large_document, scaffold_project, TempDir};
     use stellar_assets::media_type::MediaType;
     use stellar_document::image::ImagePayload;
@@ -638,5 +642,86 @@ mod tests {
         assert_eq!(report.kept_in_grace, 1);
         assert!(root.join(&fx.orphan_file).exists());
         assert!(root.join(&fx.used_file).exists());
+    }
+
+    /// 추가 root 문서에서만 쓰는 이미지 record와 파일을, cache 없이(clone 직후·CI) 원본에서 연 진단도 정리 명령(원본 전체
+    /// 해석)과 같이 참조된 것으로 봅니다. 고치기 전에는 원본에서 연 snapshot이 첫 root 문서만 올려 참조 없는 에셋으로
+    /// 잘못 알렸습니다.
+    #[test]
+    fn an_image_used_only_by_an_extra_root_document_is_referenced_without_a_cache() {
+        use stellar_project::document_io::session::{commit_files, SourceLibrary};
+        use stellar_project::document_io::source_v4::{documents, project::encode};
+        let dir = TempDir::new("asset-gc-extra-root");
+        let root = dir.path.clone();
+        scaffold_project(&root);
+        let (record, file) = asset(&root, b"extra root image");
+        let used = sid(30);
+        let first = large_document(3);
+        let primary = first.document_id();
+        let second = {
+            let id = |n: u64| StableId::new_v7(1_961_000_000_000 + n, 0x0159, n);
+            let mut records =
+                stellar_document::context::fixtures::SceneBuilder::new(id(1), id(2), id(3), id(10))
+                    .frame(id(11), id(10))
+                    .build()
+                    .to_records()
+                    .unwrap();
+            records.nodes.last_mut().unwrap().payload = NodePayload::Image(ImagePayload::new(
+                AssetRef::new(used),
+                Size2::new(8.0, 8.0).unwrap(),
+            ));
+            DocumentModel::from_records(records).unwrap().0
+        };
+        let library = SourceLibrary {
+            images: BTreeMap::from([(used, record)]),
+            ..SourceLibrary::default()
+        };
+        let mut files = encode(&library.join(first)).unwrap().files;
+        files.extend(documents::encode(primary, &[second]).unwrap());
+        commit_files(&root, &SourceBase::default(), &files).unwrap();
+        assert!(!root.join(".stellar/cache/chunks").exists(), "cache 없음");
+
+        let snapshot = crate::snapshot::open_snapshot(&root).unwrap();
+        assert!(snapshot.reads_from_text());
+        assert_eq!(snapshot.documents().len(), 2);
+        let found = asset_diagnostics(&root);
+        assert!(found.is_empty(), "{found:?}");
+        let preview = collect(
+            &root,
+            &LockPolicy::None,
+            GcOptions {
+                dry_run: true,
+                grace: Duration::ZERO,
+                now: later(),
+            },
+        )
+        .unwrap();
+        assert!(preview.removed_records.is_empty(), "{preview:?}");
+        assert!(!preview.deleted_files.contains(&file), "{preview:?}");
+    }
+
+    fn later() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(5)
+    }
+
+    fn asset_diagnostics(root: &Path) -> Vec<(DiagnosticKind, String, String)> {
+        let snapshot = crate::snapshot::open_snapshot(root).unwrap();
+        let diagnostics = crate::integrity::diagnose_snapshot(&snapshot);
+        let filter = DiagnosticFilter {
+            kinds: BTreeSet::from([
+                DiagnosticKind::UnreferencedAsset,
+                DiagnosticKind::AssetLineEndings,
+            ]),
+            ..DiagnosticFilter::default()
+        };
+        diagnostics
+            .engine
+            .index()
+            .page(&filter, None, 100)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|d| (d.kind(), d.code().to_string(), d.key.subject.clone()))
+            .collect()
     }
 }

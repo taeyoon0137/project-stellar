@@ -99,3 +99,35 @@ pub fn build_save_plan(
         manifest,
     })
 }
+
+/// [`build_save_plan`]과 같은 base·target·manifest를 만들되 base의 chunk object를 재사용하지 않습니다: `current_chunks`는
+/// 모두 Dirty여야 하고(Clean이면 [`PlanError::MissingBasePointer`]), base pointer와 hash가 같은 chunk도 모두 쓰기 계획에
+/// 둡니다. 실행(V.5.3)은 이미 있는 object의 bytes를 비교해 같으면 다시 쓰지 않으므로, 온전한 object는 그대로 쓰이고
+/// 같은 hash 자리의 손상 object는 쓰기 단계가 드러냅니다(`CorruptExisting`).
+///
+/// base generation에 손상이 있다고 알거나 base가 원본보다 뒤처져 cache를 원본에서 새로 만드는 쓰기가 씁니다. base
+/// pointer를 hash만 보고 이어 가리키면, 편집하지 않은 손상 chunk가 새 generation에도 같은 hash로 남기 때문입니다.
+pub fn build_save_plan_without_reuse(
+    base: Option<&LoadedGeneration>,
+    project_id: StableId,
+    schema_version: u32,
+    current_chunks: &[LogicalChunkState],
+    root_document_ids: Vec<StableId>,
+) -> Result<SavePlan, SavePlanError> {
+    let mut plan = build_save_plan(
+        None,
+        project_id,
+        schema_version,
+        current_chunks,
+        root_document_ids,
+    )?;
+    if let Some(base) = base {
+        plan.base_generation = Some(base.manifest.generation);
+        plan.base_manifest_hash = Some(base.manifest_hash);
+        plan.target_generation = base.manifest.generation + 1;
+        plan.manifest.generation = plan.target_generation;
+        plan.manifest.parent_generation = Some(base.manifest.generation);
+        plan.manifest.validate()?;
+    }
+    Ok(plan)
+}

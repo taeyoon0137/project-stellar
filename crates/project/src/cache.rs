@@ -36,8 +36,11 @@ use std::time::SystemTime;
 
 use stellar_assets::record::AssetRecord;
 use stellar_core_types::ids::StableId;
+use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::model::DocumentModel;
-use stellar_document::records::NodePayload;
+use stellar_document::node_kind::NodeKind;
+use stellar_document::record_codec::decode_payload;
+use stellar_document::records::{DocumentRecords, NodePayload};
 use stellar_git_porcelain::runner::argv;
 use stellar_git_porcelain::snapshot::index::read_located_index;
 use stellar_git_porcelain::trust::GatedGitRunner;
@@ -374,7 +377,8 @@ pub fn rebuild_from_text(root: &Path) -> Result<Rebuild, CacheError> {
 ///   새 generation을 쓴 뒤(옛 current가 읽히면 그 다음 번호) stamp를 씁니다([`plan_text_cache`]·[`write_text_cache`]).
 ///   원본이 Git 원본이라 옛 cache chunk를 검증 없이 이어 쓰지 않습니다.
 /// - [`OpenPlan::Cache`]: stamp 짝만 믿지 않고 current generation의 모든 chunk를 읽어 검증하고([`inspect_current_cache`]),
-///   실패하면 위와 같이 원본에서 다시 만듭니다(cache와 원본이 같은 의미라 잃는 것이 없음).
+///   원본에서 만들 generation과 chunk 집합·root 문서·schema가 같은지 봅니다(ADR-0167 결정 3). 둘 다 맞으면 쓰지 않고
+///   [`Rebuild::Fresh`]이고, 아니면 위와 같이 원본에서 다시 만듭니다(cache와 원본이 같은 의미라 잃는 것이 없음).
 /// - [`OpenPlan::Forward`]: cache에 원본에 없는 편집이 있습니다. 검증이 실패하면 원본으로 덮지 않고, 손상되거나 없는
 ///   chunk를 원본에서 똑같이(같은 hash·kind) 만들 수 있을 때만 그 파일을 다시 써서 current generation을 고칩니다
 ///   ([`Rebuild::Repaired`]). current pointer를 읽을 수 없으면(관찰이 stamp보다 새 generation을 보고 Forward로 정함)
@@ -396,12 +400,14 @@ fn rebuild_observed(
     disk: crate::document_io::session::DiskSource,
     edits: CacheEdits,
 ) -> Result<Rebuild, CacheError> {
+    // Cache 계획에서 모든 chunk가 온전하면, 원본에서 만들 generation과 chunk 집합·root 문서가 같을 때만 "fresh"입니다
+    // (아래 `same_as_current`). 원본에서 만들 chunk가 빠진 옛 cache(컴포넌트 정의 안 이미지의 asset metadata chunk 등,
+    // ADR-0167 결정 3)는 새 generation으로 맞춥니다.
+    let mut paired_and_whole = false;
     match disk.plan {
         OpenPlan::Migrate | OpenPlan::Empty => return Ok(Rebuild::NoTextSource),
         OpenPlan::Cache => {
-            if inspect_current_cache(root, project_id(root)?).is_ok() {
-                return Ok(Rebuild::Fresh);
-            }
+            paired_and_whole = inspect_current_cache(root, project_id(root)?).is_ok();
         }
         OpenPlan::Forward => {
             let project = project_id(root)?;
@@ -431,7 +437,17 @@ fn rebuild_observed(
     let (model, library) = SourceLibrary::split(project);
     // 추가 root 문서도 같은 generation에 담습니다(ADR-0131 결정 3, root 순서 = 원본 목록 순서).
     let documents: Vec<&DocumentModel> = std::iter::once(&model).chain(&extras).collect();
-    let plan = plan_text_cache(root, project_id, &files.base, &documents, &library.images)?;
+    let plan = plan_text_cache(
+        root,
+        project_id,
+        &files.base,
+        &documents,
+        &library.images,
+        &library.components,
+    )?;
+    if paired_and_whole && plan.same_as_current.is_some() {
+        return Ok(Rebuild::Fresh);
+    }
     let written = write_text_cache(root, plan)?;
     Ok(Rebuild::Rebuilt {
         generation: written.loaded.manifest.generation,
@@ -517,8 +533,8 @@ fn inspect_generation(
 }
 
 /// 원본을 cache chunk로 직렬화한 결과를 주소(payload hash·kind)로 찾는 표. chunk는 content-addressed라, 같은 주소의
-/// 원본 chunk는 손상 전 cache chunk와 bytes가 같습니다(ADR-0152 결정 1·2). 문서·추가 root 문서·문서가 참조하는 이미지
-/// record chunk를 담습니다([`plan_text_cache`]와 같은 직렬화).
+/// 원본 chunk는 손상 전 cache chunk와 bytes가 같습니다(ADR-0152 결정 1·2). 문서·추가 root 문서·문서와 컴포넌트 정의가
+/// 참조하는 이미지 record chunk를 담습니다([`plan_text_cache`]와 같은 직렬화, [`source_cache_states`]).
 #[derive(Debug, Clone, Default)]
 pub struct SourceChunks {
     by_address: BTreeMap<(ContentHash, u32), Vec<u8>>,
@@ -535,7 +551,7 @@ impl SourceChunks {
             .map_err(|error| CacheError::Source(error.to_string()))?;
         let (model, library) = SourceLibrary::split(project);
         let documents: Vec<&DocumentModel> = std::iter::once(&model).chain(&extras).collect();
-        let states = text_cache_states(&documents, &library.images)?;
+        let states = source_cache_states(&documents, &library.images, &library.components)?;
         let mut by_address = BTreeMap::new();
         let mut kinds: BTreeMap<u32, usize> = BTreeMap::new();
         for state in states.states {
@@ -708,15 +724,42 @@ fn repair_from_source(
     }
 }
 
-/// 이 프로젝트의 manifest 가운데 stamp가 가리키는 generation보다 번호가 큰 것(번호, hash 순). current pointer를 읽을 수
-/// 없을 때 cache가 원본보다 앞섰는지 판단하는 근거입니다(ADR-0152 결정 1). stamp를 함께 맞추는 쓰기는 base 없이 쓸 때도
-/// 남은 manifest보다 큰 번호를 쓰므로([`number_after_leftovers`]), stamp보다 번호가 큰 manifest는 stamp를 맞추지 않는
-/// cache 전용 쓰기(CLI·MCP)가 남긴 것입니다. manifest 파일을 읽어 hash·형식·project id만 확인하고 chunk는 읽지
-/// 않습니다. stamp가 가리키는 manifest를 읽을 수 없으면 번호를 비교할 수 없어 `Err(이유)`입니다.
-pub fn generations_after_stamp(
-    root: &Path,
-    stamp: &Stamp,
-) -> Result<Vec<(u64, ContentHash)>, String> {
+/// stamp가 가리키는 generation보다 번호가 큰 이 프로젝트의 manifest를 parent 사슬로 나눈 결과([`stamp_lineage`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StampLineage {
+    /// parent generation 사슬이 stamp의 generation 번호에 닿는 manifest(번호, hash 순). stamp를 맞춘 뒤 이어진 쓰기가
+    /// 남긴 것이라 cache에만 있는 편집의 근거입니다.
+    pub descendants: Vec<(u64, ContentHash)>,
+    /// 사슬 중간 번호의 manifest가 cache에 없어(GC로 지워짐, 손상) stamp에서 이어지는지 판단할 수 없거나, 사슬이 닿는
+    /// stamp 번호에 stamp의 manifest 말고 다른 manifest도 있어(같은 번호에서 갈라진 계보, 멈춘 쓰기) 어느 쪽에서
+    /// 이어졌는지 판단할 수 없는 manifest.
+    pub undetermined: Vec<(u64, ContentHash)>,
+    /// 사슬이 stamp 번호를 지나지 않고 그 아래로 내려가거나 첫 generation에서 끝나는 manifest. stamp와 다른 계보(텍스트
+    /// 원본과 함께 있던 옛 배치를 옮긴 manifest 등)입니다.
+    pub unrelated: Vec<(u64, ContentHash)>,
+}
+
+/// 사슬 판정(좋은 쪽 순서: 닿음 > 판단할 수 없음 > 다른 계보).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    Unrelated,
+    Undetermined,
+    Descendant,
+}
+
+/// 이 프로젝트의 manifest 가운데 stamp가 가리키는 generation보다 번호가 큰 것을 parent 사슬로 나눕니다(ADR-0152 결정 1,
+/// ADR-0167 결정 5). current pointer를 읽을 수 없을 때 cache가 원본보다 앞섰는지 판단하는 근거입니다.
+///
+/// stamp를 함께 맞추는 쓰기는 base 없이 쓸 때도 남은 manifest보다 큰 번호를 쓰므로([`number_after_leftovers`]), stamp보다
+/// 번호가 큰 manifest는 stamp를 맞추지 않은 쓰기가 남긴 것입니다. 그 가운데 stamp를 맞춘 뒤 이어 쓴 것(원본 전환에
+/// 실패한 앱 창의 chunk 전용 저장 등)만 parent 사슬이 stamp의 generation 번호에 닿습니다. 옛 배치를 cache로 옮긴 manifest
+/// 같은 다른 계보는 사슬이 stamp 번호를 건너뛰거나 첫 generation에서 끝나거나, stamp와 같은 번호의 자기 manifest를
+/// 지납니다. manifest의 parent는 번호뿐이라, stamp 번호에 stamp의 manifest 말고 다른 manifest도 있으면 그 번호에 닿는
+/// 사슬은 어느 쪽에서 이어졌는지 알 수 없어 판단할 수 없는 것으로 봅니다. stamp 번호보다 큰 같은 번호 manifest가 여럿이면
+/// 그 가운데 하나라도 닿으면 닿는 것으로 봅니다. 그래서 다른 계보 manifest가 자기 계보 manifest 없는 번호(이 판정 전 GC가
+/// 지움 등)나 stamp 위에서 이어진 manifest와 겹친 번호를 parent로 가리키면, 그 번호에 stamp나 이어진 manifest가 있는 한
+/// 이어진 것과 가릴 수 없습니다(ADR-0167 결정 5·Consequences). manifest 파일만 읽고 chunk는 읽지 않습니다. stamp가 가리키는 manifest를 읽을 수 없으면 번호를 비교할 수 없어 `Err(이유)`입니다.
+pub fn stamp_lineage(root: &Path, stamp: &Stamp) -> Result<StampLineage, String> {
     let project = project_id(root).map_err(|error| error.to_string())?;
     let paired = read_manifest_file(root, &stamp.manifest)
         .ok()
@@ -727,10 +770,89 @@ pub fn generations_after_stamp(
                 stamp.manifest
             )
         })?;
-    Ok(readable_generations(root, project)
-        .into_iter()
-        .filter(|(generation, _)| *generation > paired.generation)
-        .collect())
+    let stamp_generation = paired.generation;
+    // 번호 → 그 번호 manifest들의 parent 번호.
+    let mut parents: BTreeMap<u64, Vec<Option<u64>>> = BTreeMap::new();
+    let mut newer = Vec::new();
+    for hash in manifest_hashes(root) {
+        let Some(manifest) = read_manifest_file(root, &hash)
+            .ok()
+            .filter(|manifest| manifest.project_id == project)
+        else {
+            continue;
+        };
+        parents
+            .entry(manifest.generation)
+            .or_default()
+            .push(manifest.parent_generation);
+        if manifest.generation > stamp_generation {
+            newer.push((manifest.generation, hash, manifest.parent_generation));
+        }
+    }
+    newer.sort();
+    // stamp 번호에 stamp의 manifest 말고 다른 manifest도 있으면 그 번호에 닿는 사슬은 어느 manifest에서 이어졌는지 알 수
+    // 없습니다.
+    let at_stamp = if parents.get(&stamp_generation).map_or(0, Vec::len) > 1 {
+        Reach::Undetermined
+    } else {
+        Reach::Descendant
+    };
+    let mut memo: BTreeMap<u64, Reach> = BTreeMap::new();
+    let mut lineage = StampLineage::default();
+    for (generation, hash, parent) in newer {
+        let reach = reach_stamp(parent, stamp_generation, at_stamp, &parents, &mut memo);
+        let list = match reach {
+            Reach::Descendant => &mut lineage.descendants,
+            Reach::Undetermined => &mut lineage.undetermined,
+            Reach::Unrelated => &mut lineage.unrelated,
+        };
+        list.push((generation, hash));
+    }
+    Ok(lineage)
+}
+
+/// parent 번호 `parent`에서 시작한 사슬이 stamp 번호에 닿는지([`stamp_lineage`]). 사슬이 stamp 번호에 닿으면 `at_stamp`
+/// (그 번호의 manifest가 stamp의 것 하나면 닿음, 여럿이면 판단할 수 없음)입니다. 번호가 줄어들기만 하므로 끝납니다.
+fn reach_stamp(
+    parent: Option<u64>,
+    stamp_generation: u64,
+    at_stamp: Reach,
+    parents: &BTreeMap<u64, Vec<Option<u64>>>,
+    memo: &mut BTreeMap<u64, Reach>,
+) -> Reach {
+    let Some(parent) = parent else {
+        return Reach::Unrelated;
+    };
+    if parent == stamp_generation {
+        return at_stamp;
+    }
+    if parent < stamp_generation {
+        return Reach::Unrelated;
+    }
+    if let Some(reach) = memo.get(&parent) {
+        return *reach;
+    }
+    let reach = match parents.get(&parent) {
+        None => Reach::Undetermined,
+        Some(grand) => grand
+            .clone()
+            .into_iter()
+            .map(|grand| reach_stamp(grand, stamp_generation, at_stamp, parents, memo))
+            .max()
+            .unwrap_or(Reach::Undetermined),
+    };
+    memo.insert(parent, reach);
+    reach
+}
+
+/// stamp보다 번호가 크고 parent 사슬이 stamp의 generation에 닿는 manifest(번호, hash 순, [`StampLineage::descendants`]).
+/// current pointer를 읽을 수 없을 때 cache에만 있는 편집의 근거이고, 고치기([`rebuild_from_text_with`])가 pointer를
+/// 되돌릴 후보입니다(ADR-0152 결정 1, ADR-0167 결정 5). stamp가 가리키는 manifest를 읽을 수 없으면 `Err(이유)`입니다.
+pub fn generations_after_stamp(
+    root: &Path,
+    stamp: &Stamp,
+) -> Result<Vec<(u64, ContentHash)>, String> {
+    stamp_lineage(root, stamp).map(|lineage| lineage.descendants)
 }
 
 /// stamp가 짝지은 manifest보다 번호가 큰 cache generation이 current이고 원본도 stamp와 달라졌을 때(원본과 cache가 함께
@@ -758,7 +880,8 @@ pub fn has_readable_generations(root: &Path) -> bool {
 }
 
 /// current pointer를 읽을 수 없고 관찰이 cache가 원본보다 앞섰다고 본 cache를 고칩니다(ADR-0152 결정 1·2): stamp보다
-/// 번호가 큰 generation 가운데 가장 새 것이 하나뿐이고, 그 generation의 모든 chunk가 온전하거나 손상 chunk를 원본에서
+/// 번호가 크고 parent 사슬이 stamp의 generation에 닿는 generation([`generations_after_stamp`], ADR-0167 결정 5) 가운데
+/// 가장 새 것이 하나뿐이고, 그 generation의 모든 chunk가 온전하거나 손상 chunk를 원본에서
 /// 같은 주소로 만들 수 있으면, 손상 chunk를 다시 쓰고 읽을 수 없는 pointer를 격리한 뒤 pointer를 그 generation으로
 /// 되돌립니다([`Rebuild::Restored`]). stamp는 그대로라 다음 관찰은 [`OpenPlan::Forward`]입니다. 가장 새 번호가 여럿이거나
 /// (어느 것이 current였는지 정할 수 없음) 고칠 수 없으면 아무것도 쓰지 않고 안쪽 `Err(이유)`입니다. 교차 프로세스 저장
@@ -925,7 +1048,8 @@ pub struct WrittenTextCache {
 }
 
 /// 원본에서 해석한 문서(`documents`: 첫 root 문서와 추가 root 문서, 원본 순서)와 이미지 record로 cache generation 계획을
-/// 만듭니다(ADR-0152 결정 2·6). 문서가 참조하는 이미지만 asset metadata chunk로 담습니다. 아무것도 쓰지 않습니다.
+/// 만듭니다(ADR-0152 결정 2·6). 문서와 컴포넌트 정의(`components`)가 참조하는 이미지만 asset metadata chunk로 담습니다
+/// ([`source_cache_states`], ADR-0167 결정 3). 아무것도 쓰지 않습니다.
 ///
 /// 옛 cache chunk를 재사용 판단에 쓰지 않고 모든 chunk를 쓰기 계획에 둡니다. 이미 있는 object는 chunk store가 내용을
 /// 비교해 재사용하므로(같으면 쓰지 않음) 손상 object를 검증 없이 가리키지 않습니다. 옛 current pointer가 읽히면 그 hash를
@@ -938,12 +1062,13 @@ pub fn plan_text_cache(
     source: &crate::document_io::session::SourceBase,
     documents: &[&DocumentModel],
     images: &BTreeMap<StableId, AssetRecord>,
+    components: &ComponentLibrary,
 ) -> Result<TextCachePlan, CacheError> {
-    let TextCacheStates {
+    let SourceCacheStates {
         states,
         roots,
         document_chunks,
-    } = text_cache_states(documents, images)?;
+    } = source_cache_states(documents, images, components)?;
     let (base_hash, base_manifest, pointer_damaged) = match read_current_pointer(root) {
         Ok(hash) => {
             let manifest = read_manifest_file(root, &hash)
@@ -1019,33 +1144,81 @@ pub fn number_after_leftovers(root: &Path, plan: &mut SavePlan) {
     }
 }
 
-/// 원본 문서들을 cache chunk로 직렬화한 결과([`text_cache_states`]).
-struct TextCacheStates {
-    /// 문서 chunk와 문서가 참조하는 이미지 record chunk(모두 Dirty).
-    states: Vec<LogicalChunkState>,
+/// 원본 문서들을 cache chunk로 직렬화한 결과([`source_cache_states`]).
+#[derive(Debug, Clone)]
+pub struct SourceCacheStates {
+    /// 문서 chunk와 문서·컴포넌트 정의가 참조하는 이미지 record chunk(모두 Dirty).
+    pub states: Vec<LogicalChunkState>,
     /// root 문서 id(입력 순서).
-    roots: Vec<StableId>,
+    pub roots: Vec<StableId>,
     /// 문서별(입력 순서) chunk id.
-    document_chunks: Vec<BTreeSet<ChunkId>>,
+    pub document_chunks: Vec<BTreeSet<ChunkId>>,
 }
 
-/// 문서들(첫 root 문서와 추가 root 문서)을 chunk로 직렬화하고 문서가 참조하는 이미지 record를 asset metadata chunk로
-/// 더합니다([`plan_text_cache`]·[`SourceChunks`] 공용).
-fn text_cache_states(
-    documents: &[&DocumentModel],
-    images: &BTreeMap<StableId, AssetRecord>,
-) -> Result<TextCacheStates, CacheError> {
-    let source_error = |error: &dyn fmt::Display| CacheError::Source(error.to_string());
-    let mut states = Vec::new();
-    let mut referenced: BTreeSet<StableId> = BTreeSet::new();
-    let mut roots = Vec::with_capacity(documents.len());
-    let mut document_chunks = Vec::with_capacity(documents.len());
-    for document in documents {
-        let records = document.to_records().map_err(|e| source_error(&e))?;
+/// cache에 asset metadata chunk로 담을 이미지: 문서 레코드와 컴포넌트 정의 tree의 Image node가 가리키는 asset id입니다
+/// (ADR-0167 결정 3). 인스턴스가 그리는 정의 안 이미지도 chunk로 record를 찾는 경로(View 내보내기, 앱 캔버스의
+/// asset chunk)가 찾게 합니다. 원본에서 cache를 만드는 쓰기와 앱 창·CLI·MCP 저장이 이 판정 하나를 씁니다. 정의 node
+/// payload를 풀 수 없으면 그 node는 건너뜁니다(원본 해석이 이미 검증함).
+pub fn referenced_images<'a>(
+    documents: impl IntoIterator<Item = &'a DocumentRecords>,
+    components: &ComponentLibrary,
+) -> BTreeSet<StableId> {
+    let mut referenced = BTreeSet::new();
+    for records in documents {
         referenced.extend(records.nodes.iter().filter_map(|node| match &node.payload {
             NodePayload::Image(image) => Some(image.asset.id()),
             _ => None,
         }));
+    }
+    for entry in components.iter() {
+        for node in entry.tree().iter() {
+            if node.kind != NodeKind::Image {
+                continue;
+            }
+            if let Ok(NodePayload::Image(image)) = decode_payload(node.kind, &node.payload) {
+                referenced.insert(image.asset.id());
+            }
+        }
+    }
+    referenced
+}
+
+/// `images` 가운데 `referenced`의 이미지 record를 asset metadata chunk(Dirty) 상태로 만듭니다(asset id 오름차순).
+pub fn image_states(
+    images: &BTreeMap<StableId, AssetRecord>,
+    referenced: &BTreeSet<StableId>,
+) -> Result<Vec<LogicalChunkState>, CacheError> {
+    images
+        .iter()
+        .filter(|(id, _)| referenced.contains(*id))
+        .map(|(id, record)| {
+            Ok(LogicalChunkState::Dirty {
+                chunk_id: ChunkId::from_stable_id(*id),
+                kind: KIND_ASSET_METADATA,
+                schema_version: 1,
+                payload: record
+                    .encode()
+                    .map_err(|error| CacheError::Source(format!("이미지 record: {error:?}")))?,
+            })
+        })
+        .collect()
+}
+
+/// 문서들(첫 root 문서와 추가 root 문서)을 chunk로 직렬화하고 문서와 컴포넌트 정의가 참조하는 이미지 record를 asset
+/// metadata chunk로 더합니다([`referenced_images`]). 원본에서 cache를 만드는 모든 쓰기의 chunk 상태입니다:
+/// [`plan_text_cache`]·[`SourceChunks`], 원본에서 읽은 snapshot 위의 CLI·MCP 쓰기(ADR-0167 결정 2).
+pub fn source_cache_states(
+    documents: &[&DocumentModel],
+    images: &BTreeMap<StableId, AssetRecord>,
+    components: &ComponentLibrary,
+) -> Result<SourceCacheStates, CacheError> {
+    let source_error = |error: &dyn fmt::Display| CacheError::Source(error.to_string());
+    let mut states = Vec::new();
+    let mut all_records = Vec::with_capacity(documents.len());
+    let mut roots = Vec::with_capacity(documents.len());
+    let mut document_chunks = Vec::with_capacity(documents.len());
+    for document in documents {
+        let records = document.to_records().map_err(|e| source_error(&e))?;
         let serialized =
             serialize_records_with_context(&records, &document.context().live(document))
                 .map_err(|e| source_error(&e))?;
@@ -1058,18 +1231,11 @@ fn text_cache_states(
         );
         states.extend(serialized.to_dirty_states());
         roots.push(document.document_id());
+        all_records.push(records);
     }
-    for (id, record) in images.iter().filter(|(id, _)| referenced.contains(*id)) {
-        states.push(LogicalChunkState::Dirty {
-            chunk_id: ChunkId::from_stable_id(*id),
-            kind: KIND_ASSET_METADATA,
-            schema_version: 1,
-            payload: record
-                .encode()
-                .map_err(|error| CacheError::Source(format!("이미지 record: {error:?}")))?,
-        });
-    }
-    Ok(TextCacheStates {
+    let referenced = referenced_images(&all_records, components);
+    states.extend(image_states(images, &referenced)?);
+    Ok(SourceCacheStates {
         states,
         roots,
         document_chunks,
@@ -1122,27 +1288,12 @@ pub fn write_text_cache(root: &Path, plan: TextCachePlan) -> Result<WrittenTextC
         });
     }
     let mut memory = SavedGenerationState::new(None);
-    loop {
-        let error = match run_save(root, &plan.plan, &mut memory, &CancelToken::new()) {
-            Ok(()) => break,
-            Err(error) => error,
-        };
-        let damaged = match &error {
-            SaveRunError::Exec(SaveExecError::Chunk(ChunkStoreError::CorruptExisting { path })) => {
-                damaged_chunk(root, &plan.plan, path)
-            }
-            SaveRunError::Exec(SaveExecError::Manifest(LoadError::CorruptExistingManifest {
-                path,
-            })) => Some(path.clone()),
-            _ => None,
-        };
-        match damaged {
-            Some(path) if quarantined.len() < MAX_QUARANTINE => {
-                quarantined.push(quarantine_cache_file(root, &path).map_err(|e| write_error(&e))?);
-            }
-            _ => return Err(write_error(&error)),
-        }
-    }
+    quarantined.extend(
+        run_save_isolating(root, &plan.plan, &mut memory).map_err(|error| match error {
+            IsolatedSaveError::Run(error) => write_error(&error),
+            IsolatedSaveError::Quarantine(error) => error,
+        })?,
+    );
     let (_, manifest_hash) = memory
         .saved()
         .ok_or_else(|| CacheError::Write("저장 결과 generation이 없습니다".into()))?;
@@ -1162,6 +1313,62 @@ pub fn write_text_cache(root: &Path, plan: TextCachePlan) -> Result<WrittenTextC
         document_chunks: plan.document_chunks,
         quarantined,
     })
+}
+
+/// [`run_save_isolating`] 실패.
+#[derive(Debug)]
+pub enum IsolatedSaveError {
+    /// 저장 실패(base 확인 실패·쓰기 실패 등, 격리로 풀 수 없는 것).
+    Run(SaveRunError),
+    /// 손상 파일을 격리하지 못했습니다.
+    Quarantine(CacheError),
+}
+
+impl fmt::Display for IsolatedSaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IsolatedSaveError::Run(error) => write!(f, "{error}"),
+            IsolatedSaveError::Quarantine(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for IsolatedSaveError {}
+
+/// 저장 계획을 씁니다(`run_save`: base 확인 → chunk → manifest → current pointer). 같은 hash 자리에 손상 파일(주소와
+/// 내용이 맞지 않는 chunk·manifest)이 있어 쓰기가 거부되면 그 파일을 `.stellar/cache/quarantine/`으로 옮기고 처음부터
+/// 다시 씁니다(ADR-0152 결정 2). 같은 payload의 다른 kind chunk처럼 그 자리 파일이 온전하면 격리하지 않고 오류입니다.
+/// 격리한 경로를 돌려줍니다. 원본에서 cache를 만드는 모든 쓰기([`write_text_cache`], 원본에서 읽은 상태의 앱 창·CLI·MCP
+/// 저장)가 씁니다(ADR-0167 결정 2). 교차 프로세스 저장 잠금은 호출자가 잡습니다.
+pub fn run_save_isolating(
+    root: &Path,
+    plan: &SavePlan,
+    memory: &mut SavedGenerationState,
+) -> Result<Vec<PathBuf>, IsolatedSaveError> {
+    let mut quarantined = Vec::new();
+    loop {
+        let error = match run_save(root, plan, memory, &CancelToken::new()) {
+            Ok(()) => return Ok(quarantined),
+            Err(error) => error,
+        };
+        let damaged = match &error {
+            SaveRunError::Exec(SaveExecError::Chunk(ChunkStoreError::CorruptExisting { path })) => {
+                damaged_chunk(root, plan, path)
+            }
+            SaveRunError::Exec(SaveExecError::Manifest(LoadError::CorruptExistingManifest {
+                path,
+            })) => Some(path.clone()),
+            _ => None,
+        };
+        match damaged {
+            Some(path) if quarantined.len() < MAX_QUARANTINE => {
+                quarantined.push(quarantine_cache_file(root, &path).map_err(|error| {
+                    IsolatedSaveError::Quarantine(CacheError::Write(error.to_string()))
+                })?);
+            }
+            _ => return Err(IsolatedSaveError::Run(error)),
+        }
+    }
 }
 
 /// 계획의 chunk를 모두 chunk store로 씁니다: 이미 있고 같으면 재사용(내용 비교), 없으면 쓰고, 같은 hash 자리의 손상
@@ -1508,7 +1715,9 @@ fn valid_generations(root: &Path, project_id: StableId) -> Vec<(u64, ContentHash
 
 /// 보존 정책 밖의 cache manifest·chunk를 지웁니다(V.7, ADR-0122 결정 4).
 ///
-/// 보존: current 세대, 정상 세대 가운데 최근 `keep_recent_generations`개, stamp가 가리키는 세대. mark(V.7.2)한
+/// 보존: current 세대, 정상 세대 가운데 최근 `keep_recent_generations`개, stamp가 가리키는 세대와 번호가 그와 같거나 큰
+/// 정상 세대(ADR-0167 결정 5). stamp와 번호가 같거나 큰 manifest는 정상 세대가 아니어도 manifest 파일만 남깁니다(chunk는
+/// 표시하지 않음, 손상된 current와 같음). mark(V.7.2)한
 /// 집합에 없는 파일만 유예 시간(`grace_period_seconds`)이 지난 뒤 지웁니다. cache가 Git 밖이라 지워도 Git 추적
 /// 파일은 바뀌지 않습니다. 보존 세대 manifest를 읽을 수 없으면 아무것도 지우지 않습니다(과잉 삭제 방지). 교차
 /// 프로세스 저장 잠금은 호출자가 잡습니다.
@@ -1539,9 +1748,33 @@ pub fn collect_garbage(
         .filter(|(number, _)| numbers.contains(number))
         .map(|(_, hash)| *hash)
         .collect();
+    let mut kept_files: Vec<ContentHash> = Vec::new();
     if let Some(stamp) = crate::document_io::session::read_stamp(root) {
-        if valid.iter().any(|(_, hash)| *hash == stamp.manifest) {
+        // stamp와 번호가 같거나 큰 manifest 파일은 정상 세대가 아니어도(chunk 누락) 남깁니다. 고치기의 계보 판정
+        // ([`stamp_lineage`])은 chunk를 보지 않고 읽히는 manifest를 모두 세므로, 같은 번호에서 갈라진 계보의 manifest를
+        // 지우면 그 계보의 다음 manifest가 stamp에서 이어진 것처럼 보이고, cache에만 편집을 이어 쓴 사슬의 사이 manifest를
+        // 지우면 사슬이 끊깁니다(ADR-0167 결정 5). 그 chunk는 표시하지 않습니다(되돌릴 때 `restore_current`가 검사함).
+        let readable = readable_generations(root, project_id);
+        if let Some(&(number, _)) = readable.iter().find(|(_, hash)| *hash == stamp.manifest) {
+            kept_files.extend(
+                readable
+                    .iter()
+                    .filter(|(other, _)| *other >= number)
+                    .map(|(_, hash)| *hash),
+            );
+        }
+        if let Some(&(paired, _)) = valid.iter().find(|(_, hash)| *hash == stamp.manifest) {
             retained.insert(stamp.manifest);
+            // stamp보다 번호가 큰 정상 세대(원본에 없는 편집을 cache에만 쓴 사슬)도 남깁니다. current pointer가 손상되면
+            // 고치기가 그 사슬이 stamp에 닿는지 보고 되돌리기 때문입니다(ADR-0167 결정 5). stamp와 같은 번호의 다른 정상
+            // 세대(같은 번호에서 갈라진 계보)도 남깁니다. 지우면 그 계보의 다음 manifest가 stamp에서 이어진 것처럼
+            // 보입니다. stamp를 맞추는 다음 쓰기가 번호를 넘기면 보존에서 빠집니다.
+            retained.extend(
+                valid
+                    .iter()
+                    .filter(|(number, _)| *number >= paired)
+                    .map(|(_, hash)| *hash),
+            );
         }
     }
     // 손상된 current도 진단 자료로 보존합니다(retention 정책과 같음). mark는 읽을 수 있는 세대만 합니다.
@@ -1551,6 +1784,7 @@ pub fn collect_garbage(
     if let Some(current) = current {
         reachable.insert(current);
     }
+    reachable.extend(kept_files);
     let outcome = sweep_unreferenced(root, &reachable, policy, now);
     let mut carry_over = outcome.carry_over;
     let quarantine_deleted = sweep_quarantine(root, policy, now, &mut carry_over);

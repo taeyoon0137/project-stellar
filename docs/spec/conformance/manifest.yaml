@@ -1358,10 +1358,6 @@ related_fixtures:
     check: "cargo xtask validate-storage-fixtures"
     spec: "stellar-format.md §3"
   -
-    path: "crates/project/tests/text_source_spec_keys.rs"
-    check: "cargo test -p stellar-project --test text_source_spec_keys"
-    spec: "text-source-v4.md 키 표"
-  -
     path: "crates/project/src/document_io/source_v4/golden"
-    check: "cargo test -p stellar-project --lib source_v4 (corpus 대조: cargo test -p xtask --lib text_source_corpus_matches_unit_goldens)"
+    check: "cargo test -p stellar-project --lib source_v4"
     spec: "text-source-v4.md 다중 파일 원본, ADR-0131 결정 5"
