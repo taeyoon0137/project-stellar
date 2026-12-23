@@ -624,6 +624,130 @@ impl From<&CanvasSelectionItem> for StellarCanvasSelectionItem {
     }
 }
 
+/// The gaps of the only selected node in parent px, to the nearest sibling before it or to the parent edge. `flags` is 0
+/// when the gaps cannot be edited.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct StellarCanvasSpacing {
+    view: [u8; 16],
+    node: [u8; 16],
+    left_reference: [u8; 16],
+    top_reference: [u8; 16],
+    revision: u64,
+    history_sequence: u64,
+    left: f32,
+    top: f32,
+    flags: u32,
+}
+
+/// `left` and `top` can be edited.
+pub const SPACING_EDITABLE: u32 = 1;
+/// `left` is measured to the parent edge.
+pub const SPACING_LEFT_PARENT: u32 = 2;
+/// `top` is measured to the parent edge.
+pub const SPACING_TOP_PARENT: u32 = 4;
+
+/// Reads the published gaps without waiting for the document thread.
+/// # Safety
+/// `out` must be writable for one spacing record.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_canvas_spacing(
+    handle: u64,
+    session: u64,
+    out: *mut StellarCanvasSpacing,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if out.is_null() {
+            return StellarStatus::NullPointer;
+        }
+        unsafe { out.write(StellarCanvasSpacing::default()) };
+        let state = match app_state(handle) {
+            Ok(state) => state,
+            Err(status) => return status,
+        };
+        let Some(window) = state.window(WindowSessionHandle(session)) else {
+            return StellarStatus::InvalidArgument;
+        };
+        let ([item], Some(view)) = (window.canvas_selection.as_ref(), window.active_view) else {
+            return StellarStatus::Ok;
+        };
+        let Some(spacing) = &item.spacing else {
+            return StellarStatus::Ok;
+        };
+        let bit = |on: bool, flag: u32| if on { flag } else { 0 };
+        let [left_reference, top_reference] = spacing.reference;
+        let shown = StellarCanvasSpacing {
+            view: view.to_bytes(),
+            node: item.id.to_bytes(),
+            left_reference: left_reference.to_bytes(),
+            top_reference: top_reference.to_bytes(),
+            revision: window.revision.0,
+            history_sequence: window.history_sequence,
+            left: spacing.gap[0].get(),
+            top: spacing.gap[1].get(),
+            flags: SPACING_EDITABLE
+                | bit(left_reference == spacing.parent, SPACING_LEFT_PARENT)
+                | bit(top_reference == spacing.parent, SPACING_TOP_PARENT),
+        };
+        unsafe { out.write(shown) };
+        StellarStatus::Ok
+    })
+}
+
+/// Sets one gap by moving only the selected node (one Undo entry). `shown` is the unchanged record that was displayed,
+/// `axis` is 0 for left or 1 for top, and `value` is zero or more. Completion is `WINDOW_VIEW_CHANGED` or `REQUEST_FAILED`.
+/// # Safety
+/// `shown` must be readable for one spacing record, and `out_request` null or writable for one u64.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_canvas_set_spacing(
+    handle: u64,
+    session: u64,
+    shown: *const StellarCanvasSpacing,
+    axis: u32,
+    value: f32,
+    out_request: *mut u64,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if !out_request.is_null() {
+            unsafe { out_request.write(0) };
+        }
+        if shown.is_null() {
+            return StellarStatus::NullPointer;
+        }
+        let shown = unsafe { *shown };
+        let (reference, previous) = match axis {
+            0 => (shown.left_reference, shown.left),
+            1 => (shown.top_reference, shown.top),
+            _ => return StellarStatus::InvalidArgument,
+        };
+        let (Ok(previous), Ok(value)) = (FiniteF32::new(previous), FiniteF32::new(value)) else {
+            return StellarStatus::InvalidArgument;
+        };
+        if shown.flags & SPACING_EDITABLE == 0 || value.get() < 0.0 {
+            return StellarStatus::InvalidArgument;
+        }
+        let edit = CanvasEdit::Spacing {
+            node: StableId::from_bytes(shown.node),
+            axis: axis as usize,
+            reference: StableId::from_bytes(reference),
+            previous,
+            value,
+        };
+        let expected = Some((DocumentRevision(shown.revision), shown.history_sequence));
+        let view = StableId::from_bytes(shown.view);
+        submit_edit(handle, session, view, edit, expected, out_request)
+    })
+}
+
+fn app_state(
+    handle: u64,
+) -> Result<std::sync::Arc<stellar_runtime::app::RuntimeState>, StellarStatus> {
+    let reg = registry().lock().map_err(|_| StellarStatus::Internal)?;
+    let runtime = reg.live.get(&handle).ok_or(StellarStatus::InvalidHandle)?;
+    let app = runtime.app.as_ref().ok_or(StellarStatus::InvalidArgument)?;
+    Ok(app.state())
+}
+
 /// 최신 게시 snapshot의 선택 상자를 씁니다. `items`가 null이면 수만 씁니다(`out_count`).
 /// 용량이 모자라면 `STELLAR_BUFFER_TOO_SMALL`과 필요한 수를 씁니다. `out_revision`은 항목을 계산한 문서 revision입니다.
 ///
@@ -646,17 +770,9 @@ pub unsafe extern "C" fn stellar_window_canvas_selection(
             out_count.write(0);
             out_revision.write(0);
         }
-        let state = {
-            let Ok(reg) = registry().lock() else {
-                return StellarStatus::Internal;
-            };
-            let Some(runtime) = reg.live.get(&handle) else {
-                return StellarStatus::InvalidHandle;
-            };
-            let Some(app) = &runtime.app else {
-                return StellarStatus::InvalidArgument;
-            };
-            app.state()
+        let state = match app_state(handle) {
+            Ok(state) => state,
+            Err(status) => return status,
         };
         let Some(window) = state.window(WindowSessionHandle(session)) else {
             return StellarStatus::InvalidArgument;

@@ -510,7 +510,18 @@ typedef struct StellarGesturePreview { uint32_t kind; int32_t handle; uint32_t f
 StellarStatus stellar_canvas_gesture_preview(const StellarGesturePreview *input, StellarGesturePreview *output);
 /* Image 행의 object-fit 배치: bounds(x, y, w, h)와 원본 픽셀 크기 → 그릴 사각형과 상자 clip 여부(Cover·None은 1). */
 StellarStatus stellar_image_fit_place(uint8_t fit, const float bounds[4], float intrinsic_width, float intrinsic_height, float out_rect[4], uint8_t *out_clip);
-/* 하나뿐인 선택 node의 상자를 지금 local 좌표 (x, y, w, h)로 바꿉니다(크기 핸들, Undo 한 번, 크기 > 0). */
+/* Gaps of the only selected node in parent px, to the nearest sibling before it on that axis or to the parent edge.
+ * flags is 0 when the gaps cannot be edited. Does not wait for the document thread. */
+#define STELLAR_SPACING_EDITABLE 1
+#define STELLAR_SPACING_LEFT_PARENT 2
+#define STELLAR_SPACING_TOP_PARENT 4
+typedef struct StellarCanvasSpacing { uint8_t view[16], node[16], left_reference[16], top_reference[16]; uint64_t revision, history_sequence; float left, top; uint32_t flags; } StellarCanvasSpacing;
+StellarStatus stellar_window_canvas_spacing(uint64_t handle, uint64_t session, StellarCanvasSpacing *out);
+/* Sets the left (axis 0) or top (axis 1) gap to value >= 0 by moving only that node (one Undo entry). Pass the record as it
+ * was displayed. Fails when the screen changed since or when the move would pass another sibling. */
+StellarStatus stellar_window_canvas_set_spacing(uint64_t handle, uint64_t session, const StellarCanvasSpacing *shown, uint32_t axis, float value, uint64_t *out_request);
+/* 하나뿐인 선택 node의 상자를 지금 local 좌표 (x, y, w, h)로 바꿉니다(크기 핸들, Undo 한 번, 크기 > 0). 배치한
+ * 컴포넌트는 정의를 바꾸지 않고 바뀐 변만 자기 크기로 저장합니다. */
 StellarStatus stellar_window_canvas_resize(uint64_t handle, uint64_t session, const uint8_t view[16], const uint8_t node[16], uint64_t revision, uint64_t history_sequence, float x, float y, float width, float height, uint64_t *out_request);
 /* 하나뿐인 선택 node의 모서리 반경(corner -1 네 모서리, 0–3 tl tr br bl 하나). Frame·Rectangle은 border-*-radius, Polygon은 값 하나. */
 StellarStatus stellar_window_canvas_radius(uint64_t handle, uint64_t session, const uint8_t view[16], const uint8_t node[16], uint64_t revision, uint64_t history_sequence, int32_t corner, float radius, uint64_t *out_request);

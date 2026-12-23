@@ -6,14 +6,15 @@
 
 use super::frame_move::editable_ancestry;
 use super::*;
-use crate::canvas::CanvasScene;
+use crate::canvas::{CanvasFrame, CanvasScene};
 use std::sync::Arc;
 use stellar_commands::command::Command;
 use stellar_commands::property::{read_property, PropertyValue, SetProperty};
-use stellar_commands::selection::Selection;
+use stellar_commands::selection::{Selection, SelectionPolicy};
 use stellar_core_types::property::PropertyKey;
 use stellar_core_types::value::{FiniteF32, Rect, Transform2D, Vec2};
 use stellar_document::frame::CornerRadius;
+use stellar_document::layout_record::{LayoutLonghand, LayoutValue};
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{ModifierId, ModifierPayload};
 use stellar_document::records::NodePayload;
@@ -92,6 +93,20 @@ pub enum RadiusHandles {
     Uniform,
 }
 
+/// The left and top gaps of one node in parent px: to the nearest sibling before it on that axis, or to the parent edge
+/// when there is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasSpacing {
+    /// The parent row.
+    pub parent: StableId,
+    /// What the left and the top gap are measured to: a sibling or `parent`.
+    pub reference: [StableId; 2],
+    /// Left and top gap. Negative when the node starts outside its parent.
+    pub gap: [FiniteF32; 2],
+    /// A move by this much or more would pass another sibling and change the reference.
+    limit: [Option<FiniteF32>; 2],
+}
+
 /// 선택 표시와 핸들에 쓰는 노드 하나의 상자(코어가 정한 편집 가능 범위 포함).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasSelectionItem {
@@ -115,11 +130,26 @@ pub struct CanvasSelectionItem {
     pub fixed: [bool; 2],
     /// Line의 시작·끝점(local). 끝점 핸들 자리입니다.
     pub line: Option<[Vec2; 2]>,
+    /// Gaps that can be edited. Only for a single freely placed node that can move.
+    pub spacing: Option<Box<CanvasSpacing>>,
 }
 
 /// 캔버스 제스처가 만드는 문서 편집. 한 요청이 history 항목 하나입니다(UX 명세 5.7).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CanvasEdit {
+    /// Sets one displayed gap ([`CanvasSpacing`]) by moving only the selected node.
+    Spacing {
+        /// The only selected node.
+        node: StableId,
+        /// 0 for left, 1 for top.
+        axis: usize,
+        /// The reference shown for this axis.
+        reference: StableId,
+        /// The gap shown before the edit.
+        previous: FiniteF32,
+        /// The new gap, zero or more.
+        value: FiniteF32,
+    },
     /// 선택한 node 전부(다른 선택의 자손은 빼고)를 옮깁니다.
     Move {
         /// 드래그를 시작한 행. 선택이 이 행을 덮지 않으면(Shift로 빠졌으면) 옮기지 않습니다. 키 이동은 `None`.
@@ -181,6 +211,8 @@ fn window_scene(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeferredPick {
     view: StableId,
+    /// Revision and history position of the press.
+    pressed_at: (DocumentRevision, u64),
     target: StableId,
     toggle: bool,
 }
@@ -246,7 +278,10 @@ impl AppRuntime {
     ) -> Result<RequestId, RequestError> {
         self.submit(move |ctx, request| {
             let (entry, scene) = window_scene(ctx.app_sessions_mut(), session)?;
-            if !started_at_current(&entry.session, expected) {
+            // A typed gap is an absolute value, so it needs the state it was read from.
+            let blocked = matches!(edit, CanvasEdit::Spacing { .. })
+                && (expected.is_none() || entry.text.is_some() || entry.session.edit_in_progress());
+            if blocked || !started_at_current(&entry.session, expected) {
                 return Err(stale_view());
             }
             entry.gesture.deferred = None;
@@ -312,6 +347,35 @@ pub(crate) fn apply_edit(
         return Err(stale_view());
     }
     let commands = match edit {
+        CanvasEdit::Spacing {
+            node,
+            axis,
+            reference,
+            previous,
+            value,
+        } => {
+            if axis > 1 || value.get() < 0.0 || window.view().selection().ids() != [node] {
+                return Err(stale_view());
+            }
+            let model = window.document().ok_or_else(stale_view)?.model();
+            let row = first_row(scene, node).ok_or_else(stale_view)?;
+            let measured = spacing(model, scene, view, row).ok_or_else(stale_view)?;
+            if measured.reference[axis] != reference || measured.gap[axis] != previous {
+                return Err(stale_view());
+            }
+            let shift = value.get() - previous.get();
+            if measured.limit[axis].is_some_and(|limit| shift >= limit.get()) {
+                return Err(Failure::new(
+                    RequestFailure::UnknownView,
+                    "간격이 너무 커서 다른 레이어를 넘어갑니다. 더 작은 값을 입력하세요",
+                ));
+            }
+            let mut delta = [0.0; 2];
+            delta[axis] = shift;
+            let delta = Vec2::new(delta[0], delta[1]).map_err(|_| stale_view())?;
+            // The anchor keeps this edit out of the group of repeated arrow keys.
+            return move_selection(window, scene, request, view, Some(node), delta, true, false);
+        }
         CanvasEdit::Move {
             anchor,
             delta,
@@ -332,7 +396,11 @@ pub(crate) fn apply_edit(
         CanvasEdit::Resize { node, rect } => {
             let (model, payload) = sole_editable(window, view, node)?;
             let mut ids = super::frame_move::FreshIds::default();
-            let commands = resize_commands(model, node, &payload, rect, &mut || ids.next());
+            let commands = if matches!(payload, NodePayload::ComponentInstance(_)) {
+                resize_instance(model, scene, view, node, rect, &mut || ids.next())
+            } else {
+                resize_commands(model, node, &payload, rect, &mut || ids.next())
+            };
             ids.finish()?;
             commands?
         }
@@ -465,6 +533,70 @@ fn apply_commands(
         .apply(&transaction, crate::window_session::history_label::RESIZE)
         .map_err(view_failure)?;
     Ok(())
+}
+
+/// Whether a placed component can store its own px size. Handles and the edit use the same rule. Any other layout value, or
+/// a bound size, needs the layout engine.
+fn instance_resizable(model: &DocumentModel, view: StableId, row: &CanvasFrame) -> bool {
+    use stellar_document::layout_record::keys::{HEIGHT, WIDTH};
+    let size_only = |(key, value): (LayoutLonghand, &LayoutValue)| {
+        matches!(key, LayoutLonghand::Width | LayoutLonghand::Height)
+            && matches!(value, LayoutValue::Length(_))
+    };
+    row.instance_frame
+        && row.hit_target
+        && !row.geometry.rect.size().is_empty()
+        && view_root(model, view)
+            .is_some_and(|root| crate::canvas::is_free_instance(model, root, row.id))
+        && model
+            .layout_record(row.id)
+            .is_none_or(|record| record.iter().all(size_only))
+        && !model
+            .node_bindings(row.id)
+            .any(|binding| matches!(binding.target.keys().first(), Some(&(WIDTH | HEIGHT))))
+}
+
+/// Resizes one placed component without touching its definition. Only a changed side is stored, so the other side keeps
+/// following the definition.
+fn resize_instance(
+    model: &DocumentModel,
+    scene: &CanvasScene,
+    view: StableId,
+    node: StableId,
+    rect: Rect,
+    new_modifier: &mut dyn FnMut() -> StableId,
+) -> Result<Vec<Command>, Failure> {
+    use stellar_commands::style_defaults::SetLayoutProperty;
+    let row = first_row(scene, node).ok_or_else(stale_view)?;
+    if !can_move(model, view, node)
+        || !instance_resizable(model, view, row)
+        || rect.size().is_empty()
+        || Aabb::from_rect(rect).transformed(&row.world).is_none()
+    {
+        return Err(stale_view());
+    }
+    let (old, new) = (row.geometry.rect.size(), rect.size());
+    let mut commands: Vec<Command> = [
+        (LayoutLonghand::Width, old.width(), new.width()),
+        (LayoutLonghand::Height, old.height(), new.height()),
+    ]
+    .into_iter()
+    .filter(|(_, old, new)| old != new)
+    .map(|(longhand, _, new)| {
+        Command::SetLayoutProperty(SetLayoutProperty {
+            node,
+            longhand,
+            value: LayoutValue::Length(new),
+        })
+    })
+    .collect();
+    if rect.origin() != Vec2::ZERO {
+        let delta = transform_vector(row.world, rect.origin())
+            .and_then(|world| parent_vector(scene, row, world))
+            .ok_or_else(stale_view)?;
+        commands.extend(move_command(model, node, node, delta, None, new_modifier)?);
+    }
+    Ok(commands)
 }
 
 /// 크기 핸들 결과 상자 `rect`(지금 local 좌표)를 쓰는 command.
@@ -649,19 +781,21 @@ fn row_index(scene: &CanvasScene) -> std::collections::BTreeMap<StableId, usize>
     rows
 }
 
-/// world 벡터를 `node` 부모 공간 벡터로 바꿉니다(부모 행 world의 선형부 역변환). root는 world 그대로입니다.
-fn parent_vector(
-    scene: &CanvasScene,
-    rows: &std::collections::BTreeMap<StableId, usize>,
-    node: StableId,
-    vector: Vec2,
-) -> Option<Vec2> {
-    let row = &scene.frames[*rows.get(&node)?];
+/// The box of `node` itself: a placed component also has rows for its definition children.
+fn first_row(scene: &CanvasScene, node: StableId) -> Option<&CanvasFrame> {
+    scene.frames.iter().find(|row| row.id == node)
+}
+
+/// world 벡터를 `row` 부모 공간 벡터로 바꿉니다(부모 행 world의 선형부 역변환). root는 world 그대로입니다.
+fn parent_vector(scene: &CanvasScene, row: &CanvasFrame, vector: Vec2) -> Option<Vec2> {
     let parent = row
         .parent
         .map_or(Transform2D::identity(), |p| scene.frames[p as usize].world);
-    let inverse = parent.inverse()?;
-    let (a, b, c, d, _, _) = inverse.components();
+    transform_vector(parent.inverse()?, vector)
+}
+
+fn transform_vector(transform: Transform2D, vector: Vec2) -> Option<Vec2> {
+    let (a, b, c, d, _, _) = transform.components();
     Vec2::new(
         a * vector.x() + c * vector.y(),
         b * vector.x() + d * vector.y(),
@@ -756,6 +890,77 @@ fn can_move(model: &DocumentModel, view: StableId, node: StableId) -> bool {
             .is_some_and(|probe| move_command(model, node, node, probe, None, &mut || node).is_ok())
 }
 
+/// Measures the gaps of `row` between boxes in parent space. Siblings count only when they overlap the node on the other
+/// axis. `None` when the position comes from layout, an inset or a binding.
+fn spacing(
+    model: &DocumentModel,
+    scene: &CanvasScene,
+    view: StableId,
+    row: &CanvasFrame,
+) -> Option<CanvasSpacing> {
+    use stellar_commands::arrange::align::{placement, Placement};
+    use stellar_document::frame::keys::TRANSFORM;
+    use stellar_document::layout_record::keys::{BOTTOM, LEFT, POSITION, RIGHT, TOP};
+    use stellar_document::modifier_metadata::keys::TRANSFORM_MATRIX;
+    let parent = scene.frames.get(row.parent? as usize)?;
+    let root = view_root(model, view)?;
+    let bound = model.node_bindings(row.id).any(|binding| {
+        binding.target.keys().iter().any(|&key| {
+            matches!(
+                key,
+                TRANSFORM | TRANSFORM_MATRIX | POSITION | LEFT | RIGHT | TOP | BOTTOM
+            )
+        })
+    });
+    if bound
+        || !row.hit_target
+        || placement(model, model.style_set().ok()?, root, row.id) != Placement::Free
+    {
+        return None;
+    }
+    let inverse = parent.world.inverse()?;
+    let bounds = |item: &CanvasFrame| {
+        let local = item.world.then(&inverse).ok()?;
+        let b = Aabb::from_rect(item.geometry.rect).transformed(&local)?;
+        Some(([b.min_x(), b.min_y()], [b.max_x(), b.max_y()]))
+    };
+    let (start, end) = bounds(row)?;
+    let origin = parent.geometry.rect.origin();
+    let mut edge = [origin.x(), origin.y()];
+    let mut reference = [parent.id; 2];
+    let mut limit: [Option<FiniteF32>; 2] = [None; 2];
+    let siblings = scene.frames.iter();
+    for sibling in siblings.filter(|item| item.parent == row.parent && item.id != row.id) {
+        let (near, far) = bounds(sibling)?;
+        for axis in 0..2 {
+            let cross = 1 - axis;
+            if near[cross] >= end[cross] || far[cross] <= start[cross] {
+                continue;
+            }
+            if far[axis] <= start[axis] {
+                if reference[axis] == parent.id || far[axis] > edge[axis] {
+                    edge[axis] = far[axis];
+                    reference[axis] = sibling.id;
+                }
+            } else {
+                let distance = FiniteF32::new(far[axis] - start[axis]).ok()?;
+                if limit[axis].is_none_or(|old| distance.get() < old.get()) {
+                    limit[axis] = Some(distance);
+                }
+            }
+        }
+    }
+    Some(CanvasSpacing {
+        parent: parent.id,
+        reference,
+        gap: [
+            FiniteF32::new(start[0] - edge[0]).ok()?,
+            FiniteF32::new(start[1] - edge[1]).ok()?,
+        ],
+        limit,
+    })
+}
+
 /// 형제 순서에서 `node` 바로 위(다음 형제 앞) 자리.
 fn order_above(
     model: &DocumentModel,
@@ -826,7 +1031,8 @@ fn move_selection(
         let local = if parent_space {
             delta
         } else {
-            parent_vector(scene, &rows, node, delta).ok_or_else(stale_view)?
+            let row = rows.get(&node).ok_or_else(stale_view)?;
+            parent_vector(scene, &scene.frames[*row], delta).ok_or_else(stale_view)?
         };
         let (target, remap) = if duplicate {
             if node == root {
@@ -981,7 +1187,9 @@ fn resolve_pick(
             ..
         } => {
             // 누를 때 이미 선택에 있던 node를 끌지 않고 놓았습니다. 미룬 변경을 적용합니다.
-            let selection = match deferred.filter(|d| d.view == view) {
+            let selection = match deferred
+                .filter(|d| d.view == view && started_at_current(window, Some(d.pressed_at)))
+            {
                 Some(d) if d.toggle => without(&current, d.target),
                 Some(d) if current.contains(d.target) => Selection::new([d.target], Some(d.target)),
                 _ => current,
@@ -995,13 +1203,23 @@ fn resolve_pick(
             enter,
             phase,
         } => {
-            let target = leaf.and_then(|leaf| point_target(model, root, ids, leaf, deep, enter));
+            // The clicked row may have been hidden or removed since it was drawn. That is not a click on empty space, so
+            // it must not clear the selection.
+            let target = leaf
+                .map(|leaf| {
+                    Some(leaf)
+                        .filter(|&leaf| SelectionPolicy::default().is_selectable(model, leaf))
+                        .and_then(|leaf| point_target(model, root, ids, leaf, deep, enter))
+                        .ok_or_else(stale_view)
+                })
+                .transpose()?;
             if let Some(target) =
                 target.filter(|&t| phase == PickPhase::Press && current.contains(t))
             {
                 // 이미 고른 node를 누르면 여러 개를 함께 끌 수 있도록 선택을 그대로 둡니다.
                 let deferred = DeferredPick {
                     view,
+                    pressed_at: (window.revision(), window.history_sequence()),
                     target,
                     toggle,
                 };
@@ -1149,8 +1367,11 @@ pub(crate) fn selection_items(
         let frame = kind == CanvasNodeKind::Frame;
         let movable = can_move(model, view, id);
         let resizable = movable
-            && !matches!(kind, CanvasNodeKind::Text | CanvasNodeKind::Instance)
-            && resize_transform(model, id, frame).is_some();
+            && match kind {
+                CanvasNodeKind::Text => false,
+                CanvasNodeKind::Instance => instance_resizable(model, view, row),
+                _ => resize_transform(model, id, frame).is_some(),
+            };
         let fixed = kind != CanvasNodeKind::Text;
         let line = match payload {
             NodePayload::Shape(ShapeGeometry::Line(line)) => Some([line.start, line.end]),
@@ -1167,6 +1388,9 @@ pub(crate) fn selection_items(
             radius: radius.filter(|_| resizable),
             fixed: [fixed, fixed],
             line,
+            spacing: (movable && ids.len() == 1)
+                .then(|| spacing(model, scene, view, row).map(Box::new))
+                .flatten(),
         });
     }
     items.into()
@@ -1198,5 +1422,96 @@ pub(super) fn resize_transform(
         (0, None) => Some((None, Transform2D::identity())),
         (1, Some((id, transform))) => Some((Some(id), transform)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window_session::test_fixtures::{
+        identity, sample_document, saved_project_with, sid, window, TempDir,
+    };
+    use stellar_core_types::value::Size2;
+    use stellar_document::frame::FramePayload;
+
+    /// The root (10) is 200 by 100. In it, 11 is 40 by 20 at (10, 10) and 12 is 40 by 20 at (80, 15).
+    fn session(tag: &str, first_visible: bool) -> (TempDir, ProjectWindowSession) {
+        let mut model = sample_document();
+        let frame = |size: [f32; 2], at: [f32; 2]| {
+            NodePayload::Frame(FramePayload {
+                size: Size2::new(size[0], size[1]).unwrap(),
+                transform: Transform2D::new(1., 0., 0., 1., at[0], at[1]).unwrap(),
+                ..FramePayload::default()
+            })
+        };
+        for (id, payload) in [
+            (10, frame([200., 100.], [0., 0.])),
+            (11, frame([40., 20.], [10., 10.])),
+            (12, frame([40., 20.], [80., 15.])),
+        ] {
+            model.set_payload(sid(id), payload).unwrap();
+        }
+        let mut first = model.remove_leaf(sid(11)).unwrap();
+        first.visible = first_visible;
+        model.insert_node(first).unwrap();
+        let project = saved_project_with(tag, &[&model]);
+        let mut session = ProjectWindowSession::load(identity(project.path()), window(1)).unwrap();
+        session.select(Selection::new([sid(12)], None)).unwrap();
+        (project, session)
+    }
+
+    fn drawn(session: &ProjectWindowSession) -> CanvasScene {
+        CanvasScene::with_library(
+            session.document().unwrap().model(),
+            sid(10),
+            None,
+            None,
+            None,
+        )
+    }
+
+    fn gaps(session: &ProjectWindowSession) -> (CanvasSpacing, [f32; 2]) {
+        let items = selection_items(session, Some(&drawn(session)));
+        let shown = *items[0].spacing.clone().unwrap();
+        let values = shown.gap.map(|gap| gap.get());
+        (shown, values)
+    }
+
+    /// A gap measured to the wrong box would silently save a wrong position.
+    #[test]
+    fn a_gap_moves_only_the_selected_layer_and_refuses_an_old_value() {
+        let (_project, mut session) = session("canvas-gap", true);
+        let (shown, values) = gaps(&session);
+        assert_eq!(shown.reference, [sid(11), sid(10)]);
+        assert_eq!(values, [30., 15.]);
+        let edit = |value: f32| CanvasEdit::Spacing {
+            node: sid(12),
+            axis: 0,
+            reference: shown.reference[0],
+            previous: shown.gap[0],
+            value: FiniteF32::new(value).unwrap(),
+        };
+        let scene = drawn(&session);
+        assert!(apply_edit(&mut session, &scene, RequestId(1), sid(3), edit(8.)).is_ok());
+        assert_eq!(gaps(&session).1, [8., 15.]);
+        let scene = drawn(&session);
+        assert!(apply_edit(&mut session, &scene, RequestId(2), sid(3), edit(9.)).is_err());
+        session.undo().unwrap();
+        assert_eq!(gaps(&session).0, shown);
+    }
+
+    /// Selecting a layer that was hidden after it was drawn would let the next key press delete something unseen.
+    #[test]
+    fn a_click_on_a_hidden_layer_keeps_the_selection() {
+        let (_project, session) = session("canvas-hidden-click", false);
+        let click = |leaf| CanvasPick::Point {
+            leaf,
+            toggle: false,
+            deep: false,
+            enter: false,
+            phase: PickPhase::Click,
+        };
+        assert!(resolve_pick(&session, None, sid(3), click(Some(sid(11))), None).is_err());
+        assert!(resolve_pick(&session, None, sid(3), click(None), None).is_ok());
     }
 }

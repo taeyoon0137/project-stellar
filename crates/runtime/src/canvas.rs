@@ -201,7 +201,7 @@ impl SharedScenes {
 }
 
 /// Only a freely placed instance takes its size from its stored lengths. Flow and inset boxes need the computed layout.
-fn is_free_instance(model: &DocumentModel, root: StableId, id: StableId) -> bool {
+pub(crate) fn is_free_instance(model: &DocumentModel, root: StableId, id: StableId) -> bool {
     use stellar_commands::arrange::align::{placement, Placement};
     model
         .style_set()
@@ -514,7 +514,7 @@ impl CanvasScene {
         }
     }
 
-    fn with_library(
+    pub(crate) fn with_library(
         model: &DocumentModel,
         root: StableId,
         library: Option<&stellar_document::component::definition::ComponentLibrary>,
