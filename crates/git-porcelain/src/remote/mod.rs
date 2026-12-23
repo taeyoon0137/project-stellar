@@ -162,7 +162,10 @@ pub fn redact_credentials(text: &str) -> String {
         let query = if query_in_host {
             Some(0)
         } else {
-            rest[..url_end].find('?')
+            // A path can hold another URL. Let the loop mask that one before cutting its query.
+            rest[..url_end]
+                .find('?')
+                .filter(|&query| !rest[..query].contains("://"))
         };
         if let Some(query) = query {
             out.push_str(&rest[..query]);
@@ -332,6 +335,12 @@ mod tests {
         ] {
             assert!(!RemoteUrl::new(host_query).redacted().contains("PRIVATE"));
         }
+        assert_eq!(
+            redact_credentials(
+                "https://proxy.example/https://bob:PRIVATE@h.example/a.git?t=PRIVATE"
+            ),
+            "https://proxy.example/https://***@h.example/a.git"
+        );
         let entry = RemoteEntry {
             name: "origin".into(),
             fetch_url: Some(url.clone()),
