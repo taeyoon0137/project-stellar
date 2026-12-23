@@ -14,6 +14,12 @@ skip될 때의 operand 처리를 더했습니다. render graph 증분 compile은
 property 편집은 scene node 1개 평가와 조상 path copying만"은 이 개정으로 실제와 맞습니다(전에는 subtree 전체를 다시
 변환했습니다).
 
+개정(2026-12-01, ADR-0168): 결정 1의 증분 레이아웃 빠른 경로(inset이 정해진 absolute node는 부모를 다시 배치하지 않음)를
+`display: none`을 켜고 끄는 경우까지 넓혔습니다. 부모 최종 배치에서 그 자리만 넣거나 빼고, 여러 node가 같은 부모면 부모 배치를
+한 번만 복제합니다. 결정 5의 "Variant 교체는 Subtree 무효화"는 다시 검토해 그대로 둡니다. 적용하는 Variant patch는 표시
+patch뿐이고, 숨김은 scene builder scope로 자손에 전파되어 node 하나만 무효화해도 자손을 다시 평가하기 때문입니다(ADR-0168
+결정 2). 끝의 개정 절에 적었습니다.
+
 ## Context
 
 입력 성능 계약(아키텍처 §6)은 T0\~T5 단계마다 예산이 있고, 판정 기준은 p50≤5ms, p95≤7ms, p99≤9ms, 통제 가능 max≤10ms입니다.
@@ -232,3 +238,13 @@ property 편집은 scene node 1개 평가와 조상 path copying만"은 이 개�
 ## Migration
 
 - 없음. 저장 데이터와 ABI에 영향이 없습니다.
+
+## 개정(2026-12-01, ADR-0168: display 전환과 Variant 교체)
+
+- 결정 1: inset이 정해진 absolute node의 `display: none`을 켜거나 끄면 부모를 다시 배치하지 않습니다. 부모 배치는 absolute
+  자식의 크기·baseline을 읽지 않으므로 부모 최종 배치의 자리만 넣거나 뺍니다. 넣은 자리는 배치 함수와 같은 순서(표시되는
+  자식의 tree 순서)입니다. 같은 batch에서 다른 부모로 옮긴 node는 새 부모가 배치합니다. 기존 빠른 경로와 함께 부모마다 최종
+  배치를 한 번만 복제하고 overflow를 한 번 다시 합칩니다. 재생 fixture의 View Variant 전환(View root 직계 card 4,000개 중
+  400개)이 View root를 다시 배치하지 않습니다.
+- 결정 5: Variant 교체의 Subtree 무효화는 그대로입니다. Subtree를 node 무효화로 낮춰도 숨기거나 보일 때 자손의 scope가 달라
+  다시 평가하는 node 수가 같습니다. Variant 전환 비용은 문서 → layout 갱신(ADR-0168 결정 2)과 scene 밖 단계에서 줄였습니다.
