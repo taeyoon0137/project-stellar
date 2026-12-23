@@ -15,8 +15,10 @@
 use super::frame_move::command_id;
 use super::sidebar::{in_view, view_root};
 use super::*;
+pub use crate::canvas::text::edit::MAX_CONFIRMED_TEXT_BYTES;
 use crate::canvas::text::edit::{
-    CanvasTextEditor, CaretMove, EditEnd, TextEditError, TextEditHost, TextPlacement, TextWidth,
+    check_storable, CanvasTextEditor, CaretMove, EditEnd, TextEditError, TextEditHost,
+    TextPlacement, TextWidth,
 };
 use crate::canvas::text::TextPreview;
 use crate::document_thread::JobTicket;
@@ -179,27 +181,13 @@ fn edit_failure(error: TextEditError) -> Failure {
     Failure::new(failure, error.to_string())
 }
 
-/// Longest text of one confirmed edit in bytes. The source reader takes no longer value.
-pub const MAX_CONFIRMED_TEXT_BYTES: usize =
-    stellar_project::yaml::loader::MAX_EVENT_LOOKAHEAD_CHARS;
-
-/// Refuses a text that is blank or that the source reader could not open again after a save. Escaping can lengthen the
-/// saved value, so the check writes and reads it.
+/// Refuses a finished text that is blank or that [`check_storable`] refuses.
 pub(super) fn check_storable_text(text: &str) -> Result<(), Failure> {
-    use stellar_project::yaml::{write_canonical_checked, YamlValue};
-    let refuse = |message: &str| Err(Failure::new(RequestFailure::UnknownView, message));
     if text.trim().is_empty() {
-        return refuse("보이는 글자를 입력하세요");
+        let message = "보이는 글자를 입력하세요";
+        return Err(Failure::new(RequestFailure::UnknownView, message));
     }
-    // In the real file the reader also takes in the indentation and the next key with the value, so leave room for them.
-    let padded = format!("{text}{}", " ".repeat(256));
-    let field = (YamlValue::scalar("content"), YamlValue::scalar(padded));
-    if text.len() > MAX_CONFIRMED_TEXT_BYTES
-        || write_canonical_checked(&YamlValue::Mapping(vec![field])).is_err()
-    {
-        return refuse("글이 너무 길거나 저장할 수 없는 글자가 있습니다. 나누어 입력하세요");
-    }
-    Ok(())
+    check_storable(text).map_err(edit_failure)
 }
 
 fn entry_mut(
@@ -252,8 +240,15 @@ fn end_command_id(window: WindowSessionId, request: RequestId) -> CommandId {
 }
 
 /// 진행 중 편집을 끝냅니다(남은 조합 확정, 빈 새 Text 정리, Text 선택). 편집기는 버립니다. `id`는 끝내기가 기록하는
-/// 항목(조합 확정 또는 빈 Text 정리, 둘 중 하나)의 CommandId입니다.
+/// 항목(조합 확정 또는 빈 Text 정리, 둘 중 하나)의 CommandId입니다. A composition that cannot be recorded, such as one that
+/// makes the text too long, stays open and the call fails.
 fn finish(entry: &mut WindowEntry, id: CommandId) -> Result<Option<EditEnd>, Failure> {
+    let Some(token) = entry.text.as_ref().map(|c| c.token) else {
+        return Ok(None);
+    };
+    with_editor(entry, token, |editor, host| {
+        editor.commit_composition(host, id, &InputClock)
+    })?;
     let Some(composition) = entry.text.take() else {
         return Ok(None);
     };
@@ -552,7 +547,8 @@ impl AppRuntime {
 
     /// 조합 없는 입력(타이핑·삭제·붙여넣기) 한 번: Text의 `range`(그 revision의 본문 기준)를 `text`로 바꾸는 확정
     /// 입력으로 기록합니다. 그 Text의 편집이 이어지고 있으면 그 편집(token 그대로)에 기록하고, 없으면 편집을 시작해
-    /// 이어 둡니다(token은 이 요청 ID).
+    /// 이어 둡니다(token은 이 요청 ID). A text too long to
+    /// save is refused before anything changes, so an open edit of any Text keeps its composition.
     pub fn replace_canvas_text(
         &self,
         session: WindowSessionHandle,
@@ -564,6 +560,13 @@ impl AppRuntime {
     ) -> Result<RequestId, RequestError> {
         self.submit(move |ctx, request| {
             let entry = entry_mut(ctx, session)?;
+            if let Some(content) = editable_text(&entry.session, view, node) {
+                let mut buffer = TextEditBuffer::new(content);
+                buffer.set_selection(selection_of(range));
+                if !text.is_empty() && buffer.insert(&text).is_some() {
+                    check_storable(buffer.text()).map_err(edit_failure)?;
+                }
+            }
             let token = begin(
                 entry,
                 request,
@@ -769,6 +772,40 @@ mod tests {
         assert_eq!(rig.content(sid(11)).unwrap(), "🎨한\n끝");
         assert!(rig.done(rig.app.undo(rig.window)));
         assert_eq!(rig.content(sid(11)).unwrap(), "🎨old\n끝");
+    }
+
+    /// The source reader would refuse the longer text, so every later save of the document would fail.
+    #[test]
+    fn text_too_long_to_save_is_refused_and_the_composition_stays() {
+        let rig = Rig::new("text-input-long");
+        let long = "a b".repeat(10_922);
+        let (token, node) = rig.begin(TextTarget::Node(sid(11)), range(1, 4)).unwrap();
+        let depth = rig.summary().undo_depth;
+        assert!(rig.done(rig.app.mark_canvas_text(rig.window, token, "한".into())));
+        assert!(!rig.done(rig.app.commit_canvas_text(rig.window, token, long.clone())));
+        let paste = || {
+            let (view, revision) = (sid(VIEW), rig.revision());
+            let (at, text) = (range(0, 0), long.clone());
+            rig.app
+                .replace_canvas_text(rig.window, view, revision, node, at, text)
+        };
+        assert!(!rig.done(paste()));
+        assert_eq!(rig.content(node).unwrap(), "🎨old\n끝");
+        assert_eq!(rig.summary().undo_depth, depth);
+        // Ending the edit confirms the composition that both refusals left open.
+        assert!(rig.done(rig.app.end_canvas_text(rig.window, token)));
+        assert_eq!(rig.content(node).unwrap(), "🎨한\n끝");
+        // A paste refused in this Text does not confirm a composition in another one either.
+        let origin = Vec2::new(0.0, 0.0).unwrap();
+        let parent = sid(10);
+        let (token, new) = rig
+            .begin(TextTarget::New { parent, origin }, range(0, 0))
+            .unwrap();
+        assert!(rig.done(rig.app.mark_canvas_text(rig.window, token, "둘".into())));
+        assert!(!rig.done(paste()));
+        assert_eq!(rig.content(new), None);
+        assert!(rig.done(rig.app.end_canvas_text(rig.window, token)));
+        assert_eq!(rig.content(new).unwrap(), "둘");
     }
 
     /// Adjacent insertions typed on the canvas share one Undo entry. Confirmed edits must not.
