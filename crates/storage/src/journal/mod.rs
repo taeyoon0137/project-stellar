@@ -45,6 +45,8 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use stellar_core_types::held_lock::HeldLock;
+
 use crate::atomic_file::{
     links_unsupported, publish_new, sync_parent_dir, write_file_atomic,
     write_file_atomic_observed_with_permissions, NoopObserver,
@@ -482,7 +484,7 @@ fn io_error(path: &Path, source: io::Error) -> JournalError {
 struct Journal {
     path: PathBuf,
     identity: FileIdentity,
-    _lock: File,
+    _lock: HeldLock,
 }
 
 fn open_journal(root: &Path) -> Result<Journal, JournalError> {
@@ -495,13 +497,13 @@ fn open_journal(root: &Path) -> Result<Journal, JournalError> {
         // 새로 만든 `.stellar/`·`journal/` 항목을 내구화해야 거래 디렉터리가 재시작 뒤에도 보입니다.
         sync_ancestors(root, &JOURNAL_DIRS).map_err(|(path, e)| io_error(&path, e))?;
     }
-    let lock = File::open(&path).map_err(|e| io_error(&path, e))?;
-    match lock.try_lock() {
-        Ok(()) => {}
+    let dir = File::open(&path).map_err(|e| io_error(&path, e))?;
+    let lock = match HeldLock::try_exclusive(dir) {
+        Ok(lock) => lock,
         Err(std::fs::TryLockError::WouldBlock) => return Err(JournalError::Busy),
         Err(std::fs::TryLockError::Error(e)) => return Err(io_error(&path, e)),
-    }
-    let opened = lock.metadata().map_err(|e| io_error(&path, e))?;
+    };
+    let opened = lock.file().metadata().map_err(|e| io_error(&path, e))?;
     if FileIdentity::of(&opened) != identity || !same_dir(&path, identity) {
         return Err(io_error(&path, Refusal::Changed.into_io()));
     }

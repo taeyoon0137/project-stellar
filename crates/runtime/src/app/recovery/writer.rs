@@ -107,7 +107,7 @@ pub(in crate::app) struct WindowCheckpoint {
     session: WindowSessionHandle,
     queue: Option<Shared>,
     seen: Option<(u64, bool)>,
-    previous: Option<(WindowSessionId, fs::File)>,
+    previous: Option<(WindowSessionId, HeldLock)>,
 }
 
 impl WindowCheckpoint {
@@ -124,7 +124,7 @@ impl WindowCheckpoint {
         }
     }
 
-    pub(super) fn retain_previous(&mut self, old: WindowSessionId, lease: fs::File) {
+    pub(super) fn retain_previous(&mut self, old: WindowSessionId, lease: HeldLock) {
         self.previous = Some((old, lease));
     }
 
@@ -205,7 +205,7 @@ struct Worker {
     session: WindowSessionHandle,
     sender: DocumentSender,
     debounce: Duration,
-    previous: Option<(WindowSessionId, fs::File)>,
+    previous: Option<(WindowSessionId, HeldLock)>,
     active: WorkerGuard,
 }
 

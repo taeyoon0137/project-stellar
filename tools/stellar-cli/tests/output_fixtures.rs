@@ -37,12 +37,12 @@ fn run(args: &[&str], input: &str, home: Option<&Path>) -> Run {
     if let Some(home) = home {
         command.env("HOME", home);
     }
-    let mut child = support::spawn(
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    );
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     // 입력을 읽지 않는 명령은 먼저 끝날 수 있어, 줄 입력이 있을 때만 씁니다.
     let mut stdin = child.stdin.take().unwrap();
     if !input.is_empty() {

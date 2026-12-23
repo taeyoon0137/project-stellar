@@ -8,6 +8,9 @@ pub mod ids;
 /// 디스크까지 기록 (ADR-0184).
 pub mod durable;
 
+/// 놓는 즉시 풀리는 파일 잠금.
+pub mod held_lock;
+
 /// 구조화 오류 타입 (II.3.1).
 pub mod error;
 
