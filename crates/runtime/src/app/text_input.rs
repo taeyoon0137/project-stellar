@@ -578,7 +578,7 @@ impl AppRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_window_tests::{next_solicited, open_project, open_window};
+    use crate::app_window_tests::{next_event, open_project, open_window};
     use crate::window_session::test_fixtures::{sample_document, saved_project_with, sid, TempDir};
     use stellar_core_types::text::UserText;
     use stellar_document::text::{Paragraph, StyleRun, TextPayload};
@@ -641,7 +641,7 @@ mod tests {
         /// 요청 완료를 기다리고 성공이면 `true`.
         fn done(&self, request: Result<RequestId, RequestError>) -> bool {
             let request = request.unwrap();
-            let event = next_solicited(&self.app);
+            let event = next_event(&self.app);
             assert_eq!(event.request(), request, "{event:?}");
             !matches!(event, RuntimeEvent::RequestFailed { .. })
         }
@@ -945,7 +945,7 @@ mod tests {
                 range(0, 0),
             )
             .unwrap();
-        let event = next_solicited(&app);
+        let event = next_event(&app);
         assert_eq!(event.request(), request);
         assert!(matches!(event, RuntimeEvent::RequestFailed { .. }));
     }

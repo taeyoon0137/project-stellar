@@ -17,7 +17,7 @@ use stellar_project::autosave::{AutosavePolicy, FlushPolicy};
 
 use super::*;
 use crate::app::{AppRuntime, RuntimeEvent, WindowSessionHandle};
-use crate::app_window_tests::{next_solicited, open_project, open_window};
+use crate::app_window_tests::{next_event, open_project, open_window};
 use crate::canvas::{CanvasCache, SharedScenes};
 use crate::window_session::test_fixtures::{
     locks_at, open_with_locks, rename, saved_project, sid, window, TempDir,
@@ -263,7 +263,7 @@ fn approved_batch_reaches_autosave_like_a_user_command() {
         })
         .unwrap();
     assert!(matches!(
-        next_solicited(&app),
+        next_event(&app),
         RuntimeEvent::WindowViewChanged { request: got, .. } if got == request
     ));
     let user = settle(&app, window, before, generation);

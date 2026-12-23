@@ -18,7 +18,7 @@ use super::*;
 use crate::agent_edit::HistoryNames;
 use crate::app::{AppRuntime, RuntimeEvent};
 use crate::app_command::AppCommand;
-use crate::app_window_tests::{next_solicited, open_project, open_window};
+use crate::app_window_tests::{next_event, open_project, open_window};
 use crate::window_session::test_fixtures::{locks_at, saved_project, sid, TempDir};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -296,7 +296,7 @@ fn io_thread_queues_validated_requests_without_writing_the_document() {
     // 앱 Undo 명령은 출처 표시 전이를 거칩니다.
     let request = f.app.perform(f.window, AppCommand::Undo).unwrap();
     assert!(matches!(
-        next_solicited(&f.app),
+        next_event(&f.app),
         RuntimeEvent::HistoryReplayed { request: got, applied: true, .. } if got == request
     ));
     let mut shown = f

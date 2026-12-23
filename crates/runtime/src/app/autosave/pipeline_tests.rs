@@ -1,9 +1,8 @@
 //! 앱 runtime의 stale 알림·선택(XII.7.7), 외부 변경 감시 반영(UX.4.1·UX.4.4), 닫기·Git UI flush(XIII.1.6·XIV.2.8),
 //! 자동 저장 trace(XIII.1.7) 시험.
 
-use super::tests::next_solicited;
 use super::*;
-use crate::app_window_tests::{open_project, open_window};
+use crate::app_window_tests::{next_any_event, next_event, open_project, open_window};
 use crate::window_session::test_fixtures::{
     cache_only_rename, rename, saved_project, sid, TempDir,
 };
@@ -40,7 +39,7 @@ fn edit(app: &AppRuntime, session: WindowSessionHandle, command: u64, node: u64,
         })
         .unwrap();
     assert!(matches!(
-        next_solicited(app),
+        next_event(app),
         RuntimeEvent::WindowViewChanged { request: got, .. } if got == request
     ));
 }
@@ -257,7 +256,7 @@ fn watcher_applies_a_cli_apply_to_a_clean_window_as_one_undoable_command() {
     // Undo 한 번으로 외부 변경 전체가 되돌아갑니다(결과는 디스크와 달라 dirty).
     let request = app.undo(a).unwrap();
     assert!(matches!(
-        next_solicited(&app),
+        next_event(&app),
         RuntimeEvent::HistoryReplayed { request: got, applied: true, .. } if got == request
     ));
     assert_eq!(name_of(&app, a, 11), "n11");
@@ -301,7 +300,7 @@ fn watcher_applies_an_external_text_source_edit_and_rebuilds_the_cache() {
     assert!(wait_for(|| generation(&app, a) == 2), "cache를 원본에 맞춤");
     let request = app.undo(a).unwrap();
     assert!(matches!(
-        next_solicited(&app),
+        next_event(&app),
         RuntimeEvent::HistoryReplayed { request: got, applied: true, .. } if got == request
     ));
     assert_eq!(name_of(&app, a, 11), "n11");
@@ -350,15 +349,22 @@ fn external_change_over_a_dirty_window_is_reconciled_and_autosave_resumes() {
 fn autosave_writer_meeting_an_external_change_first_reconciles_and_saves_both() {
     // XIII.3.4(ADR-0110 결정 2): 감시 반영보다 자동 저장 writer가 먼저 외부 writer stale을 만나도, 쓰기 결과를 반영하는
     // 자리에서 병합하고 stale을 풀어 자동 저장이 병합 결과를 씁니다(두 선택지 alert 0).
-    let project = saved_project("pipeline-reconcile-writer");
+    let project = Arc::new(saved_project("pipeline-reconcile-writer"));
     let mut app = AppRuntime::start().unwrap();
     app.enable_autosave_with(policy(60_000, 60_000));
     let owner = open_project(&app, project.path());
     let (a, _, _) = open_window(&app, owner);
     edit(&app, a, 701, 12, "로컬");
     // 원본 파일 event가 없는 cache-only writer여야 감시 반영보다 writer가 먼저 만납니다(CLI는 원본도 씀, ADR-0113).
-    cache_only_rename(&project, 11, "CLI 편집");
-    app.flush_autosave().unwrap();
+    // 감시기는 시작 직후에도 한 번 반영하므로, 외부 변경과 캡처를 한 job으로 묶어 그 사이에 끼지 못하게 합니다.
+    let (shared, changed) = (Arc::clone(&app.shared), Arc::clone(&project));
+    app.job(move |ctx: &mut DocumentContext| {
+        cache_only_rename(&changed, 11, "CLI 편집");
+        run(ctx, &shared, true);
+    })
+    .unwrap()
+    .wait()
+    .unwrap();
     let saved_name = |node: u64| {
         open_snapshot(project.path())
             .unwrap()
@@ -682,7 +688,7 @@ fn failed_save_now_reports_the_deferred_external_change_it_applies() {
     let request = app.save_now(a).unwrap();
     let mut told = false;
     loop {
-        match crate::app_window_tests::next_event(&app) {
+        match next_any_event(&app) {
             RuntimeEvent::WindowViewChanged { request, session } => {
                 told |= request == RequestId(0) && session == a;
             }
