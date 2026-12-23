@@ -834,7 +834,15 @@ fn resolve(
                 Source::B => Some(Side::Theirs),
                 Source::Auto | Source::Custom => None,
             };
-            for list in before.into_iter().chain(after).collect::<BTreeSet<_>>() {
+            // A kept page, component or token set may still list members that the other side deleted.
+            let own = edit
+                .candidate
+                .snapshot
+                .get(key.0)
+                .and_then(|object| member_list_key(object.kind()))
+                .map(|list| (key.0, list));
+            let lists: BTreeSet<_> = before.into_iter().chain(after).chain(own).collect();
+            for list in lists {
                 edit.settle_list(list, [None, side], source)?;
             }
         }
@@ -944,6 +952,29 @@ mod tests {
         assert_eq!(
             resolved(&base, &ours, &theirs, Resolution::ChooseOurs),
             ours
+        );
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseTheirs),
+            theirs
+        );
+    }
+
+    #[test]
+    fn keeping_a_page_deleted_with_its_views_drops_the_deleted_views() {
+        let base = pages(&[(2, &[3]), (4, &[5])]);
+        let rename = |page: &SemanticSnapshot| {
+            edit(page, 4, |o| set(o, keys::DISPLAY_NAME, text("renamed")))
+        };
+        let ours = rename(&base);
+        let theirs = pages(&[(2, &[3])]);
+        let kept = pages(&[(2, &[3]), (4, &[])]);
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseOurs),
+            rename(&kept)
+        );
+        assert_eq!(
+            resolved(&base, &ours, &theirs, Resolution::ChooseBase),
+            kept
         );
         assert_eq!(
             resolved(&base, &ours, &theirs, Resolution::ChooseTheirs),
