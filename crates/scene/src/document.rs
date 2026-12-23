@@ -50,7 +50,9 @@ use stellar_core_types::order_key::OrderKey;
 use stellar_core_types::typed_value::TypedValue;
 use stellar_core_types::value::{Rect, Size2, Transform2D, Vec2};
 use stellar_document::component::definition::ComponentLibrary;
-use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
+use stellar_document::component::expansion::{
+    ExpandedNodeId, InstanceExpansion, SceneIndex, MAX_INSTANCE_NODES,
+};
 use stellar_document::component::instance::{frame_instance_transform, placed_free_frame};
 use stellar_document::component::variant_override::VariantOverrideSet;
 use stellar_document::frame::Clipping;
@@ -951,6 +953,10 @@ impl<'a, 'o> Converter<'a, 'o> {
             };
             node_effects.apply(paint);
         }
+        // Evaluating only one would silently lose the operands of the others. Reject, as for repeated effects.
+        if booleans.len() > 1 {
+            return Err(SkipReason::UnsupportedModifiers);
+        }
         if let Some((op, operands)) = booleans.into_iter().next() {
             if !matches!(node.kind, SourceKind::Shape(_) | SourceKind::Path(_)) {
                 return Err(SkipReason::UnsupportedModifiers);
@@ -1036,6 +1042,19 @@ impl<'a, 'o> Converter<'a, 'o> {
                 return None;
             }
         };
+        // An override for an undeclared Slot has no place to go. Do not draw the default content instead.
+        if let Some(NodePayload::ComponentInstance(payload)) =
+            self.index.payload_value(id).as_deref()
+        {
+            let entry = library.get(payload.component());
+            if payload
+                .slot_overrides()
+                .any(|(slot, _)| entry.and_then(|entry| entry.slot(slot)).is_none())
+            {
+                self.skip(key, SkipReason::Instance, id);
+                return None;
+            }
+        }
         let mut virtual_nodes = Vec::new();
         let mut skipped = Vec::new();
         let root = expand_node(
@@ -1044,6 +1063,8 @@ impl<'a, 'o> Converter<'a, 'o> {
             id,
             Some(placement),
             size,
+            0,
+            &mut Some(MAX_INSTANCE_NODES),
             &mut virtual_nodes,
             &mut skipped,
         );
@@ -1077,23 +1098,51 @@ pub fn expand(
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
 ) -> Option<SceneKey> {
-    expand_node(expansion, id, instance, placement, None, out, skipped)
+    let mut budget = Some(MAX_INSTANCE_NODES);
+    expand_node(
+        expansion,
+        id,
+        instance,
+        placement,
+        None,
+        0,
+        &mut budget,
+        out,
+        skipped,
+    )
 }
 
-/// [`expand`]에 정의 root 크기 대체(`root_size`, 인스턴스 layout 결과 크기)를 더한 것.
+/// Maximum depth of an expanded subtree. Expansion and scene evaluation recurse once per level.
+const MAX_INSTANCE_DEPTH: usize = 256;
+
+/// [`expand`] with a replacement size for the definition root (`root_size`, from the instance layout). `depth` is 0 at the
+/// instance root.
+///
+/// `budget` is the number of nodes that may still be visited. Every visited node takes one on entry, including skipped
+/// ones. The first node past the budget is recorded once and sets it to `None`, which ends the whole expansion. Nodes past
+/// a limit and nested instances whose children cannot be resolved are [`SkipReason::Instance`].
+#[allow(clippy::too_many_arguments)]
 fn expand_node(
     expansion: &InstanceExpansion<'_>,
     id: &ExpandedNodeId,
     instance: StableId,
     placement: Option<Transform2D>,
     root_size: Option<Size2>,
+    depth: usize,
+    budget: &mut Option<usize>,
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
 ) -> Option<SceneKey> {
+    let left = (*budget)?;
     let key = match id {
         ExpandedNodeId::Virtual { instances, source } => SceneKey::virtual_node(instances, *source),
         ExpandedNodeId::Owned(node) => SceneKey::node(*node),
     };
+    *budget = left.checked_sub(1);
+    if budget.is_none() || depth >= MAX_INSTANCE_DEPTH {
+        skipped.push((key, SkipReason::Instance));
+        return None;
+    }
     let Ok(node) = expansion.node(id) else {
         skipped.push((key, SkipReason::Instance));
         return None;
@@ -1188,11 +1237,28 @@ fn expand_node(
             locked: node.locked(),
         }),
     };
-    let children = expansion
-        .children(id)
-        .unwrap_or_default()
+    let Ok(children) = expansion.children(id) else {
+        skipped.push((key, SkipReason::Instance));
+        return None;
+    };
+    // The root of a nested definition does not use its canvas origin either. The nested instance node gives its place.
+    let nested = matches!(payload.as_ref(), NodePayload::ComponentInstance(_));
+    let placement = nested.then(Transform2D::identity);
+    let children = children
         .iter()
-        .filter_map(|child| expand(expansion, child, instance, None, out, skipped))
+        .filter_map(|child| {
+            expand_node(
+                expansion,
+                child,
+                instance,
+                placement,
+                None,
+                depth + 1,
+                budget,
+                out,
+                skipped,
+            )
+        })
         .collect();
     out.push((key, SourceNode::with_children(kind, children)));
     Some(key)

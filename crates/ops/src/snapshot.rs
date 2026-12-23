@@ -220,7 +220,10 @@ impl SnapshotIssue {
             IssueSeverity::Warning,
             "cache-damaged",
             format!(
-                "로컬 cache(.stellar/cache)를 읽을 수 없어 텍스트 원본에서 읽었습니다. stamp와 짝지을 수 없는 cache                  generation(manifest)이 남아 있어 원본에 없는 편집이 cache에만 있을 수 있습니다. `stellar cache rebuild`나                  앱에서 프로젝트를 열면 원본에서 cache를 새로 만들며 그런 편집은 버립니다. 먼저 `stellar cache status`로                  확인하세요: {reason}"
+                "로컬 cache(.stellar/cache)를 읽을 수 없어 텍스트 원본에서 읽었습니다. stamp와 짝지을 수 없는 cache \
+                 generation(manifest)이 남아 있어 원본에 없는 편집이 cache에만 있을 수 있습니다. `stellar cache rebuild`나 \
+                 앱에서 프로젝트를 열면 원본에서 cache를 새로 만들며 그런 편집은 버립니다. 먼저 `stellar cache status`로 \
+                 확인하세요: {reason}"
             ),
         )
     }
@@ -232,7 +235,10 @@ impl SnapshotIssue {
             IssueSeverity::Warning,
             "cache-edits-superseded",
             format!(
-                "로컬 cache generation {generation}에 텍스트 원본에 아직 쓰지 않은 편집이 있었는데 원본도 그 뒤에 바뀌어,                  원본에서 읽었습니다(원본이 이깁니다). 그 편집은 이 결과에 없습니다. 살리려면 원본 변경을 잠시 되돌려                  cache에서 읽고 저장한 뒤 원본 변경을 다시 적용하세요. 그 전에 쓰기나 `stellar cache rebuild`를 하면 그                  편집이 든 generation은 보존 정책(직전 generation과 유예 시간) 뒤에 지워집니다"
+                "로컬 cache generation {generation}에 텍스트 원본에 아직 쓰지 않은 편집이 있었는데 원본도 그 뒤에 바뀌어, \
+                 원본에서 읽었습니다(원본이 이깁니다). 그 편집은 이 결과에 없습니다. 살리려면 원본 변경을 잠시 되돌려 \
+                 cache에서 읽고 저장한 뒤 원본 변경을 다시 적용하세요. 그 전에 쓰기나 `stellar cache rebuild`를 하면 그 \
+                 편집이 든 generation은 보존 정책(직전 generation과 유예 시간) 뒤에 지워집니다"
             ),
         )
     }

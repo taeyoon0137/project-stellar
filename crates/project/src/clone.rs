@@ -52,24 +52,30 @@ impl fmt::Display for SensitiveUrl {
     }
 }
 
-/// URL에서 host만 추출합니다(scheme·userinfo·경로 제외). 추출 실패 시 `None`.
+/// Extracts only the host from an unambiguous `scheme://` URL or SCP-style address (`[user@]host:path`). Everything else,
+/// such as a relative path or a password containing a delimiter, returns `None` so that no private part is shown as a host.
 fn extract_host(url: &str) -> Option<&str> {
-    // scheme:// 이후, 없으면 scp 유사(git@host:path).
-    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    // userinfo(user[:pass]@) 제거.
-    let after_userinfo = after_scheme
-        .split_once('@')
-        .map_or(after_scheme, |(_, rest)| rest);
-    // host는 '/' 또는 ':' 전까지.
-    let host_end = after_userinfo
-        .find(['/', ':'])
-        .unwrap_or(after_userinfo.len());
-    let host = &after_userinfo[..host_end];
-    if host.is_empty() {
-        None
-    } else {
-        Some(host)
+    let (authority, rest) = match url.split_once("://") {
+        Some((_, after)) => after.split_at(after.find(['/', '?', '#']).unwrap_or(after.len())),
+        // Git treats an address as SCP-style only when the first ':' comes before any '/'.
+        None => url.split_at(
+            url.find([':', '/'])
+                .filter(|&i| url[i..].starts_with(':'))?,
+        ),
+    };
+    // An '@' after the authority may belong to a password that contains a delimiter.
+    if rest.contains('@') {
+        return None;
     }
+    // A password may contain '@', so the host follows the last one.
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or(host);
+    // A single letter before ':' is a Windows drive.
+    (host.len() > 1
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_')))
+    .then_some(host)
 }
 
 /// 프로젝트 clone 요청.
@@ -281,6 +287,27 @@ mod tests {
             extract_host("ssh://git@example.com:22/x/y.git"),
             Some("example.com")
         );
+        // Neither an '@' in the password nor a query without a path is shown as the host.
+        assert_eq!(
+            extract_host("https://user:p@ss@github.com/org/x.git"),
+            Some("github.com")
+        );
+        assert_eq!(
+            extract_host("https://github.com?token=SECRET"),
+            Some("github.com")
+        );
+        for ambiguous in [
+            "private-project/repo.git",
+            "private-project/repo:branch",
+            "https://user:pa/ss@github.com/x.git",
+            "https://user:p@ss/word@host/repo",
+            "C:\\private\\repo.git",
+        ] {
+            assert_eq!(
+                SensitiveUrl::new(ambiguous).redacted(),
+                "[redacted Git URL]"
+            );
+        }
     }
 
     #[test]

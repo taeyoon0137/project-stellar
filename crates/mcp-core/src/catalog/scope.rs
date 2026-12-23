@@ -52,9 +52,8 @@ impl fmt::Display for ScopeError {
             ScopeError::UnknownResource => f.write_str("정의되지 않은 resource입니다"),
             ScopeError::MalformedUri => f.write_str("URI 형식이 올바르지 않습니다"),
             ScopeError::ForeignDocument => f.write_str("승인된 프로젝트의 문서가 아닙니다"),
-            ScopeError::UndeclaredArgument { key } => {
-                write!(f, "선언되지 않은 tool 인자입니다: {key:?}")
-            }
+            // The key is client input, so the message stays fixed (ADR-0085).
+            ScopeError::UndeclaredArgument { .. } => f.write_str("선언되지 않은 tool 인자입니다"),
             ScopeError::ForeignProject => f.write_str("승인된 프로젝트 밖의 내용입니다"),
             ScopeError::ForeignSession => f.write_str("다른 세션의 내용입니다"),
         }
@@ -122,6 +121,24 @@ fn match_template(def: &ResourceDef, path: &str) -> Option<Option<String>> {
     }
 }
 
+/// Checks that tool arguments are an object holding only keys the input schema declares. Headless and attached share it.
+pub fn check_argument_keys(tool: &ToolDef, arguments: &JsonValue) -> Result<(), ScopeError> {
+    let undeclared = |key: &str| ScopeError::UndeclaredArgument {
+        key: key.to_string(),
+    };
+    let pairs = arguments.as_object().ok_or_else(|| undeclared(""))?;
+    let schema =
+        json::parse(tool.input_schema, JsonLimits::default()).map_err(|_| undeclared(""))?;
+    let properties = schema.get("properties");
+    match pairs
+        .iter()
+        .find(|(key, _)| properties.and_then(|p| p.get(key)).is_none())
+    {
+        Some((key, _)) => Err(undeclared(key)),
+        None => Ok(()),
+    }
+}
+
 impl ApprovedScope {
     /// 승인 범위를 만듭니다. `project`는 프로젝트 식별 key(IV.2.3), `session`은 세션 id입니다.
     pub fn new(project: impl Into<String>, session: impl Into<String>) -> ApprovedScope {
@@ -186,30 +203,20 @@ impl ApprovedScope {
         Err(ScopeError::UnknownResource)
     }
 
-    /// tool 인자를 검사합니다(선언된 key만, 문서 id는 승인 프로젝트 소속).
+    /// Checks tool arguments: declared keys only ([`check_argument_keys`]) and document ids of the approved project.
     pub fn check_tool_arguments(
         &self,
         tool: &ToolDef,
         arguments: &JsonValue,
         documents: &dyn ProjectDocuments,
     ) -> Result<(), ScopeError> {
-        let pairs = arguments
-            .as_object()
-            .ok_or(ScopeError::UndeclaredArgument { key: String::new() })?;
-        let schema = json::parse(tool.input_schema, JsonLimits::default())
-            .map_err(|_| ScopeError::UndeclaredArgument { key: String::new() })?;
-        let properties = schema.get("properties");
-        for (key, value) in pairs {
-            if properties.and_then(|p| p.get(key)).is_none() {
-                return Err(ScopeError::UndeclaredArgument { key: key.clone() });
-            }
-            if key == "document" {
-                let id = value
-                    .as_str()
-                    .ok_or(ScopeError::UndeclaredArgument { key: key.clone() })?;
-                if !documents.owns_document(id) {
-                    return Err(ScopeError::ForeignDocument);
-                }
+        check_argument_keys(tool, arguments)?;
+        if let Some(value) = arguments.get("document") {
+            let id = value.as_str().ok_or(ScopeError::UndeclaredArgument {
+                key: "document".to_string(),
+            })?;
+            if !documents.owns_document(id) {
+                return Err(ScopeError::ForeignDocument);
             }
         }
         Ok(())

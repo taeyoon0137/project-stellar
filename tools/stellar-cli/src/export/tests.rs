@@ -144,7 +144,7 @@ fn out_dir_refuses_user_files_and_bad_options() {
     let out = TempDir::new("export-out-dir-user-out");
     std::fs::write(out.path.join("main.swift"), "// 사용자 코드\n").unwrap();
     let target = out.path.to_str().unwrap();
-    let (code, value, _) = stellar(&[
+    let (code, value, stderr) = stellar(&[
         "export",
         "swiftui",
         path,
@@ -155,6 +155,8 @@ fn out_dir_refuses_user_files_and_bad_options() {
     ]);
     assert_eq!(code, 1);
     let value = value.unwrap();
+    assert!(!json::write(&value).contains("main.swift"));
+    assert!(stderr.contains("main.swift"));
     assert_eq!(
         value.get("error").unwrap().get("code").unwrap().as_str(),
         Some("export-user-files")
@@ -305,4 +307,16 @@ fn no_command_imports_generated_code_back() {
         }
     }
     assert_eq!(file_digest(&dir.path), before, "문서 불변");
+}
+
+#[test]
+fn failed_restore_reports_the_backup_only_on_stderr() {
+    use stellar_ops::export_web_write::WriteError;
+    let error = super::write_error(WriteError::RestoreFailed {
+        cause: Box::new(WriteError::UserFiles(vec!["private.txt".into()])),
+        restore: std::io::ErrorKind::PermissionDenied.into(),
+        backup: "/work/.web.stellar-old".into(),
+    });
+    assert!(!error.message.contains("private.txt") && !error.message.contains("/work"));
+    assert!(error.context.unwrap().contains("/work/.web.stellar-old"));
 }

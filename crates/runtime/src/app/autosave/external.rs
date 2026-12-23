@@ -82,6 +82,8 @@ impl ExternalWatch {
 /// 프로젝트 하나의 감시 상태.
 struct ProjectWatch {
     root: std::path::PathBuf,
+    /// Trust state when watching started. It decides whether external targets are watched.
+    trust: TrustStatus,
     #[cfg(target_os = "macos")]
     watcher: Option<stellar_project::watcher::fsevents::FsEventsWatcher>,
     #[cfg(target_os = "macos")]
@@ -169,6 +171,7 @@ impl ProjectWatch {
             source_pending: None,
             initial: true,
             hint: None,
+            trust: summary.trust,
             root,
         };
         #[cfg(target_os = "macos")]
@@ -298,7 +301,12 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
             return;
         };
         let state = app.current_state();
-        watches.retain(|project, _| state.project(*project).is_some());
+        // Restart watching when trust changes. External symlink targets are watched only in trusted projects.
+        watches.retain(|project, watch| {
+            state
+                .project(*project)
+                .is_some_and(|summary| summary.trust == watch.trust)
+        });
         for summary in &state.projects {
             if let std::collections::btree_map::Entry::Vacant(slot) = watches.entry(summary.project)
             {

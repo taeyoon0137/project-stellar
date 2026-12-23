@@ -211,7 +211,11 @@ pub fn fetch_remote(
     on_progress: &mut dyn FnMut(&FetchProgress),
 ) -> Result<FetchOutcome, FetchError> {
     let remotes = list_remotes(git, worktree).map_err(RemoteError::from)?;
-    if !remotes.iter().any(|r| r.name == remote) {
+    // Without a URL, Git would treat the name as a repository path.
+    if !remotes
+        .iter()
+        .any(|r| r.name == remote && r.fetch_url.is_some())
+    {
         return Err(FetchError::UnknownRemote {
             name: remote.to_string(),
         });
@@ -431,6 +435,15 @@ mod tests {
             let gate = GatedGitRunner::new(runner.clone(), GitTrust::Trusted);
             assert!(matches!(
                 fetch_remote(&gate, &work, "nope", &GitCancelToken::new(), &mut |_| {}),
+                Err(FetchError::UnknownRemote { .. })
+            ));
+            git_ok(
+                &runner,
+                &work,
+                ["config", "remote.spare.tagOpt", "--no-tags"],
+            );
+            assert!(matches!(
+                fetch_remote(&gate, &work, "spare", &GitCancelToken::new(), &mut |_| {}),
                 Err(FetchError::UnknownRemote { .. })
             ));
             let cancel = GitCancelToken::new();

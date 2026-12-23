@@ -38,6 +38,22 @@ mod sys {
     pub const CS_DARWIN_USER_TEMP_DIR: i32 = 65537;
     /// `<poll.h>` `POLLIN`.
     pub const POLLIN: i16 = 0x0001;
+    /// `<sys/errno.h>` `ENFILE` (the system-wide open file table is full).
+    pub const ENFILE: i32 = 23;
+    /// `<sys/errno.h>` `EMFILE` (the process reached its open file limit).
+    pub const EMFILE: i32 = 24;
+    /// `<sys/errno.h>` `ENOBUFS` (no socket buffer space).
+    pub const ENOBUFS: i32 = 55;
+}
+
+/// Whether an error comes from a temporary shortage (open files, socket buffers or memory). The same call succeeds once
+/// resources are free.
+pub(crate) fn is_out_of_resources(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::OutOfMemory
+        || matches!(
+            error.raw_os_error(),
+            Some(sys::ENFILE | sys::EMFILE | sys::ENOBUFS)
+        )
 }
 
 /// 현재 프로세스의 effective 사용자 id.

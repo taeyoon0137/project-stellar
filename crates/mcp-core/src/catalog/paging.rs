@@ -10,6 +10,8 @@
 //! - **cursor**: MCP 명세 2025-11-25 "Pagination"대로 client에게는 불투명한 문자열입니다. 내부 표기는
 //!   `p1.<offset>.<resource key>.<revision>`이며, 다른 resource나 다른 revision(그 사이 저장)에서 만든
 //!   cursor는 거부합니다. 그 경우 client는 처음 page부터 다시 읽어야 합니다.
+//!   Results that also depend on files outside the snapshot append `-<content digest>` ([`content_digest`]) to the
+//!   revision, so a cursor from an earlier result is rejected too.
 //! - **결과 형태**: `resources/read` 결과 `{"contents":[{"uri","mimeType","text"}]}`이고 `text`가 내용
 //!   JSON입니다(MCP Resources "Text Content").
 
@@ -136,6 +138,41 @@ pub fn validate_request(
     revision: &str,
     request: &PageRequest,
 ) -> Result<(usize, usize), PageError> {
+    validate_with(key, request, |cursor| cursor == revision)
+}
+
+/// [`validate_request`] before loading a result whose token carries a [`content_digest`]. Only the snapshot revision is
+/// known here. [`build_page`] compares the whole token.
+pub(crate) fn validate_before_digest(
+    key: &str,
+    revision: &str,
+    request: &PageRequest,
+) -> Result<(), PageError> {
+    validate_with(key, request, |cursor| {
+        cursor
+            .strip_prefix(revision)
+            .is_some_and(|rest| rest.starts_with('-'))
+    })
+    .map(|_| ())
+}
+
+/// Digest of everything a source can return. Cursors live for one session, so a hash that is stable within the process
+/// is enough.
+pub(crate) fn content_digest(source: &dyn PageSource) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    json::write(&JsonValue::object(source.header())).hash(&mut hasher);
+    for index in 0..source.total() {
+        json::write(&source.item(index)).hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+fn validate_with(
+    key: &str,
+    request: &PageRequest,
+    is_current: impl Fn(&str) -> bool,
+) -> Result<(usize, usize), PageError> {
     let limit = request.limit.unwrap_or(DEFAULT_PAGE_ITEMS);
     if limit == 0 || limit > MAX_PAGE_ITEMS {
         return Err(PageError::InvalidLimit);
@@ -147,7 +184,7 @@ pub fn validate_request(
             if cursor.key != key {
                 return Err(PageError::ForeignCursor);
             }
-            if cursor.revision != revision {
+            if !is_current(&cursor.revision) {
                 return Err(PageError::StaleCursor);
             }
             if cursor.offset == 0 {
@@ -228,7 +265,24 @@ pub fn read_result(uri: &str, content: &JsonValue) -> JsonValue {
     )])
 }
 
-/// page resource URI의 query(`?cursor=..&limit=..`)를 해석합니다. 그 밖의 key·중복은 거부합니다.
+/// Decodes `%XX`. Returns `None` for a malformed escape or a result that is not UTF-8.
+fn percent_decoded(value: &str) -> Option<String> {
+    let mut bytes = value.bytes();
+    let mut out = Vec::with_capacity(value.len());
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            out.push(byte);
+            continue;
+        }
+        let mut digit = || (bytes.next()? as char).to_digit(16);
+        let (high, low) = (digit()?, digit()?);
+        out.push((high * 16 + low) as u8);
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Parses a page resource URI query (`?cursor=..&limit=..`) and rejects other or repeated keys. URI template expansion
+/// (RFC 6570) turns `:` in a cursor into `%3A`, so the value is percent-decoded.
 pub fn parse_page_query(uri: &str) -> Result<(String, PageRequest), PageError> {
     let (base, query) = match uri.split_once('?') {
         None => return Ok((uri.to_string(), PageRequest::default())),
@@ -239,7 +293,7 @@ pub fn parse_page_query(uri: &str) -> Result<(String, PageRequest), PageError> {
         let (key, value) = pair.split_once('=').ok_or(PageError::InvalidCursor)?;
         match key {
             "cursor" if request.cursor.is_none() && !value.is_empty() => {
-                request.cursor = Some(value.to_string());
+                request.cursor = Some(percent_decoded(value).ok_or(PageError::InvalidCursor)?);
             }
             "limit" if request.limit.is_none() => {
                 let canonical = !value.is_empty()
@@ -476,6 +530,15 @@ mod tests {
                     limit: Some(50)
                 }
             )
+        );
+        // A `:` escaped by URI template expansion (RFC 6570) is the same cursor.
+        assert_eq!(
+            parse_page_query("stellar://documents/d?cursor=p1.3.d.g1%3Asha256%3Aab")
+                .unwrap()
+                .1
+                .cursor
+                .as_deref(),
+            Some("p1.3.d.g1:sha256:ab")
         );
         assert_eq!(
             parse_page_query("stellar://documents/d").unwrap().1,

@@ -16,11 +16,14 @@
 //!   process가 스스로 끝나거나 죽어도 Host process에는 영향이 없고 session만 닫힙니다. Host가 끝낸 경우에는 queue에
 //!   남은 요청을 실행하지 않습니다([`HostSession::abort`]).
 //!
-//! 수명 관리는 [`ProcessPlugin::pump`]를 부르는 thread 하나에서 합니다(앱은 plugin supervisor thread에서 부릅니다).
+//! One thread manages the lifetime by calling [`ProcessPlugin::pump`] (the app's plugin supervisor thread). Writing stdin
+//! and reading stdout each have their own thread and queue at most [`MAX_QUEUED_LINES`] lines. A child that does not read
+//! stdin therefore cannot block the pump and ends on the heartbeat timeout. While its replies are backed up, no new request
+//! is admitted, and a child that floods stdout waits on its own pipe.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use crate::json::{parse, write, JsonLimits, JsonNumber, JsonValue as J};
@@ -28,6 +31,9 @@ use crate::session::HostSession;
 
 /// 수명 메시지 version.
 pub const STELLAR_PROCESS_VERSION: i64 = 1;
+
+/// Maximum number of lines queued between the pump and each of the stdin and stdout threads.
+const MAX_QUEUED_LINES: usize = 64;
 
 /// 수명 설정.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +89,13 @@ enum Line {
 /// 한 외부 process 플러그인.
 pub struct ProcessPlugin {
     child: Child,
-    stdin: Option<ChildStdin>,
+    /// Lines for the stdin writer thread. Dropping it ends the thread and closes stdin.
+    stdin: Option<SyncSender<String>>,
+    /// The line that did not fit in the full queue and when that happened. Cleared once the line is accepted.
+    unsent: Option<(String, Instant)>,
+    /// One RPC message read while replies were backed up. While it is held, stdout is not read either, so a child that keeps
+    /// sending requests without reading replies cannot grow the reply queue.
+    deferred: Option<String>,
     lines: Receiver<Line>,
     session: Option<HostSession>,
     config: ProcessConfig,
@@ -102,7 +114,7 @@ impl std::fmt::Debug for ProcessPlugin {
     }
 }
 
-fn read_lines(stdout: impl std::io::Read, max: usize, out: std::sync::mpsc::Sender<Line>) {
+fn read_lines(stdout: impl std::io::Read, max: usize, out: SyncSender<Line>) {
     let mut reader = BufReader::new(stdout);
     let mut line = Vec::new();
     loop {
@@ -145,15 +157,30 @@ impl ProcessPlugin {
             .stderr(Stdio::null())
             .spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
-        let stdin = child.stdin.take();
-        let (tx, lines) = channel();
+        let mut input = child.stdin.take().expect("piped stdin");
+        let (stdin, replies) = sync_channel::<String>(MAX_QUEUED_LINES);
+        std::thread::Builder::new()
+            .name("stellar-plugin-process-writer".to_owned())
+            .spawn(move || {
+                for line in replies {
+                    if writeln!(input, "{line}")
+                        .and_then(|()| input.flush())
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            })?;
+        let (tx, lines) = sync_channel(MAX_QUEUED_LINES);
         let max = config.max_line_bytes;
         std::thread::Builder::new()
             .name("stellar-plugin-process-reader".to_owned())
             .spawn(move || read_lines(stdout, max, tx))?;
         Ok(ProcessPlugin {
             child,
-            stdin,
+            stdin: Some(stdin),
+            unsent: None,
+            deferred: None,
             lines,
             session: Some(session),
             config,
@@ -174,13 +201,34 @@ impl ProcessPlugin {
         self.child.id()
     }
 
-    fn send_line(&mut self, line: &str) -> bool {
-        match self.stdin.as_mut() {
-            Some(stdin) => writeln!(stdin, "{line}")
-                .and_then(|()| stdin.flush())
-                .is_ok(),
-            None => false,
+    /// Hands one line to the writer thread. If the queue is full, keeps it in `unsent` with `since` and returns `false`.
+    /// If the child closed stdin, drops the line: the pump cleans up an exited process and the heartbeat timeout a live one.
+    fn send_line(&mut self, line: String, since: Instant) -> bool {
+        let Some(stdin) = self.stdin.as_ref() else {
+            return true;
+        };
+        match stdin.try_send(line) {
+            Err(TrySendError::Full(line)) => {
+                self.unsent = Some((line, since));
+                false
+            }
+            Ok(()) | Err(TrySendError::Disconnected(_)) => true,
         }
+    }
+
+    /// Hands over the held line and Host replies while the queue accepts them. Returns `true` once all are handed over.
+    fn send_replies(&mut self) -> bool {
+        if let Some((line, since)) = self.unsent.take() {
+            if !self.send_line(line, since) {
+                return false;
+            }
+        }
+        while let Some(reply) = self.session.as_ref().and_then(HostSession::try_recv) {
+            if !self.send_line(reply, Instant::now()) {
+                return false;
+            }
+        }
+        true
     }
 
     fn finish(&mut self, state: ProcessState) -> ProcessState {
@@ -230,7 +278,9 @@ impl ProcessPlugin {
             }
             return Ok(());
         }
-        if let Some(session) = &self.session {
+        if self.unsent.is_some() {
+            self.deferred = Some(text.to_owned());
+        } else if let Some(session) = &self.session {
             session.submit(text);
         }
         Ok(())
@@ -243,21 +293,28 @@ impl ProcessPlugin {
         }
         let deadline = Instant::now() + wait;
         loop {
-            // Host 응답을 child에 넘깁니다.
-            while let Some(reply) = self.session.as_ref().and_then(HostSession::try_recv) {
-                if !self.send_line(&reply) {
-                    return self.exited();
-                }
-            }
+            // Hand Host replies to the child. If the queue is full, the heartbeat waits for room.
+            let ready = self.send_replies();
             if let Ok(Some(_)) = self.child.try_wait() {
                 return self.exited();
             }
             let now = Instant::now();
-            if let Some((_, sent)) = self.pending {
-                if now.duration_since(sent) >= self.config.heartbeat_timeout {
-                    return self.finish(ProcessState::Killed(KillReason::HeartbeatTimeout));
-                }
-            } else if now.duration_since(self.last_heartbeat) >= self.config.heartbeat_interval {
+            // A process that leaves a heartbeat unanswered or accepts no line for that long has hung.
+            let waiting = [
+                self.pending.map(|(_, sent)| sent),
+                self.unsent.as_ref().map(|(_, since)| *since),
+            ];
+            if waiting
+                .into_iter()
+                .flatten()
+                .any(|since| now.duration_since(since) >= self.config.heartbeat_timeout)
+            {
+                return self.finish(ProcessState::Killed(KillReason::HeartbeatTimeout));
+            }
+            if ready
+                && self.pending.is_none()
+                && now.duration_since(self.last_heartbeat) >= self.config.heartbeat_interval
+            {
                 let seq = self.next_seq;
                 self.next_seq += 1;
                 let message = write(&J::object(vec![
@@ -267,14 +324,20 @@ impl ProcessPlugin {
                 ]));
                 self.pending = Some((seq, now));
                 self.last_heartbeat = now;
-                if !self.send_line(&message) {
-                    return self.exited();
-                }
+                self.send_line(message, now);
             }
             if now >= deadline {
                 return self.state;
             }
             let slice = (deadline - now).min(Duration::from_millis(10));
+            if self.deferred.is_some() {
+                if self.unsent.is_some() {
+                    std::thread::sleep(slice);
+                } else if let (Some(text), Some(session)) = (self.deferred.take(), &self.session) {
+                    session.submit(&text);
+                }
+                continue;
+            }
             match self.lines.recv_timeout(slice) {
                 Ok(Line::Text(text)) => {
                     if let Err(reason) = self.handle_line(&text) {

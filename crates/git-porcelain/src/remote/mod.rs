@@ -132,6 +132,8 @@ impl std::fmt::Debug for RemoteUrl {
 /// Git stderr처럼 URL이 섞인 임의 텍스트에도 씁니다. `scheme://` 뒤 authority(다음 `/`·공백·따옴표
 /// 전까지)에 `@`가 있으면 마지막 `@` 앞 전체를 가립니다. scp 형식(`git@host:path`)의 사용자 이름은
 /// 비밀이 아니므로 그대로 둡니다.
+///
+/// Drops the query of each URL because it can carry a token.
 pub fn redact_credentials(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -142,14 +144,33 @@ pub fn redact_credentials(text: &str) -> String {
             .find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '>' | ')'))
             .unwrap_or(tail.len());
         let authority = &tail[..end];
-        match authority.rfind('@') {
+        let host = match authority.rfind('@') {
             Some(at) => {
                 out.push_str("***");
-                out.push_str(&authority[at..]);
+                &authority[at..]
             }
-            None => out.push_str(authority),
-        }
+            None => authority,
+        };
+        let (host, query_in_host) = match host.split_once('?') {
+            Some((host, _)) => (host, true),
+            None => (host, false),
+        };
+        out.push_str(host);
         rest = &tail[end..];
+        let quoted = |c: char| c.is_whitespace() || matches!(c, '\'' | '"');
+        let url_end = rest.find(quoted).unwrap_or(rest.len());
+        let query = if query_in_host {
+            Some(0)
+        } else {
+            // A path can hold another URL. Let the loop mask that one before cutting its query.
+            rest[..url_end]
+                .find('?')
+                .filter(|&query| !rest[..query].contains("://"))
+        };
+        if let Some(query) = query {
+            out.push_str(&rest[..query]);
+            rest = &rest[url_end..];
+        }
     }
     out.push_str(rest);
     out
@@ -188,16 +209,6 @@ pub fn parse_remote_verbose(stdout: &[u8]) -> Result<Vec<RemoteEntry>, ParseFail
         if name.is_empty() || name.chars().any(char::is_whitespace) {
             return Err(bad("잘못된 remote 이름"));
         }
-        let (url, is_push) = if let Some(url) = rest.strip_suffix(" (fetch)") {
-            (url, false)
-        } else if let Some(url) = rest.strip_suffix(" (push)") {
-            (url, true)
-        } else {
-            return Err(bad("(fetch)/(push) 접미사 없음"));
-        };
-        if url.is_empty() {
-            return Err(bad("빈 URL"));
-        }
         let index = match remotes.iter().position(|r| r.name == name) {
             Some(i) => i,
             None => {
@@ -209,6 +220,25 @@ pub fn parse_remote_verbose(stdout: &[u8]) -> Result<Vec<RemoteEntry>, ParseFail
                 remotes.len() - 1
             }
         };
+        if rest.is_empty() {
+            // A remote without a URL (only other `remote.<name>.*` settings) prints just its name.
+            continue;
+        }
+        // The fetch line of a partial clone ends with ` [<filter>]`, as in ` (fetch) [blob:none]`.
+        let rest = match rest.rsplit_once(" (fetch) [") {
+            Some((url, filter)) if filter.ends_with(']') => &rest[..url.len() + " (fetch)".len()],
+            _ => rest,
+        };
+        let (url, is_push) = if let Some(url) = rest.strip_suffix(" (fetch)") {
+            (url, false)
+        } else if let Some(url) = rest.strip_suffix(" (push)") {
+            (url, true)
+        } else {
+            return Err(bad("(fetch)/(push) 접미사 없음"));
+        };
+        if url.is_empty() {
+            return Err(bad("빈 URL"));
+        }
         let entry = &mut remotes[index];
         if is_push {
             entry.push_urls.push(RemoteUrl::new(url));
@@ -260,6 +290,24 @@ mod tests {
     }
 
     #[test]
+    fn partial_clone_filter_and_remote_without_url_are_accepted() {
+        // In git 2.54, `git remote -v` appends the filter to the fetch line and prints only the name of a remote without a URL.
+        let out = b"origin\tfile:///srv/a (fetch) [blob:none]\n\
+                    origin\tfile:///srv/a (push)\n\
+                    spare\t\n\
+                    spare\thttps://p.example/x (push)\n";
+        let remotes = parse_remote_verbose(out).unwrap();
+        assert_eq!(remotes.len(), 2);
+        assert_eq!(
+            remotes[0].fetch_url.as_ref().unwrap().expose(),
+            "file:///srv/a"
+        );
+        assert_eq!(remotes[0].push_urls.len(), 1);
+        assert_eq!((&*remotes[1].name, &remotes[1].fetch_url), ("spare", &None));
+        assert_eq!(remotes[1].push_urls[0].expose(), "https://p.example/x");
+    }
+
+    #[test]
     fn malformed_output_is_rejected_without_echoing_urls() {
         for bad in [
             &b"origin https://x (fetch)\n"[..],
@@ -276,10 +324,23 @@ mod tests {
 
     #[test]
     fn urls_are_sensitive_in_debug_and_redacted_for_display() {
-        let url = RemoteUrl::new("https://alice:ghp_SECRET123@github.com/acme/design.git");
+        let url =
+            RemoteUrl::new("https://alice:ghp_SECRET123@github.com/acme/design.git?token=PRIVATE");
         assert_eq!(format!("{url:?}"), "RemoteUrl(<redacted>)");
         assert_eq!(url.redacted(), "https://***@github.com/acme/design.git");
         assert!(!url.redacted().contains("SECRET"));
+        for host_query in [
+            "https://u@h.example?t=PRIVATE",
+            "https://h.example?t=a/PRIVATE",
+        ] {
+            assert!(!RemoteUrl::new(host_query).redacted().contains("PRIVATE"));
+        }
+        assert_eq!(
+            redact_credentials(
+                "https://proxy.example/https://bob:PRIVATE@h.example/a.git?t=PRIVATE"
+            ),
+            "https://proxy.example/https://***@h.example/a.git"
+        );
         let entry = RemoteEntry {
             name: "origin".into(),
             fetch_url: Some(url.clone()),
@@ -291,12 +352,13 @@ mod tests {
     #[test]
     fn redaction_handles_text_with_many_urls() {
         let text = "fatal: unable to access 'https://bob:tok@github.com/a/b.git/': x\n\
-                    also http://u@h.example:8080/p and ssh://git@github.com/a/b \
+                    also http://u@h.example:8080/p?token=PRIVATE and ssh://git@github.com/a/b \
                     git@github.com:a/b.git file:///tmp/x";
         let red = redact_credentials(text);
         assert!(!red.contains("bob") && !red.contains("tok"));
         assert!(red.contains("'https://***@github.com/a/b.git/'"));
         assert!(red.contains("http://***@h.example:8080/p"));
+        assert!(!red.contains("PRIVATE"));
         assert!(red.contains("ssh://***@github.com/a/b"));
         assert!(red.contains("git@github.com:a/b.git"));
         assert!(red.contains("file:///tmp/x"));

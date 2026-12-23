@@ -662,3 +662,40 @@ fn stale_alert_without_autosave_is_taken_once_and_keeps_the_stale_state() {
     assert_eq!(alerts(&app).len(), 1, "새 stale 구간은 다시 알림");
     app.shutdown().unwrap();
 }
+
+#[test]
+fn failed_save_now_reports_the_deferred_external_change_it_applies() {
+    let project = saved_project("pipeline-save-now-deferred");
+    let app = AppRuntime::start().unwrap();
+    let owner = open_project(&app, project.path());
+    let (a, _, _) = open_window(&app, owner);
+    edit(&app, a, 701, 12, "local");
+    cache_only_rename(&project, 11, "external");
+    // The state that `settle` leaves after an autosave meets an external change.
+    app.job(move |ctx: &mut DocumentContext| {
+        let entry = ctx.app_sessions_mut().windows.get_mut(&a).unwrap();
+        entry.autosave.external_deferred = true;
+    })
+    .unwrap()
+    .wait()
+    .unwrap();
+    let request = app.save_now(a).unwrap();
+    let mut told = false;
+    loop {
+        match crate::app_window_tests::next_event(&app) {
+            RuntimeEvent::WindowViewChanged { request, session } => {
+                told |= request == RequestId(0) && session == a;
+            }
+            event => {
+                assert!(
+                    matches!(&event, RuntimeEvent::RequestFailed { request: got, .. } if *got == request),
+                    "{event:?}"
+                );
+                break;
+            }
+        }
+    }
+    assert_eq!(name_of(&app, a, 11), "external");
+    assert_eq!(name_of(&app, a, 12), "local");
+    assert!(told, "the window must hear that its document changed");
+}

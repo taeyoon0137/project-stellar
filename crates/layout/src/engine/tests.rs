@@ -279,10 +279,45 @@ fn grid_cell_limit_is_enforced() {
         }),
         vec![style(|s| s.grid_row_start = GridLine::Line(1024))],
     );
+    // Reject the large span before allocating the 4 GiB occupancy table.
+    let span = grid_input(
+        style(|s| s.display = Display::Grid),
+        vec![style(|s| {
+            s.grid_column_start = GridLine::Line(1);
+            s.grid_column_end = GridLine::Span(65_534);
+            s.grid_row_start = GridLine::Line(1);
+            s.grid_row_end = GridLine::Span(65_534);
+        })],
+    );
+    for input in [input, span] {
+        assert!(matches!(
+            compute_layout(&input),
+            Err(LayoutError::LimitExceeded {
+                limit: crate::error::LayoutLimit::GridCells,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn overlapping_spans_exceed_the_track_sizing_budget() {
+    use crate::style::GridLine;
+    let items = (2..=1001)
+        .chain([65_534])
+        .map(|span| {
+            style(|s| {
+                s.grid_column_start = GridLine::Line(1);
+                s.grid_column_end = GridLine::Span(span);
+                s.grid_row_start = GridLine::Line(1);
+            })
+        })
+        .collect();
+    let input = grid_input(style(|s| s.display = Display::Grid), items);
     assert!(matches!(
         compute_layout(&input),
         Err(LayoutError::LimitExceeded {
-            limit: crate::error::LayoutLimit::GridCells,
+            limit: crate::error::LayoutLimit::GridWork,
             ..
         })
     ));

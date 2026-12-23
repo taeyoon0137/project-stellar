@@ -265,13 +265,22 @@ impl ProjectSummary {
             let _guard = match lock_candidate(&store, &id, window) {
                 Ok(g) => g,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(e) => return Err(e.to_string()),
+                // One unreadable copy does not hide those of other windows. Neither content nor path is logged.
+                Err(e) => {
+                    eprintln!(
+                        "Stellar recovery: 잠글 수 없는 복구본을 건너뜁니다({})",
+                        e.kind()
+                    );
+                    continue;
+                }
             };
-            let Some(bytes) = store
-                .read_snapshot(&id, window)
-                .map_err(|e| e.to_string())?
-            else {
-                continue;
+            let bytes = match store.read_snapshot(&id, window) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(_) => {
+                    eprintln!("Stellar recovery: 읽을 수 없는 복구본을 건너뜁니다");
+                    continue;
+                }
             };
             let (payload, hash) = match judge_stored_snapshot(&store, &id, window, current, &bytes)
             {

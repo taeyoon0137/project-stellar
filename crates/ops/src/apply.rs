@@ -811,14 +811,17 @@ fn resolve_commands(
     Ok((commands, origins))
 }
 
-/// 레코드를 거쳐 문서 사본을 만듭니다.
+/// Copies the document through its records. Also carries state outside the records (Component Context, active style
+/// defaults) so that applying earlier commands to the copy matches the real application.
 fn copy_model(model: &DocumentModel) -> Result<DocumentModel, ApplyError> {
     let records = model
         .to_records()
         .map_err(|e| ApplyError::Document(DocumentReadError::Records(e.to_string())))?;
-    DocumentModel::from_records(records)
-        .map(|(model, _)| model)
-        .map_err(|e| ApplyError::Document(DocumentReadError::Records(format!("{e:?}"))))
+    let (mut copy, _) = DocumentModel::from_records(records)
+        .map_err(|e| ApplyError::Document(DocumentReadError::Records(format!("{e:?}"))))?;
+    copy.replace_context(model.context().clone());
+    copy.replace_style_defaults(model.style_defaults_state().clone());
+    Ok(copy)
 }
 
 /// 사본 문서가 있으면 command를 그 위에 적용합니다.
@@ -928,7 +931,7 @@ pub(crate) fn rejected_input(
 
 /// 적용 전 문서에서 잠긴 노드(또는 잠긴 조상 아래 노드)를 바꾼 결과의 첫 노드(D8).
 ///
-/// 그 노드의 레코드·modifier stack 변경, 삭제, 그 아래로의 삽입·이동을 거부합니다. 예외는 조상이 잠기지 않은
+/// 그 노드의 레코드·modifier stack·명시 layout 값 변경, 삭제, 그 아래로의 삽입·이동을 거부합니다. 예외는 조상이 잠기지 않은
 /// 노드의 `locked`만 바뀐 경우(잠금·잠금 해제 명령)입니다. 판정은 앱과 같은 `EditIntent::blocked_by`이며, 잠금
 /// 상태는 적용 전 레코드에서 `NodeLock::resolve`로 계산합니다(모델을 다시 만들지 않음). 적용 전 문서에 없던
 /// 노드(이번 transaction이 삽입한 노드)는 잠금 대상이 아니고, 그 부모만 검사합니다.
@@ -977,47 +980,62 @@ fn locked_change(
     }
     let old_stacks: HashMap<_, _> = before.modifier_stacks.iter().map(|s| (s.node, s)).collect();
     let new_stacks: HashMap<_, _> = after.modifier_stacks.iter().map(|s| (s.node, s)).collect();
+    let old_layouts: HashMap<_, _> = before.layout_records.iter().map(|r| (r.node, r)).collect();
+    let new_layouts: HashMap<_, _> = after.layout_records.iter().map(|r| (r.node, r)).collect();
     old_stacks
         .keys()
         .chain(new_stacks.keys())
+        .chain(old_layouts.keys())
+        .chain(new_layouts.keys())
         .copied()
         .find(|node| {
-            old_stacks.get(node) != new_stacks.get(node) && blocked(*node, EditIntent::Edit)
+            (old_stacks.get(node) != new_stacks.get(node)
+                || old_layouts.get(node) != new_layouts.get(node))
+                && blocked(*node, EditIntent::Edit)
         })
 }
 
-/// 잠금 거부를 처음 일으킨 입력 위치. 거부 경로에서만 앞에서부터 command를 하나씩 더 적용하며 같은 검사를 다시
-/// 합니다. 같은 노드나 조상을 가리키는 무관한 앞 command를 지목하지 않습니다. 찾지 못하면 입력 수입니다.
+/// Index of the command that first caused a rejection. Only the rejection path reopens the document and applies the
+/// commands one by one until `rejects` first holds (inside the save lock, so the prefix is not reapplied each time).
+/// Returns the command count if none is found.
+fn first_rejected(
+    snapshot: &crate::snapshot::ProjectSnapshot,
+    document: StableId,
+    commands: &[Command],
+    mut rejects: impl FnMut(&mut DocumentState, &CommandTransaction) -> bool,
+) -> usize {
+    let Ok(model) = snapshot.document_model(document) else {
+        return 0;
+    };
+    let mut state = DocumentState::new(model);
+    commands
+        .iter()
+        .position(|command| {
+            let transaction = CommandTransaction {
+                id: command_id(document, std::slice::from_ref(command)),
+                origin: CommandOrigin::User,
+                requests: vec![CommandRequest::new(state.revision(), command.clone())],
+            };
+            rejects(&mut state, &transaction)
+        })
+        .unwrap_or(commands.len())
+}
+
+/// Input that first caused a lock rejection ([`first_rejected`]). Does not blame an unrelated earlier command that names
+/// the same node or an ancestor.
 fn locked_input(
     snapshot: &crate::snapshot::ProjectSnapshot,
     document: StableId,
     before: &stellar_document::records::DocumentRecords,
     commands: &[Command],
 ) -> usize {
-    (1..=commands.len())
-        .find(|&end| {
-            let Ok(model) = snapshot.document_model(document) else {
-                return true;
-            };
-            let mut state = DocumentState::new(model);
-            let transaction = CommandTransaction {
-                id: command_id(document, &commands[..end]),
-                origin: CommandOrigin::User,
-                requests: commands[..end]
-                    .iter()
-                    .cloned()
-                    .map(|command| CommandRequest::new(DocumentRevision(0), command))
-                    .collect(),
-            };
-            if state.execute_transaction(&transaction).is_err() {
-                return true;
-            }
-            state.into_model().to_records().map_or(true, |mut after| {
+    first_rejected(snapshot, document, commands, |state, transaction| {
+        state.execute_transaction(transaction).is_err()
+            || state.model().to_records().map_or(true, |mut after| {
                 after.sort_canonical();
                 locked_change(before, &after).is_some()
             })
-        })
-        .map_or(commands.len(), |end| end - 1)
+    })
 }
 
 /// 이 프로젝트의 활성 에이전트 lease(ADR-0146 결정 3). 잠금 정책이 없으면(merge driver 임시 경로) 빈 목록입니다.
@@ -1042,32 +1060,16 @@ fn project_leases(
         .map_err(|error| ApplyError::Lock(crate::lock::coordinator_error(error)))
 }
 
-/// lease 거부를 처음 일으킨 입력 위치. 거부 경로에서만 앞에서부터 command를 하나씩 더 적용하며 같은 판정을 다시
-/// 합니다([`locked_input`]과 같은 방식). 찾지 못하면 command 수입니다.
+/// Input that first caused a lease rejection ([`first_rejected`]).
 fn leased_input(
     snapshot: &crate::snapshot::ProjectSnapshot,
     document: StableId,
     commands: &[Command],
     leases: &LeaseTable,
 ) -> usize {
-    (1..=commands.len())
-        .find(|&end| {
-            let Ok(model) = snapshot.document_model(document) else {
-                return true;
-            };
-            let mut state = DocumentState::new(model);
-            let transaction = CommandTransaction {
-                id: command_id(document, &commands[..end]),
-                origin: CommandOrigin::User,
-                requests: commands[..end]
-                    .iter()
-                    .cloned()
-                    .map(|command| CommandRequest::new(DocumentRevision(0), command))
-                    .collect(),
-            };
-            execute_leased(&mut state, &transaction, leases).is_err()
-        })
-        .map_or(commands.len(), |end| end - 1)
+    first_rejected(snapshot, document, commands, |state, transaction| {
+        execute_leased(state, transaction, leases).is_err()
+    })
 }
 
 /// command id: 요청 내용 canonical bytes의 content hash 앞 16바이트(결정론적, 저장하지 않음).
@@ -1182,7 +1184,11 @@ pub fn apply(
                 .is_some_and(|lock| stellar_commands::lock::EditIntent::Duplicate.blocked_by(lock));
             if locked {
                 return Err(ApplyError::Rejected {
-                    index,
+                    // One input can expand to several commands, so report the input index.
+                    index: origins
+                        .get(index)
+                        .copied()
+                        .unwrap_or(request.commands.len()),
                     reason: format!("잠긴 노드 {}는 복제할 수 없습니다", duplicate.source),
                 });
             }
@@ -1773,6 +1779,15 @@ mod tests {
         )
         .unwrap();
         let cases: Vec<(&str, Vec<CommandInput>, usize)> = vec![
+            (
+                "locked frame layout",
+                vec![CommandInput::SetLayoutProperty {
+                    node: t.p,
+                    property: "display".into(),
+                    value: "flex".into(),
+                }],
+                0,
+            ),
             ("잠긴 node 이름", vec![rename(t.p)], 0),
             (
                 "잠긴 조상 아래 손자 이름",

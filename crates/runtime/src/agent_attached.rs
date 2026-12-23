@@ -21,6 +21,7 @@ use stellar_agent_protocol::catalog::tools::{listed_tools, EnabledNamespaces, To
 use stellar_agent_protocol::host::{AttachedHost, HostRefusal};
 use stellar_agent_protocol::outcome::ResultKind;
 use stellar_agent_protocol::permission::Permission;
+use stellar_commands::id::CommandId;
 
 use crate::agent_edit::AgentEditError;
 use crate::agent_io::{AgentIo, AgentIoError, AgentRequest, AgentTicket};
@@ -95,6 +96,21 @@ impl AppAgentHost {
                 bound.mode = Some(mode);
             }
         }
+    }
+}
+
+impl AppAgentHost {
+    /// Ends the connection's session and removes the binding. The request survives a full queue
+    /// ([`AgentIo::submit_disconnected`]).
+    pub(crate) fn disconnect(
+        &mut self,
+        connection: AgentConnection,
+        entry_id: CommandId,
+    ) -> Result<AgentTicket, HostRefusal> {
+        let bound = self.connections.remove(&connection).ok_or(UNBOUND)?;
+        self.io
+            .submit_disconnected(bound.window, bound.session, entry_id)
+            .map_err(|error| refusal(&error))
     }
 }
 

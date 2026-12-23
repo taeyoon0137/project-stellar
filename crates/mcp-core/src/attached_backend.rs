@@ -26,8 +26,10 @@
 use std::fmt;
 
 use crate::attached::{attached_tools, AttachedLink, LinkTransport};
+use crate::catalog::scope::check_argument_keys;
 use crate::catalog::tools::descriptor;
 use crate::failure::{fail, ResultKind};
+use crate::headless::{check_fields, Failure};
 use crate::json::JsonValue;
 use crate::jsonrpc::{codes, RpcError};
 
@@ -69,11 +71,9 @@ impl AttachedBackend {
         }
     }
 
-    /// `tools/list`: link가 처리하는 편집 tool. params는 비어 있어야 합니다(page 없음).
+    /// `tools/list`: the edit tools the link handles. Params must be empty apart from `_meta` (there are no pages).
     pub fn list(&self, params: Option<&JsonValue>) -> Result<JsonValue, RpcError> {
-        if params.is_some_and(|p| p.as_object().is_none_or(|fields| !fields.is_empty())) {
-            return Err(malformed("tools/list params는 비어 있어야 합니다"));
-        }
+        check_fields(params, &[])?;
         Ok(JsonValue::object(vec![(
             "tools",
             JsonValue::Array(attached_tools().into_iter().map(descriptor).collect()),
@@ -82,23 +82,18 @@ impl AttachedBackend {
 
     /// `tools/call`: 편집 tool 하나를 앱에 보내고 앱 판정을 결과로 돌려줍니다.
     pub fn call(&mut self, params: Option<&JsonValue>) -> Result<JsonValue, RpcError> {
-        let params = params
-            .filter(|p| {
-                p.as_object().is_some_and(|fields| {
-                    fields
-                        .iter()
-                        .all(|(key, _)| key == "name" || key == "arguments")
-                })
-            })
-            .ok_or_else(|| malformed("tools/call params는 name·arguments만 받습니다"))?;
-        let name = params
+        check_fields(params, &["name", "arguments"])?;
+        let params =
+            params.ok_or_else(|| malformed("tools/call params는 name·arguments만 받습니다"))?;
+        let tool = params
             .get("name")
             .and_then(JsonValue::as_str)
-            .filter(|name| attached_tools().iter().any(|tool| tool.name == *name))
+            .and_then(|name| attached_tools().into_iter().find(|tool| tool.name == name))
             .ok_or_else(|| fail(ResultKind::UnknownTool, "제공하지 않는 tool입니다"))?;
         let empty = JsonValue::Object(Vec::new());
         let args = params.get("arguments").unwrap_or(&empty);
-        self.link.call_tool(name, args).unwrap_or_else(|| {
+        check_argument_keys(tool, args).map_err(|error| error.failure())?;
+        self.link.call_tool(tool.name, args).unwrap_or_else(|| {
             Err(fail(
                 ResultKind::Internal,
                 "attached 목록과 구현이 다릅니다",

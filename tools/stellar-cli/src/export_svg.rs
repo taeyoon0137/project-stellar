@@ -27,9 +27,16 @@ fn error(error: ViewSvgError, path: &str) -> CliError {
         ViewSvgError::Write(_) => {
             CliError::new(ExitStatus::Failure, "svg-write-failed", message).with_context(path)
         }
-        ViewSvgError::Save { .. } => {
-            CliError::new(ExitStatus::CantCreate, "svg-save-failed", message).with_context(path)
-        }
+        // stdout JSON carries no paths, so the output path goes to stderr.
+        ViewSvgError::Save {
+            path: target,
+            error,
+        } => CliError::new(
+            ExitStatus::CantCreate,
+            "svg-save-failed",
+            format!("SVG를 저장하지 못했습니다: {error}"),
+        )
+        .with_context(target.display().to_string()),
     }
 }
 

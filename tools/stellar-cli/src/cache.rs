@@ -140,6 +140,25 @@ fn parse_cleanup(rest: &[String]) -> Option<JournalCleanup> {
     }
 }
 
+/// Exit status and code of a command error, shared by every subcommand.
+fn command_error(error: CacheCommandError, project: &str) -> CliError {
+    let message = error.to_string();
+    match error {
+        CacheCommandError::Lock(e) => crate::project_cmds::lock_error(&e),
+        CacheCommandError::Path(kind) => {
+            CliError::new(ExitStatus::from_io_kind(kind), "path", message)
+        }
+        // Nothing is written, to keep edits that exist only in the cache. The user can choose `--discard-cache-edits`.
+        CacheCommandError::Cache(CacheError::CacheAhead(_)) => {
+            CliError::new(ExitStatus::DataErr, "cache-ahead", message)
+        }
+        CacheCommandError::Observe(_) | CacheCommandError::Cache(_) => {
+            CliError::new(ExitStatus::Failure, "cache-error", message)
+        }
+    }
+    .with_context(project)
+}
+
 /// `cache` 명령을 실행합니다.
 pub fn run(args: &[String]) -> Result<Success, CliError> {
     let usage = || CliError::usage(USAGE);
@@ -147,10 +166,7 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         if operation == "clean-journal" && !project.starts_with("--") {
             let cleanup = parse_cleanup(rest).ok_or_else(usage)?;
             let report = git_cache::clean_journal(std::path::Path::new(project), &cleanup)
-                .map_err(|error| {
-                    CliError::new(ExitStatus::Failure, "cache-error", error.to_string())
-                        .with_context(project.clone())
-                })?;
+                .map_err(|error| command_error(error, project))?;
             return Ok(Success {
                 result: JsonValue::object(vec![
                     ("operation", JsonValue::string("clean-journal")),
@@ -163,23 +179,7 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
     }
     let (operation, convert, project) = parse(args).ok_or_else(usage)?;
     let root = std::path::Path::new(project);
-    let fail = |error: CacheCommandError| {
-        let message = error.to_string();
-        match error {
-            CacheCommandError::Lock(e) => crate::project_cmds::lock_error(&e),
-            CacheCommandError::Path(kind) => {
-                CliError::new(ExitStatus::from_io_kind(kind), "path", message)
-            }
-            // cache에만 있는 편집을 지키려고 쓰지 않음: 사용자가 `--discard-cache-edits`로 고를 데이터 상태입니다.
-            CacheCommandError::Cache(CacheError::CacheAhead(_)) => {
-                CliError::new(ExitStatus::DataErr, "cache-ahead", message)
-            }
-            CacheCommandError::Observe(_) | CacheCommandError::Cache(_) => {
-                CliError::new(ExitStatus::Failure, "cache-error", message)
-            }
-        }
-        .with_context(project.clone())
-    };
+    let fail = |error: CacheCommandError| command_error(error, project);
     let lock = || -> Result<stellar_ops::lock::LockPolicy, CliError> {
         Ok(stellar_ops::lock::LockPolicy::Required {
             dir: stellar_ops::lock::default_lock_dir()

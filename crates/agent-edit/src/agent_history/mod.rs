@@ -601,8 +601,10 @@ impl AgentEditSessions {
             AgentGroupOutcome::Completed,
         )
         .map_err(SessionError::History)?;
-        ctx.leases.release(lease).map_err(SessionError::Lease)?;
+        // `release` drops the lease from the list even when it fails. A lease left in the session would reject every new
+        // completion and edit until the session ends, so clear it first (the edit is already committed above).
         slot.lease = None;
+        ctx.leases.release(lease).map_err(SessionError::Lease)?;
         Ok(CompletedEdit {
             lease,
             history_sequence: sequence,

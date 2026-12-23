@@ -870,7 +870,8 @@ impl LayoutLonghand {
                             message: "repeat()는 1 이상 정수 반복만 받습니다".into(),
                         })?;
                         let inner = split_tracks(inner.trim())?;
-                        if count == 0 || inner.is_empty() || count * inner.len() > MAX_TRACKS {
+                        // The repeat count comes from source or pasted text. Divide, because a product could overflow to 0.
+                        if count == 0 || inner.is_empty() || count > MAX_TRACKS / inner.len() {
                             return Err(LayoutValueError::invalid(
                                 "repeat() 반복 수가 범위 밖입니다",
                             ));
@@ -890,7 +891,13 @@ impl LayoutLonghand {
                 if tracks.is_empty() {
                     return Err(LayoutValueError::invalid("track이 비어 있습니다"));
                 }
-                Ok(LayoutValue::Tracks(tracks))
+                // Sources and commands store the canonical text with `repeat()` expanded and read it back under the
+                // same input limit. Reject text that cannot be stored, as [`Self::accepts`] does.
+                let tracks = LayoutValue::Tracks(tracks);
+                if format_value(&tracks).len() > value::MAX_INPUT_LEN {
+                    return Err(LayoutValueError::invalid("펼친 track 목록이 너무 깁니다"));
+                }
+                Ok(tracks)
             }
         }
     }
@@ -1539,6 +1546,13 @@ mod tests {
             (LayoutLonghand::GridTemplateRows, "repeat(auto-fill, 10px)"),
             (LayoutLonghand::GridTemplateRows, "repeat(0, 10px)"),
             (LayoutLonghand::GridTemplateRows, "repeat(300, 10px)"),
+            // The repeat count times the track count passes 2^64 and would wrap to 0.
+            (
+                LayoutLonghand::GridTemplateRows,
+                "repeat(9223372036854775808, 1px 1px)",
+            ),
+            // Neither storage nor a command can read back the expanded canonical text (399 characters).
+            (LayoutLonghand::GridTemplateRows, "repeat(100, 1fr)"),
         ];
         for (longhand, input) in cases {
             assert!(longhand.parse(input).is_err(), "{longhand} {input}은 거부");

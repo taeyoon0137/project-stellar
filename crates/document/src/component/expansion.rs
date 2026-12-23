@@ -31,6 +31,10 @@ use crate::records::NodePayload;
 /// 인스턴스 중첩 깊이 상한(문서 depth ≤ 64 정책과 같은 값).
 pub const MAX_INSTANCE_NESTING: usize = 64;
 
+/// Maximum number of virtual nodes in one expanded instance (same as the web export frame limit).
+/// Small definitions that contain each other several times multiply when expanded.
+pub const MAX_INSTANCE_NODES: usize = 16_384;
+
 /// scene node별 canonical payload bytes(종류별 codec이 해석).
 pub type ScenePayloads = BTreeMap<StableId, Vec<u8>>;
 
@@ -68,6 +72,8 @@ pub enum ExpansionError {
         /// 시도한 깊이.
         depth: usize,
     },
+    /// The expanded subtree exceeds [`MAX_INSTANCE_NODES`].
+    TooManyNodes,
     /// id가 이 expansion에 속하지 않습니다.
     NotInExpansion {
         /// 요청 id.
@@ -103,6 +109,10 @@ impl fmt::Display for ExpansionError {
             ExpansionError::NestingTooDeep { depth } => write!(
                 f,
                 "인스턴스 중첩 깊이 {depth}가 상한 {MAX_INSTANCE_NESTING}을 넘습니다"
+            ),
+            ExpansionError::TooManyNodes => write!(
+                f,
+                "인스턴스를 펼친 node 수가 상한 {MAX_INSTANCE_NODES}을 넘습니다"
             ),
             ExpansionError::NotInExpansion { id } => {
                 write!(f, "{id:?}는 이 expansion에 속하지 않습니다")
@@ -704,6 +714,7 @@ impl<'a> InstanceExpansion<'a> {
                 if node.kind == NodeKind::ComponentInstance {
                     let nested = self.nested_entry(entry, *source)?;
                     self.check_nesting(instances, nested)?;
+                    Self::check_slots(*source, &self.nested_payload(entry, *source)?, nested)?;
                     let mut chain = instances.clone();
                     chain.push(*source);
                     return Ok(vec![ExpandedNodeId::virtual_node(
@@ -728,6 +739,7 @@ impl<'a> InstanceExpansion<'a> {
                 let fields = self.owned_fields(*node)?;
                 if fields.kind == NodeKind::ComponentInstance {
                     let entry = self.scene_entry(*node)?;
+                    Self::check_slots(*node, &*self.scene_payload(*node)?, entry)?;
                     return Ok(vec![ExpandedNodeId::virtual_node(
                         vec![*node],
                         entry.definition().root.id(),
@@ -741,6 +753,26 @@ impl<'a> InstanceExpansion<'a> {
                     .collect())
             }
         }
+    }
+
+    /// Rejects overrides for Slots the definition does not declare. Their content has no place to go.
+    fn check_slots(
+        node: StableId,
+        payload: &ComponentInstancePayload,
+        entry: &ComponentEntry,
+    ) -> Result<(), ExpansionError> {
+        if payload
+            .slot_overrides()
+            .any(|(slot, _)| entry.slot(slot).is_none())
+        {
+            return Err(ExpansionError::Payload {
+                node,
+                error: InstancePayloadError::Malformed {
+                    reason: "정의가 선언하지 않은 slot override",
+                },
+            });
+        }
+        Ok(())
     }
 
     /// nested 인스턴스로 내려가기 전 재귀·깊이 검사.
@@ -844,12 +876,18 @@ impl<'a> InstanceExpansion<'a> {
     }
 
     /// 가상 subtree 전체를 root부터 전위 순회한 id 목록.
+    ///
+    /// Returns [`ExpansionError::TooManyNodes`] as soon as visited and queued nodes exceed
+    /// [`MAX_INSTANCE_NODES`].
     pub fn walk(&self) -> Result<Vec<ExpandedNodeId>, ExpansionError> {
         let mut out = Vec::new();
         let mut stack = vec![self.root()];
         while let Some(id) = stack.pop() {
             let children = self.children(&id)?;
             out.push(id);
+            if out.len() + stack.len() + children.len() > MAX_INSTANCE_NODES {
+                return Err(ExpansionError::TooManyNodes);
+            }
             stack.extend(children.into_iter().rev());
         }
         Ok(out)
@@ -973,6 +1011,26 @@ mod tests {
                 ExpandedNodeId::Owned(node) => (0, node),
             })
             .collect()
+    }
+
+    #[test]
+    fn nested_instance_rejects_an_undeclared_slot() {
+        use crate::component::definition::ComponentSlotId;
+        use crate::component::instance::SlotOverride;
+
+        let mut library = library();
+        let outer = ComponentRef::new(stable(1));
+        let mut nested = ComponentInstancePayload::new(ComponentRef::new(stable(2)));
+        nested.set_slot_override(ComponentSlotId::new(stable(99)), SlotOverride::empty());
+        library
+            .entry_mut(outer)
+            .unwrap()
+            .tree_mut()
+            .set_payload(stable(101), nested.encode());
+        let (columns, payloads) = scene(ComponentInstancePayload::new(outer));
+        let index = SceneIndex::build(&columns, &payloads);
+        let expansion = InstanceExpansion::new(&library, &index, stable(1001)).unwrap();
+        assert!(expansion.walk().is_err());
     }
 
     #[test]

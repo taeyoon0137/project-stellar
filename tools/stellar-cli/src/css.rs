@@ -53,7 +53,7 @@ fn read_text(source: &str) -> Result<String, CliError> {
     };
     result.map_err(|e| {
         CliError::new(
-            ExitStatus::NoInput,
+            ExitStatus::from_io_kind(e.kind()),
             "input-unreadable",
             format!("선언 블록을 읽지 못했습니다: {e}"),
         )

@@ -446,12 +446,9 @@ impl Generator<'_> {
                 matrix_finding("grid-column-start", "grid-placement", reason),
             );
         }
-        let rows = plan
-            .cells
-            .iter()
-            .map(|cell| cell.row as usize + 1)
-            .max()
-            .unwrap_or(0);
+        // `column(at:)` and `row(at:)` are called per track below, so an empty grid still emits one row. Without rows there
+        // are no columns either.
+        let rows = plan.rows.len().max(1);
         let columns = plan.columns.len();
         let mut names = Vec::new();
         for (position, cell) in plan.cells.iter().enumerate() {
@@ -460,12 +457,12 @@ impl Generator<'_> {
             names.push(name);
         }
         let mut grid_rows = Vec::new();
+        // Cells are sorted by row.
+        let mut cells = plan.cells.iter().zip(&names).peekable();
         for row in 0..rows {
             let mut items = vec!["NSGridCell.emptyContentView".to_string(); columns];
-            for (cell, name) in plan.cells.iter().zip(&names) {
-                if cell.row as usize == row {
-                    items[cell.column as usize] = name.clone();
-                }
+            while let Some((cell, name)) = cells.next_if(|(cell, _)| cell.row as usize == row) {
+                items[cell.column as usize] = name.clone();
             }
             grid_rows.push(format!("[{}]", items.join(", ")));
         }

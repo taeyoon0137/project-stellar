@@ -152,7 +152,7 @@ pub fn export_native(
         diagnostics: web
             .diagnostics
             .iter()
-            .filter(|d| d.code != "fixed-free-frame-only")
+            .filter(|d| !matches!(d.code, "fixed-free-frame-only" | "css-layout-scope"))
             .cloned()
             .collect(),
     };
@@ -229,13 +229,24 @@ pub fn export_native(
                         format_length(style.translation.0),
                     );
                     replace(&mut declarations, "top", format_length(style.translation.1));
+                    // Explicit insets on a freely placed child are ignored, as in Web output and on the canvas
+                    // (`ignored-free-inset`).
+                    replace(&mut declarations, "right", "auto".to_string());
+                    replace(&mut declarations, "bottom", "auto".to_string());
                 }
                 Placement::Inset => {
                     replace(&mut declarations, "position", "absolute".to_string());
                     translation = style.translation;
                 }
                 Placement::Flow => translation = style.translation,
-                Placement::Root => {}
+                // The exported root has no parent, so its explicit position is ignored, as in Web output
+                // (`ignored-root-item-longhand`).
+                Placement::Root => {
+                    replace(&mut declarations, "position", "relative".to_string());
+                    for inset in ["top", "right", "bottom", "left"] {
+                        replace(&mut declarations, inset, "auto".to_string());
+                    }
+                }
             }
             if !style.linear_identity {
                 note(

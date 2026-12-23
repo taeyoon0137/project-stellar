@@ -318,6 +318,51 @@ fn io_thread_queues_validated_requests_without_writing_the_document() {
 }
 
 #[test]
+fn disconnect_survives_a_full_document_queue() {
+    let f = app("agent-io-disconnect");
+    let io = f.app.agent_io();
+    let started = io.submit(
+        f.window,
+        AgentRequest::Start {
+            session: session(),
+            origin: SessionOrigin::ExternalClient,
+            name: "client".into(),
+        },
+    );
+    assert!(reply(started.unwrap()).is_ok());
+    let release = block_document_thread(&f.app);
+    while f.app.with_agent_edit(f.window, |_| ()).is_ok() {}
+    assert_eq!(
+        io.submit_disconnected(f.window, session(), command_id(2))
+            .unwrap_err(),
+        AgentIoError::Busy
+    );
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    let window = f.window;
+    loop {
+        let mut active = f
+            .app
+            .job_publisher()
+            .try_submit(SubmitOptions::input(), move |ctx| {
+                ctx.app_sessions_mut().windows[&window]
+                    .agent
+                    .sessions()
+                    .is_active(session())
+            })
+            .unwrap();
+        if active.wait_timeout(WAIT).unwrap() == Some(false) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session must end once the queue has room"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn in_flight_limit_returns_busy_without_waiting() {
     // 검증 기준(XXIX.3.4 코어): 넘치면 busy를 바로 돌려줍니다. 이미 접수한 요청은 버리지 않습니다.
     let f = app("agent-io-busy");
@@ -331,11 +376,21 @@ fn in_flight_limit_returns_busy_without_waiting() {
     let first = io.submit(f.window, start.clone()).unwrap();
     assert_eq!(io.in_flight(), 1);
     assert_eq!(io.submit(f.window, start).unwrap_err(), AgentIoError::Busy);
+    let closing = io
+        .submit(
+            f.window,
+            AgentRequest::Disconnected {
+                session: session(),
+                entry_id: command_id(8),
+            },
+        )
+        .unwrap();
     release.send(()).unwrap();
     assert_eq!(
         reply(first),
         Ok(AgentReply::Started(ConnectionApproval::Pending))
     );
+    assert!(matches!(reply(closing), Ok(AgentReply::Ended(Some(_)))));
     assert_eq!(io.in_flight(), 0, "처리한 요청은 자리를 돌려줍니다");
     // 모르는 창은 document thread에서 거부합니다.
     let unknown = io

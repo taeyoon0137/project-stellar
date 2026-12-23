@@ -32,10 +32,11 @@ use stellar_core_types::revision::DocumentRevision;
 use stellar_document::model::DocumentModel;
 
 use crate::agent_batch::{
-    fingerprint, record_key, AgentBatchId, AgentBatchRecord, ValueFingerprint,
+    fingerprint, is_context_path, record_key, AgentBatchId, AgentBatchRecord, ValueFingerprint,
 };
 use crate::change::node_keys;
 use crate::command::Command;
+use crate::context::{ContextEdit, CONTEXT_KEY_PATH};
 use crate::id::{CommandId, CommandOrigin};
 use crate::request::CommandRequest;
 use crate::state::DocumentState;
@@ -179,11 +180,14 @@ impl fmt::Display for RevertError {
 
 impl std::error::Error for RevertError {}
 
-/// 문서 레코드 사본(승인 전 미리보기와 같은 방식, 원본은 읽기만 함).
+/// Copies the document the way the approval preview does, only reading the original. Also carries state outside the
+/// records (Component Context, active style defaults) so that Context inverses and definition fingerprints match it.
 pub fn scratch_copy(state: &DocumentState) -> Result<DocumentState, String> {
     let mut records = state.model().to_records().map_err(|e| e.to_string())?;
     records.sort_canonical();
-    let (copy, _) = DocumentModel::from_records(records).map_err(|e| format!("{e:?}"))?;
+    let (mut copy, _) = DocumentModel::from_records(records).map_err(|e| format!("{e:?}"))?;
+    copy.replace_context(state.model().context().clone());
+    copy.replace_style_defaults(state.model().style_defaults_state().clone());
     Ok(DocumentState::with_revision(copy, state.revision()))
 }
 
@@ -249,6 +253,7 @@ fn classify(
         }
         let owner = batch.owners.get(path).copied().unwrap_or(path.root());
         let kind = if *recorded != ValueFingerprint::Absent
+            && !is_context_path(path)
             && !model.contains(owner)
             && !is_definition_id(model, owner)
         {
@@ -257,6 +262,44 @@ fn classify(
             ConflictKind::ChangedLater
         };
         out.insert(path.clone(), (kind, included(path)));
+    }
+    // Undoing a created Context key also deletes everything that uses it, so uses this batch did not leave behind
+    // are later edits of that key.
+    let unchanged = |path: PropertyPath| {
+        batch
+            .fingerprints
+            .get(&path)
+            .is_some_and(|recorded| batch.current(model, &path) == *recorded)
+    };
+    let context = model.context();
+    for request in &batch.inverse.requests {
+        let Command::EditContext(command) = &request.command else {
+            continue;
+        };
+        let ContextEdit::DeleteKey { key } = &command.edit else {
+            continue;
+        };
+        let member = |owner: StableId| {
+            PropertyPath::with_keys(owner, vec![CONTEXT_KEY_PATH])
+                .with_key_segment(&key.to_string())
+        };
+        let used_later = context
+            .provisions_of(*key)
+            .map(|provision| provision.value_path())
+            .chain(
+                context
+                    .all_requirements()
+                    .chain(context.all_slot_keys())
+                    .filter(|(_, keys)| keys.contains(key))
+                    .map(|(owner, _)| member(owner)),
+            )
+            .any(|path| !unchanged(path));
+        if used_later {
+            let path = PropertyPath::with_keys(*key, vec![CONTEXT_KEY_PATH]);
+            let chosen = included(&path);
+            out.entry(path)
+                .or_insert((ConflictKind::ChangedLater, chosen));
+        }
     }
     let moved = moved_by(batch);
     for created in &batch.created {

@@ -13,10 +13,12 @@
 //! - **확정 크기**(definite): 명시 `<length>`이거나 채움이면서 부모의 같은 축이 확정인 경우, 그리고 root 폭(viewport)
 //!   입니다. 확정이 아닌 축에서 자식을 채우는 container는 플랫폼 이상(ideal) 크기를 쓰도록 고정합니다(SwiftUI
 //!   `fixedSize`, Compose `IntrinsicSize.Max`). CSS의 line cross 크기·shrink-to-fit과 같은 결과입니다.
-//! - **grid 배치**([`GridPlan`]): 모든 item이 자동 배치이거나 모든 item이 양 축 시작 line을 명시한 경우만 칸 좌표를
-//!   정합니다. 둘이 섞이거나 음수 line·row span이면 배치 규칙을 다시 구현하지 않고 Unsupported로 진단한 뒤 문서
-//!   순서 자동 배치로 냅니다.
+//! - **Grid placement** ([`GridPlan`]): cell coordinates are kept only when every item is auto-placed or every item sets
+//!   its start line on both axes. Mixed placement, negative lines, row spans, overlapping cells and grids beyond the
+//!   layout engine limits are reported as Unsupported and emitted in document order instead.
 
+use stellar_layout::grid::MAX_GRID_CELLS;
+use stellar_layout::input::MAX_GRID_TRACKS;
 use stellar_layout::style::{
     ContentAlignment, Display, FlexBasis, FlexDirection, GridAutoFlow, GridLine, ItemAlignment,
     LayoutStyle, MaxTrackSize, MinTrackSize, Position, SelfAlignment, Size, TrackSize,
@@ -145,17 +147,37 @@ pub(crate) struct GridCell {
     pub column_span: u16,
 }
 
+impl GridCell {
+    /// Zero-based column after the last one this cell occupies.
+    pub(crate) fn end_column(self) -> usize {
+        self.column as usize + self.column_span as usize
+    }
+}
+
 /// grid 배치 계획.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GridPlan {
     /// 열 track(명시 track 뒤에 `grid-auto-columns`로 채운 암시 track).
     pub columns: Vec<TrackSize>,
-    /// 행 track.
+    /// Row tracks, including explicit rows without items. The output row count is this length, not that of `cells`.
     pub rows: Vec<TrackSize>,
     /// 칸(행 → 열 순).
     pub cells: Vec<GridCell>,
     /// 배치를 정하지 못해 문서 순서 자동 배치로 대신한 이유.
     pub fallback: Option<&'static str>,
+}
+
+impl GridPlan {
+    /// Cells of each output row in column order. Rows without items are empty.
+    pub(crate) fn cells_by_row(&self) -> impl Iterator<Item = &[GridCell]> {
+        let mut rest = self.cells.as_slice();
+        (0..self.rows.len()).map(move |row| {
+            let end = rest.partition_point(|cell| cell.row as usize <= row);
+            let (cells, tail) = rest.split_at(end);
+            rest = tail;
+            cells
+        })
+    }
 }
 
 /// 축별 채움.
@@ -407,7 +429,7 @@ pub(crate) fn analyze(ir: &CodegenIr) -> Analysis {
 }
 
 fn track_list(template: &[TrackSize], auto: &[TrackSize], count: usize) -> Vec<TrackSize> {
-    let mut tracks = template.to_vec();
+    let mut tracks = template[..template.len().min(count)].to_vec();
     let mut repeat = auto.iter().cycle();
     while tracks.len() < count {
         tracks.push(*repeat.next().unwrap_or(&TrackSize::AUTO));
@@ -430,10 +452,21 @@ const GRID_AUTO_SPAN: &str =
     "자동 배치 item의 열 span은 줄 넘김 배치 규칙을 다시 구현하지 않고 span 1로 냅니다";
 const GRID_LINES: &str =
     "음수 line, row span, 끝 line만 명시한 배치는 대상 grid API로 낼 수 없어 문서 순서 자동 배치로 냅니다";
+const GRID_OVERLAP: &str =
+    "칸이 겹치는 배치는 대상 grid API로 낼 수 없어 문서 순서 자동 배치로 냅니다";
+const GRID_TOO_LARGE: &str =
+    "track이나 cell 수가 layout engine 상한을 넘는 grid는 빈 칸을 모두 낼 수 없어 문서 순서 자동 배치로 냅니다";
+
+/// Whether a grid of this size stays within the layout engine limits on each axis and in total.
+fn grid_fits(columns: usize, rows: usize) -> bool {
+    columns <= MAX_GRID_TRACKS
+        && rows <= MAX_GRID_TRACKS
+        && columns.saturating_mul(rows) <= MAX_GRID_CELLS
+}
 
 fn grid_plan(ir: &CodegenIr, grid: &LayoutStyle, flow: &[u32]) -> GridPlan {
-    let explicit_columns = grid.grid_template_columns.len().max(1);
-    let explicit_rows = grid.grid_template_rows.len();
+    let mut explicit_columns = grid.grid_template_columns.len().max(1);
+    let mut explicit_rows = grid.grid_template_rows.len();
     let explicit = |s: &LayoutStyle| {
         matches!(s.grid_column_start, GridLine::Line(_))
             || matches!(s.grid_row_start, GridLine::Line(_))
@@ -450,6 +483,12 @@ fn grid_plan(ir: &CodegenIr, grid: &LayoutStyle, flow: &[u32]) -> GridPlan {
             && matches!(s.grid_row_start, GridLine::Auto)
             && matches!(s.grid_row_end, GridLine::Auto | GridLine::Span(1))
     });
+    // Occupied (columns, rows), at least `minimum`. Span ends can exceed u16, so they are added as usize.
+    let extent = |minimum: (usize, usize), cells: &[GridCell]| -> (usize, usize) {
+        cells.iter().fold(minimum, |n, c| {
+            (n.0.max(c.end_column()), n.1.max(c.row as usize + 1))
+        })
+    };
     let mut fallback = None;
     let mut cells = Vec::new();
     if all_explicit {
@@ -475,6 +514,18 @@ fn grid_plan(ir: &CodegenIr, grid: &LayoutStyle, flow: &[u32]) -> GridPlan {
                 }
             }
         }
+        cells.sort_by_key(|cell| (cell.row, cell.column));
+        let overlaps = |pair: &[GridCell]| {
+            pair[0].row == pair[1].row && pair[0].end_column() > pair[1].column as usize
+        };
+        if fallback.is_none() {
+            let (columns, rows) = extent((explicit_columns, explicit_rows), &cells);
+            if cells.windows(2).any(overlaps) {
+                fallback = Some(GRID_OVERLAP);
+            } else if !grid_fits(columns, rows) {
+                fallback = Some(GRID_TOO_LARGE);
+            }
+        }
     } else if !all_auto {
         // 명시 line이 하나도 없으면 섞인 것이 아니라 자동 배치의 row span입니다.
         fallback = Some(if styles.iter().any(|s| explicit(s)) {
@@ -487,11 +538,30 @@ fn grid_plan(ir: &CodegenIr, grid: &LayoutStyle, flow: &[u32]) -> GridPlan {
         // 문서 순서 자동 배치(span 1).
         cells.clear();
         let column_flow = grid.grid_auto_flow == GridAutoFlow::Column;
-        let lanes = if column_flow {
+        let mut lanes = if column_flow {
             explicit_rows.max(1)
         } else {
             explicit_columns
         };
+        let used = |lanes: usize| {
+            let (major, minor) = (flow.len().div_ceil(lanes), flow.len().min(lanes));
+            if column_flow {
+                (major, minor)
+            } else {
+                (minor, major)
+            }
+        };
+        let (columns, rows) = used(lanes);
+        if !grid_fits(columns.max(explicit_columns), rows.max(explicit_rows)) {
+            fallback = Some(GRID_TOO_LARGE);
+            if !grid_fits(columns, rows) {
+                // Square lanes hold every IR node (`MAX_IR_NODES`) within the limits.
+                lanes = MAX_GRID_CELLS.isqrt();
+            }
+            // Keep only the tracks that hold items.
+            (explicit_columns, explicit_rows) = used(lanes);
+            explicit_columns = explicit_columns.max(1);
+        }
         for (position, (child, s)) in flow.iter().zip(&styles).enumerate() {
             let (major, minor) = (position / lanes, position % lanes);
             let span = if fallback.is_none() && !column_flow {
@@ -520,18 +590,7 @@ fn grid_plan(ir: &CodegenIr, grid: &LayoutStyle, flow: &[u32]) -> GridPlan {
         }
     }
     cells.sort_by_key(|cell| (cell.row, cell.column));
-    let column_count = cells
-        .iter()
-        .map(|c| (c.column + c.column_span) as usize)
-        .max()
-        .unwrap_or(0)
-        .max(explicit_columns);
-    let row_count = cells
-        .iter()
-        .map(|c| c.row as usize + 1)
-        .max()
-        .unwrap_or(0)
-        .max(explicit_rows);
+    let (column_count, row_count) = extent((explicit_columns, explicit_rows), &cells);
     GridPlan {
         columns: track_list(
             &grid.grid_template_columns,

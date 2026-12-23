@@ -45,7 +45,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use stellar_storage::hash::{ContentHash, ParseContentHashError};
 
 use crate::atomic_write::{
-    write_atomic_streamed, AtomicWriteError, NoopObserver, WriteObserver, WriteStage,
+    sync_parent_dir, write_atomic_streamed, AtomicWriteError, NoopObserver, WriteObserver,
+    WriteStage,
 };
 use crate::fs_guard::{is_symlink_refusal, open_read, FileIdentity, NoFollow};
 use crate::hash_stream::{hash_reader_with, StreamDigest, StreamHashError, STREAM_BUFFER_SIZE};
@@ -744,10 +745,17 @@ impl WriteObserver for DirGuard<'_> {
     }
 }
 
-/// 실제 디렉터리를 보장하고 그 identity를 돌려줍니다. 없으면 만들고(`create_dir`, 한 단계),
-/// symlink면 따라가지 않고 [`ImportError::SymlinkedAssetsDirectory`], 디렉터리가 아니면 I/O
-/// 오류입니다.
+/// Ensures a real directory and returns its identity. Creates it if missing (`create_dir`, one level) and always syncs
+/// the parent, which makes the directory entry durable. A symlink is not followed and yields
+/// [`ImportError::SymlinkedAssetsDirectory`]. Anything else that is not a directory is an I/O error.
 fn ensure_real_dir(path: &Path) -> Result<FileIdentity, ImportError> {
+    ensure_real_dir_with(path, sync_parent_dir)
+}
+
+fn ensure_real_dir_with(
+    path: &Path,
+    sync_parent: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<FileIdentity, ImportError> {
     let create_error = |e: std::io::Error| ImportError::io(ImportOperation::CreateDirectory, &e);
     let checked = match FileIdentity::lstat(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -769,6 +777,10 @@ fn ensure_real_dir(path: &Path) -> Result<FileIdentity, ImportError> {
     }
     if !metadata.is_dir() {
         return Err(create_error(std::io::Error::from(ErrorKind::NotADirectory)));
+    }
+    // An existing directory may come from an import whose sync failed or has not run yet.
+    if let Some(parent) = path.parent() {
+        sync_parent(parent).map_err(create_error)?;
     }
     Ok(identity)
 }
@@ -1030,6 +1042,21 @@ mod tests {
             outside,
             store,
         }
+    }
+
+    #[test]
+    fn retry_syncs_the_parent_of_an_existing_directory() {
+        let dir = TempDir::new("retry-sync");
+        let child = dir.path.join("assets");
+        for _ in 0..2 {
+            assert!(ensure_real_dir_with(&child, |parent| {
+                assert_eq!(parent, dir.path);
+                Err(std::io::Error::other("sync failed"))
+            })
+            .is_err());
+            assert!(child.is_dir());
+        }
+        ensure_real_dir(&child).unwrap();
     }
 
     #[test]

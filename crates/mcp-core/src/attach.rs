@@ -115,7 +115,8 @@ pub fn attach(
 ) -> Result<(Endpoint, Session), AttachError> {
     // 앱이 시작한 브리지는 세션 결합 token을 환경 변수로 받습니다(XIX.1.8). 외부 client가 띄운
     // 브리지에는 없습니다. 형식이 틀리면 연결하지 않고 끝냅니다(78 `config`).
-    let binding = binding_from_env(std::env::var(BINDING_ENV).ok().as_deref())?;
+    let value = std::env::var_os(BINDING_ENV);
+    let binding = binding_from_env(value.as_deref().map(|v| v.to_string_lossy()).as_deref())?;
     let registry = Registry::for_current_user().map_err(AttachError::Registry)?;
     let policy = PeerPolicy::for_current_process().map_err(AttachError::Policy)?;
     attach_bound_with(&registry, &policy, instance, ledger, binding.as_ref())

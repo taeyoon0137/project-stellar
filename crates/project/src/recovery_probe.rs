@@ -195,10 +195,8 @@ pub fn probe_recovery_snapshots(
             continue; // 형식이 아닌 파일 이름은 무시.
         };
         let window = WindowSessionId::from_stable_id(id);
-        let Some(bytes) = store
-            .read_snapshot(identity, window)
-            .map_err(RecoveryProbeError::Store)?
-        else {
+        // One unreadable snapshot does not block offers for the others.
+        let Ok(Some(bytes)) = store.read_snapshot(identity, window) else {
             continue;
         };
         if let StoredSnapshot::Fresh { payload, hash } =

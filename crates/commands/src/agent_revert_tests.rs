@@ -65,6 +65,68 @@ fn non_conflicting_batch_revert_restores_baseline_without_touching_state() {
 }
 
 #[test]
+fn context_edit_reverts_with_the_rest_of_the_batch() {
+    // Context lives outside the document records, so a planning copy built from records alone could not find the key.
+    use crate::context::{ContextCommand, ContextEdit};
+    use stellar_core_types::typed_value::TypedValue;
+    use stellar_document::context::key::{ContextKey, ContextScope};
+    use stellar_document::expressions::ast::{ExprNode, ExprNodeId, ExpressionAst};
+    use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+    let edit = |edit| Command::EditContext(Box::new(ContextCommand { edit }));
+    let literal = ExprNodeId::new(sid(971));
+    let key = ContextKey::new(
+        sid(970),
+        "gap",
+        ContextScope::Project,
+        TypeSpec::required(ExpressionType::Boolean),
+        ExpressionAst::new(
+            literal,
+            vec![ExprNode::literal(literal, TypedValue::Boolean(true))],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut state = DocumentState::new(small_model());
+    user(&mut state, edit(ContextEdit::CreateKey(key)));
+    let baseline = state.model().context().clone();
+    let rename = ContextEdit::RenameKey {
+        key: sid(970),
+        name: "agent".into(),
+    };
+    let batch = apply(&mut state, 1, vec![edit(rename)]);
+    let plan = plan_revert(&state, &[&batch], &BTreeSet::new()).unwrap();
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    run(&mut state, &plan);
+    assert_eq!(state.model().context(), &baseline);
+
+    let rename = |name: &str| {
+        edit(ContextEdit::RenameKey {
+            key: sid(970),
+            name: name.into(),
+        })
+    };
+    let batch = apply(&mut state, 2, vec![rename("agent")]);
+    user(&mut state, rename("user"));
+    let plan = plan_revert(&state, &[&batch], &BTreeSet::new()).unwrap();
+    assert!(plan.commands.is_empty());
+    assert_eq!(plan.conflicts[0].kind, ConflictKind::ChangedLater);
+    assert!(!plan.conflicts[0].included);
+
+    // Undoing a created key would also delete what the user attached to it later.
+    let created = state.model().context().key(sid(970)).unwrap().clone();
+    let mut state = DocumentState::new(small_model());
+    let batch = apply(&mut state, 3, vec![edit(ContextEdit::CreateKey(created))]);
+    let require = ContextEdit::AddRequirement {
+        component: sid(990),
+        key: sid(970),
+    };
+    user(&mut state, edit(require));
+    let plan = plan_revert(&state, &[&batch], &BTreeSet::new()).unwrap();
+    assert!(plan.commands.is_empty());
+    assert_eq!(plan.conflicts[0].kind, ConflictKind::ChangedLater);
+}
+
+#[test]
 fn later_user_edit_is_conflict_kept_by_default_and_restored_when_chosen() {
     let mut state = DocumentState::new(small_model());
     let batch = apply(

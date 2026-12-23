@@ -12,6 +12,32 @@ const client = createHostClient({
 });
 readline.createInterface({ input: process.stdin }).on("line", (line) => deliver(line));
 
+let respond: (message: string) => void = () => {};
+const sent: string[] = [];
+const probe = createHostClient({
+  send: (message) => sent.push(message),
+  onMessage: (handler) => { respond = handler; },
+});
+let deep: unknown = 0;
+for (let i = 0; i < 64; i++) deep = [deep];
+for (const params of [deep, Array(65536).fill(0)]) {
+  const rejected = probe.call("host.info", params as {}).catch((error) => error);
+  if (sent.length !== 0 || (await rejected).code !== "too-large") {
+    throw new Error("Oversized JSON must be rejected before sending");
+  }
+}
+const pending = [probe.host.info({}), probe.host.info({})];
+respond(JSON.stringify({ id: null, error: { code: "invalid-request", message: "invalid" } }));
+const results = await Promise.race([
+  Promise.allSettled(pending),
+  new Promise<never>((_, reject) =>
+    setTimeout(() => reject(new Error("Unmatched rejection left pending calls")), 1000)
+  ),
+]);
+if (!results.every((r) => r.status === "rejected" && r.reason.code === "invalid-request")) {
+  throw new Error("Unexpected rejection");
+}
+
 const text = "stellar-".repeat(2048);
 const written = await client.file.write({ path: "big.txt", text });
 const read = await client.file.read({ path: "big.txt" });

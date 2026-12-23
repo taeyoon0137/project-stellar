@@ -2,7 +2,7 @@
 //! 묶어 나눠 반환합니다(ADR-0095).
 use std::collections::BTreeSet;
 
-use super::{count, invalid, opt_id, revision, snapshot_issues, CachedRead};
+use super::{count, id, invalid, opt_id, revision, snapshot_issues, CachedRead};
 use crate::catalog::paging::{self, PageRequest, PageSource};
 use crate::json::JsonValue as J;
 use crate::jsonrpc::RpcError;
@@ -21,8 +21,13 @@ pub(super) struct DiagnosticsPage {
     documents_checked: usize,
     total: usize,
     items: Vec<Diagnostic>,
+    /// Documents that could not be checked because their records are unreadable, with the reason (`unreadable` in the CLI
+    /// `diagnose`).
+    unreadable: Vec<(StableId, String)>,
     /// 프로젝트를 연 일의 진단(원본을 읽을 수 없음 등, ADR-0152 결정 3).
     issues: Vec<SnapshotIssue>,
+    /// [`paging::content_digest`] of this result.
+    digest: String,
 }
 
 fn cursor_key(filter: &DiagnosticFilter) -> String {
@@ -59,14 +64,18 @@ impl DiagnosticsPage {
                 None => break,
             }
         }
-        Self {
+        let mut page = Self {
             filter,
             revision: snapshot.revision(),
             documents_checked: collected.documents_checked,
             total: index.len(),
             items,
+            unreadable: collected.unreadable,
             issues: collected.issues,
-        }
+            digest: String::new(),
+        };
+        page.digest = paging::content_digest(&page);
+        page
     }
 }
 
@@ -75,7 +84,7 @@ impl PageSource for DiagnosticsPage {
         cursor_key(&self.filter)
     }
     fn revision_token(&self) -> String {
-        self.revision.token()
+        format!("{}-{}", self.revision, self.digest)
     }
     fn revision_json(&self) -> J {
         revision(self.revision)
@@ -87,6 +96,20 @@ impl PageSource for DiagnosticsPage {
         vec![
             ("documents_checked", count(self.documents_checked)),
             ("diagnostics_total", count(self.total)),
+            (
+                "unreadable",
+                J::Array(
+                    self.unreadable
+                        .iter()
+                        .map(|(document, message)| {
+                            J::object(vec![
+                                ("document", id(*document)),
+                                ("message", J::string(message)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("issues", snapshot_issues(&self.issues)),
         ]
     }
@@ -170,16 +193,19 @@ pub(super) fn page(
     request: &PageRequest,
 ) -> Result<J, RpcError> {
     let filter = parse_filter(arguments)?;
-    paging::validate_request(
+    paging::validate_before_digest(
         &cursor_key(&filter),
         &cached.snapshot.revision().token(),
         request,
     )
     .map_err(|error| super::Failure::failure(&error))?;
-    if cached
-        .diagnostics
-        .as_ref()
-        .is_none_or(|page| page.filter != filter)
+    // Diagnostics also read files the snapshot does not pin, such as `.gitattributes`, `assets/` and the library lock. The
+    // first page therefore always collects again, and only later pages reuse the result.
+    if request.cursor.is_none()
+        || cached
+            .diagnostics
+            .as_ref()
+            .is_none_or(|page| page.filter != filter)
     {
         cached.diagnostics = None;
         cached.diagnostics = Some(DiagnosticsPage::load(&cached.snapshot, filter));

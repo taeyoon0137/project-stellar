@@ -79,9 +79,10 @@ fn attached_server_lists_edit_tools_and_forwards_calls_to_the_app() {
         .and_then(JsonValue::as_str)
         .unwrap()
         .contains("attached 세션"));
+    // The protocol allows `_meta` on every request.
     let list = handle(
         &mut server,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"progressToken":1}}}"#,
     )
     .unwrap();
     let names: Vec<&str> = list
@@ -100,8 +101,15 @@ fn attached_server_lists_edit_tools_and_forwards_calls_to_the_app() {
             "document.complete_agent_edit"
         ]
     );
+    // An argument outside the schema (a typo of `externals`) is rejected without reaching the app.
+    let misspelled = format!(
+        r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"document.begin_agent_edit","arguments":{{"document":"{DOC}","targets":["{NODE}"],"description":"작업","external":[]}}}}}}"#
+    );
+    let reply = write(&handle(&mut server, &misspelled).unwrap());
+    assert!(reply.contains("invalid-arguments"), "{reply}");
+    assert!(!reply.contains("external"), "{reply}");
     let begin = format!(
-        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"document.begin_agent_edit","arguments":{{"document":"{DOC}","targets":["{NODE}"],"description":"작업"}}}}}}"#
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"_meta":{{"progressToken":2}},"name":"document.begin_agent_edit","arguments":{{"document":"{DOC}","targets":["{NODE}"],"description":"작업"}}}}}}"#
     );
     let reply = write(&handle(&mut server, &begin).unwrap());
     assert!(reply.contains(r#""message":"lease-granted""#), "{reply}");

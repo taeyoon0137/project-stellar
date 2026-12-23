@@ -287,23 +287,16 @@ impl AgentFrontEnd {
     }
 
     /// 연결이 끝났습니다. 결합을 풀고 `Disconnected` 요청을 넣습니다(외부 클라이언트는 종료 절차, 앱 시작 세션은 유지).
+    ///
+    /// Returns without waiting. The request is kept until the document thread accepts it, even when this reports
+    /// [`ResultKind::Busy`].
     pub fn disconnected(
         &mut self,
         connection: AgentConnection,
     ) -> Result<AgentTicket, HostRefusal> {
-        let ticket =
-            self.host.submit(
-                connection,
-                AgentRequest::Disconnected {
-                    session: self.host.bound(connection).map(|b| b.session).ok_or(
-                        HostRefusal::new(ResultKind::NotTrusted, "unbound-connection"),
-                    )?,
-                    entry_id: CommandId::from_stable_id(fresh_id()),
-                },
-            );
-        self.host.unbind(connection);
         self.open.remove(&connection);
-        ticket
+        self.host
+            .disconnect(connection, CommandId::from_stable_id(fresh_id()))
     }
 
     /// 연결 하나를 끝까지 처리합니다: frame을 읽어 요청으로 바꿔 접수하고, 처리 결과를 `Reply` frame으로 씁니다. 형식이

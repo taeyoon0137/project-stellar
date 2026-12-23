@@ -222,6 +222,44 @@ pub(crate) fn layout_fixture() -> Fixture {
     }
 }
 
+/// Fixture with one grid Frame (1) and its Text items (from 2).
+pub(crate) fn grid_fixture(grid: LayoutStyle, items: Vec<LayoutStyle>) -> Fixture {
+    let mut root = LayoutNode::new(sid(1)).with_style(grid);
+    let mut nodes = Vec::new();
+    let mut view = vec![node(1, None, ElementKind::FRAME)];
+    let mut texts = BTreeMap::new();
+    for (order, style) in items.into_iter().enumerate() {
+        let id = order as u8 + 2;
+        root = root.with_child(sid(id), key(order as u32 + 1));
+        nodes.push(
+            LayoutNode::new(sid(id))
+                .with_style(style)
+                .with_content(text_content(20.0, 16.0)),
+        );
+        view.push(node(id, Some(1), ElementKind::TEXT));
+        texts.insert(sid(id), format!("item {id}"));
+    }
+    nodes.insert(0, root);
+    Fixture {
+        view: ViewModel {
+            nodes: view,
+            ..ViewModel::default()
+        },
+        layout: LayoutInput::new(sid(1), nodes),
+        texts,
+        ..layout_fixture()
+    }
+}
+
+/// `grid-column: <start> / span <span>; grid-row: <row>`.
+pub(crate) fn placed(start: i16, span: u16, row: i16) -> LayoutStyle {
+    css(|s| {
+        s.grid_column_start = GridLine::Line(start);
+        s.grid_column_end = GridLine::Span(span);
+        s.grid_row_start = GridLine::Line(row);
+    })
+}
+
 fn layout_codes(export: &AppleExport) -> BTreeSet<(u8, &'static str, &'static str)> {
     export
         .notes
@@ -364,6 +402,69 @@ fn layout_findings_follow_appkit_rules() {
     ));
     assert!(source.contains("grid.column(at: 0).width = 100"));
     assert!(source.contains("grid.row(at: 0).height = 40"));
+}
+
+#[test]
+fn grid_keeps_explicit_rows_and_reports_placements_the_target_cannot_hold() {
+    let fixed = |size: f32| TrackSize::length(len(size));
+    let grid = css(|s| {
+        s.display = Display::Grid;
+        s.grid_template_columns = vec![fixed(100.0), fixed(50.0)];
+        s.grid_template_rows = vec![fixed(10.0), fixed(20.0), fixed(30.0)];
+    });
+    let placement = (1, "grid-column-start", "grid-placement");
+    // Explicit rows without items are emitted. NSGridView traps when `row(at:)` names a missing row.
+    let first_row = grid_fixture(grid.clone(), vec![placed(1, 1, 1)]);
+    let export = ui(&first_row, &fx::mac_profile(), AppleDialect::AppKit);
+    assert!(!layout_codes(&export).contains(&placement));
+    let empty = "NSGridCell.emptyContentView";
+    assert!(
+        export.source.contains(&format!(
+            "NSGridView(views: [[cell1, {empty}], [{empty}, {empty}], [{empty}, {empty}]])"
+        )),
+        "{}",
+        export.source
+    );
+    assert!(export.source.contains("grid.row(at: 2).height = 30"));
+    let export = ui(&first_row, &fx::ios_profile(), AppleDialect::SwiftUi);
+    assert_eq!(export.source.matches("GridRow {").count(), 3);
+    assert!(export
+        .source
+        .contains("Color.clear.frame(height: 30).gridCellUnsizedAxes(.horizontal)"));
+    // Overlapping cells would change a row's column count and oversized grids need too many empty cells. Both fall back
+    // to document order with a finding.
+    for items in [
+        vec![placed(1, 2, 1), placed(2, 1, 1)],
+        vec![placed(1, 65_534, 32_767)],
+        vec![placed(2, 65_534, 1)],
+    ] {
+        let fixture = grid_fixture(grid.clone(), items);
+        for (profile, dialect) in [
+            (fx::ios_profile(), AppleDialect::SwiftUi),
+            (fx::mac_profile(), AppleDialect::AppKit),
+        ] {
+            assert!(layout_codes(&ui(&fixture, &profile, dialect)).contains(&placement));
+        }
+    }
+}
+
+#[test]
+fn oversized_templates_bound_both_auto_and_fallback_placement() {
+    let grid = css(|s| {
+        s.display = Display::Grid;
+        s.grid_template_columns = vec![TrackSize::AUTO; 1025];
+        s.grid_template_rows = vec![TrackSize::AUTO; 1024];
+    });
+    for first in [LayoutStyle::default(), placed(1, 1, 1)] {
+        let fixture = grid_fixture(grid.clone(), vec![first, LayoutStyle::default()]);
+        let analysis = native::analyze(&fixture.ir(&fx::ios_profile()));
+        let native::Container::Grid(plan) = &analysis.nodes[0].container else {
+            panic!("expected a grid");
+        };
+        assert!(plan.fallback.is_some());
+        assert!(plan.columns.len() * plan.rows.len() <= stellar_layout::grid::MAX_GRID_CELLS);
+        assert_eq!(plan.cells.len(), 2);
+    }
 }
 
 #[test]

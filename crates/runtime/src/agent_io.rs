@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use stellar_agent_edit::agent_history::{
     CompletedEdit, EndReason, ProposalId, SessionEndReport, SessionError, SessionOrigin,
@@ -48,6 +49,9 @@ use crate::document_thread::JobTicket;
 
 /// 처리 전 에이전트 요청 수 기본 상한. XII.1.2 `Command` lane 기본 용량(1024)보다 작습니다.
 pub const DEFAULT_IN_FLIGHT_LIMIT: usize = 64;
+
+/// Interval between attempts to submit a disconnect while the document thread queue is full.
+const DISCONNECT_RETRY: Duration = Duration::from_millis(20);
 
 /// I/O 스레드 수신함 기본 용량.
 pub const DEFAULT_INBOX_CAPACITY: usize = 256;
@@ -462,13 +466,20 @@ impl AgentIo {
 
     /// 요청을 검증해 document thread에 낮은 priority로 넣습니다. 검증 실패는 넣지 않고 거부하고, 상한·queue가
     /// 차면 [`AgentIoError::Busy`]입니다. 기다리지 않습니다.
+    ///
+    /// [`AgentRequest::Disconnected`] does not take an in-flight slot: a connection sends it once and has no peer left to
+    /// retry it.
     pub fn submit(
         &self,
         window: WindowSessionHandle,
         request: AgentRequest,
     ) -> Result<AgentTicket, AgentIoError> {
         let prepared = prepare(request)?;
-        let slot = self.reserve().ok_or(AgentIoError::Busy)?;
+        let slot = if matches!(prepared, Prepared::Disconnected { .. }) {
+            None
+        } else {
+            Some(self.reserve().ok_or(AgentIoError::Busy)?)
+        };
         // 상태 조회는 판정 신호를 깨우지 않습니다(기다리는 쪽이 자기 조회로 깨지 않게, XIX.9.5).
         let notify = !matches!(prepared, Prepared::Status { .. });
         submit_window_job_with(
@@ -482,6 +493,35 @@ impl AgentIo {
             },
         )
         .map_err(AgentIoError::from)
+    }
+
+    /// Submits the end of a connection without waiting. If the document thread queue is full, the caller gets
+    /// [`AgentIoError::Busy`] and a background thread keeps the request until the queue accepts it or the app stops.
+    /// Dropping it would leave the session and its lease behind until the app closes.
+    pub(crate) fn submit_disconnected(
+        &self,
+        window: WindowSessionHandle,
+        session: AgentSessionId,
+        entry_id: CommandId,
+    ) -> Result<AgentTicket, AgentIoError> {
+        let request = AgentRequest::Disconnected { session, entry_id };
+        let first = self.submit(window, request.clone());
+        if matches!(first, Err(AgentIoError::Busy)) {
+            let io = self.clone();
+            let retry = move || {
+                while matches!(io.submit(window, request.clone()), Err(AgentIoError::Busy)) {
+                    std::thread::sleep(DISCONNECT_RETRY);
+                }
+            };
+            if std::thread::Builder::new()
+                .name("stellar-agent-disconnect".into())
+                .spawn(retry.clone())
+                .is_err()
+            {
+                retry();
+            }
+        }
+        first
     }
 }
 

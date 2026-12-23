@@ -80,6 +80,14 @@ fn fresh_and_regenerated_directories_are_replaced_with_manifest() {
 }
 
 #[test]
+fn missing_parent_directories_are_created() {
+    let temp = TempDir::new("parent");
+    let out = temp.0.join("new/web");
+    replace_directory(&out, &files(&[("index.html", "<p>1</p>")])).expect("write");
+    assert_eq!(list_files(&out).expect("list"), [MANIFEST, "index.html"]);
+}
+
+#[test]
 fn user_files_are_never_overwritten() {
     // 검증 기준(XXII.5.2): user file preservation fixture.
     let temp = TempDir::new("user");
@@ -107,6 +115,20 @@ fn user_files_are_never_overwritten() {
     let error = replace_directory(&web, &files(&[("index.html", "<p>2</p>")])).unwrap_err();
     assert!(matches!(&error, WriteError::UserFiles(list) if list == &["assets/".to_string()]));
     assert!(web.join("assets").is_dir());
+    // Simulate a file arriving after the initial check, just before the swap.
+    let late = temp.0.join("late");
+    replace_directory(&late, &files(&[("a.css", "x")])).unwrap();
+    let staged = temp.0.join("staged");
+    fs::create_dir(&staged).unwrap();
+    fs::write(late.join("notes.txt"), "keep").unwrap();
+    let error = install_directory(&late, &staged, true).unwrap_err();
+    assert!(matches!(error, WriteError::UserFiles(_)));
+    assert_eq!(fs::read_to_string(late.join("notes.txt")).unwrap(), "keep");
+    fs::remove_file(late.join("notes.txt")).unwrap();
+    fs::create_dir(&staged).unwrap();
+    fs::write(late.join(MANIFEST), "broken").unwrap();
+    let error = install_directory(&late, &staged, true).unwrap_err();
+    assert!(matches!(error, WriteError::InvalidManifest(path) if path == late.join(MANIFEST)));
     // 파일 경로는 디렉터리가 아니므로 거부합니다.
     let error = replace_directory(&mine.join("src/app.js"), &files(&[("a.css", "x")])).unwrap_err();
     assert!(matches!(error, WriteError::NotADirectory(_)));

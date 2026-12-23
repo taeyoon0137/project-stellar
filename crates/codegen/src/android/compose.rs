@@ -1061,28 +1061,16 @@ impl<'a> Generator<'a> {
                 ),
             );
         }
-        let rows = plan
-            .cells
-            .iter()
-            .map(|cell| cell.row as usize + 1)
-            .max()
-            .unwrap_or(0);
         let column_gap = s.column_gap.get();
         let mut body = Vec::new();
         self.use_name("Row");
         self.use_name("Box");
         self.use_name("Arrangement");
-        for row in 0..rows {
-            let cells: Vec<GridCell> = plan
-                .cells
-                .iter()
-                .filter(|cell| cell.row as usize == row)
-                .copied()
-                .collect();
+        for (row, cells) in plan.cells_by_row().enumerate() {
             let mut row_lines = Vec::new();
             let mut column = 0usize;
             let mut stretch_vertical = false;
-            for cell in &cells {
+            for cell in cells {
                 while column < cell.column as usize {
                     row_lines.push(self.empty_cell(plan, column));
                     column += 1;
@@ -1167,11 +1155,18 @@ impl<'a> Generator<'a> {
                 self.use_name("width");
                 Some(format!("width({})", self.dp(width)))
             }
-            TrackKind::Flexible(fr) | TrackKind::FlexibleAuto(fr) => {
-                Some(format!("weight({})", float(fr)))
-            }
+            TrackKind::Flexible(fr) | TrackKind::FlexibleAuto(fr) => Some(self.weight(fr)),
             TrackKind::Content | TrackKind::Other => None,
         }
+    }
+
+    /// Width of an fr sum. `Modifier.weight` throws at run time unless it is above 0, so `0fr` becomes width 0.
+    fn weight(&mut self, fr: f32) -> String {
+        if fr > 0.0 {
+            return format!("weight({})", float(fr));
+        }
+        self.use_name("width");
+        format!("width({})", self.dp(0.0))
     }
 
     fn cell_width(&mut self, grid: u32, plan: &GridPlan, cell: GridCell, gap: f32) -> Vec<String> {
@@ -1217,7 +1212,7 @@ impl<'a> Generator<'a> {
                     _ => 0.0,
                 })
                 .sum();
-            return vec![format!("weight({})", float(total))];
+            return vec![self.weight(total)];
         }
         self.finding(
             grid,

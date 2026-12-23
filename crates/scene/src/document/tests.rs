@@ -440,6 +440,39 @@ fn component_instances_expand_to_virtual_scene_nodes() {
 }
 
 #[test]
+fn expansion_bounds_work_including_parents_and_skipped_nodes() {
+    let extra = (0..16_385u64)
+        .map(|i| DefinitionNode {
+            id: sid(1000 + i),
+            kind: NodeKind::Shape,
+            parent: Some(sid(501)),
+            order_key: OrderKey::from_bytes(vec![0x60, (i >> 8) as u8, i as u8, 1]).unwrap(),
+            visible: true,
+            locked: false,
+            display_name: String::new(),
+            payload: encode_payload(&rectangle(1., 1.)),
+        })
+        .collect();
+    let (library, component) = component_library_with(extra);
+    let model = instance_document(component);
+    let index = SceneIndex::from_model(&model);
+    let expansion = InstanceExpansion::new(&library, &index, sid(60)).unwrap();
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+    expand(
+        &expansion,
+        &expansion.root(),
+        sid(60),
+        None,
+        &mut out,
+        &mut skipped,
+    );
+    assert!(out.len() <= 16_384);
+    assert_eq!(skipped.len(), 1);
+    assert!(expansion.walk().is_err());
+}
+
+#[test]
 fn flow_child_instances_have_layout_boxes_in_world_bounds() {
     // ADR-0134 결정 2: 흐름 컨테이너 자식 ComponentInstance는 layout 결과 위치(저장 배치는 뒤 translate)와 크기로 정의
     // root를 그리고, Fragment인 인스턴스 key의 world 경계는 그 상자입니다. 상자 크기 규칙은 Frame과 같아 정의 root

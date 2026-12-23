@@ -329,7 +329,8 @@ pub(super) fn propose_css_paste(cached: &CachedRead, args: &J) -> Result<J, RpcE
     ]))
 }
 
-/// PNG 응답 상한(base64 전 byte). JSON-RPC 메시지 상한(1 MiB) 안에 base64와 나머지 field가 들어가게 합니다.
+/// PNG size limit before base64 (ADR-0116). A tool result carries its data twice ([`crate::result::tool_success`]), so a
+/// smaller PNG can still exceed the message limit. The server checks the serialized response for that.
 pub const MAX_PNG_RESPONSE_BYTES: usize = 512 * 1024;
 
 /// `document.export_png`: `stellar export png`와 같은 [`render_view_png`]. 파일을 쓰지 않고 PNG를 base64로 돌려줍니다

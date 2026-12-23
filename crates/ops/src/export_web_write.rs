@@ -28,7 +28,7 @@ pub const BEGIN: &str = "stellar:generated:begin";
 /// marker 끝 낱말.
 pub const END: &str = "stellar:generated:end";
 
-/// 쓰기 오류. 오류가 나면 출력 위치는 바뀌지 않습니다.
+/// Write errors. The output location is unchanged on error, except for [`WriteError::RestoreFailed`].
 #[derive(Debug)]
 pub enum WriteError {
     /// 파일 시스템 오류.
@@ -45,6 +45,15 @@ pub enum WriteError {
     MarkerMissing(String),
     /// marker 짝이 맞지 않거나 겹치거나 두 번 있습니다.
     MarkerMismatch(String),
+    /// The swap failed and could not be undone. The original files are in `backup`.
+    RestoreFailed {
+        /// Why the swap failed.
+        cause: Box<WriteError>,
+        /// Why the original directory could not be moved back.
+        restore: std::io::Error,
+        /// Directory that holds the original files.
+        backup: PathBuf,
+    },
 }
 
 impl std::fmt::Display for WriteError {
@@ -70,6 +79,15 @@ impl std::fmt::Display for WriteError {
             WriteError::MarkerMismatch(name) => {
                 write!(f, "generated marker 짝이 맞지 않습니다: {name}")
             }
+            WriteError::RestoreFailed {
+                cause,
+                restore,
+                backup,
+            } => write!(
+                f,
+                "{cause}. 원래 폴더를 되돌리지 못했습니다({restore}). 원래 파일은 {}에 있습니다",
+                backup.display()
+            ),
         }
     }
 }
@@ -171,6 +189,28 @@ pub struct WriteReport {
     pub removed: Vec<String>,
 }
 
+/// Files listed by the manifest in `dir`. Fails if `dir` holds anything the manifest does not list.
+fn generated_files(dir: &Path) -> Result<BTreeSet<String>, WriteError> {
+    let present = list_files(dir)?;
+    if present.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let manifest = dir.join(MANIFEST);
+    if !manifest.exists() {
+        return Err(WriteError::UserFiles(present));
+    }
+    let listed = read_manifest(&manifest)?;
+    let user: Vec<String> = present
+        .into_iter()
+        .filter(|p| p != MANIFEST && !listed.contains(p))
+        .collect();
+    if user.is_empty() {
+        Ok(listed)
+    } else {
+        Err(WriteError::UserFiles(user))
+    }
+}
+
 /// 출력 디렉터리를 생성 파일 집합으로 교체합니다(모듈 문서 1).
 pub fn replace_directory(
     out_dir: &Path,
@@ -187,24 +227,13 @@ pub fn replace_directory(
         Err(e) => return Err(e.into()),
     };
     if exists {
-        let present = list_files(out_dir)?;
-        let manifest = out_dir.join(MANIFEST);
-        if !present.is_empty() {
-            if !manifest.exists() {
-                return Err(WriteError::UserFiles(present));
-            }
-            previous = read_manifest(&manifest)?;
-            let user: Vec<String> = present
-                .into_iter()
-                .filter(|p| p != MANIFEST && !previous.contains(p))
-                .collect();
-            if !user.is_empty() {
-                return Err(WriteError::UserFiles(user));
-            }
-        }
+        previous = generated_files(out_dir)?;
     }
-    // 1. 임시 디렉터리에 전부 씁니다.
+    // 1. Write everything to a temporary directory next to the output, creating missing parents first.
     let temp = sibling(out_dir, "tmp")?;
+    if let Some(parent) = out_dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::create_dir(&temp)?;
     let result = (|| -> Result<Vec<String>, WriteError> {
         let mut written = Vec::new();
@@ -228,30 +257,53 @@ pub fn replace_directory(
             return Err(error);
         }
     };
-    // 2. rename으로 교체합니다(기존은 백업 이름으로 옮겼다가 지움, 실패하면 되돌림).
-    if exists {
-        let backup = sibling(out_dir, "old")?;
-        fs::rename(out_dir, &backup)?;
-        if let Err(error) = fs::rename(&temp, out_dir) {
-            let _ = fs::rename(&backup, out_dir);
-            let _ = fs::remove_dir_all(&temp);
-            return Err(error.into());
-        }
-        fs::remove_dir_all(&backup)?;
-    } else {
-        if let Some(parent) = out_dir.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        if let Err(error) = fs::rename(&temp, out_dir) {
-            let _ = fs::remove_dir_all(&temp);
-            return Err(error.into());
-        }
-    }
+    install_directory(out_dir, &temp, exists)?;
     let now: BTreeSet<&String> = written.iter().collect();
     Ok(WriteReport {
         removed: previous.into_iter().filter(|p| !now.contains(p)).collect(),
         written,
     })
+}
+
+fn install_directory(out_dir: &Path, temp: &Path, exists: bool) -> Result<(), WriteError> {
+    // 2. rename으로 교체합니다(기존은 백업 이름으로 옮겼다가 지움, 실패하면 되돌림).
+    if exists {
+        let backup = sibling(out_dir, "old")?;
+        if let Err(error) = fs::rename(out_dir, &backup) {
+            let _ = fs::remove_dir_all(temp);
+            return Err(error.into());
+        }
+        // Files may have arrived since the first check. Writers can no longer reach them through `out_dir`.
+        let swapped = generated_files(&backup)
+            .and_then(|_| fs::rename(temp, out_dir).map_err(WriteError::from));
+        if let Err(error) = swapped {
+            let _ = fs::remove_dir_all(temp);
+            if let Err(restore) = fs::rename(&backup, out_dir) {
+                return Err(WriteError::RestoreFailed {
+                    cause: Box::new(error),
+                    restore,
+                    backup,
+                });
+            }
+            // The check named paths in the backup, which is `out_dir` again.
+            let restored = |path: PathBuf| match path.strip_prefix(&backup) {
+                Ok(relative) => out_dir.join(relative),
+                Err(_) => path,
+            };
+            return Err(match error {
+                WriteError::Symlink(path) => WriteError::Symlink(restored(path)),
+                WriteError::InvalidManifest(path) => WriteError::InvalidManifest(restored(path)),
+                error => error,
+            });
+        }
+        // The output is already replaced. Reporting a failed backup removal would break the "output unchanged on error"
+        // contract, so leave the hidden backup directory behind.
+        let _ = fs::remove_dir_all(&backup);
+    } else if let Err(error) = fs::rename(temp, out_dir) {
+        let _ = fs::remove_dir_all(temp);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// 줄의 marker(시작이면 `true`, 이름).

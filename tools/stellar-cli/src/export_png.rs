@@ -12,6 +12,7 @@ use std::path::Path;
 
 use stellar_ops::core_types::ids::StableId;
 use stellar_ops::export_png::view::{export_view_png, SaveFailure, ViewPngError, ViewPngRequest};
+use stellar_ops::export_png::PngSaveError;
 use stellar_ops::snapshot::open_snapshot;
 
 use crate::exit::ExitStatus;
@@ -25,6 +26,19 @@ fn ids(items: &[StableId]) -> JsonValue {
 }
 
 fn error(error: ViewPngError, path: &str) -> CliError {
+    // stdout JSON carries no paths, so the output path goes to stderr.
+    if let ViewPngError::Save(PngSaveError::Write {
+        path: target,
+        error,
+    }) = &error
+    {
+        return CliError::new(
+            ExitStatus::CantCreate,
+            SaveFailure::Write.code(),
+            format!("PNG를 저장하지 못했습니다: {error}"),
+        )
+        .with_context(target.display().to_string());
+    }
     // 출력 파일을 쓰지 못한 경우만 `EX_CANTCREAT`입니다. target이 그리지 못하는 효과·크기 초과는 도메인 실패입니다.
     let failure = error.save_failure();
     let message = error.to_string();

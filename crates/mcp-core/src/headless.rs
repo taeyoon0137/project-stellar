@@ -189,9 +189,6 @@ impl Headless {
         }
         let cached = cache.as_mut().expect("snapshot을 열었음");
         let result = build(cached)?;
-        if json::write(&result).len() > crate::server::MAX_MESSAGE_BYTES - 1024 {
-            return Err(fail(Kind::TooLarge, "응답 크기 상한을 넘습니다"));
-        }
         if !self
             .project
             .snapshot_is_current(&cached.snapshot)
@@ -292,7 +289,7 @@ fn malformed(message: &'static str) -> RpcError {
 }
 
 /// page·scope 오류를 결과 종류로 나눕니다. 두 오류의 문구는 고정 형식이고 프로젝트 문자열이 없습니다.
-trait Failure {
+pub(crate) trait Failure {
     fn failure(&self) -> RpcError;
 }
 
@@ -352,7 +349,8 @@ fn read_error(error: TrustedReadError) -> RpcError {
     }
 }
 
-fn check_fields(params: Option<&JsonValue>, allowed: &[&str]) -> Result<(), RpcError> {
+/// Checks the keys of request params. The protocol allows `_meta` on every request, so it is accepted and ignored.
+pub(crate) fn check_fields(params: Option<&JsonValue>, allowed: &[&str]) -> Result<(), RpcError> {
     if let Some(params) = params {
         let fields = params
             .as_object()
@@ -706,6 +704,43 @@ mod tests {
         assert_eq!(file_digest(&fx.temp.path), after_save);
     }
 
+    #[test]
+    fn refreshing_diagnostics_rejects_a_cursor_from_changed_results() {
+        let fx = Fixture::new();
+        save_documents(
+            &fx.project,
+            &[&stellar_ops::test_support::document_with_unresolved_clips(
+                3,
+            )],
+        );
+        let backend = fx.backend();
+        let page = |cursor: Option<JsonValue>| {
+            let mut args = vec![("limit", JsonValue::int(1))];
+            if let Some(cursor) = cursor {
+                args.push(("cursor", cursor));
+            }
+            backend.call(Some(&JsonValue::object(vec![
+                ("name", JsonValue::string(tools::DIAGNOSTICS.name)),
+                ("arguments", JsonValue::object(args)),
+            ])))
+        };
+        let first = page(None).unwrap();
+        let cursor = first
+            .get("structuredContent")
+            .unwrap()
+            .get("data")
+            .unwrap()
+            .get("next_cursor")
+            .unwrap()
+            .clone();
+        assert_eq!(page(None).unwrap(), first);
+        page(Some(cursor.clone())).unwrap();
+        std::fs::write(fx.project.join(".gitattributes"), "").unwrap();
+        assert_ne!(page(None).unwrap(), first);
+        let error = page(Some(cursor)).unwrap_err();
+        assert_eq!(crate::failure::kind_of(&error), Some(Kind::Stale));
+    }
+
     /// 서버 한 개를 initialize하고 `tools/call` 응답 하나를 돌려줍니다.
     fn served_call(server: crate::server::Server) -> JsonValue {
         let mut server = server;
@@ -748,6 +783,16 @@ mod tests {
             served_call(crate::server::Server::headless(fx.backend()).with_response_limit(200));
         assert_eq!(structured_kind(&big), Some("too-large"));
         assert!(json::write(&big).len() < 1024, "대체 응답은 작음");
+
+        let limit = crate::server::MAX_MESSAGE_BYTES;
+        let result = crate::result::tool_success(JsonValue::object(vec![(
+            "png_base64",
+            JsonValue::string("A".repeat(limit / 2 - 256)),
+        )]));
+        let id = crate::jsonrpc::RequestId::String("png".into());
+        assert!(json::write(&crate::jsonrpc::response_ok(&id, result.clone())).len() < limit);
+        fx.backend().with_snapshot(|_| Ok(result)).unwrap();
+        assert_eq!(operations::MAX_PNG_RESPONSE_BYTES, 512 * 1024);
     }
 
     #[test]

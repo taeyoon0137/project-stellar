@@ -53,13 +53,13 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for AtomicWriteError<E> {}
 
 /// 부모 디렉터리를 sync합니다(POSIX 전용).
 #[cfg(unix)]
-fn sync_parent_dir(parent: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_parent_dir(parent: &Path) -> std::io::Result<()> {
     File::open(parent)?.sync_all()
 }
 
 /// 부모 디렉터리를 sync합니다(Windows는 디렉터리 handle 정책이 달라 no-op).
 #[cfg(not(unix))]
-fn sync_parent_dir(_parent: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_parent_dir(_parent: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
