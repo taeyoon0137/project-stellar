@@ -621,7 +621,8 @@ pub(super) fn encode_files_with(
             .filter(|id| !index.same_node(old, **id))
             .copied()
             .collect(),
-        None => index.by_id.keys().copied().collect(),
+        // Without a base every file is rendered, so nothing asks which nodes changed.
+        None => BTreeSet::new(),
     };
     let mut touched: BTreeSet<StableId> = BTreeSet::new();
     if let Some((_, old)) = &old {
@@ -776,8 +777,9 @@ pub(super) fn encode_files_with(
             };
             text.push_str("nodes:\n");
             for id in &file.members {
-                match items.get(id) {
-                    Some(item) => text.push_str(item),
+                // Each node belongs to one file, so its text is no longer needed after this.
+                match items.remove(id) {
+                    Some(item) => text.push_str(&item),
                     None => text.push_str(&write_canonical_item(&layout.node_value(*id)?)),
                 }
             }

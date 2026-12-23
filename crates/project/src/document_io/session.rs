@@ -59,6 +59,7 @@
 //! cache가 원본보다 앞선 것이라 원본에서 읽지 않습니다([`DiskSource::plan`]). [`observe`]는 원본을 읽기 전에 중단된 원본 저장 거래를
 //! 복구하고 그 결과를 돌려줍니다([`DiskSource::recovered`], ADR-0152 결정 5).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
@@ -884,9 +885,9 @@ impl SourceLayout {
     /// 판정은 버립니다(어느 파일이 바뀌었는지 모르므로 다음 저장이 그 파일만 다시 읽어 판정함). 컴포넌트 원본을 직접
     /// 쓴 뒤(CLI·MCP)나 앱이 문서 밖 의미 변경만 받은 뒤에도 다음 저장이 바뀐 파일 수만큼만 렌더링하게 합니다(ADR-0150
     /// 개정 2). 문서 파일까지 다르면 `None`입니다.
-    pub fn usable_for(&self, base: &SourceBase) -> Option<SourceLayout> {
+    pub fn usable_for(&self, base: &SourceBase) -> Option<Cow<'_, SourceLayout>> {
         if self.describes(base) {
-            return Some(self.clone());
+            return Some(Cow::Borrowed(self));
         }
         if self.documents != base.document_digest() {
             return None;
@@ -894,7 +895,7 @@ impl SourceLayout {
         let mut layout = self.clone();
         layout.digest = base.digest();
         layout.equivalent.retain(|path, _| !is_library_path(path));
-        Some(layout)
+        Some(Cow::Owned(layout))
     }
 
     /// `old`를 설명하는 기록을, 문서 밖 의미 파일(컴포넌트·token)에서만 다른 `new`를 설명하도록 고칩니다. 문서
@@ -980,9 +981,9 @@ pub enum SourceTexts<'a> {
 }
 
 impl SourceTexts<'_> {
-    fn text(&self, path: &str, expected: &ContentHash) -> Option<String> {
+    fn text(&self, path: &str, expected: &ContentHash) -> Option<Cow<'_, str>> {
         match self {
-            SourceTexts::Memory(files) => files.get(path).cloned(),
+            SourceTexts::Memory(files) => files.get(path).map(|text| Cow::Borrowed(text.as_str())),
             SourceTexts::Disk(root) => {
                 let bytes = stellar_storage::source_file::read(
                     &root.join(DESIGN_DIR).join(path),
@@ -992,6 +993,7 @@ impl SourceTexts<'_> {
                 (ContentHash::compute(&bytes) == *expected)
                     .then(|| String::from_utf8(bytes).ok())
                     .flatten()
+                    .map(Cow::Owned)
             }
         }
     }
@@ -1044,7 +1046,7 @@ pub fn plan_source_save(
     texts: SourceTexts<'_>,
 ) -> Result<SourcePlan, SourceCommitError> {
     let usable = layout.and_then(|layout| layout.usable_for(base));
-    let layout = usable.as_ref();
+    let layout = usable.as_deref();
     let has_base = layout.is_some() && document.is_some_and(|document| document.before.is_some());
     let encode_document = |incremental: bool| -> Result<Option<EncodedFiles>, SourceCommitError> {
         let Some(document) = document else {
@@ -1081,14 +1083,19 @@ pub fn plan_source_save(
     }) {
         encoded = encode_document(false)?;
     }
-    let mut outputs: BTreeMap<String, FileOutput> = BTreeMap::new();
-    let mut record = layout
-        .map(|layout| layout.record.clone())
-        .unwrap_or_default();
-    if let Some(encoded) = &encoded {
-        outputs.extend(encoded.files.clone());
-        record = encoded.layout.clone();
-    }
+    // Move the file texts and node sizes out. `encoded` stays only to tell which paths it owns.
+    let (mut outputs, record) = match encoded.as_mut() {
+        Some(encoded) => (
+            std::mem::take(&mut encoded.files),
+            std::mem::take(&mut encoded.layout),
+        ),
+        None => (
+            BTreeMap::new(),
+            layout
+                .map(|layout| layout.record.clone())
+                .unwrap_or_default(),
+        ),
+    };
     let extras_encoded = extras.is_some();
     if let Some((primary, models)) = extras {
         let copies = models
@@ -1113,7 +1120,7 @@ pub fn plan_source_save(
     let mut deleted: Vec<String> = Vec::new();
     let mut equivalent: BTreeMap<String, ContentHash> = BTreeMap::new();
     let mut rendered = 0;
-    for (path, output) in &outputs {
+    for (path, output) in &mut outputs {
         let disk = base.files.get(path);
         let text = match output {
             FileOutput::Unchanged => {
@@ -1143,7 +1150,7 @@ pub fn plan_source_save(
         }
         changes.push(JournalChange::write(
             format!("{DESIGN_DIR}/{path}"),
-            text.as_bytes().to_vec(),
+            std::mem::take(text).into_bytes(),
             disk.copied(),
         ));
         written.push((path.clone(), hash));
