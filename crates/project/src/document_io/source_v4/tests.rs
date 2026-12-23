@@ -227,3 +227,78 @@ fn view_v4_golden_bytes_use_registry_names_and_round_trip() {
     assert_eq!(decoded.to_records().unwrap(), model.to_records().unwrap());
     assert_eq!(encode(&decoded).unwrap(), text);
 }
+
+/// 인스턴스 property override의 enum·그라디언트·그림자·typography·resource 참조 값도 원본에 쓰고 같은 값으로 다시
+/// 읽습니다(ADR-0165 결정 3). 그런 값은 식 문장 값 리터럴 한 줄(`literal`)이고, `type`·`value`로 쓸 수 있는 값은 그
+/// 형식 그대로입니다(이전 bytes). 같은 값을 다른 형식으로 쓴 항목은 정규형이 아니라 거부합니다.
+#[test]
+fn every_override_value_type_round_trips_through_the_source() {
+    use stellar_core_types::gradient::{Gradient, GradientStop};
+    use stellar_core_types::shadow::{BlurRadius, Shadow};
+    use stellar_core_types::typed_value::{EnumValue, ResourceRef, TypographyValue};
+    let plain = encode(&golden_model()).unwrap();
+    let mut records = golden_model().to_records().unwrap();
+    let node = records
+        .nodes
+        .iter_mut()
+        .find(|n| matches!(n.payload, NodePayload::ComponentInstance(_)))
+        .unwrap();
+    let NodePayload::ComponentInstance(instance) = &mut node.payload else {
+        unreachable!()
+    };
+    let red = Color::new(ColorSpace::Srgb, 1.0, 0.0, 0.0, 1.0).unwrap();
+    let p3 = Color::new(ColorSpace::DisplayP3, 0.25, 0.5, 1.0, 0.75).unwrap();
+    let values = [
+        TypedValue::Enum(EnumValue::new(0x0d01, 2)),
+        TypedValue::Gradient(Gradient::new(vec![
+            GradientStop::new(sid(110), 0.0, red).unwrap(),
+            GradientStop::new(sid(111), 1.0, p3).unwrap(),
+        ])),
+        TypedValue::Shadow(Shadow::new(
+            Vec2::new(0.0, 2.0).unwrap(),
+            BlurRadius::new(4.0).unwrap(),
+            red,
+        )),
+        TypedValue::Typography(
+            TypographyValue::from_record(&stellar_core_types::typography::Typography::default())
+                .unwrap(),
+        ),
+        TypedValue::ResourceRef(ResourceRef::new(sid(112))),
+    ];
+    for (n, value) in values.iter().enumerate() {
+        instance.set_property_override(
+            OverrideKey::nested(
+                vec![sid(120 + n as u64)],
+                ComponentPropertyId::new(sid(100 + n as u64)),
+            ),
+            value.clone(),
+        );
+    }
+    let model = DocumentModel::from_records(records).unwrap().0;
+    let text = encode(&model).unwrap();
+    let literals: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("literal: "))
+        .collect();
+    assert_eq!(literals.len(), values.len(), "{text}");
+    for name in ["enum(", "gradient(", "shadow(", "typography(", "resource("] {
+        assert!(
+            literals.iter().any(|literal| literal.contains(name)),
+            "{name}: {text}"
+        );
+    }
+    let decoded = decode(&text).unwrap();
+    assert_eq!(decoded.to_records().unwrap(), model.to_records().unwrap());
+    assert_eq!(encode(&decoded).unwrap(), text, "같은 모델 → 같은 bytes");
+    // 이전 형식으로 쓸 수 있는 override(불리언)는 그대로입니다.
+    assert!(plain.contains("type: boolean"), "{plain}");
+    assert!(text.contains("type: boolean"), "{text}");
+    // `type`·`value`로 쓸 수 있는 값을 `literal`로 쓰면 거부합니다.
+    let boolean = text.replacen(
+        "type: boolean\n          value: \"true\"",
+        "literal: \"true\"",
+        1,
+    );
+    assert_ne!(boolean, text);
+    assert!(decode(&boolean).is_err(), "{boolean}");
+}

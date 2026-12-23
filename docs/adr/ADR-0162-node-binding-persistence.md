@@ -157,3 +157,13 @@ bindings:                                   # binding StableId 순
 - **node owner(결정 1)**: 처음 validator는 node owner가 문서 node이기만 하면 받아, target이 아닌 owner node를 지우면 binding만
   남아 문서 검증이 실패했습니다. node owner를 target root 자신으로 정했습니다. 이 형식으로 저장된 binding은 이 묶음 전에는
   없었으므로 옮길 데이터는 없습니다.
+
+## 개정(2026-12-01, 정의 tree node Binding 연결)
+
+- **결정 7.** 후속으로 둔 컴포넌트 정의 tree node의 Binding 저장을 ADR-0165 결정 1이 연결했습니다. 메모리는
+  `ComponentEntry::bindings`와 `ComponentLibrary::{set_binding, remove_binding}`이고, component library bytes에는 entry 뒤
+  확장 절(tag `0x01`)로, 컴포넌트 정의 파일에는 node 항목의 선택 키 `bindings`(결정 4와 같은 표기)로 둡니다. 의미 snapshot은
+  결정 5와 같은 속성을 정의 node 객체에 두고, 컴포넌트 역투영과 컴포넌트 원본 merge driver가 그 속성에서 Binding을
+  되살립니다. owner는 그 컴포넌트(`Component`)만 받고(정의 tree 안에서는 컴포넌트가 Property Drilling 경계), target root는 그
+  정의 tree node입니다. Binding이 없는 컴포넌트·library의 bytes는 그대로입니다.
+- 정의 node Binding에서 `PropertyLink`(ADR-0133)를 만드는 일과 편집 command는 여전히 후속입니다.

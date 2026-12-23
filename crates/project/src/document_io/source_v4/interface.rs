@@ -434,6 +434,8 @@ pub fn apply(
     }
     let mut definition = entry.definition().clone();
     let tree = entry.tree().clone();
+    // 컴포넌트 원본에서 먼저 넣은 정의 node Binding은 entry를 다시 등록한 뒤 되돌립니다(ADR-0165 결정 1).
+    let bindings: Vec<_> = entry.bindings().cloned().collect();
 
     let mut properties = Vec::new();
     for item in list(&value, "properties")? {
@@ -492,6 +494,9 @@ pub fn apply(
     }
     for slot in slots {
         library.add_slot(component, slot).map_err(invalid)?;
+    }
+    for binding in bindings {
+        library.set_binding(component, binding).map_err(invalid)?;
     }
 
     let entry = library

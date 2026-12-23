@@ -7,6 +7,10 @@
 //! validator(`SnapshotViolation::DuplicateBindingTarget`)가 결과 검증에서 잡아 invalid-result conflict가 됩니다.
 //! binding이 없는 node 객체에는 속성이 없으므로 binding이 없는 문서의 snapshot은 그대로입니다. [`restore`]가 같은
 //! 속성에서 record를 다시 만듭니다(merge 결과 반영).
+//!
+//! 컴포넌트 정의 tree node의 Binding(owner는 그 컴포넌트, ADR-0165 결정 1)도 같은 속성으로 정의 node 객체에 투영하고
+//! ([`project_all`]), 컴포넌트 역투영이 같은 속성에서 되살립니다([`restore_origin`]). 그래서 컴포넌트 원본 병합이 정의
+//! node Binding을 버리지 않습니다.
 
 use std::collections::BTreeMap;
 
@@ -33,7 +37,16 @@ pub(crate) fn project(
     records: &DocumentRecords,
     objects: &mut [SemanticObject],
 ) -> Result<(), SnapshotError> {
-    if records.bindings.is_empty() {
+    project_all(&records.bindings, objects)
+}
+
+/// Binding을 target root node 객체(`objects` 안)에 투영합니다. 문서 Binding과 정의 node Binding이 같이 씁니다.
+pub(crate) fn project_all<'a>(
+    bindings: impl IntoIterator<Item = &'a BindingRecord>,
+    objects: &mut [SemanticObject],
+) -> Result<(), SnapshotError> {
+    let mut bindings = bindings.into_iter().peekable();
+    if bindings.peek().is_none() {
         return Ok(());
     }
     let index: BTreeMap<StableId, usize> = objects
@@ -42,7 +55,7 @@ pub(crate) fn project(
         .filter(|(_, object)| matches!(object.kind(), ObjectKind::Node(_)))
         .map(|(at, object)| (object.id(), at))
         .collect();
-    for binding in &records.bindings {
+    for binding in bindings {
         let at = *index
             .get(&binding.node())
             .ok_or(SnapshotError::BindingTargetMissing {
@@ -74,7 +87,16 @@ pub(crate) fn restore(
     document: StableId,
     records: &mut DocumentRecords,
 ) -> Result<(), ProjectionError> {
-    let origin = Origin::Document(document);
+    restore_origin(snapshot, Origin::Document(document), &mut records.bindings)
+}
+
+/// snapshot에서 출처 `origin`의 node 객체에 투영된 Binding을 `out`에 되살립니다(객체 id 순, 한 객체 안에서는 binding id
+/// 순). 값은 canonical bytes이고 경로 tail·target root가 값과 같아야 합니다(고쳐 넣지 않고 거부).
+pub(crate) fn restore_origin(
+    snapshot: &SemanticSnapshot,
+    origin: Origin,
+    out: &mut Vec<BindingRecord>,
+) -> Result<(), ProjectionError> {
     for object in snapshot
         .objects()
         .filter(|o| o.origin() == origin && matches!(o.kind(), ObjectKind::Node(_)))
@@ -96,7 +118,7 @@ pub(crate) fn restore(
                     "Binding id·target node가 경로와 다릅니다",
                 ));
             }
-            records.bindings.push(binding);
+            out.push(binding);
         }
     }
     Ok(())

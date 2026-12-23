@@ -295,3 +295,11 @@ variants:
   기본값·Variant 조건·override 목록(결정 6의 목록과 그 안의 값 리터럴)뿐입니다. node `bindings`의 식 문장·값 리터럴은
   View·Frame·묶음 파일과 단일 View 원본의 버전을 바꾸지 않습니다(ADR-0162 결정 4, ADR-0126 선례: 새 선택 키는 버전을 올리지 않음).
   명세 첫 절, 식 문장 절, View 변수·Variant 절을 같은 문장으로 고쳤습니다.
+
+## 개정(2026-12-01, 통합: library 컴포넌트 Context export)
+
+Consequences의 "library를 쓰는 프로젝트는 아직 이 선언을 받지 않습니다" 문장을 좁힙니다. export index 공급자
+(`library_exports::read_library_resources`)가 이제 Context를 버리지 않고, export index가 컴포넌트마다 그 컴포넌트가 owner인
+Context 선언을 `ExportedComponent::context`(`ContextSet` canonical bytes)로 싣습니다([ADR-0165](ADR-0165-component-definition-bindings-library-context-and-override-literals.md)
+결정 2). 사용 프로젝트가 그 선언을 Context 해석과 최종 값 계산에 쓰는 일은 여전히 후속입니다. 아무 컴포넌트 선언도 가리키지
+않는 `library` scope key는 export에 없습니다.

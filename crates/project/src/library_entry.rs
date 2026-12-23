@@ -35,16 +35,16 @@
 use std::io;
 use std::path::Path;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use stellar_core_types::ids::StableId;
 use stellar_dependencies::declaration::LibraryId;
 use stellar_dependencies::entry_validation::{
     LibraryProbeFailure, LibraryProjectValidator, ProbedLibrary, StorageValidationFailure,
 };
 
-use stellar_document::component::definition::ComponentLibrary;
+use stellar_document::component::definition::{ComponentEntry, ComponentLibrary};
 use stellar_document::context::key::ContextScope;
-use stellar_document::context::provision::ContextOwner;
+use stellar_document::context::provision::{ContextOwner, ContextProvision};
 use stellar_document::context::set::ContextSet;
 use stellar_document::expressions::ast::ReferenceTarget;
 use stellar_storage::chunk::kinds::KIND_COMPONENT_LIBRARY;
@@ -208,14 +208,59 @@ pub struct LibraryRoot {
 /// owner가 그 컴포넌트인 provision, 그 컴포넌트 Slot의 공개 목록, 그리고 이 항목들이 가리키는 key(provision 값 식이 읽는
 /// key 포함)와 `library` scope key의 선언. View owner provision과 그 밖의 key는 빠집니다.
 pub fn library_context(set: &ContextSet, components: &ComponentLibrary) -> ContextSet {
+    select_context(set, components.iter(), true, &owned_provisions(set))
+}
+
+/// 문서 Context `set`에서 컴포넌트 `entry` 하나가 owner인 Context 선언을 고릅니다(ADR-0165 결정 2): 그 컴포넌트의
+/// requirement, owner가 그 컴포넌트인 provision, 그 컴포넌트 Slot의 공개 목록과 이 항목들이 가리키는 key(provision 값
+/// 식이 읽는 key 포함)의 선언입니다. [`library_context`]와 달리 아무 항목도 가리키지 않는 `library` scope key는 넣지
+/// 않습니다. export index가 컴포넌트마다 싣는 선언입니다([`crate::library_exports`]).
+pub fn component_context(set: &ContextSet, entry: &ComponentEntry) -> ContextSet {
+    select_context(set, [entry], false, &owned_provisions(set))
+}
+
+/// library 컴포넌트마다 [`component_context`]를 고릅니다(컴포넌트 StableId → 선언). provision 목록은 한 번만 훑습니다.
+pub fn component_contexts(
+    set: &ContextSet,
+    components: &ComponentLibrary,
+) -> BTreeMap<StableId, ContextSet> {
+    let owned = owned_provisions(set);
+    components
+        .iter()
+        .map(|entry| {
+            (
+                entry.definition().id,
+                select_context(set, [entry], false, &owned),
+            )
+        })
+        .collect()
+}
+
+/// 컴포넌트 owner provision(owner 컴포넌트 → provision, provision StableId 순).
+fn owned_provisions(set: &ContextSet) -> BTreeMap<StableId, Vec<&ContextProvision>> {
+    let mut owned: BTreeMap<StableId, Vec<&ContextProvision>> = BTreeMap::new();
+    for provision in set.provisions() {
+        if let ContextOwner::Component(component) = provision.owner() {
+            owned.entry(component).or_default().push(provision);
+        }
+    }
+    owned
+}
+
+fn select_context<'a>(
+    set: &ContextSet,
+    entries: impl IntoIterator<Item = &'a ComponentEntry>,
+    library_scope: bool,
+    owned: &BTreeMap<StableId, Vec<&ContextProvision>>,
+) -> ContextSet {
     let mut out = ContextSet::new();
     let mut wanted: BTreeSet<_> = set
         .keys()
-        .filter(|key| matches!(key.scope(), ContextScope::Library(_)))
+        .filter(|key| library_scope && matches!(key.scope(), ContextScope::Library(_)))
         .map(|key| key.id())
         .collect();
     let mut provisions = Vec::new();
-    for entry in components.iter() {
+    for entry in entries {
         let component = entry.definition().id;
         for key in set.requirements(component) {
             out.add_requirement(component, *key);
@@ -227,11 +272,9 @@ pub fn library_context(set: &ContextSet, components: &ComponentLibrary) -> Conte
                 wanted.insert(*key);
             }
         }
-        for provision in set.provisions() {
-            if provision.owner() == ContextOwner::Component(component) {
-                wanted.insert(provision.key());
-                provisions.push(provision.clone());
-            }
+        for provision in owned.get(&component).into_iter().flatten() {
+            wanted.insert(provision.key());
+            provisions.push((*provision).clone());
         }
     }
     let read_keys = |ast: &stellar_document::expressions::ast::ExpressionAst| {

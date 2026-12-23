@@ -11,24 +11,32 @@
 //!   ComponentProperty(IX.1.2)·ComponentSlot(IX.3.1)이 정의합니다.
 //! - local token scope는 이 컴포넌트 안에서만 보이는 token 참조 집합입니다. token 정의 자체는
 //!   token 계층(Phase VIII)이 소유하며 여기서는 참조(`TokenRef`)만 보관합니다.
+//! - 정의 tree node의 속성 Binding(ADR-0162 결정 7, ADR-0165 결정 1)은 그 컴포넌트가 소유하고(owner `Component`)
+//!   target root가 정의 tree node인 [`BindingRecord`]입니다. 문서 node Binding과 같은 record 형식이고 library
+//!   bytes에는 entry 뒤 확장 절로 둡니다([`ComponentLibrary::encode`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
+use stellar_core_types::property::PropertyPath;
 use stellar_core_types::reference::{ComponentRef, NodeRef, TokenRef};
 
 use super::codec::{
     capacity_hint, put_bool, put_bytes, put_count, put_id, put_kind, put_opt_id, put_order_key,
-    put_str, Malformed, Reader,
+    put_str, put_u8, Malformed, Reader,
 };
 use super::override_rules::{check_definition_overrides, PropertyOverrideError};
 use super::property::{ComponentProperty, ComponentPropertyError};
 use super::slot::{ComponentSlot, SlotError};
 use super::slot_override::SlotOverrideError;
 use super::state_machine::{StateMachine, StateMachineError};
+use crate::binding_record::{BindingOwner, BindingRecord, BindingViolation};
 use crate::node_kind::NodeKind;
+
+/// component library bytes의 확장 절 tag: 정의 tree node Binding(ADR-0165 결정 1).
+const SECTION_DEFINITION_BINDINGS: u8 = 0x01;
 
 /// Component Property의 안정 식별자. node·slot 식별자와 타입이 섞이지 않습니다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -142,6 +150,16 @@ pub enum ComponentDefinitionError {
     PropertyOverride(PropertyOverrideError),
     /// 상태 머신 정의가 잘못됐습니다(IX.5, library 디코딩 경로).
     StateMachine(StateMachineError),
+    /// 정의 tree node Binding이 record 제약을 어깁니다(id 중복, target node가 정의 tree에 없음, key 없는 target, 같은
+    /// target 속성의 두 binding, ADR-0165 결정 1).
+    Binding(BindingViolation),
+    /// 정의 tree node Binding의 owner가 그 컴포넌트가 아닙니다(ADR-0162 결정 7).
+    BindingOwner {
+        /// binding.
+        binding: StableId,
+        /// 저장된 owner.
+        owner: BindingOwner,
+    },
 }
 
 impl From<StateMachineError> for ComponentDefinitionError {
@@ -208,6 +226,12 @@ impl fmt::Display for ComponentDefinitionError {
                 write!(f, "nested 인스턴스 property override 오류: {err}")
             }
             ComponentDefinitionError::StateMachine(err) => write!(f, "상태 머신 오류: {err}"),
+            ComponentDefinitionError::Binding(err) => write!(f, "정의 node binding 오류: {err}"),
+            ComponentDefinitionError::BindingOwner { binding, owner } => write!(
+                f,
+                "정의 node binding {binding}의 owner {}가 그 컴포넌트가 아닙니다",
+                owner.id()
+            ),
         }
     }
 }
@@ -460,6 +484,39 @@ impl DefinitionTree {
     }
 }
 
+/// 정의 tree 하나를 기준으로 정의 node Binding `binding` 하나를 검사합니다(ADR-0165 결정 1).
+///
+/// 거부: id가 NIL이거나 컴포넌트·정의 node id와 같음, target root가 이 tree에 없음, target 경로에 key 없음, owner가 이
+/// 컴포넌트(`tree`의 소유 컴포넌트)가 아님. 같은 target 속성의 두 Binding과 다른 컴포넌트와의 id 충돌은 여러 Binding을
+/// 함께 보는 호출자가 봅니다([`ComponentLibrary::set_binding`]).
+pub fn check_definition_binding(
+    tree: &DefinitionTree,
+    binding: &BindingRecord,
+) -> Result<(), ComponentDefinitionError> {
+    let id = binding.id;
+    let component = tree.component().id();
+    let violation = |violation| Err(ComponentDefinitionError::Binding(violation));
+    if id == StableId::NIL || id == component || tree.contains(id) {
+        return violation(BindingViolation::DuplicateId { id });
+    }
+    if !tree.contains(binding.node()) {
+        return violation(BindingViolation::TargetMissing {
+            id,
+            node: binding.node(),
+        });
+    }
+    if binding.target.keys().is_empty() {
+        return violation(BindingViolation::EmptyTarget { id });
+    }
+    if binding.owner != BindingOwner::Component(component) {
+        return Err(ComponentDefinitionError::BindingOwner {
+            binding: id,
+            owner: binding.owner,
+        });
+    }
+    Ok(())
+}
+
 /// 컴포넌트 정의 resource.
 ///
 /// 표시 이름은 식별에 사용하지 않습니다(VI.1.3과 같은 정책). Property·Slot 목록은 선언
@@ -701,6 +758,9 @@ pub struct ComponentEntry {
     slots: BTreeMap<ComponentSlotId, ComponentSlot>,
     properties: BTreeMap<ComponentPropertyId, ComponentProperty>,
     state_machine: StateMachine,
+    bindings: BTreeMap<StableId, BindingRecord>,
+    /// 정의 node Binding target 속성 → binding id(같은 속성의 두 Binding 검사).
+    binding_targets: BTreeMap<PropertyPath, StableId>,
 }
 
 impl ComponentEntry {
@@ -727,6 +787,23 @@ impl ComponentEntry {
     /// host node에 붙은 slot.
     pub fn slot_for_host(&self, host: StableId) -> Option<&ComponentSlot> {
         self.slots.values().find(|slot| slot.host.id() == host)
+    }
+
+    /// 정의 tree node Binding(binding StableId 순, ADR-0165 결정 1).
+    pub fn bindings(&self) -> impl Iterator<Item = &BindingRecord> + '_ {
+        self.bindings.values()
+    }
+
+    /// id로 정의 tree node Binding을 찾습니다.
+    pub fn binding(&self, id: StableId) -> Option<&BindingRecord> {
+        self.bindings.get(&id)
+    }
+
+    /// target root가 정의 node `node`인 Binding(binding StableId 순).
+    pub fn node_bindings(&self, node: StableId) -> impl Iterator<Item = &BindingRecord> + '_ {
+        self.bindings
+            .values()
+            .filter(move |binding| binding.node() == node)
     }
 
     /// 정의(가변). root·tree 소유 관계를 바꾸지 않는 interface 편집(Property 선언 등)에만 씁니다.
@@ -765,6 +842,8 @@ impl ComponentEntry {
 pub struct ComponentLibrary {
     entries: BTreeMap<StableId, ComponentEntry>,
     node_owner: BTreeMap<StableId, StableId>,
+    /// 정의 tree node Binding id → 소유 컴포넌트.
+    binding_owner: BTreeMap<StableId, StableId>,
 }
 
 impl ComponentLibrary {
@@ -782,7 +861,9 @@ impl ComponentLibrary {
         definition: ComponentDefinition,
         tree: DefinitionTree,
     ) -> Result<(), ComponentDefinitionError> {
-        if self.entries.contains_key(&definition.id) || self.node_owner.contains_key(&definition.id)
+        if self.entries.contains_key(&definition.id)
+            || self.node_owner.contains_key(&definition.id)
+            || self.binding_owner.contains_key(&definition.id)
         {
             return Err(ComponentDefinitionError::DuplicateId { id: definition.id });
         }
@@ -794,11 +875,11 @@ impl ComponentLibrary {
             return Err(ComponentDefinitionError::NodeOwnedByOtherComponent { node, owner });
         }
         // node id는 컴포넌트 id와도 겹칠 수 없습니다(전역 유일성).
-        if let Some(clash) = tree
-            .iter()
-            .map(|n| n.id)
-            .find(|id| *id == definition.id || self.entries.contains_key(id))
-        {
+        if let Some(clash) = tree.iter().map(|n| n.id).find(|id| {
+            *id == definition.id
+                || self.entries.contains_key(id)
+                || self.binding_owner.contains_key(id)
+        }) {
             return Err(ComponentDefinitionError::DuplicateId { id: clash });
         }
         for node in tree.iter() {
@@ -812,6 +893,8 @@ impl ComponentLibrary {
                 slots: BTreeMap::new(),
                 properties: BTreeMap::new(),
                 state_machine: StateMachine::new(),
+                bindings: BTreeMap::new(),
+                binding_targets: BTreeMap::new(),
             },
         );
         Ok(())
@@ -843,7 +926,80 @@ impl ComponentLibrary {
         for node in entry.tree.iter() {
             self.node_owner.remove(&node.id);
         }
+        for binding in entry.bindings.keys() {
+            self.binding_owner.remove(binding);
+        }
         Ok(entry)
+    }
+
+    /// 컴포넌트 `component`의 정의 tree node에 Binding을 두거나 같은 id의 Binding을 바꿉니다. 바뀐 옛 record를
+    /// 돌려줍니다(ADR-0165 결정 1).
+    ///
+    /// 거부(library는 그대로): 컴포넌트 없음, id가 NIL이거나 다른 컴포넌트·정의 node·다른 컴포넌트의 Binding id와 같음,
+    /// target root가 이 정의 tree에 없음, target 경로에 key 없음, owner가 이 컴포넌트가 아님, 같은 target 속성에 다른
+    /// Binding이 있음. source 식의 타입·참조 대상은 보지 않습니다(bindings 계층 몫, ADR-0026 결정 1).
+    pub fn set_binding(
+        &mut self,
+        component: ComponentRef,
+        binding: BindingRecord,
+    ) -> Result<Option<BindingRecord>, ComponentDefinitionError> {
+        let owner = component.id();
+        let entry = self
+            .entries
+            .get(&owner)
+            .ok_or(ComponentDefinitionError::NotFound { id: owner })?;
+        let id = binding.id;
+        if self.entries.contains_key(&id)
+            || self.node_owner.contains_key(&id)
+            || self
+                .binding_owner
+                .get(&id)
+                .is_some_and(|existing| *existing != owner)
+        {
+            return Err(ComponentDefinitionError::Binding(
+                BindingViolation::DuplicateId { id },
+            ));
+        }
+        check_definition_binding(&entry.tree, &binding)?;
+        if let Some(existing) = entry
+            .binding_targets
+            .get(&binding.target)
+            .filter(|existing| **existing != id)
+        {
+            return Err(ComponentDefinitionError::Binding(
+                BindingViolation::DuplicateTarget {
+                    id,
+                    existing: *existing,
+                },
+            ));
+        }
+        self.binding_owner.insert(id, owner);
+        let entry = self.entries.get_mut(&owner).expect("확인한 컴포넌트");
+        let previous = entry.bindings.insert(id, binding.clone());
+        if let Some(previous) = &previous {
+            entry.binding_targets.remove(&previous.target);
+        }
+        entry.binding_targets.insert(binding.target, id);
+        Ok(previous)
+    }
+
+    /// 컴포넌트 `component`의 정의 tree node Binding `id`를 지우고 돌려줍니다. 없으면 오류입니다.
+    pub fn remove_binding(
+        &mut self,
+        component: ComponentRef,
+        id: StableId,
+    ) -> Result<BindingRecord, ComponentDefinitionError> {
+        let entry = self
+            .entries
+            .get_mut(&component.id())
+            .ok_or(ComponentDefinitionError::NotFound { id: component.id() })?;
+        let binding = entry
+            .bindings
+            .remove(&id)
+            .ok_or(ComponentDefinitionError::NotFound { id })?;
+        entry.binding_targets.remove(&binding.target);
+        self.binding_owner.remove(&id);
+        Ok(binding)
     }
 
     /// 등록된 컴포넌트 수.
@@ -862,6 +1018,16 @@ impl ComponentLibrary {
     }
 
     /// canonical binary bytes로 인코딩합니다(컴포넌트 StableId 오름차순).
+    ///
+    /// 정의 tree node Binding이 하나라도 있으면 entry 목록 뒤에 확장 절 하나를 둡니다(ADR-0165 결정 1):
+    ///
+    /// ```text
+    /// section  := tag:u8 (= 0x01 정의 node binding) ++ count:u32 LE ++ item*
+    /// item     := component id[16] ++ len:u32 LE ++ binding bytes (BindingRecord::encode)
+    /// ```
+    ///
+    /// item은 (컴포넌트, binding) StableId 순입니다. Binding이 없으면 절을 쓰지 않으므로 이전과 같은 bytes이고, 이 절을
+    /// 모르는 이전 reader는 남는 bytes로 거부합니다(조용히 버리지 않음).
     pub fn encode(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         put_count(&mut buf, self.entries.len());
@@ -877,6 +1043,16 @@ impl ComponentLibrary {
                 property.encode_into(&mut buf);
             }
             entry.state_machine.encode_into(&mut buf);
+        }
+        if !self.binding_owner.is_empty() {
+            put_u8(&mut buf, SECTION_DEFINITION_BINDINGS);
+            put_count(&mut buf, self.binding_owner.len());
+            for entry in self.entries.values() {
+                for binding in entry.bindings.values() {
+                    put_id(&mut buf, entry.definition.id);
+                    put_bytes(&mut buf, &binding.encode());
+                }
+            }
         }
         buf
     }
@@ -914,6 +1090,23 @@ impl ComponentLibrary {
             let machine = StateMachine::decode_from(&mut reader, entry)?;
             if let Some(entry) = library.entry_mut(component) {
                 *entry.state_machine_mut() = machine;
+            }
+        }
+        if reader.expect_end().is_err() {
+            if reader.u8()? != SECTION_DEFINITION_BINDINGS {
+                return Err(ComponentDefinitionError::Malformed {
+                    reason: "알 수 없는 component library 확장 절",
+                });
+            }
+            let count = reader.count()?;
+            for _ in 0..count {
+                let component = ComponentRef::new(reader.id()?);
+                let binding = BindingRecord::decode(reader.bytes()?).map_err(|_| {
+                    ComponentDefinitionError::Malformed {
+                        reason: "정의 node binding bytes가 잘못되었습니다",
+                    }
+                })?;
+                library.set_binding(component, binding)?;
             }
         }
         reader.expect_end()?;

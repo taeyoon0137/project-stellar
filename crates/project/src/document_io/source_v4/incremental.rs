@@ -850,10 +850,7 @@ pub(super) fn encode_files_with(
     if let Some(library) = input.library {
         let mut library_files = BTreeMap::new();
         for entry in library.components.iter() {
-            let source = ComponentSource::from_records(
-                entry.definition().clone(),
-                super::project::definition_records(entry)?,
-            )?;
+            let source = ComponentSource::from_library_entry(entry)?;
             library_files.insert(
                 format!("components/{}", source.filename()?),
                 source.to_text()?,

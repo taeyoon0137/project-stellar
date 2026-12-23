@@ -316,6 +316,11 @@ impl SnapshotBuilder {
                 objects.push(object);
             }
         }
+        // 정의 tree node Binding은 문서 Binding과 같은 속성으로 정의 node 객체에 둡니다(ADR-0165 결정 1).
+        crate::bindings::project_all(
+            library.iter().flat_map(|entry| entry.bindings()),
+            &mut objects,
+        )?;
         self.commit(objects)
     }
 

@@ -724,6 +724,9 @@ pub struct ComponentProjection {
     pub definition: ComponentDefinition,
     /// 정의 tree node 레코드(StableId 오름차순). root도 포함합니다.
     pub nodes: Vec<NodeRecord>,
+    /// 정의 tree node Binding(owner는 이 컴포넌트, ADR-0165 결정 1). 정의 node 객체 id 순, 한 객체 안에서는 binding id
+    /// 순입니다.
+    pub bindings: Vec<stellar_document::binding_record::BindingRecord>,
 }
 
 /// snapshot에서 컴포넌트 정의 하나와 그 정의 tree node 레코드를 복원합니다(XXIV.2.1).
@@ -781,7 +784,13 @@ pub fn component_records(
             payload: node_payload(node, kind)?,
         });
     }
-    Ok(ComponentProjection { definition, nodes })
+    let mut bindings = Vec::new();
+    crate::bindings::restore_origin(snapshot, origin, &mut bindings)?;
+    Ok(ComponentProjection {
+        definition,
+        nodes,
+        bindings,
+    })
 }
 
 /// snapshot의 모든 문서 객체 id(오름차순).

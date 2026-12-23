@@ -73,6 +73,20 @@ pub(crate) const DOCUMENT_NODE_KEYS: [&str; 12] = [
     "bindings",
 ];
 
+/// 컴포넌트 정의 tree node mapping이 가질 수 있는 키: 공통 일곱 키, `payload`, 선택 `bindings`(정의 node Binding,
+/// ADR-0165 결정 1). 정의 node에는 modifier stack·명시 layout·가이드가 없습니다.
+pub(crate) const DEFINITION_NODE_KEYS: [&str; 9] = [
+    "id",
+    "parent",
+    "order_key",
+    "visible",
+    "locked",
+    "display_name",
+    "kind",
+    "payload",
+    "bindings",
+];
+
 fn line(value: impl Into<String>) -> YamlValue {
     YamlValue::scalar(value.into())
 }
@@ -710,6 +724,36 @@ pub(crate) fn parse_typed_value(kind: &str, value: &str) -> Result<TypedValue, T
     })
 }
 
+/// property override 항목의 키: 리터럴 형식(`type`·`value`)과 값 리터럴 형식(`literal`, ADR-0165 결정 3).
+const OVERRIDE_KEYS: [&str; 4] = ["path", "property", "type", "value"];
+const OVERRIDE_LITERAL_KEYS: [&str; 3] = ["path", "property", "literal"];
+
+/// property override 값 하나. [`typed_value`]로 쓸 수 있는 값(불리언·수·문자열·길이·백분율·각도·시간·색)은 그대로
+/// `type`·`value`이고(이전 bytes 유지), 그 밖의 값(enum·그라디언트·그림자·typography·resource 참조)은 식 문장 값
+/// 리터럴 하나(`literal`, [`super::formula::literal`])입니다. 값 하나에 표기는 하나입니다.
+fn override_value(value: &TypedValue) -> Result<Vec<(&'static str, YamlValue)>, TextSourceError> {
+    Ok(match typed_value(value) {
+        Ok((kind, text)) => vec![("type", line(kind)), ("value", line(text))],
+        Err(_) => vec![("literal", line(super::formula::literal(value)?))],
+    })
+}
+
+/// [`override_value`]를 읽습니다. 리터럴 형식으로 쓸 수 있는 값을 `literal`로 쓴 항목은 정규형이 아니라 거부합니다.
+fn parse_override_value(item: &YamlValue) -> Result<TypedValue, TextSourceError> {
+    if item.get("literal").is_none() {
+        fields(item, &OVERRIDE_KEYS)?;
+        return parse_typed_value(get(item, "type")?, get(item, "value")?);
+    }
+    fields(item, &OVERRIDE_LITERAL_KEYS)?;
+    let value = super::formula::parse_literal(get(item, "literal")?)?;
+    if typed_value(&value).is_ok() {
+        return Err(invalid(
+            "이 값은 `type`·`value`로 씁니다(`literal`은 그 형식으로 쓸 수 없는 값만)",
+        ));
+    }
+    Ok(value)
+}
+
 fn instance(payload: &ComponentInstancePayload) -> Result<YamlValue, TextSourceError> {
     let component = payload.component().id();
     if component == StableId::NIL {
@@ -718,13 +762,22 @@ fn instance(payload: &ComponentInstancePayload) -> Result<YamlValue, TextSourceE
     let properties = payload
         .property_overrides()
         .map(|(key, value)| {
-            let (kind, value) = typed_value(value)?;
-            Ok(mapping([
-                ("path", line(css::id_list(key.path().iter().copied()))),
-                ("property", line(css::id(key.property().stable_id()))),
-                ("type", line(kind)),
-                ("value", line(value)),
-            ]))
+            let mut entries = vec![
+                (
+                    scalar("path"),
+                    line(css::id_list(key.path().iter().copied())),
+                ),
+                (
+                    scalar("property"),
+                    line(css::id(key.property().stable_id())),
+                ),
+            ];
+            entries.extend(
+                override_value(value)?
+                    .into_iter()
+                    .map(|(name, value)| (scalar(name), value)),
+            );
+            Ok(YamlValue::Mapping(entries))
         })
         .collect::<Result<Vec<_>, TextSourceError>>()?;
     let slots = payload
@@ -762,7 +815,7 @@ fn parse_instance(value: &YamlValue) -> Result<ComponentInstancePayload, TextSou
             .ok_or_else(|| invalid(format!("{key}는 sequence여야 합니다")))
     };
     for item in sequence("property-overrides")? {
-        fields(item, &["path", "property", "type", "value"])?;
+        let value = parse_override_value(item)?;
         let property = ComponentPropertyId::new(css::parse_id(get(item, "property")?)?);
         let path = css::parse_id_list(get(item, "path")?)?;
         let key = if path.is_empty() {
@@ -773,10 +826,7 @@ fn parse_instance(value: &YamlValue) -> Result<ComponentInstancePayload, TextSou
         if payload.property_override(&key).is_some() {
             return Err(invalid("중복 property override"));
         }
-        payload.set_property_override(
-            key,
-            parse_typed_value(get(item, "type")?, get(item, "value")?)?,
-        );
+        payload.set_property_override(key, value);
     }
     for item in sequence("slot-overrides")? {
         fields(item, &["slot", "content"])?;
@@ -1071,18 +1121,41 @@ fn parse_layout(value: &YamlValue, node: StableId) -> Result<LayoutRecord, TextS
     Ok(record)
 }
 
-/// node 레코드 하나를 씁니다. `stack`이 `Some`이면 문서 node로 보고 `modifiers` 목록을 붙입니다. `layout`이
-/// 있으면 `payload` 뒤에 명시 layout longhand를 씁니다.
-pub(crate) fn node(
+/// 컴포넌트 정의 tree node 하나를 씁니다: 공통 키와 `payload`, 그 node가 target root인 정의 node Binding이 있으면
+/// `bindings` 목록(문서 node와 같은 표기, ADR-0165 결정 1).
+pub(crate) fn definition_node(
     record: &NodeRecord,
-    stack: Option<Option<&ModifierStack>>,
-    layout_record: Option<&LayoutRecord>,
+    bindings: &[&stellar_document::binding_record::BindingRecord],
 ) -> Result<YamlValue, TextSourceError> {
-    document_node(record, stack, layout_record, None, &[])
+    document_node(record, None, None, None, bindings)
 }
 
-/// [`node`]에 Frame 가이드 기록(`guides` 목록, ADR-0126)과 그 node가 target root인 Binding(`bindings` 목록,
-/// ADR-0162)을 더해 씁니다.
+/// [`definition_node`]를 읽습니다: node 레코드와 그 node가 target root인 Binding(binding StableId 오름차순).
+pub(crate) fn parse_definition_node(
+    value: &YamlValue,
+) -> Result<
+    (
+        NodeRecord,
+        Vec<stellar_document::binding_record::BindingRecord>,
+    ),
+    TextSourceError,
+> {
+    let keys: Vec<&str> = DEFINITION_NODE_KEYS
+        .into_iter()
+        .filter(|key| *key != "bindings" || value.get(key).is_some())
+        .collect();
+    fields(value, &keys)?;
+    let record = parse_record(value)?;
+    let bindings = match value.get("bindings") {
+        Some(item) => super::binding::parse_bindings(item, record.id)?,
+        None => Vec::new(),
+    };
+    Ok((record, bindings))
+}
+
+/// node 레코드 하나를 씁니다. `stack`이 `Some`이면 문서 node로 보고 `modifiers` 목록을 붙입니다. `layout`이
+/// 있으면 `payload` 뒤에 명시 layout longhand를 씁니다. Frame 가이드 기록(`guides` 목록, ADR-0126)과 그 node가
+/// target root인 Binding(`bindings` 목록, ADR-0162)이 있으면 함께 씁니다.
 pub(crate) fn document_node(
     record: &NodeRecord,
     stack: Option<Option<&ModifierStack>>,
@@ -1199,10 +1272,10 @@ pub(super) fn inner_place<'a>(
     })
 }
 
-/// [`node`]를 읽은 결과: node 레코드, 비어 있지 않은 modifier stack, 명시 layout record.
+/// [`parse_node`] 결과: node 레코드, 비어 있지 않은 modifier stack, 명시 layout record.
 pub(crate) type ParsedNode = (NodeRecord, Option<ModifierStack>, Option<LayoutRecord>);
 
-/// [`node`]를 읽습니다. `with_modifiers`이면 문서 node로 보고 `modifiers` 목록을 요구하며 선택 `layout`을 읽습니다.
+/// [`document_node`]를 읽습니다. `with_modifiers`이면 문서 node로 보고 `modifiers` 목록을 요구하며 선택 `layout`을 읽습니다.
 pub(crate) fn parse_node(
     value: &YamlValue,
     with_modifiers: bool,
@@ -1217,15 +1290,7 @@ pub(crate) fn parse_node(
         })
         .collect();
     fields(value, &keys)?;
-    let record = NodeRecord {
-        id: css::parse_id(get(value, "id")?)?,
-        parent: css::parse_optional_id(get(value, "parent")?)?,
-        order_key: parse_order_key(get(value, "order_key")?)?,
-        visible: css::parse_bool(get(value, "visible")?)?,
-        locked: css::parse_bool(get(value, "locked")?)?,
-        display_name: get(value, "display_name")?.to_owned(),
-        payload: parse_payload(get(value, "kind")?, field(value, "payload")?)?,
-    };
+    let record = parse_record(value)?;
     let mut stack = None;
     if with_modifiers {
         let entries = field(value, "modifiers")?
@@ -1253,6 +1318,19 @@ pub(crate) fn parse_node(
         _ => None,
     };
     Ok((record, stack, layout_record))
+}
+
+/// node 항목의 공통 키와 `payload`를 레코드로 읽습니다(키 검사는 호출자가 함).
+fn parse_record(value: &YamlValue) -> Result<NodeRecord, TextSourceError> {
+    Ok(NodeRecord {
+        id: css::parse_id(get(value, "id")?)?,
+        parent: css::parse_optional_id(get(value, "parent")?)?,
+        order_key: parse_order_key(get(value, "order_key")?)?,
+        visible: css::parse_bool(get(value, "visible")?)?,
+        locked: css::parse_bool(get(value, "locked")?)?,
+        display_name: get(value, "display_name")?.to_owned(),
+        payload: parse_payload(get(value, "kind")?, field(value, "payload")?)?,
+    })
 }
 
 /// 문서 node 항목을 읽은 결과: [`parse_node`] 결과, Frame 가이드 기록, 그 node가 target root인 Binding.

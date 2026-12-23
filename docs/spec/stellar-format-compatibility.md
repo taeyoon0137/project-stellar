@@ -191,6 +191,8 @@ ADR-0009).
 | 텍스트 원본 읽기 한도 상향(전체 512 MiB·파일 32,768개, ADR-0148) | 64 MiB·4,096개를 넘는 원본은 한도 오류로 거부(열기 실패, 오독 없음) | ADR + 보안·텍스트 원본 명세 갱신. 쓰기도 같은 한도를 검사 |
 | 텍스트 원본 schema `"5"`(식 문장·View 변수·Variant 목록과 그 값 리터럴, ADR-0161. node `bindings`의 식은 세지 않음) | `"5"` 파일을 모르는 텍스트 원본 버전으로 거부(열기 실패, 오독 없음) | 스키마 변경으로 취급. 새 표기가 있는 파일만 `"5"`로 쓰고 `"4"` 파일의 옛 표기도 계속 읽음 |
 | node 항목 선택 키 `bindings`(ADR-0162) | 모르는 키(`알 수 없는 키: bindings`, Unsupported)로 거부(열기 실패, 오독 없음) | ADR + 텍스트 원본 명세 갱신. binding이 있는 node에만 쓰고 파일 버전은 그대로 |
+| 컴포넌트 정의 파일 node의 선택 키 `bindings`와 인스턴스 property override의 선택 키 `literal`(ADR-0165) | 모르는 키로 거부(열기 실패, 오독 없음) | ADR + 텍스트 원본 명세 갱신. 정의 node Binding이 있는 node, `type`·`value`로 쓸 수 없는 override 값에만 쓰고 파일 `schema_version`은 그대로. 이전에는 원본에 쓸 수 없던(저장 거부) 의미라 표기가 바뀌는 기존 파일이 없음 |
+| component library bytes(`component-library` chunk payload, schema 1)의 확장 절 tag `0x01`(정의 node Binding, ADR-0165 결정 1) | 남는 bytes로 거부(읽기 실패, 조용히 버리지 않음) | ADR. Binding이 있을 때만 entry 목록 뒤에 씀. 없으면 bytes가 이전과 같고 chunk kind·schema version은 그대로. 제품 경로는 이 chunk를 옛 generation 읽기에만 씀 |
 
 ## 6. 과거 fixture 검증
 
