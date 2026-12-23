@@ -38,6 +38,7 @@ fn valid_arguments(name: &str, ids: &Ids) -> J {
             ),
         ]),
         "document.source_span" => J::object(vec![("node", s(&ids.root))]),
+        "document.flow_handoff" => J::object(vec![("limit", J::int(1))]),
         "document.export_web_frame" => {
             J::object(vec![("document", s(&ids.document)), ("view", s(&ids.view))])
         }
@@ -154,6 +155,10 @@ fn check_tool(client: &mut Client, name: &str, ids: &Ids) {
             assert!(body.get("semantic").is_some_and(|s| *s != J::Null));
             assert_eq!(body.get("diagnostics"), Some(&J::Array(Vec::new())));
         }
+        "document.flow_handoff" => {
+            assert_eq!(body.get("flows"), Some(&J::Array(Vec::new())));
+            assert_eq!(body.get("total"), Some(&J::int(0)));
+        }
         "document.guides" => {
             // 이 fixture에는 가이드·View 변수가 없습니다(ADR-0126).
             assert_eq!(body.get("document").map(text), Some(ids.document.as_str()));
@@ -183,7 +188,7 @@ fn every_listed_tool_runs_read_only_through_ops() {
     client.initialize();
     let ids = ids(&mut client);
     let names = listed(&mut client);
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 15);
     // Git tool은 호출 하나가 git을 열 번 넘게 띄우므로 연결을 따로 열어 동시에 부릅니다.
     let git_tools = [
         "document.semantic_diff",

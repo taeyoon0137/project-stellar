@@ -4,7 +4,7 @@
 //!   않은 key는 거부합니다.
 //! - 매 요청 진입과 응답 직전에 신뢰·identity·generation을 다시 확인합니다. 신뢰가 철회되면 모든 요청을
 //!   거부합니다.
-//! - 목록은 agent-protocol 정의에서 headless가 제공하는(`Availability::All`) 항목만 고릅니다. 쓰기 tool은
+//! - 목록은 agent-protocol 정의에서 headless가 제공하는 항목만 고릅니다. 쓰기 tool은
 //!   목록에 없고, 이름으로 불러도 모르는 tool입니다.
 //! - 요청은 프로젝트를 편집하지 않고 ops의 dry-run·읽기 함수만 부릅니다. 다만 프로젝트를 열 때 중단된 저장을 마치거나
 //!   되돌리고 옛 저장 배치를 옮기거나 변환할 수 있습니다(`stellar_ops::snapshot`). 저장 복구는 `issues` 항목이 있는
@@ -12,6 +12,7 @@
 mod comparison;
 mod components;
 mod context;
+mod flows;
 mod guides;
 mod integrity;
 mod operations;
@@ -129,6 +130,7 @@ impl Headless {
                 n if n == tools::PROPOSE_COMMANDS.name => {
                     operations::propose_commands(cached, args)?
                 }
+                n if n == tools::FLOW_HANDOFF.name => flows::read(cached, args, &request)?,
                 n if n == tools::SOURCE_SPAN.name => operations::node_source_span(cached, args)?,
                 n if n == tools::EXPORT_WEB_FRAME.name => {
                     operations::export_web_frame(cached, args)?

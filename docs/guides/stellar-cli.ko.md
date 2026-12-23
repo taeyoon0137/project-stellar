@@ -203,7 +203,7 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 - `on`의 `notice: ""`는 문구 미정입니다. `notice`를 생략하면 안내가 없습니다. `retry: same-call`은 재시도 시 같은 호출 위치를 가리킵니다.
 - 인증 정의가 없으면 `issues`에 `missing-target`과 호출 ID가 남습니다. `not-directly-declared`는 그 정의와 아래에서 호출한 Flow 어디에서도 낼 수 없는 결과입니다.
 - `design/flows/` 안에서 파일을 하위 폴더로 옮기거나 이름을 바꿔도 `id`는 유지합니다. `show`와 `put`의 `targets`는 직접 호출한 정의별로 현재 이름·파일·해시를 한 번씩 보여 줍니다. 참조가 끊기면 `issues`의 호출 ID와 `source_field`(`calls[0].target` 등)로 고칠 위치를 찾습니다. 인덱스는 0부터 시작합니다.
-- 로컬 CLI에만 제공됩니다. 앱 내 세션, MCP와 작업 스킬은 이 명령으로 권한을 얻지 않습니다.
+- headless MCP는 [저장된 Flow를 읽고 비교](#mcp-flows "MCP로 저장된 Flow 읽기")할 수 있습니다. 쓰기는 CLI에서만 합니다. 앱 내 세션과 작업 스킬에는 권한이 없습니다.
 
 <a id="flow-notice"></a>
 
@@ -456,6 +456,23 @@ stellar-mcp --connection-info --project /path/to/project
 다음 페이지가 필요하면 같은 문서 URI의 `cursor`에 반환된 `next_cursor`를 넣습니다.
 `next_cursor`가 `null`이면 마지막 페이지입니다. 이 모드는 저장된 데이터만 읽으며
 에디터의 현재 선택이나 미저장 편집은 노출하지 않습니다.
+
+<a id="mcp-flows"></a>
+
+### 저장된 Flow 읽기
+
+같은 headless 세션의 `document.flow_handoff`는 `stellar flow-source`와 같은 파일을 읽습니다. 쓰지 않으며, 앱에 연결된 세션에는 없습니다.
+
+```jsonl
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"limit":100}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952"}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952","scenario":"0195c530-3acd-7bc1-8414-c213f61cb962"}}}
+```
+
+- `flow`가 없으면 `flows`에 Flow별 ID, 이름, 파일, 해시가 나옵니다. 다음 페이지는 `next_cursor`를 `cursor`로 전달합니다. 목록의 Flow가 바뀌면 첫 페이지부터 다시 읽습니다.
+- `flow`를 주면 원본 전체를 `source`에 더합니다.
+- `flow`와 `scenario`를 주면 CLI와 같은 [비교 결과](#flow-compare "Scenario와 실제 경로 비교")가 나옵니다. `visit`는 표시할 줄만 좁힙니다.
+- 원본이나 비교 결과가 384 KiB를 넘으면 `too-large`를 돌려줍니다. 이때는 CLI로 읽습니다.
 
 ### 프로젝트 컴포넌트 조회
 

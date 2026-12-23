@@ -22,6 +22,8 @@ pub enum Availability {
     All,
     /// attached backend(실행 중 앱의 창 세션)만.
     AttachedOnly,
+    /// headless 읽기 backend만.
+    HeadlessOnly,
 }
 
 impl Availability {
@@ -30,6 +32,7 @@ impl Availability {
         match self {
             Availability::All => "all",
             Availability::AttachedOnly => "attached-only",
+            Availability::HeadlessOnly => "headless-only",
         }
     }
 
@@ -38,6 +41,7 @@ impl Availability {
         match self {
             Availability::All => true,
             Availability::AttachedOnly => backend == Backend::Attached,
+            Availability::HeadlessOnly => backend == Backend::Headless,
         }
     }
 }
