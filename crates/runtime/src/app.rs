@@ -130,6 +130,8 @@ use stellar_project::trust_store::{os_user_data_base, FileTrustStore};
 pub(crate) mod canvas_gesture;
 mod components;
 mod create;
+/// Saved Flows of a project window.
+pub mod flow;
 mod frame_insert;
 mod frame_move;
 pub mod gesture_math;
