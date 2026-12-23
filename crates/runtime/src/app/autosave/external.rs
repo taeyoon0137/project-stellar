@@ -8,12 +8,13 @@
 //!
 //! 텍스트 원본(`design/**/*.stellar.yaml`)은 Git 원본이라 그 파일 event([`FileWatchEvent::affects_text_source`])도
 //! 반영 job을 만듭니다(V.10.6·V.10.7, ADR-0088). 저장 journal 한 거래의 여러 파일 event는 마지막 event 뒤 조용한
-//! 구간([`QUIET`])이 지나면 하나로 보냅니다. 자기 저장도 job 하나를 만들지만 창이 파일 hash로 걸러냅니다.
+//! 구간([`QUIET`])이 지나면 하나로 보냅니다. event가 멈추지 않아도 첫 event 뒤 [`MAX_WAIT`]이
+//! 지나면 보냅니다. 자기 저장도 job 하나를 만들지만 창이 파일 hash로 걸러냅니다.
 //!
 //! job은 지난 job 뒤 event가 알린 원본 파일 목록(`design/` 기준)을 함께 보냅니다(ADR-0151 결정 4). 창은 디스크가 자기
 //! base와 같았던 뒤라면 그 파일만 읽어 확인합니다(자기 저장 뒤 원본 전체를 다시 읽지 않음). 넘침, `design` 폴더 자체나
 //! 그 아래 `.stellar.yaml`이 아닌 항목의 event, 감시 시작 직후, job을 보내지 못한 뒤에는 목록을 모르는 것으로 보내고
-//! 창은 원본 전체를 읽습니다.
+//! 창은 원본 전체를 읽습니다. document thread 대기열이 가득 차 보내지 못한 job은 다음 poll에서 다시 보냅니다(ADR-0189).
 //!
 //! 신뢰된 프로젝트는 외부 symlink target 감시 root를 [`ExternalTargetSync::sync`]로 맞춥니다(XIII.4.4). 처음 열 때
 //! 한 번, 그 뒤에는 넘침·링크 변화 event에서 다시 맞춥니다. 파일 감시기를 만들 수 없는 플랫폼·상황에서는 같은
@@ -42,6 +43,9 @@ const POLL: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 50 });
 
 /// coalescer 조용한 구간(저장 한 번의 여러 파일 event를 하나로 묶음).
 const QUIET: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 30 });
+
+/// How long source events may keep arriving before a job is sent anyway.
+const MAX_WAIT: Duration = Duration::from_millis(500);
 
 /// 감시 thread 이름.
 const THREAD_NAME: &str = "stellar-external-watch";
@@ -116,11 +120,13 @@ struct ProjectWatch {
     last_pointer: Option<ContentHash>,
     /// 감시기가 없을 때 비교하는 마지막 원본 metadata 지문.
     last_source: Option<ContentHash>,
-    /// 아직 보내지 않은 원본 event의 마지막 시각.
+    /// 아직 보내지 않은 원본 event의 첫 시각과 마지막 시각.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    source_pending: Option<Duration>,
+    source_pending: Option<(Duration, Duration)>,
     /// 감시를 시작하기 전(창을 연 뒤 감시가 붙기까지)의 변화를 놓치지 않도록 첫 poll에서 한 번 반영합니다.
     initial: bool,
+    /// A job is due. Stays set until the document queue accepts one, so the last change needs no further event.
+    due: bool,
     /// 지난 job 뒤 event가 알린 원본 파일(`design/` 기준). `None`이면 목록을 모릅니다(창이 원본 전체를 읽음).
     hint: Option<std::collections::BTreeSet<String>>,
 }
@@ -201,6 +207,7 @@ impl ProjectWatch {
             last_source: source_fingerprint(&root),
             source_pending: None,
             initial: true,
+            due: false,
             hint: None,
             trust: summary.trust,
             root,
@@ -241,7 +248,8 @@ impl ProjectWatch {
                                 && path.relative() == stellar_project::root::MANIFEST_FILE
                         })
                 }) {
-                    self.source_pending = Some(now);
+                    let first = self.source_pending.map_or(now, |(first, _)| first);
+                    self.source_pending = Some((first, now));
                 }
                 self.coalescer.push(&events, nanos(now));
                 if resync {
@@ -253,9 +261,9 @@ impl ProjectWatch {
                 .poll(nanos(now), &self.ledger)
                 .iter()
                 .any(|change| !matches!(change, ExternalChange::Files { .. }));
-            let source = self
-                .source_pending
-                .is_some_and(|last| now.saturating_sub(last) >= QUIET);
+            let source = self.source_pending.is_some_and(|(first, last)| {
+                now.saturating_sub(last) >= QUIET || now.saturating_sub(first) >= MAX_WAIT
+            });
             if source {
                 self.source_pending = None;
             }
@@ -388,7 +396,10 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
         let now = origin.elapsed();
         let due: Vec<ProjectSessionId> = watches
             .iter_mut()
-            .filter_map(|(project, watch)| watch.poll(now).then_some(*project))
+            .filter_map(|(project, watch)| {
+                watch.due |= watch.poll(now);
+                watch.due.then_some(*project)
+            })
             .collect();
         for project in due {
             let job_shared = Arc::clone(&app);
@@ -396,7 +407,7 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
                 continue;
             };
             let hint = watch.take_hint();
-            // 반영은 편집 command와 같은 lane에서 순서대로 합니다. 대기열이 차면 다음 변화가 다시 알립니다(그 job은
+            // 반영은 편집 command와 같은 lane에서 순서대로 합니다. 대기열이 차면 다음 poll이 다시 보냅니다(그 job은
             // 목록을 모르는 것으로 보내 원본 전체를 읽게 함).
             let submitted = sender.try_submit(
                 SubmitOptions::command(),
@@ -404,7 +415,8 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
                     sync_project_hinted(ctx, &job_shared, project, hint.as_ref())
                 },
             );
-            if submitted.is_err() {
+            watch.due = submitted.is_err();
+            if watch.due {
                 watch.lost_hint();
             }
             #[cfg(test)]
