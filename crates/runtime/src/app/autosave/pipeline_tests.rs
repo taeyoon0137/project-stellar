@@ -170,6 +170,39 @@ fn watcher_applies_an_external_text_source_edit_and_rebuilds_the_cache() {
     app.shutdown().unwrap();
 }
 
+/// The last outside change arrives even when the document queue was full at that moment.
+#[test]
+fn a_full_document_queue_does_not_lose_the_last_external_change() {
+    let project = saved_project("pipeline-watch-full");
+    let locks = TempDir::new("pipeline-watch-full-locks");
+    let mut app = AppRuntime::start().unwrap();
+    app.enable_autosave_with(policy(60_000, 60_000));
+    let owner = open_project(&app, project.path());
+    let (a, _, _) = open_window(&app, owner);
+    wait_until_watching(&app);
+    let (release, blocked) = mpsc::channel::<()>();
+    let submit = |job: Box<dyn FnOnce() + Send>| {
+        app.sender
+            .try_submit(SubmitOptions::command(), move |_: &mut DocumentContext| {
+                job()
+            })
+            .is_ok()
+    };
+    assert!(submit(Box::new(move || blocked.recv().unwrap())));
+    while submit(Box::new(|| ())) {}
+    cli_rename(&project, &locks, 11, "CLI 편집");
+    // Every file event has to arrive while the queue is still full. A later one would send the change anyway.
+    std::thread::sleep(Duration::from_millis(300));
+    release.send(()).unwrap();
+    // The queue has to drain before the check below can use it.
+    assert!(wait_for(|| {
+        app.job(|_: &mut DocumentContext| ())
+            .is_ok_and(|job| job.wait().is_ok())
+    }));
+    assert!(wait_for(|| name_of(&app, a, 11) == "CLI 편집"));
+    app.shutdown().unwrap();
+}
+
 #[test]
 fn external_change_over_a_dirty_window_is_reconciled_and_autosave_resumes() {
     // XIII.3.4(ADR-0110 결정 2): 외부 writer와 dirty가 겹쳐도 겹치지 않는 변경이면 자동 병합하고, stale 알림 없이
