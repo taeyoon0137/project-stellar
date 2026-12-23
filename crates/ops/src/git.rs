@@ -98,6 +98,8 @@ use crate::core_types::property::PropertyPath;
 
 /// 필수 동반 원본 단위 계산(컴포넌트 정의·token 의존, ADR-0127 결정 4).
 mod companion;
+/// Review of the whole index and a commit of exactly that review.
+pub mod reviewed_commit;
 use companion::{
     companion_closure, component_files, component_refs, document_files, token_files,
     CompanionInputs,
@@ -2228,7 +2230,10 @@ impl GitSession {
     /// 문서 판정은 `stellar validate`와 같은 [`crate::validate::validate_loaded_document`]라 같은 tree의 문서 진단이
     /// 같습니다. 미해결 참조와 정의 없는 인스턴스는 경고이고 commit을 막지 않습니다. index·작업 트리를 쓰지 않습니다.
     pub fn validate_staged(&self) -> Result<StagedValidation, GitError> {
-        let index = read_index_snapshot(&self.git, &self.root)?;
+        self.validate_index(read_index_snapshot(&self.git, &self.root)?)
+    }
+
+    fn validate_index(&self, index: IndexSnapshot) -> Result<StagedValidation, GitError> {
         let mut findings = Vec::new();
         if index.has_conflicts() {
             findings.push(StagedFinding::error(

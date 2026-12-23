@@ -300,6 +300,16 @@ StellarStatus stellar_window_git_origin(uint64_t handle, uint64_t session, uint8
 /* Adds an empty GitHub repository (HTTPS or SSH URL without credentials) as origin and returns the same
  * JSON. Refuses a repository with history and never replaces an existing origin. */
 StellarStatus stellar_window_git_connect(uint64_t handle, uint64_t session, const uint8_t *url, size_t url_len, uint8_t *output, size_t capacity, size_t *out_len);
+/* Lists everything staged, whether or not it belongs to the design:
+ *   {"revision":string,"branch":string,"head":string|null,"files":[{"path":string,"before":entry|null,"after":entry|null}],
+ *    "unstaged":number,"untracked":number,"findings":[{"error":bool,"code":string,"message":string}]}
+ * entry is {"mode":string,"object":string}. A finding with error true blocks the commit. A long list returns
+ * BUFFER_TOO_SMALL with the required length: repeat the call with that capacity. */
+StellarStatus stellar_window_git_commit_review(uint64_t handle, uint64_t session, uint8_t *output, size_t capacity, size_t *out_len);
+/* Commits exactly the files of the review with this revision and returns {"commit":string,"message_changed":bool}. The
+ * user's Git hooks run. A hook may refuse the commit or change its message, but a hook that changes the staged files
+ * stops it. Files staged after the review stay staged. Never pushes. */
+StellarStatus stellar_window_git_commit(uint64_t handle, uint64_t session, const uint8_t *revision, size_t revision_len, const uint8_t *message, size_t message_len, uint8_t *output, size_t capacity, size_t *out_len);
 
 /* 창의 컴포넌트 원본을 worker에서 다시 읽고 완료 WINDOW_VIEW_CHANGED를 보냅니다. 신뢰와 무관하게 읽고(신뢰하지
  * 않은 프로젝트는 프로젝트 밖 target 내용만 읽지 않음), 코어가 그 프로젝트의 원본 감시를 시작합니다. 이후 원본이
