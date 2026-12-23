@@ -1,6 +1,7 @@
 # [V.10.14 · 이동한 Flow 참조 유지](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#v10-의미-단위-텍스트-원본-전환-adr-0059 "호출 대상과 실제 파일 위치")
 
 - WBS: V.10.14
+- 상태: 부분 완료 (`[~]`) — 계획서 표기와 같습니다. 남은 범위는 아래 남은 위험에 적었습니다.
 - [2A.2 · 참조 유지](../roadmap/engine.ko.md#unit-2a-2 "참조 유지 검증 조건") · [분리 기준 8c9c26a3](https://github.com/taeyoon0137/project-stellar/commit/8c9c26a3ba8b52ca68751be17f96eaa7fd7152b9 "develop") · `feat/stable-flow-references`
 - [작업표](../roadmap/weights.ko.md#credit "병합한 제품 결과의 집계")에서 첫 출시 0.82%, 전체 0.74%입니다. 같은 행의 보고서는 한 번만 집계합니다.
 
@@ -14,7 +15,7 @@
 
 ## 실행한 명령 / 검증
 
-| 명령 | 종료 코드와 결과 |
+| 명령 | 결과 |
 | --- | --- |
 | `cargo check --locked --offline -p stellar-cli`, `cargo build --locked --offline -p stellar-cli` | 0. 개발용 CLI를 만들었습니다. |
 | `stellar flow-source put` | 0. 공용 인증을 `design/flows/account/shared/auth.stellar.yaml`로 옮긴 뒤 이름을 공통 인증으로 바꿨습니다. 같은 파일에 기록됐습니다. |
@@ -26,6 +27,10 @@
 
 독립된 임시 Git 폴더에서 화면이나 캐시 없이 CLI를 사용했습니다. 저널 폴더가 만들어졌고 문서 캐시는 없었습니다. 앱, 자동화 테스트, 성능 측정은 실행하지 않았습니다.
 
+## 차이
+
+자동화 테스트 없이 CLI로만 확인하고 병합했습니다.
+
 ## 남은 위험
 
 선행 작업이 병합되면 기준을 다시 비교합니다. 동시 이동, 유니코드 정규화와 대소문자 충돌은 실환경에서 확인하지 않았습니다. 이 경로는 CLI용이며 앱·MCP·스킬에 권한을 추가하지 않았습니다.
@@ -35,3 +40,7 @@
 DEV-MAC · `cargo build --locked --offline -p stellar-cli` · `git diff --check`
 
 공통 정의를 옮기고 이름을 바꿔도 두 호출자가 같은 정의를 찾았습니다. 대상 하나를 끊자 해당 호출에만 진단이 나왔습니다.
+
+## 보완
+
+[원래 PR 10](https://github.com/taeyoon0137/project-stellar/pull/10 "이동하거나 이름을 바꾼 Flow의 참조 유지") 병합 뒤 보고서의 상태 줄, 차이 절, 명령 표 머리글을 [보고서 양식](TEMPLATE.md "완료 보고서의 필수 항목")에 맞췄습니다. 제품 코드와 기존 확인 결과는 바꾸지 않았습니다.
