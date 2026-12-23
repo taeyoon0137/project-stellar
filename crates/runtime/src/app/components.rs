@@ -38,6 +38,9 @@ impl AppShared {
 ///
 /// A drag or edit must not change what it shows, so a watched change that arrives meanwhile sets `retry` instead. So does
 /// one that the full document queue refused.
+///
+/// A source file that cannot be read keeps the last good definitions. The request then fails with
+/// [`RequestFailure::WindowSessionLoadFailed`]. A project whose trust or location cannot be verified loses its definitions.
 fn reload_window_components(
     shared: &Arc<AppShared>,
     sender: &DocumentSender,
@@ -76,17 +79,37 @@ fn reload_window_components(
             .projects
             .get(&entry.project)
             .is_some_and(|p| p.trust == TrustStatus::Trusted);
-        let read = read.filter(|library| trusted || library.access != ExternalAccess::Allowed);
-        let changed = entry.canvas.update_library(order, read);
+        let allowed = |access| trusted || access != ExternalAccess::Allowed;
+        let (changed, failure) = match read {
+            Some(Ok(library)) => {
+                let library = Some(library).filter(|library| allowed(library.access));
+                (entry.canvas.update_library(order, library), None)
+            }
+            Some(Err((access, reason))) if allowed(access) => (
+                entry.canvas.library_read_failed(order, access),
+                Some(format!("컴포넌트 원본을 읽지 못했습니다: {reason}")),
+            ),
+            _ => (
+                entry.canvas.update_library(order, None),
+                Some("프로젝트 위치나 신뢰를 확인하지 못해 컴포넌트 원본을 읽지 않았습니다".into()),
+            ),
+        };
         if changed || request.is_some() {
             publish.publish_state(build_state(ctx));
         }
-        match request {
-            Some(request) => publish
-                .outbox()
-                .push_back(RuntimeEvent::WindowViewChanged { request, session }),
-            None if changed => publish.push_unsolicited_view_change(session),
-            None => {}
+        // A failed request does not tell the shell to redraw, so a dropped library sends its own change.
+        if changed && (request.is_none() || failure.is_some()) {
+            publish.push_unsolicited_view_change(session);
+        }
+        if let Some(request) = request {
+            publish.outbox().push_back(match failure {
+                Some(message) => RuntimeEvent::RequestFailed {
+                    request,
+                    failure: RequestFailure::WindowSessionLoadFailed,
+                    message,
+                },
+                None => RuntimeEvent::WindowViewChanged { request, session },
+            });
         }
     });
     if submitted.is_err() {
@@ -217,41 +240,117 @@ impl ProjectSummary {
     /// 원본 파일과 라이브러리의 조회는 worker에서 수행합니다. 신뢰와 무관하게 읽고, 창 세션의 신뢰 상태로
     /// symlink 읽기 정책만 정합니다(ADR-0061 결정 8). 외부 target을 읽는 정책이면 OS 신뢰 저장소도 다시
     /// 확인합니다.
+    ///
+    /// `None` means that the location or trust could not be verified. `Some(Err)` is a source that could not be read in a
+    /// verified project, with the policy used and the reason.
     fn read_canvas_components(
         &self,
         previous: Option<&Arc<CanvasComponentLibrary>>,
-    ) -> Option<Arc<CanvasComponentLibrary>> {
+    ) -> Option<Result<Arc<CanvasComponentLibrary>, (ExternalAccess, String)>> {
         let access = ExternalAccess::from_trust(self.trust);
         let verify = || match access {
             ExternalAccess::Allowed => self.verify_trust(),
             ExternalAccess::MetadataOnly => self.verify_location(),
         };
         verify().ok()?;
-        let snapshot = stellar_ops::snapshot::open_snapshot(&self.canonical_root).ok()?;
+        let read = self.read_component_library(previous, access);
+        verify().ok()?;
+        Some(read.map_err(|reason| (access, reason)))
+    }
+
+    fn read_component_library(
+        &self,
+        previous: Option<&Arc<CanvasComponentLibrary>>,
+        access: ExternalAccess,
+    ) -> Result<Arc<CanvasComponentLibrary>, String> {
+        let snapshot = stellar_ops::snapshot::open_snapshot(&self.canonical_root)
+            .map_err(|error| error.to_string())?;
         if snapshot.project_id() != self.project_id {
-            return None;
+            return Err("열린 프로젝트 ID가 바뀌었습니다".into());
         }
         let revision = snapshot.revision();
         if let Some(cached) =
             previous.filter(|cached| cached.revision == revision && cached.access == access)
         {
-            let observed = stellar_ops::compare::working_component_hash(&snapshot).ok()?;
+            let observed = stellar_ops::compare::working_component_hash(&snapshot)
+                .map_err(|error| error.to_string())?;
             if observed == cached.source_hash {
-                verify().ok()?;
-                return Some(Arc::clone(cached));
+                return Ok(Arc::clone(cached));
             }
         }
         let (definitions, files) =
-            stellar_ops::component_source::project_library_with(&snapshot, access).ok()?;
+            stellar_ops::component_source::project_library_with(&snapshot, access)
+                .map_err(|error| error.to_string())?;
         let source_hash =
             stellar_project::document_io::component_source::source_set_hash(files.into_values())
-                .ok()?;
-        verify().ok()?;
-        Some(Arc::new(CanvasComponentLibrary {
+                .map_err(|error| error.to_string())?;
+        Ok(Arc::new(CanvasComponentLibrary {
             revision,
             source_hash,
             access,
             definitions,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_window_tests::{next_event, open_project, open_window};
+    use crate::window_session::test_fixtures::saved_project;
+    use stellar_project::document_io::component_source::{create, ComponentSource};
+
+    #[test]
+    fn broken_component_file_keeps_the_last_definitions() {
+        let dir = saved_project("component-broken-file");
+        let folder = dir.path().canonicalize().unwrap().join("design/components");
+        std::fs::create_dir_all(&folder).unwrap();
+        let [component, root] = [1, 2].map(|n| StableId::new_v7(7, 0, n));
+        let source = ComponentSource::new(component, "Card".into(), root).unwrap();
+        create(&folder, &source).unwrap();
+        let app = AppRuntime::start().unwrap();
+        let (session, _, _) = open_window(&app, open_project(&app, dir.path()));
+        let library = || {
+            let state = app.state();
+            state.window(session).unwrap().component_library.clone()
+        };
+        let request = app.reload_canvas_components(session).unwrap();
+        assert_eq!(
+            next_event(&app),
+            RuntimeEvent::WindowViewChanged { request, session }
+        );
+        let good = library().unwrap();
+        assert_eq!(good.definitions.len(), 1);
+
+        let file = std::fs::read_dir(&folder).unwrap().next().unwrap();
+        std::fs::write(file.unwrap().path(), "component: [").unwrap();
+        let request = app.reload_canvas_components(session).unwrap();
+        let event = next_event(&app);
+        assert!(
+            matches!(
+                event,
+                RuntimeEvent::RequestFailed {
+                    request: got,
+                    failure: RequestFailure::WindowSessionLoadFailed,
+                    ..
+                } if got == request
+            ),
+            "{event:?}"
+        );
+        assert_eq!(library(), Some(good));
+        // Only a change of trust drops them.
+        app.sender
+            .submit(move |ctx| {
+                let window = ctx.app_sessions_mut().windows.get_mut(&session).unwrap();
+                let order = LibraryOrder(u64::MAX);
+                assert!(window
+                    .canvas
+                    .library_read_failed(order, ExternalAccess::Allowed));
+                assert!(window.canvas.library.is_none());
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        app.shutdown().unwrap();
     }
 }
