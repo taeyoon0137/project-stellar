@@ -93,6 +93,7 @@ use stellar_document::model::{DocumentModel, RecordStamp};
 use stellar_document::records::{DocumentRecords, RecordDelta};
 use stellar_history::entry::{HistoryError, HistorySequence};
 use stellar_history::window::WindowHistory;
+use stellar_ops::flow_source::FlowBatch;
 use stellar_ops::lock::{default_lock_dir, LockError, SaveLock};
 use stellar_project::document_io::load::{load_document_from_generation, LoadDocumentError};
 use stellar_project::document_io::serialize::{
@@ -590,7 +591,7 @@ impl SaveCapture {
         lock_dir: impl FnOnce() -> Result<std::path::PathBuf, LockError>,
     ) -> (Result<SaveWritten, WindowSessionSaveError>, SaveTimings) {
         let mut timings = SaveTimings::default();
-        let result = self.write_measured(lock_dir, &mut timings);
+        let result = self.write_measured(lock_dir, &mut timings, None);
         (result, timings)
     }
 
@@ -598,6 +599,7 @@ impl SaveCapture {
         self,
         lock_dir: impl FnOnce() -> Result<std::path::PathBuf, LockError>,
         timings: &mut SaveTimings,
+        flows: Option<&mut FlowBatch>,
     ) -> Result<SaveWritten, WindowSessionSaveError> {
         let root = self.identity.canonical_target();
         let base = self.base.as_ref();
@@ -619,7 +621,7 @@ impl SaveCapture {
         };
         timings.serialize = started.elapsed();
         let started = std::time::Instant::now();
-        let result = self.write_serialized(root, base, serialized, source, lock_dir);
+        let result = self.write_serialized(root, base, serialized, source, lock_dir, flows);
         timings.write = started.elapsed();
         result
     }
@@ -715,6 +717,7 @@ impl SaveCapture {
         serialized: Result<&SerializedDocument, SerializeError>,
         source: Option<EncodedSource>,
         lock_dir: impl FnOnce() -> Result<std::path::PathBuf, LockError>,
+        mut flows: Option<&mut FlowBatch>,
     ) -> Result<SaveWritten, WindowSessionSaveError> {
         let serialized = serialized.map_err(WindowSessionSaveError::Serialize)?;
         let document_id = serialized.document_id;
@@ -877,7 +880,7 @@ impl SaveCapture {
                 style_defaults: style_now.clone(),
                 cache_stale,
             };
-        if generation_unchanged && source_unchanged && style_unchanged {
+        if generation_unchanged && source_unchanged && style_unchanged && flows.is_none() {
             check_base_generation(root, &plan).map_err(WindowSessionSaveError::Stale)?;
             // 쓸 원본이 없어도 기록이 새로 생겼으면 남깁니다(다음 저장과 CLI가 증분 인코딩).
             if let Some(source) = &source {
@@ -906,6 +909,11 @@ impl SaveCapture {
         let _guard =
             SaveLock::for_identity(&dir, &self.identity).map_err(WindowSessionSaveError::Lock)?;
         check_base_generation(root, &plan).map_err(WindowSessionSaveError::Stale)?;
+        if let Some(flows) = flows.as_deref_mut() {
+            flows
+                .stage(&self.identity, &_guard, Some(self.snapshot.records()))
+                .map_err(|error| source_error(crate::app::flow::refusal(&error)))?;
+        }
         if !style_unchanged {
             stellar_project::manifest_style_defaults::set_active(root, style_now)
                 .map_err(|error| WindowSessionSaveError::StyleDefaults(error.to_string()))?;
@@ -926,7 +934,11 @@ impl SaveCapture {
         if let (Some(source), Some(next)) = (&source, &next_source) {
             // 앱 창이 쓰는 원본임을 쓰기 **전에** 기록합니다(다른 창 감시가 이 저장을 외부 writer로 오판하지 않게).
             record_app_window_save(root, next.digest());
-            let commit = match commit_source_plan(root, &source.plan) {
+            let commit = match flows {
+                Some(flows) => flows.commit(root, &source.plan),
+                None => commit_source_plan(root, &source.plan),
+            };
+            let commit = match commit {
                 Ok(commit) => commit,
                 Err(SourceCommitError::Stale { paths }) => {
                     return fail(WindowSessionSaveError::SourceStale { paths })
@@ -2782,6 +2794,26 @@ impl ProjectWindowSession {
         };
         let written = capture.write(lock_dir)?;
         Ok(self.apply_save(written))
+    }
+
+    /// Saves the document and `flows` in one journal transaction. `Ok(None)` means that the document has nothing to
+    /// save, and the Flows are not written either.
+    pub(crate) fn save_with_flows(
+        &mut self,
+        flows: &mut FlowBatch,
+    ) -> Result<Option<SaveOutcome>, WindowSessionSaveError> {
+        let Some(capture) = self.capture_save()? else {
+            return Ok(None);
+        };
+        if capture.text.is_none() {
+            return Err(source_error(
+                "This project has no text source yet. Save it first.",
+            ));
+        }
+        let lock = self.lock_dir.clone();
+        let written =
+            capture.write_measured(move || lock.get(), &mut SaveTimings::default(), Some(flows))?;
+        Ok(Some(self.apply_save(written)))
     }
 
     /// 저장 snapshot을 캡처합니다(XIII.1.3·XIII.1.4). 문서 레코드·기준 generation·소유 chunk만 복사하고 직렬화와

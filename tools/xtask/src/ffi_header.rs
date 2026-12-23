@@ -567,6 +567,17 @@ StellarStatus stellar_window_session_open_view(uint64_t handle, uint64_t session
  * project this also creates the document. Completion is WINDOW_VIEW_CHANGED or REQUEST_FAILED. */
 StellarStatus stellar_window_create_screen(uint64_t handle, uint64_t session, const uint8_t *name, size_t name_len, uint64_t *out_request);
 
+/* Saved Flows of a window's project. These calls wait for the disk and the document thread: call them from a worker
+ * thread. Results are UTF-8 JSON without a NUL terminator. out_len receives the length, or the needed capacity with
+ * BUFFER_TOO_SMALL. A refusal returns INVALID_ARGUMENT with its reason in stellar_last_error. */
+/* [{"hash":"sha256:...","source":{...}}]. source is the Flow file as JSON with text values only. */
+StellarStatus stellar_window_flow_list(uint64_t handle, uint64_t session, uint8_t *output, size_t capacity, size_t *out_len);
+/* Saves every edit or none. edits is a list of {"source":{...},"expected":"sha256:..."} and
+ * {"remove":"<Flow ID>","expected":"sha256:..."}. Only a new Flow leaves expected out. with_screen 1 also saves the
+ * unsaved changes of the window's document in the same transaction. Returns {"<Flow ID>":"sha256:..."} for the edited
+ * Flows. BUFFER_TOO_SMALL here means that nothing was written. */
+StellarStatus stellar_window_flow_save(uint64_t handle, uint64_t session, const uint8_t *edits, size_t edits_len, uint8_t with_screen, uint8_t *output, size_t capacity, size_t *out_len);
+
 /* 열린 창 session의 view state(탭 수, active view, viewport)를 씁니다(없는 창 session은 STELLAR_INVALID_ARGUMENT). */
 StellarStatus stellar_window_view_info(uint64_t handle, uint64_t session, StellarWindowViewInfo *out_info);
 
