@@ -299,6 +299,8 @@ pub fn check_project(design: &Path) -> Result<TextProjectOutcome, TextSourceOper
 }
 
 /// 다중 파일 원본에서 node의 파일·줄 범위(V.10.10). 원본 집합과 검증은 프로젝트 열기와 같습니다([`read_design`]).
+/// 위치는 그 node StableId가 든 파일부터 찾습니다([`node_span`](stellar_project::document_io::source_v4::project::node_span),
+/// 결과는 모든 파일의 위치 표와 같음, ADR-0149 개정).
 pub fn source_span(
     design: &Path,
     node: StableId,
@@ -307,8 +309,10 @@ pub fn source_span(
     TextSourceOperationError,
 > {
     let (files, _) = read_design(design)?;
-    let spans = stellar_project::document_io::source_v4::project::spans(&files.files);
-    Ok(spans.get(&node).cloned())
+    Ok(stellar_project::document_io::source_v4::project::node_span(
+        &files.files,
+        node,
+    ))
 }
 
 /// 텍스트 원본을 읽기 전용으로 열고 문서 불변식을 검사합니다.

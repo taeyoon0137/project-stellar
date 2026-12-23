@@ -32,8 +32,9 @@
 //!   수 없습니다. 이때 줄 병합이 충돌 없이 끝났고 구조 확인을 통과했으며, 그 결과가 문맥에 없는 참조 대상만 빼고
 //!   읽히면(`decode_lenient`: 없는 하위 파일·View는 건너뛰고 참조 없는 파일은 거부하지 않음) 그 결과를 받습니다. 결과
 //!   자체의 오류(같은 속성 binding 중복 같은 문서 검증 실패, schema 표기 섞임)가 있으면 받지 않습니다(ADR-0153 개정 3).
-//!   줄 병합은 Git과 같은 차이 절차라 받은 bytes는 Git이 driver 없이 쓰는 bytes와 같습니다(비교 시험, 예외는
-//!   `line_merge` 모듈 문서). 구조 확인을 통과하지 못하면 Git은 한쪽 변경이 다른 항목에 붙은 결과를 쓸 수 있지만 driver는
+//!   줄 병합은 Git과 같은 차이 절차라 받은 bytes는 대부분 Git이 driver 없이 쓰는 bytes와 같습니다. 같지 않을 수 있는
+//!   경우(Myers가 도는 영역에서 Git과 다른 짝을 고름, `line_merge` 모듈 문서)에도 구조 확인과 읽기를 통과한 결과만 받습니다
+//!   (ADR-0164 결정 10). 구조 확인을 통과하지 못하면 Git은 한쪽 변경이 다른 항목에 붙은 결과를 쓸 수 있지만 driver는
 //!   병합하지 않습니다. 이처럼 받을 결과가 없으면 병합하지 않고(Git이 conflict로 남김) conflict 세션이 세 쪽 commit의
 //!   원본 전체로 다시 병합합니다.
 //! - 한쪽이 Frame을 64 KiB·묶음 경계 너머로 옮기고 다른 쪽이 그 node를 지운 경우는 이 파일만 보면 깨끗한 줄 병합입니다
@@ -500,6 +501,28 @@ pub(crate) fn reads_with(context: &Files, relative: &str, bytes: &[u8]) -> bool 
     with_side(context, relative, bytes).is_ok_and(|files| decode(&files).is_ok())
 }
 
+/// `context`에서 library 파일(컴포넌트 정의·interface·token set)만 고른 집합. [`library_reads_with`]의 입력입니다.
+pub(crate) fn library_files(context: &Files) -> Files {
+    context
+        .iter()
+        .filter(|(path, _)| {
+            path.starts_with("components/")
+                || path.starts_with("tokens/")
+                || interface::is_interface_path(path)
+        })
+        .map(|(path, text)| (path.clone(), text.clone()))
+        .collect()
+}
+
+/// library 파일 집합(`library`, [`library_files`])에서 `relative` 파일을 `bytes`로 바꾼 library가 원본 reader 규칙으로
+/// 읽히는지. 나머지 원본이 interface 파일 없이 읽힐 때 이것이 [`reads_with`]와 같은 판정입니다
+/// ([`decode_library_files`](stellar_project::document_io::source_v4::project::decode_library_files)).
+pub(crate) fn library_reads_with(library: &Files, relative: &str, bytes: &[u8]) -> bool {
+    with_side(library, relative, bytes).is_ok_and(|files| {
+        stellar_project::document_io::source_v4::project::decode_library_files(&files).is_ok()
+    })
+}
+
 /// 줄 병합 결과를 넣은 원본 집합이 문맥에 없는 참조 대상만 빼고 읽히는지(driver 물러섬의 검증, 모듈 문서).
 pub(crate) fn reads_leniently_with(context: &Files, relative: &str, bytes: &[u8]) -> bool {
     with_side(context, relative, bytes).is_ok_and(|files| decode_lenient(&files).is_ok())
@@ -520,8 +543,8 @@ pub fn checked_line_merge(base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<Vec
 ///
 /// 줄 병합이 충돌 없이 끝나고 구조 확인([`checked_line_merge`])과 문맥과 함께 읽기를 통과하면 그 결과입니다. 아니면
 /// 의미 병합 결과이고, 의미 병합이 한쪽을 문맥과 함께 읽지 못했거나(`Decode`) 결과가 이 경로 밖 원본도 바꿔야 하면
-/// (`OtherFiles`) 구조 확인을 통과하고 문맥에 없는 참조 대상만 빼고 읽히는 줄 병합 결과로 물러섭니다(일반 Git과 같은
-/// bytes). 한쪽의 파일 경계 이동과 다른 쪽 삭제가 겹쳤을 수 있으면([`may_move_across_files`]) 줄 병합 결과를 받지
+/// (`OtherFiles`) 구조 확인을 통과하고 문맥에 없는 참조 대상만 빼고 읽히는 줄 병합 결과로 물러섭니다(대부분 일반 Git과
+/// 같은 bytes, 모듈 문서). 한쪽의 파일 경계 이동과 다른 쪽 삭제가 겹쳤을 수 있으면([`may_move_across_files`]) 줄 병합 결과를 받지
 /// 않습니다.
 pub fn merge_text_file(
     context: &Files,

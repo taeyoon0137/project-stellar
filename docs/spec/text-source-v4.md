@@ -341,14 +341,14 @@ nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오
 ### 참조와 읽기
 
 - 파일 안의 node는 부모가 같은 파일에 있어야 합니다. Frame 하위 파일 root의 부모는 그 파일을 참조한 파일에 있거나, 참조한 파일이 묶음 파일이면 그 묶음의 `parent`입니다. 묶음 파일 `parent`는 그 파일을 참조한 파일의 node입니다(같은 부모의 묶음끼리는 서로 참조하지 않음). 묶음 파일에는 `parent`의 자식(node 또는 Frame `$ref`)이 하나 이상 있어야 하고 `parent` 자신은 없어야 합니다. 나뉜 Frame 자식만 든 묶음에는 node 없이 `$ref`만 있습니다.
-- `$ref`는 참조 파일 기준 아래쪽 상대 경로입니다. 대상의 `format`이 `stellar-frame`(`frame` 키)이나 `stellar-part`(`parent` 키)여야 합니다. 참조하지 않은 파일, 두 번 참조한 파일, 모르는 경로, symlink는 거부합니다. View 파일에서 `$ref`를 따라온 횟수가 문서 깊이 상한(64) + 1을 넘으면 거부합니다.
+- `$ref`는 참조 파일 기준 아래쪽 상대 경로입니다. 대상의 `format`이 `stellar-frame`(`frame` 키)이나 `stellar-part`(`parent` 키)여야 합니다. 참조하지 않은 파일, 두 번 참조한 파일, 모르는 경로, symlink는 거부합니다. View 파일에서 `$ref`를 따라온 횟수가 문서 깊이 상한(64)의 두 배(128)를 넘으면 거부합니다(묶음이 참조한 Frame 하위 파일은 묶음 자식과 같은 node 깊이라 `$ref` 두 번에 node 깊이가 하나 이상 늘어남, ADR-0164 결정 4).
 - reader는 배치 규칙(어느 Frame을 나눴는지, 묶음 경계, 파일 이름)을 검사하지 않습니다. 이전 규칙(직계 자식 2,000개·큰 Frame 우선 분할, 접미사 없는 이름)으로 쓴 원본도 읽고, 다음 저장이 위 규칙으로 다시 씁니다.
 
 ### 크기 한도
 
 [ADR-0148](../adr/ADR-0148-text-source-size-limits-for-read-and-write.md)의 한도입니다(보안 명세 §4.1).
 
-- 파일 하나 1 MiB, `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 32,768개, 합계 512 MiB까지 읽습니다. 그 가운데 `components/` 바로 아래 컴포넌트 정의 파일은 4,096개, 합계 64 MiB까지입니다. 컴포넌트 원본만 읽는 경로(병합 적용, HEAD 컴포넌트 라이브러리, 원본 없는 변환)의 한도와 같은 값이라, 전체 원본이 읽히면 그 경로들도 읽힙니다. 읽기는 내용을 읽기 전에 목록과 metadata 크기로 판정하고, 넘으면 어느 한도인지와 실제 값을 알립니다.
+- 파일 하나 1 MiB, `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 32,768개, 합계 1 GiB까지 읽습니다(ADR-0164 결정 2). 그 가운데 `components/` 바로 아래 컴포넌트 정의 파일은 4,096개, 합계 64 MiB까지입니다. 컴포넌트 원본만 읽는 경로(병합 적용, HEAD 컴포넌트 라이브러리, 원본 없는 변환)의 한도와 같은 값이라, 전체 원본이 읽히면 그 경로들도 읽힙니다. 읽기는 내용을 읽기 전에 목록과 metadata 크기로 판정하고, 넘으면 어느 한도인지와 실제 값을 알립니다.
 - 쓰기(원본 저장, export)도 쓰기 전에 같은 한도를 검사합니다. 새로 쓸 파일과 디스크에 남는 다른 `.stellar.yaml`을 합쳐 넘으면 아무것도 쓰지 않습니다.
 
 ### 그 밖의 규칙
@@ -367,7 +367,7 @@ nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오
 - 의미가 바뀐 파일은 이 절의 정규 텍스트로 씁니다. 그 파일의 주석은 남지 않습니다. 키 순서를 바꾼 파일은 값이 달라 다시 씁니다. 손으로 바꾼 파일 이름은 그 경로를 참조하는 파일을 다시 쓸 때 정규 이름으로 돌아갑니다.
 - 원본이 이미 있으면 앱 창·CLI·MCP 저장은 `components/`·`interfaces/`·`tokens/` 파일을 쓰지 않습니다.
 - 첫 문서만 바꾼 저장은 추가 root 문서 파일(`documents.stellar.yaml`·`documents/`)을 쓰지 않습니다. CLI·MCP가 추가 root 문서를 바꾸면 `documents/`의 바뀐 파일을 씁니다([ADR-0151](../adr/ADR-0151-multi-root-source-writes-and-own-save-sync.md)).
-- 쓰기 전에 다시 만든 파일마다 다시 읽어 의미가 같은지 보고, 파일 사이 규칙을 확인합니다: View 파일에서 `$ref`로 닿는 파일이 그 View의 파일과 정확히 같음, 모든 node가 정확히 한 파일에 있음, 위 "참조와 읽기"의 부모·묶음 규칙(Frame 하위 파일 root의 부모는 참조한 파일의 node이거나 참조한 묶음의 `parent`, 묶음 `parent`는 참조한 파일의 node, 묶음 안 node의 부모는 그 `parent`이거나 같은 파일의 node, 빈 묶음 없음), View 파일에서 따라온 `$ref` 횟수가 문서 깊이 상한(64) + 1 이하([ADR-0147](../adr/ADR-0147-text-source-split-layout-parts-and-stable-names.md) 결정 2·5, [ADR-0150](../adr/ADR-0150-incremental-source-encoding-and-hand-edit-preservation.md) 개정). reader가 다시 읽을 수 없는 배치면 아무것도 쓰지 않고 거부합니다.
+- 쓰기 전에 다시 만든 파일마다 다시 읽어 의미가 같은지 보고, 파일 사이 규칙을 확인합니다: View 파일에서 `$ref`로 닿는 파일이 그 View의 파일과 정확히 같음, 모든 node가 정확히 한 파일에 있음, 위 "참조와 읽기"의 부모·묶음 규칙(Frame 하위 파일 root의 부모는 참조한 파일의 node이거나 참조한 묶음의 `parent`, 묶음 `parent`는 참조한 파일의 node, 묶음 안 node의 부모는 그 `parent`이거나 같은 파일의 node, 빈 묶음 없음), View 파일에서 따라온 `$ref` 횟수가 문서 깊이 상한(64)의 두 배 이하([ADR-0147](../adr/ADR-0147-text-source-split-layout-parts-and-stable-names.md) 결정 2·5, [ADR-0150](../adr/ADR-0150-incremental-source-encoding-and-hand-edit-preservation.md) 개정). reader가 다시 읽을 수 없는 배치면 아무것도 쓰지 않고 거부합니다.
 - 저장 속도를 위한 기록(`.stellar/cache/text-source.layout`)은 Git 밖 로컬 cache이고 원본 형식이 아닙니다. 없거나 깨졌거나 다른 인코더 판이 만들었으면 저장이 모든 파일을 다시 만들어 판정합니다.
 
 ### token set

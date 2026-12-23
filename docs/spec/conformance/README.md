@@ -39,10 +39,9 @@ reader·writer 구현이 Stellar 프로젝트 파일 형식을 같은 방식으�
 - node payload 종류별 내부 bytes만 다루는 입력(Frame·Shape·Path·Text·Image). subtree 입력 안에 Frame과
   Fragment payload가 들어 있습니다.
 - 텍스트 원본의 파일 수 한도(전체 32,768개, 컴포넌트 몫 4,096개)를 넘는 입력. 실행마다 임시 폴더에 4,097\~32,769개 파일을
-  만들어야 해서 넣지 않았고(컴포넌트 몫 항목 하나만으로 corpus 한 번이 1초 넘게 늘어남, ADR-0171 결정 3),
-  `related_fixtures`의 `crates/project/tests/text_project_layout.rs`가 공식 구현을 고정합니다. 외부 구현은 이 두 한도를 corpus로
+  만들어야 해서 넣지 않았습니다(컴포넌트 몫 항목 하나만으로 corpus 한 번이 1초 넘게 늘어남, ADR-0171 결정 3). 외부 구현은 이 두 한도를 corpus로
   판정받지 못합니다. 크기 한도(파일 하나 1 MiB,
-  전체 512 MiB, 컴포넌트 몫 64 MiB)는 `generate` 지시(§3.3)로 corpus에 있습니다.
+  전체 1 GiB, 컴포넌트 몫 64 MiB)는 `generate` 지시(§3.3)로 corpus에 있습니다.
 - 단일 View 원본(`stellar text-source export|check`)과 컴포넌트 원본만 읽는 경로(`stellar component-source`). 프로젝트 원본
   읽기(`text-source`)가 같은 파일 형식을 읽습니다.
 

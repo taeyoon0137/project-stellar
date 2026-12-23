@@ -209,3 +209,32 @@ Accepted (2026-12-01). engine lane `read-robust`(텍스트 원본 읽기 견고�
   읽기와 같은 집합"과 다름, 코드로 확인). 이제 이름의 마지막 요소와 bytes로 같은 판정을 하는
   `source_file::is_apple_double_bytes`로 두 경로에서도 뺍니다. 새 프로젝트 기본 `.gitignore`에 `._*`를 더해 그런 파일이 commit에
   들어가지 않게 합니다(이미 있는 프로젝트의 `.gitignore`는 바꾸지 않음).
+
+## 개정(2026-12-01, 텍스트 원본 후속: 오류 위치의 남은 한계와 `--source-span` 비용)
+
+[ADR-0164](ADR-0164-text-source-io-limits-and-merge-followups.md) 결정 13·14입니다.
+
+- **결정 5: library 파일의 최상위 키.** catalog·token·interface·Context 파일은 모듈마다 최상위 허용 키를 상수(`FILE_KEYS`)로
+  두고, 읽기 검사(`fields`)와 오류 위치 찾기(`locate_error`의 허용 키)가 같은 상수를 씁니다. 그래서 최상위의 모르는 키가 안쪽
+  정상 키와 이름이 같아도(token set 최상위 `name`과 `set.name`) 그 줄입니다. 고치기 전에는 허용 키를 넘기지 않아 줄 없이
+  파일만 냈습니다. 시험 `text_source_errors::unknown_top_level_keys_in_library_files_point_at_the_key`(token·catalog). 컴포넌트
+  정의 파일 몫은 컴포넌트 원본 작업이 맡습니다.
+- **결정 5: 값 오류의 줄.** 앞 개정이 남긴 두 경우를 고칩니다. View 머리의 `id`·`root_frame`·`display_name` 값 오류는 `view` 줄이
+  아니라 그 키 줄입니다(시험 `view_head_value_errors_point_at_the_key`). modifier 값 오류(`opacity: "abc"`, `enabled: "yes"`)는
+  항목 줄이 아니라 그 값 줄입니다: 값 해석 오류 문장은 그 값을 담으므로, 문장에 낱말로 나오는 값을 가진 키가 그 modifier
+  항목에 하나뿐이면 그 키입니다. 문장에 값이 없거나(hex 오류 등) 같은 낱말이 둘 이상이면 지금처럼 항목 줄입니다(시험
+  `modifier_and_layout_errors_point_inside_the_node_item`의 값 오류 부분을 값 줄 기대로 바꿈).
+- **결정 3: node 범위의 끝 줄.** 마지막 값이 block scalar면 내용 들여쓰기를 위치 tree가 주는 첫 내용 줄의 열로 정합니다. 표시가
+  없으면 첫 내용 줄의 들여쓰기이고, 명시 들여쓰기 표시(`|2` 등)면 부모 + N입니다(scanner가 그 열에서 내용을 시작함). 그보다 덜
+  들여쓴 `#` 줄은 주석이라 넣지 않습니다. 고치기 전에는 부모보다 더 들여쓴 줄을 모두 내용으로 봐 그런 주석 줄까지 범위에
+  넣었습니다(점검 재현 8\~41, 기대 8\~40). 마지막 값이 여러 줄 따옴표 문자열이면 닫는 따옴표 줄까지 넣습니다(그 안의 `#`로
+  시작하는 이어진 줄은 주석이 아니라 내용). block scalar 표시(`|`, `>`)는 키 줄이나 그 다음 줄에 올 수 있어, 키 줄부터 첫 내용
+  줄 앞까지에서 주석을 뗀 마지막 공백 아닌 줄을 표시 줄로 봅니다(교차 검토가 찾은 회귀: 키 줄만 보면 다음 줄 표시를 놓쳐 내용
+  안 `#` 줄을 뺐음). 시험 `span::tests::multi_line_scalars_end_at_their_last_content_line`. 명세 문장
+  (`text-source-v4.md`의 node 범위 절) 정정은 명세 정합 작업이 맡습니다.
+- **Performance: `--source-span`.** 디스크 node 줄 범위를 모든 파일의 위치 tree로 만들던 `--source-span`(CLI, MCP
+  `document.source_span`)은 이제 node StableId의 정규 표기가 든 파일부터 읽습니다(`project::node_span`, 못 찾으면 나머지 파일).
+  release 실측(View 50개·node 45,000개·48,711,346 bytes): 위치 찾기 단계가 816.8\~850.3 ms에서 23.1\~23.5 ms(중앙값)가 되고, CLI
+  한 번이 2.8\~3.7초에서 1.6\~1.7초(load 36\~38, 번갈아 여섯 번)가 됩니다. 남은 시간은 열기와 같은 읽기 검증(`decode`, 약 1초)입니다.
+  없는 node는 모든 파일을 읽어 이전과 같습니다. 모든 파일의 위치 표(`project::spans`)는 `open_dir`(제품 경로에서는 부르지
+  않고 시험만 씀)가 그대로 만듭니다.

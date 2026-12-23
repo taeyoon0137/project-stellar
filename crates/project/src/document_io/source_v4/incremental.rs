@@ -42,7 +42,7 @@ use stellar_document::guides::NodeGuides;
 use stellar_document::layout_record::LayoutRecord as NodeLayout;
 use stellar_document::modifier::ModifierStack;
 use stellar_document::records::{DocumentRecords, NodeRecord};
-use stellar_document::validate::{validate_document, MAX_NODE_DEPTH};
+use stellar_document::validate::validate_document;
 use stellar_document::view_variant::commands::ViewVariantModel;
 
 use super::super::component_source::ComponentSource;
@@ -55,7 +55,7 @@ use super::project::{
     decode_library, get, header, header_version, join, line, parent_dir, parse_document_head,
     parse_page_head, parse_sub_head, parse_view_head, parse_view_ref, resolve_ref, sequence,
     FileRoot, PlannedFile, SplitLimits, ViewLayout, ViewPlan, DOCUMENT_PATH, EXT, FILE_MARGIN,
-    FRAME_FORMAT, PART_FORMAT, PART_TARGET_BYTES, REF, REF_BYTES, SPLIT_FILE_BYTES,
+    FRAME_FORMAT, MAX_REF_DEPTH, PART_FORMAT, PART_TARGET_BYTES, REF, REF_BYTES, SPLIT_FILE_BYTES,
     SPLIT_FRAME_BYTES,
 };
 use super::slug::unique_slugs;
@@ -440,7 +440,7 @@ fn put_file(
 /// 파일 사이 규칙(모듈 문서): reader [`super::project::decode`]가 거부하는 배치를 쓰지 않습니다. O(node)입니다.
 ///
 /// - View마다 View 파일에서 `$ref`로 닿는 파일이 그 View의 결과 파일과 정확히 같고 한 번씩만 닿습니다. `$ref`를 따라가는
-///   깊이는 문서 깊이 상한 + 1 이하입니다(reader의 재귀 상한).
+///   깊이는 reader의 재귀 상한([`MAX_REF_DEPTH`]) 이하입니다.
 /// - 모든 node가 정확히 한 파일에 있습니다.
 /// - View·Frame 파일: root가 그 파일에 있고, View root의 부모는 없고, 하위 파일 root의 부모는 참조한 파일에 있거나
 ///   (참조한 파일이 묶음이면) 그 묶음의 부모입니다. 다른 node의 부모는 같은 파일에 있습니다.
@@ -454,7 +454,7 @@ fn verify_file_graph(
     let mut owner: HashMap<StableId, &str> = HashMap::with_capacity(by_id.len());
     // 파일 → 그 파일을 참조한 파일(View 파일은 `None`).
     let mut referrer: HashMap<&str, Option<&str>> = HashMap::new();
-    let reach_limit = MAX_NODE_DEPTH as usize + 1;
+    let reach_limit = MAX_REF_DEPTH as usize;
     for view in views {
         let mut reached = 0_usize;
         let mut pending: Vec<(&str, Option<&str>, usize)> =
@@ -465,7 +465,7 @@ fn verify_file_graph(
             };
             if depth > reach_limit {
                 return fail(format!(
-                    "{path}: $ref를 {depth}번 따라와야 닿습니다(문서 깊이 상한 {MAX_NODE_DEPTH})"
+                    "{path}: $ref를 {depth}번 따라와야 닿습니다(상한 {MAX_REF_DEPTH})"
                 ));
             }
             if referrer.insert(path, from).is_some() {

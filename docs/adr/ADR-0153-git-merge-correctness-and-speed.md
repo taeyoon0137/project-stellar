@@ -381,3 +381,55 @@ Accepted (2026-12-01). storage lane `merge`의 결정입니다. ADR-0113 결정 
 - `merge_text_tests`: 분할한 쪽과 binding을 더한 쪽의 물러섬(결과 자체가 틀림)을 받지 않고, 문맥에 없는 하위 파일만 다른
   결과는 받습니다. 같은 binding·token의 다른 줄을 두 쪽이 바꾼 병합은 줄 병합을 받지 않습니다.
 - `line_merge_tests`: 반경 상한을 넘는 영역과 그 밖 한 줄 변경이 병합되고, 영역 안 변경은 충돌입니다(고치기 전 충돌, 8초).
+
+## 개정(2026-12-01, 텍스트 원본 후속: 세션의 index 판정과 driver 판정)
+
+[ADR-0164](ADR-0164-text-source-io-limits-and-merge-followups.md) 결정 6·8·9·10·12입니다.
+
+### 개정 4: driver가 의미 병합으로 쓴 index도 세 쪽 commit으로 설명한다
+
+- **결함.** 결정 2의 확인 4는 두 쪽이 모두 바꿨는데 unmerged가 아닌 경로의 index blob을 세 쪽 blob의 줄 병합 결과와만
+  비교했습니다. 그래서 driver가 그 경로를 의미 병합으로 써 두면 세션은 index를 설명하지 못해 작업 트리 문맥으로 물러섰습니다.
+  두 branch가 View를 하나씩 더하면서 같은 View에 node도 하나씩 더하면(같은 자리 추가라 그 View 파일의 줄 병합은 충돌, driver
+  의미 병합은 성공) 문서 원본만 unmerged로 남는데, 작업 트리 문맥에서는 base 문서가 두 새 View 파일을 참조하지 않아 세션이
+  `unsupported`였습니다. Consequences 첫 항목("두 branch가 View를 하나씩 더한 병합은 … unmerged 0으로 풉니다")이 이 조합에서
+  틀렸습니다.
+- **바꾼 것.** 확인 4는 index blob이 줄 병합 결과와 같거나, 세 쪽 commit으로 다시 계산한 driver 결과와 같으면 설명된 것으로
+  봅니다. driver 결과는 driver와 같은 함수(`git_merge_sources::merge_source_file`, 컴포넌트 정의는
+  `file_merge::merge_semantic_file`)로 계산하고 문맥은 ours commit의 원본(driver가 불릴 때의 작업 트리, 결정 1)입니다. 줄
+  병합으로 설명되지 않는 경로가 있을 때만 계산합니다. 병합 전 작업 트리에 commit하지 않은 원본 편집이 있었으면 driver 문맥이
+  달라 지금처럼 물러섭니다.
+- **비용.** 다시 계산은 driver가 그 경로에 쓴 함수 그대로라 의미 병합 경로마다 `git merge`의 driver 한 번과 같은 시간이 세션에
+  더해집니다(51.8 MB 원본에서 경로 하나에 약 3.2초, 49개면 세션 156\~160초로 `git merge` 160.8초와 비슷, 최대 RSS 약 1.3\~1.6 GB
+  증가). 줄이는 일(driver 결과 기록)은 후속입니다([ADR-0164](ADR-0164-text-source-io-limits-and-merge-followups.md) 결정 6).
+- 시험 `text_source_git::a_view_file_merged_by_the_driver_still_lets_the_session_use_the_side_commits`(driver 설치, 같은 View에
+  두 쪽 node 추가와 두 쪽 View 추가 → `resolve --apply` 뒤 unmerged 0·`validate` ok·두 node 모두 있음). 고치기 전 코드에서는
+  `unsupported`로 실패합니다.
+
+### 결정 1의 차이 범위와 판정 문장
+
+- 결정 1의 "Myers 부분은 … 공통 줄이 아주 많이 반복되는 큰 입력에서는 다를 수 있습니다"는 실제보다 좁았습니다. Myers가 도는
+  영역(64번 넘게 나오는 영역, compaction 재분할)에서는 Git과 다른 짝을 고를 수 있고, 반복이 15번 정도인 node 목록의 블록
+  교체(node 여러 개를 새 node로 바꿈)에서도 다른 예가 있습니다(검토 비교: node 20\~100개 목록 3,000쌍 중 2쌍, 길이 150\~750
+  반복 입력 1,200쌍 중 4쌍). 결정 1의 3번 "그 bytes는 driver가 없을 때 Git이 쓰는 bytes와 같습니다"는 "대부분 같고, 다를 때도
+  구조 확인과 읽기를 통과한 결과만 받습니다"로 읽습니다. 검토 사례(Rust만 충돌 없음, ours가 지운 node에 theirs가 한 변경을
+  잃음)는 구조 확인이 거릅니다(시험 `merge_lines_check::tests::a_block_replacement_line_merge_that_differs_from_git_is_refused`).
+- 빠른 길의 엔진 규칙: 줄 병합 결과를 받기 전의 `decode`는 문서 모델을 만들 때 엔진 검증(`validate_document`: 형제 순서 키 유일
+  등)을 합니다. 한쪽이 node를 부모 P 아래 순서 키 k로 옮기고 다른 쪽이 P 아래 순서 키 k인 새 node를 더한 병합은 줄 병합과
+  구조 확인을 통과하지만 driver가 받지 않습니다(시험 `merge_text::tests::a_line_merge_with_duplicate_sibling_order_keys_is_not_accepted`).
+  검사를 더하지 않습니다.
+- 구조 확인이 맞는 결과를 거르는 경우(개정 1의 1,069쌍 중 10쌍)에 의미 병합도 문맥 때문에 못 하면 driver는 conflict로 남기고,
+  세션이 세 쪽 commit 전체로 병합합니다. 개정 4로 driver가 다른 경로를 의미 병합해 둔 병합에서도 세션이 세 쪽 commit을 씁니다.
+
+### interface 물러섬 판정 비용
+
+- interface 줄 병합 물러섬 판정(개정 3, ADR-0161 개정)은 결과와 세 쪽을 bytes마다 프로젝트 전체로 읽어 해석을 최대 다섯 번
+  했습니다. `decode`의 library 밖 단계는 interface 파일에 기대지 않으므로, 이제 interface 파일을 모두 뺀 문맥을 한 번 해석하고
+  bytes마다 library 파일(컴포넌트 정의·interface·token set)만 다시 읽습니다(같은 판정). node 45,000개 문맥에서 판정 전체 중앙값
+  1.2\~1.4초, 고치기 전과 같은 해석은 2.7\~3.3초였습니다(release, load 38\~41). 세 쪽 가운데 하나가 문맥과 함께 읽히지 않을 때
+  줄 병합 결과를 받는 분기에 전용 시험을 더했습니다(`git_merge_sources::tests::an_interface_unreadable_in_the_working_tree_takes_the_clean_line_merge`).
+
+### 이름만 남은 driver 설정
+
+- 결정 5 개정이 남긴 항목("이미 이름만 남은 설정은 고치지 않음"): `install_driver`는 설정 key마다 지금 값과 비교해 쓰므로 다시
+  설치하면 빠진 driver 명령을 씁니다. 별도 상태 명령은 두지 않습니다(시험 `text_source_git::reinstalling_fixes_a_name_only_driver_config`).

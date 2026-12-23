@@ -628,7 +628,23 @@ struct Landed {
 /// 기록한 뒤의 오류(marker 정리 실패 등)를 새 세대로 확정된 채 돌려줄 수 있어 호출자가 실제 파일을 다시 읽어야
 /// 합니다(journal 모듈 문서, ADR-0078). 모두 새 상태면 저장은 확정된 것이므로 그 수를, 아니면 `None`입니다(ADR-0150
 /// 개정: 확정된 저장을 실패로 보고해 앱이 기본값 세트를 되돌리고 다음 저장이 Stale이 되던 경우).
+///
+/// 파일을 보기 전에 남은 거래를 복구합니다(ADR-0164 결정 5). marker 없이 남은 거래(반영 뒤 되돌리기가 끝나지 않음)는
+/// 대상이 새 bytes여도 다음 복구가 앞 세대로 되돌리므로, 그대로 보면 되돌려질 저장을 성공으로 보고합니다. 복구로
+/// 확정·되돌림을 먼저 끝내면 남은 파일이 실제 세대입니다. 잠금이 잠깐 남은 경우(같은 프로세스의 자식 생성이 fd를
+/// 잠깐 쥠, ADR-0072 개정)만 짧게 다시 시도하고, 그래도 복구하지 못하면 `None`입니다.
 fn landed(root: &Path, changes: &[JournalChange]) -> Option<Landed> {
+    let mut tries = 0;
+    loop {
+        match journal::recover(root) {
+            Ok(_) => break,
+            Err(JournalError::Busy) if tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
+    }
     let mut counts = Landed {
         written: 0,
         deleted: 0,

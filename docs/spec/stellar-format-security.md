@@ -134,16 +134,16 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
 ### 4.1 다중 파일 텍스트 원본 크기 한도
 
 근거: `project::document_io::source_v4::project`(`read_dir`, `check_write`, `check_write_sizes`, `SourceSize`),
-`project::document_io::session::commit_source_plan`·`commit_files`. 결정: ADR-0148(한도), ADR-0147(`$ref` 깊이).
+`project::document_io::session::commit_source_plan`·`commit_files`. 결정: ADR-0148(한도), ADR-0164(전체 크기 1 GiB, `$ref` 깊이).
 
 | 한도 | 값 | 판정 | 오류 |
 |---|---|---|---|
 | 파일 하나 | 1,048,576 byte(1 MiB, `MAX_INPUT_BYTES`) | metadata 크기 > 상한이면 거부. 정확히 1 MiB는 허용 | `Invalid`(`file-too-large`), 그 파일 경로와 크기 |
 | 파일 수 `MAX_PROJECT_FILES` | 32,768 | `design/` 아래 모든 `.stellar.yaml`(기본값 세트·추가 root 문서 포함) 수 > 상한이면 거부 | `Invalid`(`file-too-large`). 읽기는 상한을 넘은 첫 파일과 "상한+1개 이상"(목록이 그 자리에서 멈춤), 쓰기 검사는 실제 파일 수와 상한 |
-| 전체 크기 `MAX_PROJECT_BYTES` | 536,870,912 byte(512 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 512 MiB는 허용 | `Invalid`(`file-too-large`), 합계와 상한 |
+| 전체 크기 `MAX_PROJECT_BYTES` | 1,073,741,824 byte(1 GiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 1 GiB는 허용 | `Invalid`(`file-too-large`), 합계와 상한 |
 | 컴포넌트 몫 파일 수 `MAX_COMPONENT_FILES` | 4,096 | 그 가운데 `components/` 바로 아래 `.stellar.yaml` 수 > 상한이면 거부 | `Invalid`(`file-too-large`), 파일 수와 상한 |
 | 컴포넌트 몫 크기 `MAX_COMPONENT_BYTES` | 67,108,864 byte(64 MiB) | 같은 범위 bytes 합 > 상한이면 거부. 정확히 64 MiB는 허용 | `Invalid`(`file-too-large`), 합계와 상한 |
-| `$ref` 깊이 | 문서 깊이 상한(64) + 1 | View 파일에서 `$ref`를 따라온 횟수가 넘으면 그 파일을 해석하기 전에 거부 | `Invalid` |
+| `$ref` 깊이 | 문서 깊이 상한(64)의 두 배(128) | View 파일에서 `$ref`를 따라온 횟수가 넘으면 그 파일을 해석하기 전에 거부. 묶음이 참조한 Frame 하위 파일은 묶음 자식과 같은 node 깊이라 `$ref` 두 번에 node 깊이가 하나 이상 늘어, 문서 깊이 상한 안의 문서는 이 안에 듭니다 | `Invalid` |
 
 - 컴포넌트 몫은 컴포넌트 정의만 읽는 경로(`component_source::read_project_library`·`project_source_index`·`read_library`, HEAD
   컴포넌트 라이브러리 `saved_project::head`)의 한도와 같은 상수입니다. 그 경로들은 `components/` 바로 아래 파일만 보므로, 아래
@@ -159,7 +159,8 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
   asset 정리의 `commit_files`)은 저장 journal을 쓰기 전에, export(`write_new`)는 폴더를 만들기 전에 `check_write`
   (`check_write_sizes`)로 쓰기 뒤 읽기가 볼 원본(새로 쓸 파일 + 디스크에 남는 다른 `.stellar.yaml`)을 컴포넌트 몫까지
   셉니다. 넘으면 아무것도 쓰지 않습니다. 그래서 이 경로들로 저장에 성공한 원본은 전체 원본 읽기와 컴포넌트만 읽는 경로
-  모두에서 같은 한도로 다시 읽힙니다. 디스크 목록을 읽지 못하면 저장은 쓰기 실패(journal I/O)입니다(ADR-0148 개정).
+  모두에서 같은 한도로 다시 읽힙니다. 디스크 목록을 읽지 못하면(UTF-8이 아닌 파일 이름 포함) 저장은 쓰기 실패(journal
+  I/O)입니다(ADR-0148 개정, ADR-0164 결정 1).
 - 컴포넌트 원본을 직접 쓰는 경로(`component_source::create`·`add_frame`·`resize`·`edit_root`, CLI `component-source`)도 쓰기
   전에 같은 한도를 봅니다. 프로젝트의 `design/components`면 `check_write_sizes`로 전체와 컴포넌트 몫을, 프로젝트 밖 폴더면
   컴포넌트 몫만 셉니다. conflict 세션 적용(`merge-driver resolve --apply`)도 쓰기 전에 `check_write_sizes`를 부릅니다(ADR-0148
@@ -168,10 +169,10 @@ P1 보충: 제품 decoder의 `expect`는 앞에서 증명한 불변식에만 씁
   원본은 쓰기가 아니라 열기(`read_dir`)가 거부합니다.
 - 적합성 corpus의 `text-source-file-too-large`·`text-source-total-too-large`·`text-source-component-bytes-too-large` 항목이 파일
   하나·전체·컴포넌트 몫 크기 한도의 거부와 위치를 고정합니다(`generate` 지시로 sparse 파일을 만듦, ADR-0171). 두 파일 수 한도는
-  실행마다 만들 파일이 수천\~수만 개라 corpus에 넣지 않고 `crates/project/tests/text_project_layout.rs`가 고정합니다(manifest
-  `related_fixtures`).
-- 1 MiB는 parser 비용의 상한이고 512 MiB는 원본 전체를 메모리에 읽는 양의 상한입니다. 512 MiB는 성능 계약의 활성 문서 규모
-  (200,000 node, 기술 아키텍처 §5.3)를 담도록 정했습니다(ADR-0148 Performance).
+  실행마다 만들 파일이 수천\~수만 개라 corpus에 넣지 않았습니다.
+- 1 MiB는 parser 비용의 상한이고 1 GiB는 원본 전체를 메모리에 읽는 양의 상한입니다. 1 GiB는 성능 계약의 프로젝트 규모
+  (전체 1,000,000 node, 기술 아키텍처 §5.3)를 담도록 정했습니다. 그 규모의 기준 fixture(`project-1m`)가 716,096,461 bytes입니다
+  (ADR-0164 결정 2, 처음 값 512 MiB는 활성 문서 규모 기준이었음, ADR-0148).
 
 ## 5. malformed 입력 동작
 

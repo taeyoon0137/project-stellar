@@ -299,7 +299,80 @@ pub fn commit(
     changes: &[JournalChange],
     limit: u64,
 ) -> Result<CommitReport, JournalError> {
+    #[cfg(feature = "test-support")]
+    if let Some(mut injected) = fault::take() {
+        return commit_observed(root, changes, limit, &mut injected).map_err(Failure::into_error);
+    }
     commit_observed(root, changes, limit, &mut Uninterrupted).map_err(Failure::into_error)
+}
+
+/// 시험 전용 중단 주입(`test-support` 기능). 다른 crate의 시험이 저장 journal을 부르는 자기 코드(원본 저장 등)를
+/// 그대로 실행하면서 거래 단계 하나에서 실패·중단을 만들 때 씁니다. 주입은 그 thread의 다음 [`commit`] 한 번에만
+/// 걸립니다. 제품 build에는 없습니다.
+#[cfg(feature = "test-support")]
+pub mod fault {
+    use std::cell::Cell;
+    use std::io;
+
+    use super::{Interrupt, Observer, Step};
+
+    /// 중단을 주입할 거래 단계.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CommitStep {
+        /// 대상 반영 뒤 부모 디렉터리 sync(marker 전).
+        SyncTargets,
+        /// commit marker 기록.
+        WriteMarker,
+        /// marker 뒤 거래 디렉터리 정리.
+        Cleanup,
+    }
+
+    /// 주입할 중단.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Fault {
+        /// 그 단계가 I/O 오류로 실패합니다(journal의 되돌림이 실행됨).
+        Fail,
+        /// 그 단계 직전에 멈춘 것처럼 아무 정리 없이 오류로 끝납니다(거래 디렉터리가 남음).
+        Crash,
+    }
+
+    thread_local! {
+        static NEXT: Cell<Option<(CommitStep, Fault)>> = const { Cell::new(None) };
+    }
+
+    /// 이 thread의 다음 [`super::commit`] 한 번이 `step` 직전에 `fault`를 만나게 합니다.
+    pub fn inject_next_commit(step: CommitStep, fault: Fault) {
+        NEXT.with(|next| next.set(Some((step, fault))));
+    }
+
+    pub(super) fn take() -> Option<Injected> {
+        NEXT.with(Cell::take)
+            .map(|(step, fault)| Injected { step, fault })
+    }
+
+    /// 주입한 단계에서 한 번 중단하는 관찰자.
+    pub(super) struct Injected {
+        step: CommitStep,
+        fault: Fault,
+    }
+
+    impl Observer for Injected {
+        fn before(&mut self, step: Step) -> Result<(), Interrupt> {
+            let hit = matches!(
+                (self.step, step),
+                (CommitStep::SyncTargets, Step::SyncTargets)
+                    | (CommitStep::WriteMarker, Step::WriteMarker)
+                    | (CommitStep::Cleanup, Step::Cleanup)
+            );
+            if !hit {
+                return Ok(());
+            }
+            Err(match self.fault {
+                Fault::Fail => Interrupt::Fail(io::Error::other("주입한 journal 실패")),
+                Fault::Crash => Interrupt::Crash,
+            })
+        }
+    }
 }
 
 /// 남은 거래를 모두 앞 세대 또는 새 세대로 맞춥니다. 프로젝트를 열 때 부릅니다.

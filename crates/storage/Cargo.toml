@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# 시험 전용 journal 중단 주입(`journal::fault`). 다른 crate는 `[dev-dependencies]`에서만 켭니다.
+test-support = []
+
 [dependencies]
 stellar-core-types = { path = "../core-types" }
 

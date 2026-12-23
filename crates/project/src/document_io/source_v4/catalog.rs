@@ -39,6 +39,9 @@ pub const CATALOG_FORMAT: &str = "stellar-asset-catalog";
 pub const CATALOG_VERSION: &str = "4";
 /// `design/` 기준 catalog 경로.
 pub const CATALOG_PATH: &str = "assets/catalog.stellar.yaml";
+/// catalog 파일 최상위에 허용하는 키. 읽기 검사와 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
+pub(crate) const FILE_KEYS: [&str; 5] =
+    ["format", "schema_version", "images", "fonts", "text-styles"];
 
 /// catalog가 담는 프로젝트 범위 record.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -353,10 +356,7 @@ pub fn encode(catalog: &AssetCatalog) -> Result<String, TextSourceError> {
 /// catalog 텍스트를 읽습니다. 쓰지 않은 글꼴 항목과 순서가 어긋난 항목은 거부합니다.
 pub fn decode(source: &str) -> Result<AssetCatalog, TextSourceError> {
     let value = load_restricted(source).map_err(invalid)?;
-    fields(
-        &value,
-        &["format", "schema_version", "images", "fonts", "text-styles"],
-    )?;
+    fields(&value, &FILE_KEYS)?;
     if get(&value, "format")? != CATALOG_FORMAT {
         return Err(unsupported("asset catalog 형식"));
     }

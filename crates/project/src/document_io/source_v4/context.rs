@@ -33,6 +33,15 @@ use crate::yaml::{load_restricted, write_canonical_checked, YamlValue};
 pub const CONTEXT_PATH: &str = "context.stellar.yaml";
 /// 파일 형식 이름.
 pub const CONTEXT_FORMAT: &str = "stellar-context";
+/// Context 파일 최상위에 허용하는 키. 읽기 검사와 오류 위치 찾기(ADR-0149 결정 5)가 같은 목록을 씁니다.
+pub(crate) const FILE_KEYS: [&str; 6] = [
+    "format",
+    "schema_version",
+    "keys",
+    "provisions",
+    "requirements",
+    "slots",
+];
 
 /// 값 타입 이름([`parse_type`]의 역, CLI·MCP 조회 출력 공용). 문법은 expressions crate의
 /// [`TypeSpec::source_name`]입니다(식 문장의 `null(<타입>)`과 같은 이름).
@@ -343,17 +352,7 @@ fn rename_default(item: &YamlValue) -> Result<YamlValue, TextSourceError> {
 /// Context 텍스트를 읽습니다.
 pub fn decode(source: &str) -> Result<ContextSet, TextSourceError> {
     let value = load_restricted(source).map_err(invalid)?;
-    fields(
-        &value,
-        &[
-            "format",
-            "schema_version",
-            "keys",
-            "provisions",
-            "requirements",
-            "slots",
-        ],
-    )?;
+    fields(&value, &FILE_KEYS)?;
     if text(field(&value, "format")?)? != CONTEXT_FORMAT {
         return Err(unsupported("Context 원본 형식"));
     }

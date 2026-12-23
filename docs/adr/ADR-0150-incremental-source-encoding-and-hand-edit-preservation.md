@@ -380,3 +380,20 @@ View 50개의 416.4 ms는 셋째 바퀴 값이고, 같은 바퀴의 전체 인�
   FromText)는 원본을 읽기만 하므로 기록이 없고, 그 뒤 첫 저장은 전체 인코딩입니다(교차 검토 실측, release, 합성 10k 345\~367 ms,
   50k 1,433\~1,556 ms, 20만 node 약 5.8\~6.2 s, 이후 저장은 증분). 열기에서 기록을 만들려면 열기 때 문서를 한 번 인코딩해야 해서
   비용을 열기로 옮길 뿐이라 그대로 둡니다. 대신 이 첫 저장을 따로 예산 항목으로 판정합니다(ADR-0158 교차 검토 보완).
+
+## 개정(2026-12-01, 텍스트 원본 후속: journal 오류 뒤 확정 판정)
+
+- **저장 실패 일관성(교차 검토 보완 개정).** 그 개정의 "journal 오류(`Stale` 제외) 뒤 변경 대상 파일을 다시 보고, 모두 새
+  상태면 저장 성공"은 marker 없이 남은 거래를 놓쳤습니다. 거래가 대상 파일을 반영한 뒤 marker를 쓰기 전에 멈추고 되돌리기도
+  끝내지 못하면(프로세스 중단, 되돌리기 실패), 대상 파일은 새 bytes지만 다음 복구가 marker가 없으므로 앞 세대로 되돌립니다.
+  고치기 전 판정은 이 저장을 성공으로 보고했습니다(시험으로 재현: marker 쓰기 직전 멈춤이 `Ok`로 보고됨). 이제
+  `commit_files`·`commit_source_plan`은 journal 오류 뒤 먼저 `journal::recover`로 남은 거래를 끝내고(marker가 있으면 새 세대로
+  확정, 없으면 앞 세대로 되돌림) 그다음 대상 파일을 봅니다(`session::landed`). 복구가 잠금 때문에 잠깐 `Busy`면 5 ms씩
+  20번까지 다시 시도하고, 그래도 복구하지 못하면 저장 실패입니다([ADR-0164](ADR-0164-text-source-io-limits-and-merge-followups.md)
+  결정 5).
+- **marker 단계 실패 주입.** 그 개정의 "marker 단계 실패 주입은 storage의 Observer가 crate 밖에 없어 하지 못했고"는 이제
+  맞지 않습니다. `stellar-storage`의 시험 전용 기능 `test-support`의 `journal::fault::inject_next_commit`이 그 thread의 다음
+  `journal::commit` 한 번에 거래 단계(`SyncTargets`·`WriteMarker`·`Cleanup`) 직전 실패나 멈춤을 넣습니다(제품 build에는 없음,
+  project는 `[dev-dependencies]`에서만 켬). 시험 `text_project_layout::journal_errors_around_the_commit_marker_report_the_real_generation`은
+  `commit_files` 다섯 가지와 `commit_source_plan` 두 가지 주입에서 저장 보고가 다음 복구 뒤의 실제 원본과 같은지 봅니다. 판정
+  함수 단위 시험(`session::tests::a_journal_error_after_the_files_landed_counts_as_a_commit`)도 그대로 둡니다.

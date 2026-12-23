@@ -246,7 +246,7 @@ fn differing(
         .collect()
 }
 
-/// 쓴 뒤의 `design/`이 텍스트 원본 읽기 한도(전체 512 MiB·32,768개, 컴포넌트 몫 64 MiB·4,096개, 파일 하나 1 MiB,
+/// 쓴 뒤의 `design/`이 텍스트 원본 읽기 한도(전체 1 GiB·32,768개, 컴포넌트 몫 64 MiB·4,096개, 파일 하나 1 MiB,
 /// ADR-0148) 안인지 봅니다. 원본 저장(`commit_source_plan`)과 같은 검사이고, 넘으면 아무것도 쓰지 않습니다(ADR-0148
 /// 개정: conflict 세션 적용도 다시 열 수 없는 원본을 쓰지 않음).
 fn check_limits(root: &Path, targets: &[Target]) -> Result<(), ApplyError> {
