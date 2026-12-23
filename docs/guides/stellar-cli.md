@@ -32,7 +32,7 @@ If the documentation and the code disagree, the code takes precedence.
   (`[[bin]] name = "stellar"` in `tools/stellar-cli/Cargo.toml`).
 - The table below and `stellar --help` list the current commands. The read-only `export-web` command produces HTML and CSS
   for fixed Free Frames, Fragments and Rectangles in a specified View.
-  These commands can write: `apply`, `migrate`, `flow-source put`, `component-source` except `check`, `text-source` `export`, `export-project` and `adopt`,
+  These commands can write: `apply`, `migrate`, `flow-source` `put` and `notice`, `component-source` except `check`, `text-source` `export`, `export-project` and `adopt`,
   `css paste`, `style-defaults set`, `git` `stage`, `unstage` and `commit`, `library`, `cache`, `assets`, `diagnostics` `export`, `consent` and `enqueue`,
   `merge-driver`, and any command given an output path (`--output` or `--out-dir`).
   Commands that open a saved project, including read-only ones, first recover a save that was interrupted.
@@ -80,7 +80,7 @@ Run `stellar --help` to see command-specific options.
 | `style-defaults` | None | `list <path>`, `show <path> [<set>]`, `set <path> <set> [--base <revision>] [--dry-run]`, `resolve <path> <document-id> <node-id>` | List default sets, show their values, change the active set in `stellar.yaml`, or show where a node's layout values come from |
 | `context` | None | `<path> <document-id> [--node <node-id> [--instances <id,...>]]` | Component Context declarations and diagnostics. `--node` adds the values resolved at that node. |
 | `guides` | None | `<path> <document-id> [--node <Frame-id>]` | Frame guides and layout grids, View variables and Variants. `--node` limits the output to one Frame. |
-| `flow-source` | None | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `put <project> <source> [expected-hash]` | [Read and save a Flow before creating screens](#flow-source "Check the saved hash and preserve undecided copy") |
+| `flow-source` | None | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `notice <project> <caller> <hash> <call> <outcome> <text>`, `put <project> <source> [expected-hash]` | [Read and save a Flow before creating screens](#flow-source "Check the saved hash and preserve undecided copy") |
 | `component-source` | None | `create <folder> <name> <id> <root-id>`, `check <folder>`, `resize <file> <source-hash> <width> <height>`, `set-fill <file> <source-hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <file> <source-hash> <parent-id> <new-id> <name> <width> <height>`, `delete <file> <source-hash>` | Create per-component files, reassemble the library, change root Frame size or fill, add a nested Free Frame, or delete a definition together with its interface file. See [Component source format](../spec/component-source-v1.md "Component file layout and editing rules"). |
 | `text-source` | None | `export <project> <new-file>`, `check <file>`, `export-project <project> <new-design-folder>`, `check-project <design-folder>`, `adopt <project>` | Create a single-View text source or check it read-only. See [Syntax and coverage](../spec/text-view-source-v1.md "Single-View syntax and limitations"). `export-project` and `check-project` do the same for the multi-file source of a whole project. `adopt` converts a chunk project without a text source to one under `design/`. |
 | `git` | None | `status <path> [--cursor <c>] [--limit <n>]`, `stage\|unstage <path> <target>... [--with <target>]...`, `commit <path> -m <message>` | Git status, staging and commits by semantic unit, in trusted projects only. Required companion changes are reported, not added automatically. There is no push. |
@@ -203,6 +203,21 @@ Omit the hash only for a new ID. For an update, append the entire `result.hash` 
 - A missing verification definition produces `missing-target` and the call ID in `issues`. `not-directly-declared` marks an outcome that neither the definition nor a Flow below it can produce.
 - Keep the same `id` when moving a source into a subfolder of `design/flows/` or renaming it. In `show` and `put`, `targets` lists each directly called definition once with its current name, path and hash. For a broken link, use the call ID and the zero-based `source_field` in `issues`, such as `calls[0].target`.
 - This command is local to the CLI. It grants no access to app sessions, MCP or task skills.
+
+<a id="flow-notice"></a>
+
+#### Edit one notice
+
+`notice` changes the message that one result of one call shows. Give the caller’s ID and its full `result.hash`, then the call ID, the outcome and the new text.
+
+```sh
+stellar flow-source notice . 0195c530-3acd-7bc1-8414-c213f61cb952 <hash> \
+  0195c530-3acd-7bc1-8414-c213f61cb953 cancelled "Verification stopped. Your name is kept."
+```
+
+- Other callers, other results of the same call and the expectations in Scenarios stay as they are.
+- The result has the caller’s new `hash`, and `undo_args`: the exact arguments after `stellar` that restore the previous text. Pass them as separate arguments. The undo is refused if the Flow has changed since.
+- Empty text leaves the wording undecided. A result without a `notice` shows no message, so the command refuses it. Add the first notice with `put`.
 
 <a id="flow-compare"></a>
 
