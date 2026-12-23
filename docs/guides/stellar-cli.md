@@ -479,6 +479,7 @@ In the same headless session, `document.flow_handoff` reads the files that `stel
 - Without `flow`, `flows` lists the ID, name, path and hash of each Flow. Pass `next_cursor` as `cursor` for the next page. If any Flow in the list changes, start over from the first page.
 - With `flow`, the result adds the whole `source`.
 - With `flow` and `scenario`, the result is the same [comparison](#flow-compare "Compare a Scenario with its path") as in the CLI. The optional `visit` number narrows the listed rows.
+- To ask about the same visit again, pass the `sources` of the first comparison as `expected_sources`. If any compared Flow has changed since, the call returns `stale` and lists the affected Flow IDs in `changed`. Compare again without `expected_sources`, because the visit number can now mean another step.
 - A source or comparison over 384 KiB returns `too-large`. Read it with the CLI.
 
 ### Query project components

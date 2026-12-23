@@ -499,6 +499,7 @@ Flow를 스테이징하려면 `units`에 있는 원본 단위를 고릅니다. F
 - `flow`가 없으면 `flows`에 Flow별 ID, 이름, 파일, 해시가 나옵니다. 다음 페이지는 `next_cursor`를 `cursor`로 전달합니다. 목록의 Flow가 바뀌면 첫 페이지부터 다시 읽습니다.
 - `flow`를 주면 원본 전체를 `source`에 더합니다.
 - `flow`와 `scenario`를 주면 CLI와 같은 [비교 결과](#flow-compare "Scenario와 실제 경로 비교")가 나옵니다. `visit`는 표시할 줄만 좁힙니다.
+- 같은 방문을 다시 물을 때는 첫 비교 결과의 `sources`를 `expected_sources`로 전달합니다. 그 뒤 비교에 쓰인 Flow가 하나라도 바뀌었으면 `stale`을 돌려주고 해당 Flow의 ID를 `changed`에 적습니다. 방문 번호가 다른 단계를 가리킬 수 있으므로 `expected_sources` 없이 다시 비교합니다.
 - 원본이나 비교 결과가 384 KiB를 넘으면 `too-large`를 돌려줍니다. 이때는 CLI로 읽습니다.
 
 ### 프로젝트 컴포넌트 조회
