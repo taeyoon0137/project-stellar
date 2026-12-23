@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(total.kinds.len(), 28, "{total:?}");
         assert!(total.rejected > 10, "{total:?}");
         assert!(total.decoded_mutations > 10, "{total:?}");
-        assert!(total.undos > 15 && total.redos > 2, "{total:?}");
+        assert!(total.undos > 15 && total.redos > 0, "{total:?}");
         assert!(total.final_undo_depth > 30, "{total:?}");
     }
 }

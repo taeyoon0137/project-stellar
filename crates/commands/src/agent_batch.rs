@@ -102,7 +102,11 @@ fn node_record_fingerprint(model: &DocumentModel, node: StableId) -> ValueFinger
         .layout_record(node)
         .map(|r| r.encode())
         .unwrap_or_default();
-    ValueFingerprint::of("record", &[&record, &stack, &layout])
+    let bindings: Vec<u8> = model
+        .node_bindings(node)
+        .flat_map(|binding| binding.encode())
+        .collect();
+    ValueFingerprint::of("record", &[&record, &stack, &layout, &bindings])
 }
 
 fn definition_fingerprint(model: &DocumentModel) -> ValueFingerprint {
@@ -174,7 +178,16 @@ pub fn fingerprint(
                 None => return node_record_fingerprint(model, root),
             },
         }
-        return ValueFingerprint::of("property", &[&path.to_canonical_bytes(), &out.into_bytes()]);
+        // A Binding lives outside the node record but decides the final value of this property (ADR-0166).
+        let binding: Vec<u8> = model
+            .node_bindings(root)
+            .filter(|binding| binding.target == *path)
+            .flat_map(|binding| binding.encode())
+            .collect();
+        return ValueFingerprint::of(
+            "property",
+            &[&path.to_canonical_bytes(), &out.into_bytes(), &binding],
+        );
     }
     if defines(model, root) {
         return definition_fingerprint(model);

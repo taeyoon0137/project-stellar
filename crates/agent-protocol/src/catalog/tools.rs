@@ -263,6 +263,21 @@ pub const GUIDES: ToolDef = ToolDef {
     grant: Permission::Read,
 };
 
+/// 프로젝트 Target Profile 만들기·바꾸기·지우기·기본 정하기 dry-run(`stellar target-profile … --dry-run`, ADR-0166 결정 4).
+/// 쓰기는 CLI(`stellar target-profile`) 몫입니다(headless backend는 상태를 바꾸지 않음, ADR-0005 §3). 이름의 `target`은
+/// 플랫폼 Target Profile이고 `document.begin_agent_edit`의 lease 대상(`targets`)과 무관합니다(ADR-0166 결정 4).
+pub const PROPOSE_TARGET_PROFILES: ToolDef = ToolDef {
+    name: "document.propose_target_platforms",
+    title: "Propose target profiles",
+    description: "플랫폼(web·apple·android) Target Profile 편집 dry-run입니다(에이전트 편집 lease 대상 targets와 무관). stellar.yaml의 Target Profile을 만들거나(내장 최신 registry 기본값, fields는 파일 키) 종류별 값을 바꾸거나 지우거나 기본 profile을 정한 결과 목록과 stellar.yaml이 바뀌는지를 돌려줍니다(쓰지 않음, 옛 형식 항목은 recreate_legacy로 다시 만들 때만 바뀜)",
+    input_schema: r#"{"type":"object","additionalProperties":false,"required":["action","id"],"properties":{"action":{"type":"string","enum":["add","set","remove","default"]},"id":{"type":"string","minLength":1,"maxLength":64},"platform":{"type":"string","enum":["web","apple","android"]},"fields":{"type":"object","maxProperties":8,"additionalProperties":{"type":"string","maxLength":64}},"default":{"type":"boolean"},"recreate_legacy":{"type":"boolean"}}}"#,
+    read_only: true,
+    destructive: false,
+    idempotent: true,
+    availability: Availability::All,
+    grant: Permission::Propose,
+};
+
 /// 정의된 문서 tool(고정 순서).
 pub const DOCUMENT_TOOLS: &[ToolDef] = &[
     SEMANTIC_DIFF,
@@ -279,6 +294,7 @@ pub const DOCUMENT_TOOLS: &[ToolDef] = &[
     PASTE_CSS,
     CONTEXT,
     GUIDES,
+    PROPOSE_TARGET_PROFILES,
 ];
 
 /// 저장 파일 기준 의미 단위 Git 상태(`stellar git status`).

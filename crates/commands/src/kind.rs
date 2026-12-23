@@ -75,6 +75,8 @@ pub enum CommandKind {
     DetachInstance,
     /// Slot content 넣기·꺼내기 (XII.10.34, IX.3.3, ADR-0129).
     PlaceSlotContent,
+    /// node 속성 Binding 만들기·바꾸기·지우기 (ADR-0166 결정 1).
+    EditBinding,
     /// 테스트 전용 probe(fault injection). 프로덕션 빌드에는 없습니다.
     #[cfg(test)]
     TestProbe,
@@ -114,6 +116,7 @@ impl CommandKind {
         CommandKind::EditContext,
         CommandKind::SetNodeGuides,
         CommandKind::EditViewVariants,
+        CommandKind::EditBinding,
     ];
 
     /// 영구 예약 값(유효한 종류가 아님).
@@ -153,6 +156,7 @@ impl CommandKind {
             CommandKind::EditContext => 0x00A0,
             CommandKind::SetNodeGuides => 0x00B0,
             CommandKind::EditViewVariants => 0x00B1,
+            CommandKind::EditBinding => 0x00C0,
             #[cfg(test)]
             CommandKind::TestProbe => 0xFFF0,
         }
@@ -204,6 +208,7 @@ impl CommandKind {
             CommandKind::EditContext => "edit-context",
             CommandKind::SetNodeGuides => "set-node-guides",
             CommandKind::EditViewVariants => "edit-view-variants",
+            CommandKind::EditBinding => "edit-binding",
             #[cfg(test)]
             CommandKind::TestProbe => "test-probe",
         }
@@ -244,6 +249,7 @@ impl CommandKind {
             CommandKind::EditContext => 5,
             CommandKind::SetNodeGuides | CommandKind::EditViewVariants => 7,
             CommandKind::DetachInstance | CommandKind::PlaceSlotContent => 8,
+            CommandKind::EditBinding => 11,
             #[cfg(test)]
             CommandKind::TestProbe => 1,
         }
@@ -284,6 +290,7 @@ impl CommandKind {
             CommandKind::EditContext => "Context 변경",
             CommandKind::SetNodeGuides => "가이드 변경",
             CommandKind::EditViewVariants => "View 변수 변경",
+            CommandKind::EditBinding => "Binding 변경",
             #[cfg(test)]
             CommandKind::TestProbe => "test probe",
         }

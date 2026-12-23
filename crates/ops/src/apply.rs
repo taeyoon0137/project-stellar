@@ -211,9 +211,9 @@ pub struct ComponentInstanceInsert {
     pub position: Vec2,
 }
 
-/// 필드 형식으로 받는 종류 이름. 끝 11개는 Component Context 편집이며 `edit-context` canonical 입력이 됩니다
-/// (`mcp_command_input::CONTEXT_FIELD_KINDS`, ADR-0114 결정 3).
-pub const FIELD_KINDS: [&str; 25] = [
+/// 필드 형식으로 받는 종류 이름. Context 11개는 `edit-context` canonical 입력이 되고(`mcp_command_input::CONTEXT_FIELD_KINDS`,
+/// ADR-0114 결정 3), 끝 3개는 `edit-binding` canonical 입력이 됩니다(`mcp_command_input::BINDING_FIELD_KINDS`, ADR-0166).
+pub const FIELD_KINDS: [&str; 28] = [
     "set-visible",
     "set-locked",
     "rename",
@@ -239,6 +239,9 @@ pub const FIELD_KINDS: [&str; 25] = [
     "remove-context-requirement",
     "add-slot-context-key",
     "remove-slot-context-key",
+    "create-binding",
+    "replace-binding",
+    "delete-binding",
 ];
 
 /// layout longhand 이름을 풉니다. 모르는 이름은 `unknown-property`입니다.
@@ -931,7 +934,7 @@ pub(crate) fn rejected_input(
 
 /// 적용 전 문서에서 잠긴 노드(또는 잠긴 조상 아래 노드)를 바꾼 결과의 첫 노드(D8).
 ///
-/// 그 노드의 레코드·modifier stack·명시 layout 값 변경, 삭제, 그 아래로의 삽입·이동을 거부합니다. 예외는 조상이 잠기지 않은
+/// 그 노드의 레코드·modifier stack·명시 layout 값·속성 Binding 변경, 삭제, 그 아래로의 삽입·이동을 거부합니다. 예외는 조상이 잠기지 않은
 /// 노드의 `locked`만 바뀐 경우(잠금·잠금 해제 명령)입니다. 판정은 앱과 같은 `EditIntent::blocked_by`이며, 잠금
 /// 상태는 적용 전 레코드에서 `NodeLock::resolve`로 계산합니다(모델을 다시 만들지 않음). 적용 전 문서에 없던
 /// 노드(이번 transaction이 삽입한 노드)는 잠금 대상이 아니고, 그 부모만 검사합니다.
@@ -982,7 +985,7 @@ fn locked_change(
     let new_stacks: HashMap<_, _> = after.modifier_stacks.iter().map(|s| (s.node, s)).collect();
     let old_layouts: HashMap<_, _> = before.layout_records.iter().map(|r| (r.node, r)).collect();
     let new_layouts: HashMap<_, _> = after.layout_records.iter().map(|r| (r.node, r)).collect();
-    old_stacks
+    if let Some(node) = old_stacks
         .keys()
         .chain(new_stacks.keys())
         .chain(old_layouts.keys())
@@ -992,6 +995,29 @@ fn locked_change(
             (old_stacks.get(node) != new_stacks.get(node)
                 || old_layouts.get(node) != new_layouts.get(node))
                 && blocked(*node, EditIntent::Edit)
+        })
+    {
+        return Some(node);
+    }
+    // Binding은 target 속성의 최종 값을 바꾸므로 target root node의 편집입니다(ADR-0166 결정 1). 영속 레코드에는 target
+    // node가 살아 있는 binding만 있으므로 node 삭제로 사라진 binding은 위의 삭제 판정이 맡습니다.
+    // binding id 순으로 봐서 같은 입력이면 같은 node를 알립니다.
+    let old_bindings: std::collections::BTreeMap<_, _> =
+        before.bindings.iter().map(|b| (b.id, b)).collect();
+    let new_bindings: std::collections::BTreeMap<_, _> =
+        after.bindings.iter().map(|b| (b.id, b)).collect();
+    old_bindings
+        .keys()
+        .chain(new_bindings.keys())
+        .find_map(|id| {
+            let (old, new) = (old_bindings.get(id), new_bindings.get(id));
+            if old == new {
+                return None;
+            }
+            old.iter()
+                .chain(new.iter())
+                .map(|binding| binding.node())
+                .find(|node| blocked(*node, EditIntent::Edit))
         })
 }
 
@@ -1228,6 +1254,14 @@ pub fn apply(
         },
     })?;
     let model = state.into_model();
+    // 결과 문서에 남은 Binding 편집은 프로젝트 token 타입과 함께 다시 검사합니다(command 자신의 검증은 token 자리를 미룸,
+    // ADR-0166 결정 1).
+    crate::mcp_command_input::check_binding_tokens(&snapshot, &model, &commands).map_err(
+        |(at, error)| ApplyError::Rejected {
+            index: origins.get(at).copied().unwrap_or(request.commands.len()),
+            reason: error.to_string(),
+        },
+    )?;
     let mut after = model
         .to_records()
         .map_err(|e| ApplyError::InvalidResult(e.to_string()))?;

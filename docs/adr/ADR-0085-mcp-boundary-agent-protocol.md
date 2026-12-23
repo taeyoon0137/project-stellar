@@ -122,3 +122,14 @@ Accepted (2026-11-23). 엔진 우선 방향(2026-11-23, UI는 나중에 다시 �
 ## Migration
 
 - 없음. 기존 headless 세션 등록(`--connection-info`)은 그대로 씁니다.
+
+## 개정(2026-12-01, ADR-0166: 외부 변경 반영은 command 입력 종류가 아님)
+
+- **바뀐 결정.** 결정 2의 "그 밖의 종류는 `kind` + `canonical`"에서 `apply-external-snapshot`을 뺍니다. canonical 입력 종류는
+  닫힌 enum에서 필드 종류와 외부 변경 반영을 뺀 나머지입니다(`mcp_command_input::canonical_kinds`). 생성 schema의 canonical
+  종류 목록에서도 빠지고, 입력 해석(`command_input`)은 bytes가 이 command로 풀리면 `invalid-transaction`으로 거부합니다.
+- **이유.** 이 command는 앱·runtime이 디스크 원본과 문서의 차이로 만드는 System 출처 command이고(ADR-0079 결정 2), 레코드를
+  그대로 바꾸며 결과 문서 validator만 봅니다. 입력으로 받으면 각 편집 command의 검사(Binding의 묶음 key·포트·cycle·type 등)를
+  건너뛴 레코드를 만들 수 있었습니다. 재현과 시험은 ADR-0166 결정 3입니다.
+- **영향.** CLI `stellar apply`, MCP 제안(headless·attached), plugin host가 같은 해석기를 쓰므로 함께 바뀝니다. 창의 외부 변경
+  반영과 history undo·redo는 입력 해석을 거치지 않아 그대로입니다. 저장소 안에 이 command를 입력으로 보내는 호출자는 없었습니다.

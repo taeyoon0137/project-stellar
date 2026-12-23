@@ -667,6 +667,7 @@ pub fn generate(
         CommandKind::EditViewVariants => {
             crate::guides_test_support::random_view_variants_edit(model, rng, ids)
         }
+        CommandKind::EditBinding => crate::binding_test_support::random_edit(model, rng, ids),
         CommandKind::EditPathPoint => {
             let paths = nodes_where(model, |id| kind_of(model, id) == Some(NodeKind::Path));
             let node = pick(rng, &paths)?;

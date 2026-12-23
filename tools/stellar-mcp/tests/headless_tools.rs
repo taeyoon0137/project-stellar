@@ -60,6 +60,13 @@ fn valid_arguments(name: &str, ids: &Ids) -> J {
             J::object(vec![("document", s(&ids.document)), ("node", s(&ids.root))])
         }
         "document.guides" => J::object(vec![("document", s(&ids.document))]),
+        "document.propose_target_platforms" => J::object(vec![
+            ("action", s("add")),
+            ("id", s("web-modern")),
+            ("platform", s("web")),
+            ("fields", J::object(vec![("baseline", s("2025"))])),
+            ("default", J::Bool(true)),
+        ]),
         "git.semantic_conflicts" => empty(),
         other => panic!("인자를 모르는 tool: {other}"),
     }
@@ -153,6 +160,11 @@ fn check_tool(client: &mut Client, name: &str, ids: &Ids) {
             assert_eq!(body.get("frames"), Some(&J::Array(Vec::new())));
             assert_eq!(body.get("views"), Some(&J::Array(Vec::new())));
         }
+        "document.propose_target_platforms" => {
+            // Dry run (ADR-0166): the file digest comparison at the end shows that nothing is written.
+            assert_eq!(body.get("changed"), Some(&J::Bool(true)));
+            assert_eq!(body.get("default").map(text), Some("web-modern"));
+        }
         "git.semantic_conflicts" => {
             assert_eq!(body.get("operation").map(text), Some("none"));
             assert_eq!(body.get("units"), Some(&J::Array(Vec::new())));
@@ -171,7 +183,7 @@ fn every_listed_tool_runs_read_only_through_ops() {
     client.initialize();
     let ids = ids(&mut client);
     let names = listed(&mut client);
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 14);
     // Git tool은 호출 하나가 git을 열 번 넘게 띄우므로 연결을 따로 열어 동시에 부릅니다.
     let git_tools = [
         "document.semantic_diff",
