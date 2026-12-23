@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use stellar_agent_host::json::{self, JsonLimits, JsonValue as Json};
 use stellar_ops::flow_source::{self, FlowBatch, FlowEdit};
+use stellar_ops::git::{GitError, GitSession, StatusArea, StatusRequest, MAX_STATUS_LIMIT};
 use stellar_ops::text_source::TextSourceOperationError;
 use stellar_project::identity::ProjectIdentity;
 use stellar_project::yaml::{write_canonical_checked, YamlValue as Yaml};
@@ -15,6 +16,11 @@ use stellar_project::yaml::{write_canonical_checked, YamlValue as Yaml};
 /// Largest save request in bytes. It holds a shared Flow of the largest size and several of its callers.
 pub const MAX_SAVE_BYTES: usize = stellar_project::yaml::loader::MAX_INPUT_BYTES * 8;
 
+/// Largest review that is returned as one result.
+const MAX_REVIEW_BYTES: usize = 32 * 1024 * 1024;
+
+const ACCESS: &str = "Trust this project before reviewing its Git changes.";
+const MOVED: &str = "The project changed during the review. Read the changes again.";
 const CLOSED: &str = "The project window is no longer open.";
 
 /// Flow access of one window. The window, folder and project ID are checked again on every use.
@@ -149,6 +155,61 @@ impl WindowFlows {
         Ok(json::write(&Json::Array(rows.collect())))
     }
 
+    /// Saved Flow changes that Git sees, by Flow, call, result and field:
+    /// `{"changes":[{"area":"staged"|"unstaged","kind":...,"before":...,"after":...}],"errors":[...]}`.
+    ///
+    /// `errors` names each side of the comparison that could not be read. The project has to be trusted, because this
+    /// runs Git.
+    pub fn changes(&self) -> Result<String, String> {
+        let project = self.project()?;
+        project.verify_trust().map_err(|_| ACCESS)?;
+        let git = GitSession::open_for_os_user(&project.canonical_root)
+            .map_err(|_| "Could not open the project folder as a Git worktree.")?;
+        let mut request = StatusRequest {
+            cursor: None,
+            limit: MAX_STATUS_LIMIT,
+        };
+        let (mut rows, mut bytes) = (Vec::new(), 0);
+        // Flow changes follow the document changes, so they can start on a later page.
+        let errors = loop {
+            let report = git.status(&request).map_err(|error| match error {
+                GitError::StaleCursor => MOVED,
+                _ => "Could not read the Git status of this project.",
+            })?;
+            // The reason can hold raw Git output, so it is not passed on.
+            let page = report.semantic.map_err(|_| {
+                "Could not compare the saved designs. Resolve Git conflicts and invalid design files, then try again."
+            })?;
+            for (area, change) in &page.flow_changes {
+                let row = change_row(*area, change);
+                bytes += json::write(&row).len();
+                if bytes > MAX_REVIEW_BYTES {
+                    return Err(
+                        "The Flow changes are too large to show at once. Use stellar git status."
+                            .into(),
+                    );
+                }
+                rows.push(row);
+            }
+            let flows = page.flow_staged_total + page.flow_unstaged_total;
+            request.cursor = page.next_cursor.filter(|_| rows.len() < flows);
+            if request.cursor.is_none() {
+                break page.flow_errors;
+            }
+        };
+        // Trust can be withdrawn and the window can close while Git runs.
+        if self.project()?.project != project.project || project.verify_trust().is_err() {
+            return Err(MOVED.into());
+        }
+        Ok(json::write(&Json::object(vec![
+            ("changes", Json::Array(rows)),
+            (
+                "errors",
+                Json::Array(errors.into_iter().map(Json::string).collect()),
+            ),
+        ])))
+    }
+
     /// Saves all edits or none, and returns the new hash of each edited Flow by ID.
     ///
     /// `with_screen` puts the unsaved changes of the window's document into the same transaction. An edit can then
@@ -219,6 +280,31 @@ fn save_screen(
             Err(error.to_string())
         }
     }
+}
+
+/// The same field names as in `stellar semantic-diff`. An absent value is `null`.
+fn change_row(area: StatusArea, change: &stellar_ops::flow_review::Change) -> Json {
+    let field = &change.field;
+    let call = field.call.map(|id| id.to_string());
+    let value = |value: &Option<Yaml>| value.as_ref().map_or(Json::Null, to_json);
+    Json::object(vec![
+        (
+            "area",
+            Json::string(match area {
+                StatusArea::Staged => "staged",
+                StatusArea::Unstaged => "unstaged",
+            }),
+        ),
+        ("kind", Json::string(change.kind())),
+        ("caller", Json::string(field.caller.to_string())),
+        ("caller_name", Json::string(&*change.caller_name)),
+        ("call", Json::opt_string(call.as_deref())),
+        ("outcome", Json::opt_string(field.outcome.as_deref())),
+        ("property", Json::string(field.property)),
+        ("key", Json::opt_string(field.key.as_deref())),
+        ("before", value(&change.before)),
+        ("after", value(&change.after)),
+    ])
 }
 
 fn to_json(value: &Yaml) -> Json {

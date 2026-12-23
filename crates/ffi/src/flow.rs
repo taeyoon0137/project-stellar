@@ -70,6 +70,30 @@ pub unsafe extern "C" fn stellar_window_flow_list(
     })
 }
 
+/// Reads the saved Flow changes that Git sees in a trusted project, as JSON. Writes nothing.
+///
+/// # Safety
+/// `output` must be null or writable for `capacity` bytes. `out_len` must be null or writable. They must not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_flow_changes(
+    handle: u64,
+    session: u64,
+    output: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if out_len.is_null() {
+            return StellarStatus::NullPointer;
+        }
+        unsafe { out_len.write(0) };
+        match window_flows(handle, session) {
+            Ok(flows) => unsafe { respond(handle, output, capacity, out_len, flows.changes()) },
+            Err(status) => status,
+        }
+    })
+}
+
 /// Saves several Flows, and with `with_screen` the window's document, all together or not at all.
 ///
 /// # Safety
