@@ -5,24 +5,11 @@
 //! 무효화(`LayoutRect`)로 옮깁니다. 재생이 scene source에서 layout 입력을 따로 만들지 않습니다(이전의 Free node →
 //! absolute box 변환은 지웠습니다).
 
-use stellar_core_types::ids::StableId;
-use stellar_document::model::DocumentModel;
 use stellar_scene::dirty::SceneInvalidation;
-use stellar_scene::document::{DocumentSceneSource, SceneSourceOptions};
+use stellar_scene::document::DocumentSceneSource;
 
-/// 마지막 `scene_edits`(또는 [`rebuild`])의 layout rect 무효화.
+/// 마지막 `scene_edits`의 layout rect 무효화. 문서를 다시 열 때(cold, ADR-0170 결정 3)는 layout을 scene 변환과 함께
+/// 처음부터 계산하므로 무효화를 쓰지 않습니다.
 pub fn invalidations(source: &DocumentSceneSource) -> Vec<SceneInvalidation> {
     source.layout().rect_invalidations()
-}
-
-/// cold 측정: 이전 layout 결과를 버리고 처음부터 배치합니다. 상자가 바뀐 node를 돌려줍니다(결과는 증분과 같아
-/// 보통 비어 있습니다). 계산 실패는 scene 변환과 같이 [`DocumentLayout::error`]에 남습니다.
-///
-/// [`DocumentLayout::error`]: stellar_scene::document::layout::DocumentLayout::error
-pub fn rebuild<'a>(
-    source: &mut DocumentSceneSource,
-    model: &'a DocumentModel,
-    options: SceneSourceOptions<'a>,
-) -> Vec<StableId> {
-    source.rebuild_layout(model, options).into_iter().collect()
 }

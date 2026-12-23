@@ -150,3 +150,21 @@ runner, 예산 config, analyzer와 release gate를 정했습니다. 다음 일�
   기준 build에서 없던 gate 위반이 생기고 pan은 p50 위반이 새로 생깁니다. 지금 앱의 그리기 경로는 culling을 하지 않으므로 이 차이는 앱이 지금 내는
   비용이 아닙니다. culling 전후 결과를 섞어 비교하지 않습니다(ADR-0158 Consequences).
 - 근거와 측정: ADR-0158.
+
+## 개정(2026-12-01, 판정 보류·계약 시나리오·cold 정의)
+
+ADR-0170이 이 ADR의 결정 3·5·6을 바꿉니다. 근거와 대안은 ADR-0170에 있습니다.
+
+- **결정 3**: 엔진 경로가 이어지지 않은 Text Edit·Token Propagation·Component Update는 release gate에서 `no_samples`가 아니라
+  `not_connected`입니다. 위 개정 절(판정 밖 측정과 단계 예산 경고)의 "`property-edit`는 required가 아니고"는 바뀝니다. §6.4
+  단일 속성 변경은 계약 시나리오(`LatencyScenario::CONTRACT`)로 required이고, release gate가 판정하는 시나리오는 §38.1 13개와
+  `property-edit`입니다.
+- **결정 5**: cold는 측정 첫 event에서 scene·공간 인덱스·layout을 처음부터 만들지 않습니다. 그 일은 문서 열기이고 측정 밖이며,
+  결과의 `open_ns`(판정 밖)로 남습니다. cold는 연 직후 그리기 경로(render graph compiler)가 빈 상태의 첫 상호작용이고, 단일
+  interaction 상한(통제 가능한 최댓값 10 ms)은 이 상호작용을 판정합니다. setup event가 있는 cold는 setup 뒤 측정 직전에 문서를
+  다시 엽니다. setup 판정은 측정 구간에 처음부터 만든 scene build가 없는지와 첫 render graph compile의 재사용을 봅니다(cold는
+  처음부터 한 compile, warm은 이전 frame 조각을 쓴 compile). 결과 schema는 `stellar.performance-result.v4`입니다.
+- **결정 6**: `replay run --gate`의 판정은 통과·실패·판정 보류이고 종료 코드는 0·65·69입니다. 판정 보류는 측정한 시나리오에
+  위반이 없고 `not_connected`만 남은 상태이며 통과가 아닙니다.
+- Consequences의 "release gate는 Text Edit·Token Propagation·Component Update 경로가 이어지고 macOS full replay가 생길 때까지
+  통과하지 않습니다"는 그대로입니다. 다만 이제 측정한 시나리오의 위반과 이 상태가 다른 판정으로 나옵니다.

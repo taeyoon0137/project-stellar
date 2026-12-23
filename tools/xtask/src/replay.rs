@@ -1,5 +1,5 @@
 //! `cargo xtask replay` — 성능 입력 재생 CLI (XVI.2.1, XVI.2.2, XVI.2.5, XVI.2.6, XXIV.3.3, ADR-0084 결정 9·11,
-//! ADR-0096).
+//! ADR-0096, ADR-0170).
 //!
 //! ```text
 //! cargo xtask replay record <scenario> --out <file> [--fixture <name>] [--seed N] [--size N] [--samples N]
@@ -16,12 +16,16 @@
 //!   `--samples`(기본 1,000)개 이상, cache setup은 `--cache`(기본 warm)입니다. 파일은 프로젝트 밖 아무 경로에나
 //!   둡니다.
 //! - `record-suite`는 core replay가 실행할 수 있는 시나리오마다 warm·cold 재생 파일
-//!   (`<scenario>.<cache>.replay`)을 `--dir`에 씁니다. §38.1 게이트 시나리오 뒤에 판정 밖 측정(`property-edit`)도
+//!   (`<scenario>.<cache>.replay`)을 `--dir`에 씁니다. §38.1 게이트 시나리오 뒤에 §6.4 계약 시나리오(`property-edit`)도
 //!   씁니다. 엔진 경로가 이어지지 않은 시나리오는 이유를 표준 오류에 적고 건너뜁니다.
 //! - `run`은 파일마다 fixture를 다시 만들고 content hash를 확인한 뒤 core replay를 실행합니다. 결과 JSON
-//!   (`stellar.performance-result.v3`)을 표준 출력이나 `--out`에 씁니다. `--gate`면 release gate 위반 때 종료
-//!   코드 65입니다. release gate는 §38.1 시나리오 13개 각각의 warm·cold 결과가 모두 있어야 통과합니다. 실행에
-//!   없는 조합은 sample 0개 결과로 넣어 실패합니다(빼지 않음). 판정 밖 측정은 gate에 들지 않습니다.
+//!   (`stellar.performance-result.v4`)을 표준 출력이나 `--out`에 씁니다. release gate는 §38.1 시나리오 13개와 §6.4 계약
+//!   시나리오(`property-edit`) 각각의 warm·cold 결과가 모두 있어야 통과합니다(ADR-0170 결정 1·2). 실행에 없는 조합은
+//!   sample 0개 결과로 넣습니다(빼지 않음). 엔진 경로가 이어진 시나리오가 빠졌으면 `no_samples`(실패), 이어지지 않은
+//!   시나리오는 `not_connected`(판정 보류)입니다.
+//! - `--gate` 종료 코드: 통과 0, 측정 위반(`no_samples`·통계·sample 수·cache setup)이 하나라도 있으면 65, 측정한
+//!   시나리오는 모두 통과했지만 엔진 경로가 이어지지 않은 시나리오가 남으면 69(판정 보류, 통과 아님)입니다. 입력 오류는
+//!   64(잘못된 인자·재생 파일·fixture 명세), 그 밖의 실패(fixture 생성·재생 실행·파일 쓰기)는 70입니다.
 //! - `run`은 scenario마다 T 구간 p99를 §6.2 단계 목표 합·상한 합과 비교해, 넘은 구간을 표준 오류(`단계 예산 경고`)와
 //!   결과 JSON `span_warnings`에 판정 밖 경고로 남깁니다(ADR-0158). 경고는 gate 결과를 바꾸지 않습니다.
 //! - 환경 값은 인자로 주거나, 없으면 `git rev-parse HEAD`·`sysctl`·`sw_vers`에서 읽습니다. 읽지 못하면 `unknown`입니다.
@@ -35,11 +39,12 @@ use std::path::Path;
 use std::process::Command;
 
 use stellar_diagnostics::analyzer::{
-    analyze, percentile, release_gate, span_budget_warnings, GateScenario, LatencySample,
+    analyze, percentile, release_gate, span_budget_warnings, GateMetric, GateScenario, GateVerdict,
+    GateViolation, LatencySample, SpanBudgetWarning,
 };
 use stellar_diagnostics::budget::InteractionBudget;
 use stellar_diagnostics::interaction::{CacheState, StageSpan};
-use stellar_diagnostics::latency_scenario::{CacheObservation, CoreReplay};
+use stellar_diagnostics::latency_scenario::{CacheObservation, CoreReplay, LatencyScenario};
 use stellar_diagnostics::result::{
     BuildProfile, FixtureIdentity, FixtureName, HardwareProfile, PerformanceResult,
     ResultEnvironment, ScenarioResult,
@@ -47,7 +52,8 @@ use stellar_diagnostics::result::{
 
 use file::{FixtureSpec, ReplayFile, ReplayScenario};
 use runner::{
-    default_fixture_size, load_fixture, run_replay, standard_replay, ReplayRun, DEFAULT_SAMPLES,
+    default_fixture_size, load_fixture, run_replay, standard_replay, FixtureLoadError, ReplayRun,
+    DEFAULT_SAMPLES,
 };
 
 /// 기본 fixture: 가시 node 20,000(아키텍처 §5.3).
@@ -147,16 +153,18 @@ pub fn summarize(run: &ReplayRun, budget: &InteractionBudget) -> ScenarioResult 
         cache_observation: run.cache_observation,
         cache_consistent: run.cache_consistent,
         setup_events: run.setup_events as u64,
+        open_nanos: run.open.total_nanos(),
     }
 }
 
 /// 두 cache setup.
 pub const CACHE_STATES: [CacheState; 2] = [CacheState::Warm, CacheState::Cold];
 
-/// 실행에 없는 required (시나리오, cache) 조합의 sample 0개 결과(gate에서 NoSamples로 실패).
+/// 실행에 없는 required (시나리오, cache) 조합의 sample 0개 결과. 엔진 경로가 이어진 시나리오는 gate에서
+/// `no_samples`(실패), 이어지지 않은 시나리오는 `not_connected`(판정 보류)입니다([`build_result`]).
 fn missing_required(scenarios: &[ScenarioResult]) -> Vec<ScenarioResult> {
     let mut out = Vec::new();
-    for scenario in ReplayScenario::ALL {
+    for scenario in ReplayScenario::every() {
         if !scenario.required() {
             continue;
         }
@@ -178,13 +186,23 @@ fn missing_required(scenarios: &[ScenarioResult]) -> Vec<ScenarioResult> {
                 cache_observation: CacheObservation::default(),
                 cache_consistent: true,
                 setup_events: 0,
+                open_nanos: 0,
             });
         }
     }
     out
 }
 
+/// 시나리오 종류의 엔진 경로가 core replay까지 이어졌는지.
+fn connected(kind: stellar_diagnostics::interaction::InteractionKind) -> bool {
+    LatencyScenario::from_kind(kind).is_some_and(LatencyScenario::connected)
+}
+
 /// 여러 재생 결과로 결과 문서를 만듭니다.
+///
+/// release gate(ADR-0170 결정 1): 엔진 경로가 이어진 required 시나리오는 [`release_gate`]의 기준(sample 없음, 통계 4개,
+/// sample 수, cache setup)으로 판정합니다. 이어지지 않은 required 시나리오는 측정할 수 없으므로 통계로 판정하지 않고
+/// `not_connected` 위반 하나로 남깁니다. 위반은 scenario 순서입니다.
 pub fn build_result(
     environment: ResultEnvironment,
     fixture: FixtureIdentity,
@@ -198,19 +216,95 @@ pub fn build_result(
     let gate: Vec<GateScenario> = scenarios
         .iter()
         .map(|s| GateScenario {
-            required: s.required,
+            required: s.required && connected(s.kind),
             stats: s.latency,
             cache_consistent: s.cache_consistent,
         })
         .collect();
+    let mut violations = release_gate(&gate, budget);
+    violations.extend(
+        scenarios
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.required && !connected(s.kind))
+            .map(|(scenario, _)| GateViolation {
+                scenario,
+                metric: GateMetric::NotConnected,
+                value_nanos: 0,
+                limit_nanos: 0,
+            }),
+    );
+    violations.sort_by_key(|v| v.scenario);
     let spans: Vec<[u64; 5]> = scenarios.iter().map(|s| s.span_p99_nanos).collect();
     PerformanceResult {
         environment,
         fixture,
         profile: BuildProfile::current(),
-        violations: release_gate(&gate, budget),
+        violations,
         span_warnings: span_budget_warnings(&spans, budget),
         scenarios,
+    }
+}
+
+/// 위반이 가리키는 결과의 이름(`<scenario>.<cache>`, 진단 줄·재생 파일 이름과 같은 표기).
+fn scenario_label(scenario: &ScenarioResult) -> String {
+    let name = LatencyScenario::from_kind(scenario.kind)
+        .map_or_else(|| scenario.kind.name().to_owned(), |s| s.name().to_owned());
+    format!("{name}.{}", scenario.cache.name())
+}
+
+/// 표준 오류에 적는 단계 예산 경고 한 줄(판정 밖, ADR-0158 결정 5·ADR-0170 결정 5).
+fn span_warning_line(result: &PerformanceResult, warning: &SpanBudgetWarning) -> String {
+    format!(
+        "단계 예산 경고(판정 밖): {} {warning}",
+        scenario_label(&result.scenarios[warning.scenario])
+    )
+}
+
+// 입력 오류 64·측정 위반 65·내부 오류 70은 xtask 공통 종료 코드입니다.
+pub use crate::commands::{EXIT_INTERNAL, EXIT_POLICY, EXIT_USAGE};
+/// 종료 코드: release gate 판정 보류(엔진 경로가 이어지지 않은 시나리오만 남음, 통과 아님). `replay run --gate`만
+/// 씁니다(ADR-0170 결정 1).
+pub const EXIT_UNAVAILABLE: i32 = 69;
+
+/// `run --gate`의 판정을 종료 코드로 옮깁니다(ADR-0170 결정 1): 통과 0, 측정 위반 [`EXIT_POLICY`], 판정 보류
+/// [`EXIT_UNAVAILABLE`].
+pub fn gate_outcome(result: &PerformanceResult) -> Result<(), (i32, String)> {
+    let label =
+        |v: &GateViolation| format!("{} {v}", scenario_label(&result.scenarios[v.scenario]));
+    let unconnected: Vec<String> = result
+        .violations
+        .iter()
+        .filter(|v| v.metric == GateMetric::NotConnected)
+        .map(|v| scenario_label(&result.scenarios[v.scenario]))
+        .collect();
+    match result.verdict() {
+        GateVerdict::Pass => Ok(()),
+        GateVerdict::Fail => {
+            let reasons: Vec<String> = result
+                .violations
+                .iter()
+                .filter(|v| v.metric != GateMetric::NotConnected)
+                .map(label)
+                .collect();
+            Err((
+                EXIT_POLICY,
+                format!(
+                    "release gate 실패: {} (그 밖에 엔진 경로 미연결 {}개)",
+                    reasons.join(", "),
+                    unconnected.len()
+                ),
+            ))
+        }
+        GateVerdict::Incomplete => Err((
+            EXIT_UNAVAILABLE,
+            format!(
+                "release gate 판정 보류(통과 아님): 측정한 시나리오는 위반이 없지만 엔진 경로가 이어지지 않은 시나리오 \
+                 {}개가 남았습니다: {}",
+                unconnected.len(),
+                unconnected.join(", ")
+            ),
+        )),
     }
 }
 
@@ -229,9 +323,10 @@ fn flag_value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a s
 
 /// CLI 실행. 오류는 (종료 코드, 메시지)입니다.
 pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
-    const USAGE: i32 = 64;
-    const POLICY: i32 = 65;
-    const INTERNAL: i32 = 70;
+    const USAGE: i32 = EXIT_USAGE;
+    const INTERNAL: i32 = EXIT_INTERNAL;
+    // fixture 명세가 범위를 벗어나면 입력 오류, 생성 자체가 실패하면 내부 오류입니다.
+    let fixture_error = |e: FixtureLoadError| (e.exit_code(), e.to_string());
     let usage = || {
         (
             USAGE,
@@ -312,7 +407,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
             }
             let out = out.ok_or_else(usage)?;
             spec.size = size.unwrap_or(default_fixture_size(spec.name));
-            let fixture = load_fixture(&spec).map_err(|e| (USAGE, e))?;
+            let fixture = load_fixture(&spec).map_err(fixture_error)?;
             let write = |path: &Path, file: &ReplayFile| {
                 std::fs::write(path, file.to_text())
                     .map_err(|e| (INTERNAL, format!("{}: {e}", path.display())))
@@ -336,7 +431,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                         }
                         for cache in CACHE_STATES {
                             let file = standard_replay(scenario, spec, &fixture, samples, cache)
-                                .map_err(|e| (INTERNAL, e))?;
+                                .map_err(|e| (USAGE, e))?;
                             let path =
                                 dir.join(format!("{}.{}.replay", scenario.name(), cache.name()));
                             write(&path, &file)?;
@@ -402,7 +497,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                     "한 번 실행의 재생 파일은 같은 fixture를 써야 합니다".to_owned(),
                 ));
             }
-            let fixture = load_fixture(&first).map_err(|e| (INTERNAL, e))?;
+            let fixture = load_fixture(&first).map_err(fixture_error)?;
             let mut runs = Vec::new();
             for replay in &replays {
                 runs.push(run_replay(replay, &fixture).map_err(|e| (INTERNAL, e))?);
@@ -415,11 +510,11 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 content_hash: replays[0].fixture_hash,
             };
             for run in &runs {
-                // 구간 T3→T4 안의 scene build·가시 후보 계산·render graph 시간과 마지막 frame 가시 후보 수(진단용, 결과
-                // schema 밖).
+                // 구간 T3→T4 안의 scene build·가시 후보 계산·render graph 시간과 마지막 frame 가시 후보 수, 측정 전 열기의
+                // 단계 시간(진단용, 판정 밖. 열기 합은 결과 `open_ns`).
                 eprintln!(
                     "{}.{}: scene build p99 {}ns, 가시 후보 계산 p99 {}ns, render graph p99 {}ns, scene build {}회, \
-                     가시 후보 {}/{}",
+                     가시 후보 {}/{}, 열기 {}ns(변환·layout {}ns, scene {}ns, 공간 인덱스 {}ns)",
                     run.scenario.name(),
                     run.cache.name(),
                     run.scene_build_p99_nanos,
@@ -427,17 +522,16 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                     run.graph_compile_p99_nanos,
                     run.scene_builds,
                     run.cull_visible,
-                    run.cull_candidates
+                    run.cull_candidates,
+                    run.open.total_nanos(),
+                    run.open.source_nanos,
+                    run.open.scene_nanos,
+                    run.open.index_nanos
                 );
             }
             let result = build_result(environment, identity, &runs, &budget);
             for warning in &result.span_warnings {
-                let scenario = &result.scenarios[warning.scenario];
-                eprintln!(
-                    "단계 예산 경고(판정 밖): {}.{} {warning}",
-                    scenario.kind.name(),
-                    scenario.cache.name()
-                );
+                eprintln!("{}", span_warning_line(&result, warning));
             }
             let json = result.to_json();
             match out {
@@ -447,12 +541,11 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 }
                 None => print!("{json}"),
             }
-            if gate && !result.passed() {
-                let reasons: Vec<String> =
-                    result.violations.iter().map(ToString::to_string).collect();
-                return Err((POLICY, format!("release gate 실패: {}", reasons.join(", "))));
+            if gate {
+                gate_outcome(&result)
+            } else {
+                Ok(())
             }
-            Ok(())
         }
         _ => Err(usage()),
     }
