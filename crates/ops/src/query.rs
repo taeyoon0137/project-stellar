@@ -770,6 +770,7 @@ fn final_value(
     use stellar_document::component::final_values::ValueSource;
     let path = PropertyPath::with_keys(definition.unwrap_or(node), vec![patch.key]);
     let (source, origin) = match patch.source {
+        ValueSource::Stored => ("stored", StableId::NIL),
         ValueSource::Variant => ("variant", StableId::NIL),
         ValueSource::Override { property, .. } => ("override", property.stable_id()),
         ValueSource::Binding { binding } => ("binding", binding),

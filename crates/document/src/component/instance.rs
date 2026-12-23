@@ -21,6 +21,7 @@ use stellar_core_types::typed_value::{TypedValue, ValueDecodeError};
 
 use super::definition::DefinitionNode;
 use crate::frame::{Clipping, FramePayload};
+use crate::layout_record::{LayoutLonghand, LayoutRecord, LayoutValue};
 use crate::modifier::{ModifierPayload, ModifierStack};
 use crate::record_codec::decode_payload;
 use crate::records::NodePayload;
@@ -361,6 +362,20 @@ pub fn frame_instance_transform(stack: Option<&ModifierStack>) -> Option<Transfo
         position = position.then(&next).ok()?;
     }
     Some(position)
+}
+
+/// The width and height in px that a freely placed instance stores for itself. `None` keeps the definition size. `Err` is a
+/// stored value that only the layout engine can resolve, such as a percentage. The size belongs to the definition root only.
+pub fn free_instance_size(
+    record: Option<&LayoutRecord>,
+) -> [Result<Option<f32>, (LayoutLonghand, &LayoutValue)>; 2] {
+    [LayoutLonghand::Width, LayoutLonghand::Height].map(|longhand| {
+        match record.and_then(|record| record.get(longhand)) {
+            None | Some(LayoutValue::Keyword("auto")) => Ok(None),
+            Some(LayoutValue::Length(px)) => Ok(Some(*px)),
+            Some(value) => Err((longhand, value)),
+        }
+    })
 }
 
 /// 정의 root의 캔버스 원점만 배치 원점으로 대체합니다. 자식은 정의의 상대 좌표를 유지합니다.
