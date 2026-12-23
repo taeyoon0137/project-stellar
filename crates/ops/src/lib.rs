@@ -107,6 +107,9 @@ pub mod export_png;
 /// 저장 View 이미지 내보내기 공용 준비: scene 변환·입력 고정·사전 진단 (XXIV.1.4, ADR-0142).
 pub mod export_view;
 
+/// 저장 View의 노드 최종 값 입력: 기본 Target Profile 환경, scene Binding 평가, 정의 node 속성 연결 (ADR-0163).
+pub mod node_values;
+
 /// 신뢰하지 않는 이미지·글꼴 bytes의 해석 위치 정책: 사용자 설정 × 프로젝트 신뢰 (ADR-0143, ADR-0160).
 pub mod parser_isolation;
 

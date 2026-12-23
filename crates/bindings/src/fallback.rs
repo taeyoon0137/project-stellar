@@ -136,7 +136,17 @@ impl BindingEvaluator {
             tokens,
             inner: sources,
         };
-        BindingEvaluator::from_specs(specs, &sources, limits)
+        let mut evaluator = BindingEvaluator::from_specs(specs, &sources, limits)?;
+        // 살아 있는 binding이 평가에 실패하면 orphan처럼 target 선언 기본값으로 대체합니다(ADR-0163 결정 3).
+        evaluator.attach_declared_fallbacks(store.live().iter().filter_map(|binding| {
+            defaults.declared_default(binding.target()).map(|default| {
+                (
+                    DependencyNode::Property(binding.target().clone()),
+                    default.expression,
+                )
+            })
+        }));
+        Ok(evaluator)
     }
 }
 

@@ -16,6 +16,16 @@
 //!
 //! 무관한 subtree의 producer는 affected에 들지 않으므로 평가하지 않으며, 평가 순서는 위상 순위로 고정되어
 //! 결정적입니다. 모든 순회는 명시적 queue로 재귀 없이 진행합니다.
+//!
+//! **평가 오류 규칙(ADR-0163 결정 3)**: 살아 있는 binding(`Producer::Binding`)의 평가가 실패하면(0으로 나누기·비유한
+//! 결과·컴파일 오류·읽은 값 오류) 그 target 값은 다음 순서의 대체 값이고, 실패는 [`BindingFailure`]로 남습니다.
+//!
+//! 1. target의 **선언 기본값**(orphan과 같은 값, 아키텍처 §14.4). [`BindingEvaluator::with_orphans`]가 받은 선언 기본값
+//!    가운데 참조가 없는 닫힌 식만 씁니다(참조가 있는 기본값은 의존 간선이 없어 증분 재평가가 따라가지 못함).
+//! 2. **binding 없는 값**: source 제공자([`SourceInputs::source_value`])가 그 target 속성에 준 저장 값.
+//! 3. 둘 다 없으면 값은 오류로 남고(읽는 binding도 dependency 오류), 최종 값 계층은 binding 없는 값을 씁니다.
+//!
+//! 마지막으로 계산했던 정상 값은 쓰지 않습니다(§14.4와 같은 원칙).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fmt;
@@ -87,6 +97,28 @@ impl std::error::Error for NodeEvalError {}
 /// node 값.
 pub type NodeValue = Result<Option<TypedValue>, NodeEvalError>;
 
+/// binding 평가 실패의 대체 값 출처(ADR-0163 결정 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FailureFallback {
+    /// target의 선언 기본값(orphan과 같은 값).
+    DeclaredDefault,
+    /// binding 없는 값(source 제공자가 준 target 저장 값).
+    Base,
+    /// 대체 값이 없어 값이 오류로 남았습니다(최종 값 계층은 binding 없는 값).
+    Unavailable,
+}
+
+/// 살아 있는 binding 하나의 평가 실패 기록.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingFailure {
+    /// binding.
+    pub binding: crate::binding::BindingId,
+    /// 원인.
+    pub error: NodeEvalError,
+    /// 쓴 대체 값 출처.
+    pub fallback: FailureFallback,
+}
+
 /// scheduler 호출 오류.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchedulerError {
@@ -152,6 +184,12 @@ pub struct BindingEvaluator {
     limits: EvalLimits,
     /// producer별 Context 경로표(XXX.7.3, ADR-0099 결정 3). 없으면 `Context(K)`는 key node입니다.
     routes: Vec<Option<ContextRoute>>,
+    /// binding producer의 실패 대체 선언 기본값 program(닫힌 식만, ADR-0163 결정 3).
+    fallbacks: Vec<Option<Program>>,
+    /// binding producer target의 binding 없는 값(source 제공자가 준 값).
+    bases: Vec<Option<Option<TypedValue>>>,
+    /// 지금 실패한 binding producer.
+    failures: BTreeMap<NodeIndex, BindingFailure>,
 }
 
 /// Context 경로표로 소비 binding을 해석 결과에 잇는 생성·재경로(XXX.7.3·XXX.7.6).
@@ -315,13 +353,21 @@ impl BindingEvaluator {
                 node_routes[index.get()] = Some(route);
             }
         }
+        let mut bases = vec![None; count];
         for index in graph.indices() {
-            if graph.producer(index).is_none() {
-                let node = graph.node(index);
-                types[index.get()] = sources.source_type(node);
-                if let Some(value) = sources.source_value(node) {
-                    values[index.get()] = Ok(value);
+            match graph.producer(index) {
+                None => {
+                    let node = graph.node(index);
+                    types[index.get()] = sources.source_type(node);
+                    if let Some(value) = sources.source_value(node) {
+                        values[index.get()] = Ok(value);
+                    }
                 }
+                // binding target의 저장 값은 실패 대체 값입니다(ADR-0163 결정 3).
+                Some(Producer::Binding(_)) => {
+                    bases[index.get()] = sources.source_value(graph.node(index));
+                }
+                Some(_) => {}
             }
         }
         let (rank, topological) = topological_ranks(&graph);
@@ -335,6 +381,9 @@ impl BindingEvaluator {
             topological,
             limits,
             routes: node_routes,
+            fallbacks: vec![None; count],
+            bases,
+            failures: BTreeMap::new(),
         };
         for index in evaluator.graph.indices() {
             evaluator.compile(index);
@@ -404,13 +453,98 @@ impl BindingEvaluator {
             .collect();
         report.affected = order.len();
         report.visited = self.graph.node_count();
+        self.failures.clear();
         for index in order {
-            let value = self.evaluate_node(index);
+            let value = self.evaluate_with_rule(index);
             self.values[index.get()] = value;
             report.evaluated += 1;
             report.order.push(index);
         }
         report
+    }
+
+    /// node의 binding 평가 실패 기록(실패하지 않았으면 `None`).
+    pub fn failure(&self, node: &DependencyNode) -> Option<&BindingFailure> {
+        self.failures.get(&self.graph.index_of(node)?)
+    }
+
+    /// 지금 실패한 binding producer(node 번호 순).
+    pub fn failures(&self) -> impl Iterator<Item = (&DependencyNode, &BindingFailure)> + '_ {
+        self.failures
+            .iter()
+            .map(|(index, failure)| (self.graph.node(*index), failure))
+    }
+
+    /// 살아 있는 binding target의 선언 기본값을 실패 대체 값으로 붙이고 다시 평가합니다(닫힌 식만, ADR-0163 결정 3).
+    /// 참조가 있는 기본값과 컴파일되지 않는 기본값은 붙이지 않습니다.
+    pub(crate) fn attach_declared_fallbacks(
+        &mut self,
+        defaults: impl IntoIterator<Item = (DependencyNode, ExpressionAst)>,
+    ) {
+        let mut attached = false;
+        for (node, expression) in defaults {
+            let Some(index) = self.graph.index_of(&node) else {
+                continue;
+            };
+            if !matches!(self.graph.producer(index), Some(Producer::Binding(_)))
+                || !expression.referenced_targets().is_empty()
+            {
+                continue;
+            }
+            let types = TypeView {
+                graph: &self.graph,
+                types: &self.types,
+                route: None,
+            };
+            if let Ok(program) = Program::compile(&expression, &types) {
+                self.fallbacks[index.get()] = Some(program);
+                attached = true;
+            }
+        }
+        if attached {
+            self.evaluate_all();
+        }
+    }
+
+    /// producer 하나를 평가하고, 살아 있는 binding이 실패하면 대체 값 규칙(모듈 문서)을 적용해 실패를 기록합니다.
+    fn evaluate_with_rule(&mut self, index: NodeIndex) -> NodeValue {
+        let value = self.evaluate_node(index);
+        let Some(Producer::Binding(binding)) = self.graph.producer(index) else {
+            return value;
+        };
+        let error = match value {
+            Ok(value) => {
+                self.failures.remove(&index);
+                return Ok(value);
+            }
+            Err(error) => error,
+        };
+        let at = index.get();
+        let declared = self.fallbacks[at].as_ref().and_then(|program| {
+            let view = ValueView {
+                graph: &self.graph,
+                values: &self.values,
+                route: None,
+            };
+            program
+                .evaluate_with_limits(&view, self.limits)
+                .ok()
+                .map(|(value, _)| value)
+        });
+        let (value, fallback) = match (declared, &self.bases[at]) {
+            (Some(value), _) => (Ok(value), FailureFallback::DeclaredDefault),
+            (None, Some(base)) => (Ok(base.clone()), FailureFallback::Base),
+            (None, None) => (Err(error.clone()), FailureFallback::Unavailable),
+        };
+        self.failures.insert(
+            index,
+            BindingFailure {
+                binding,
+                error,
+                fallback,
+            },
+        );
+        value
     }
 
     /// source node 값을 바꾸고 영향받는 producer만 재평가합니다. 값이 같은 변경은 무시합니다.
@@ -522,7 +656,7 @@ impl BindingEvaluator {
             if !must {
                 continue;
             }
-            let value = self.evaluate_node(index);
+            let value = self.evaluate_with_rule(index);
             report.evaluated += 1;
             report.order.push(index);
             let at = index.get();

@@ -788,8 +788,10 @@ project crate는 제한 YAML 값을 형식 중립 트리로 1:1 바꿔 그 모�
 - 조회 출력(`stellar inspect`의 `target_profiles`, MCP `stellar://target-profiles`)은 저장 순서의 항목마다 `id`·`platform`·
   `minimum_os`·`baseline`과 `legacy`·`default`·`profile_schema_version`·`registry_version`·`apple_platform`·`api_level`·
   `ui_system_version`·`capability_set_version`을 냅니다(해당 없는 값은 null).
-- 내보내기(`web_frame`, `export_view`)는 아직 저장 profile을 해석하지 않으므로 항목이 하나라도 있으면 지금처럼
-  `unsupported-target-profile`·`RegistryUnavailable`로 처리합니다.
+- 내보내기(`web_frame`, `export_view`)는 `default_target_profile`을 내장 registry로 해석하고 그 profile 환경으로 값을
+  평가합니다(ADR-0163 결정 5). 현재 형식 profile 없이 옛 형식 항목만 있으면 web은 `unsupported-target-profile` 오류이고,
+  pin한 registry release를 모르면 web은 `target-profile-registry-unavailable` 오류입니다. PNG·SVG는 두 경우 모두 확인이
+  필요한 진단입니다. native 내보내기는 저장 profile 대신 대상의 내장 profile을 씁니다.
 
 canonical 예(새 프로젝트, `project::scaffold::default_manifest`):
 

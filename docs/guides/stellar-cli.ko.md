@@ -360,7 +360,8 @@ key·provision·binding의 StableId입니다.
 - 잠긴 node(또는 잠긴 조상 아래 node)의 binding은 만들고 바꾸고 지울 수 없습니다. 먼저 그 node의 `set-locked`로 잠금을 풉니다.
 - `canonical` 형식의 `edit-binding`은 만들기·바꾸기·지우기만 받습니다. 되돌리기(tag 4)는 undo 전용이라 `invalid-transaction`
   (65)입니다.
-- undo는 바꾸기·지우기 전 record를 그대로 돌려놓습니다. binding 값을 화면과 내보내기에 반영하는 일은 아직 없습니다.
+- undo는 바꾸기·지우기 전 record를 그대로 돌려놓습니다. 내보내기·`render`·조회는 저장한 binding 값을
+  씁니다. 앱 캔버스는 아직 binding을 평가하지 않습니다.
 
 ## 신뢰된 프로젝트를 MCP로 읽기
 

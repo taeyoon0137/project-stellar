@@ -341,7 +341,7 @@ Expression fields in `stellar apply` (Context `default` and `value`, Binding `ex
   Tokens from external libraries, tokens from token set files that could not be read, and projects without text sources are not checked yet. Proposals from MCP attached to the app do not recheck token types yet either.
 - You cannot create, replace or delete a binding on a locked node or under a locked ancestor. Unlock the node with `set-locked` first.
 - `edit-binding` in `canonical` form accepts only create, replace and delete. Restore (tag 4) belongs to undo and fails with `invalid-transaction` (65).
-- Undo restores the record as it was before a replace or delete.
+- Undo restores the record as it was before a replace or delete. Exports, `render` and queries use saved binding values. The app canvas does not evaluate bindings yet.
 
 ## Read a trusted project through MCP
 

@@ -368,9 +368,17 @@ pub fn placed_free_frame(
     node: &DefinitionNode,
     root_placement: Option<Transform2D>,
 ) -> Option<FramePayload> {
-    let NodePayload::Frame(mut frame) = decode_payload(node.kind, &node.payload).ok()? else {
+    let NodePayload::Frame(frame) = decode_payload(node.kind, &node.payload).ok()? else {
         return None;
     };
+    placed_frame(frame, root_placement)
+}
+
+/// [`placed_free_frame`]의 해석한 Frame 판: 최종 값(override)을 얹은 정의 Frame을 같은 규칙으로 배치합니다(ADR-0163).
+pub fn placed_frame(
+    mut frame: FramePayload,
+    root_placement: Option<Transform2D>,
+) -> Option<FramePayload> {
     if frame.layout_mode.is_some() || matches!(frame.clipping, Clipping::Path(_)) {
         return None;
     }

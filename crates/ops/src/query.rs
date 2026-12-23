@@ -15,6 +15,13 @@
 //! `free`(저장 이동으로 놓임)입니다. ComponentInstance의 `width`·`height`는 scene과 같이 정의 root 크기입니다
 //! (ADR-0154 결정 1·3).
 //!
+//! ## 노드 최종 값
+//!
+//! [`node_values`]는 node 하나의 최종 값(ADR-0163)을 render·내보내기와 같은 입력([`crate::node_values`])과 같은 함수
+//! (`component::final_values`)로 냅니다: scene node(인스턴스 포함)는 기본 Target Profile 환경으로 평가한 Binding 값,
+//! 인스턴스는 펼친 정의 node(nested 인스턴스 chain 포함)마다 연결된 Property override 값입니다. 반영하지 못한 값은 같은
+//! 이유 code로 함께 냅니다. 저장 View라 활성 Variant는 입력이 아닙니다.
+//!
 //! ## 문서 트리 page와 cursor
 //!
 //! - 순서: 정의 순서(페이지 → View)로 각 View root Frame에서 시작하는 깊이 우선 전위 순회.
@@ -712,6 +719,177 @@ pub fn node_detail(
         modifier_count,
         layout: resolve_layout(snapshot, &model, node)
             .ok_or(QueryError::UnknownNode { document, node })?,
+    })
+}
+
+/// 노드 최종 값 한 줄(ADR-0163).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinalValue {
+    /// 값을 받는 인스턴스 안 정의 node(scene node 값이면 `None`).
+    pub definition: Option<StableId>,
+    /// 정의 node 값이면 인스턴스 chain(바깥 scene 인스턴스 → 그 정의 node를 펼친 nested 인스턴스). scene node 값이면 빈
+    /// 목록입니다.
+    pub chain: Vec<StableId>,
+    /// 속성 경로 표기([`property_path_label`]).
+    pub path: String,
+    /// numeric key 표기([`property_key_label`]).
+    pub key: String,
+    /// 값.
+    pub value: OpsValue,
+    /// 출처: `variant`, `override`, `binding`.
+    pub source: &'static str,
+    /// 출처 id(binding, override한 Property, Variant면 NIL).
+    pub origin: StableId,
+}
+
+/// node 하나의 최종 값과 반영하지 못한 값.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeFinalValues {
+    /// 조회한 revision.
+    pub revision: ProjectRevision,
+    /// 문서.
+    pub document: StableId,
+    /// node.
+    pub node: StableId,
+    /// 값을 평가한 기본 Target Profile id(없으면 profile 없음).
+    pub profile: Option<String>,
+    /// 기본 Target Profile을 해석하지 못한 이유(그때 값은 profile 없음 환경으로 평가).
+    pub profile_issue: Option<String>,
+    /// 저장 값 위에 얹은 값(node 자신, 그다음 인스턴스 안 정의 node를 펼친 순서로).
+    pub values: Vec<FinalValue>,
+    /// 반영하지 못한 값(같은 순서).
+    pub unapplied: Vec<stellar_document::component::final_values::UnappliedValue>,
+}
+
+fn final_value(
+    node: StableId,
+    chain: &[StableId],
+    definition: Option<StableId>,
+    patch: &stellar_document::component::final_values::ValuePatch,
+) -> FinalValue {
+    use stellar_document::component::final_values::ValueSource;
+    let path = PropertyPath::with_keys(definition.unwrap_or(node), vec![patch.key]);
+    let (source, origin) = match patch.source {
+        ValueSource::Variant => ("variant", StableId::NIL),
+        ValueSource::Override { property, .. } => ("override", property.stable_id()),
+        ValueSource::Binding { binding } => ("binding", binding),
+    };
+    FinalValue {
+        definition,
+        chain: chain.to_vec(),
+        path: property_path_label(&path),
+        key: property_key_label(&path),
+        value: OpsValue::Typed {
+            type_tag: patch.value.type_tag(),
+            bytes: patch.value.to_bytes(),
+        },
+        source,
+        origin,
+    }
+}
+
+/// node 하나의 최종 값을 조회합니다(모듈 문서 "노드 최종 값"). scene 변환·web 투영과 같은 함수로 값을 얹습니다: node
+/// 자신(인스턴스 포함)은 `apply_scene_values`, 인스턴스면 반영할 곳 없는 override(`instance_unapplied`)와 펼친 정의
+/// node마다 `apply_expanded_values`(nested 인스턴스 chain 포함)입니다. 그 node가 target인 읽지 못한 binding record는
+/// render·web과 같은 `binding-evaluation-failed`입니다. 인스턴스가 소유한 Slot content는 자기 scene node로 조회합니다.
+pub fn node_values(
+    snapshot: &ProjectSnapshot,
+    document: StableId,
+    node: StableId,
+) -> Result<NodeFinalValues, QueryError> {
+    use stellar_commands::change::node_keys;
+    use stellar_commands::detach::RegistryValues;
+    use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
+    use stellar_document::component::final_values::{
+        apply_expanded_values, apply_scene_values, expanded_record, instance_unapplied,
+        SceneValueIndex,
+    };
+    let model = snapshot.document_model(document)?;
+    let record = model
+        .record(node)
+        .ok_or(QueryError::UnknownNode { document, node })?;
+    let mut root = node;
+    while let Some(parent) = model.record(root).and_then(|r| r.parent) {
+        root = parent;
+    }
+    let (profile, profile_issue) = match crate::node_values::project_profile(snapshot) {
+        Ok(profile) => (profile, None),
+        Err(issue) => (None, Some(issue.to_string())),
+    };
+    let library = crate::component_source::project_library(snapshot)
+        .ok()
+        .map(|(library, _)| library);
+    let inputs = crate::node_values::view_values(&model, library.as_ref(), root, profile.as_ref())
+        .map_err(QueryError::Projection)?;
+    let scene = SceneValueIndex::build(
+        std::iter::empty(),
+        Some(&inputs.bindings),
+        std::iter::empty(),
+        Some(node_keys::VISIBLE),
+    );
+    let mut values = Vec::new();
+    let mut unapplied = Vec::new();
+    let mut own = record.clone();
+    let applied = apply_scene_values(&mut own, scene.node(node), &RegistryValues);
+    values.extend(
+        applied
+            .applied
+            .iter()
+            .map(|patch| final_value(node, &[], None, patch)),
+    );
+    unapplied.extend(applied.unapplied);
+    // render·web이 같은 code로 내는 읽지 못한 binding(그 node가 target)입니다.
+    unapplied.extend(inputs.unreadable_on(&model, node));
+    if matches!(record.payload, NodePayload::ComponentInstance(_)) {
+        let index = SceneIndex::from_model(&model);
+        let expansion = library
+            .as_ref()
+            .and_then(|library| InstanceExpansion::new(library, &index, node).ok());
+        if let Some(expansion) = expansion {
+            unapplied.extend(instance_unapplied(
+                expansion.entry(),
+                node,
+                expansion.payload(),
+                &inputs.links,
+                node,
+            ));
+            for id in expansion.walk().unwrap_or_default() {
+                let ExpandedNodeId::Virtual { instances, source } = &id else {
+                    continue;
+                };
+                let Some(mut value) = expansion.node(&id).ok().and_then(|expanded| {
+                    expanded
+                        .payload_value()
+                        .map(|payload| expanded_record(&expanded, payload.into_owned()))
+                }) else {
+                    continue;
+                };
+                let applied = apply_expanded_values(
+                    &expansion,
+                    &id,
+                    &mut value,
+                    &inputs.links,
+                    Some(&scene),
+                    &RegistryValues,
+                );
+                values.extend(
+                    applied
+                        .applied
+                        .iter()
+                        .map(|patch| final_value(node, instances, Some(*source), patch)),
+                );
+                unapplied.extend(applied.unapplied);
+            }
+        }
+    }
+    Ok(NodeFinalValues {
+        revision: snapshot.revision(),
+        document,
+        node,
+        profile: profile.map(|p| p.id.as_str().to_owned()),
+        profile_issue,
+        values,
+        unapplied,
     })
 }
 

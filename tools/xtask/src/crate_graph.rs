@@ -253,6 +253,8 @@ pub fn allowed_edges() -> HashMap<&'static str, Vec<&'static str>> {
                 // 신뢰하지 않는 이미지·글꼴 bytes를 정책에 따라 worker process에서 해석하는 job(ADR-0160). runtime·CLI는
                 // ops를 통해서만 씁니다.
                 "stellar-parser-worker",
+                // 노드 최종 값의 scene Binding 평가(Context 경로 포함)를 프리뷰와 같은 함수로 씁니다(ADR-0163 결정 6).
+                "stellar-prototype",
             ],
         ),
         // 무결성 진단 집계(ADR-0095, `crates/integrity`): 생산자 crate의 공개 결과만 읽고 셸·앱 runtime에 의존하지 않습니다.

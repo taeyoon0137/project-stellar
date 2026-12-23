@@ -136,6 +136,7 @@ impl CanvasLayout {
             text: text.is_some().then_some(&mut hook),
             variant: None,
             text_measure: measure_hook(&inputs),
+            values: Default::default(),
         };
         let source = document_scene_source(model, root, options)?;
         Ok(CanvasLayout { source })
@@ -178,6 +179,7 @@ impl CanvasLayout {
             text: text.is_some().then_some(&mut hook),
             variant: None,
             text_measure: measure_hook(&inputs),
+            values: Default::default(),
         };
         scene_edits(model, &mut self.source, changes, options)
     }
@@ -273,6 +275,7 @@ impl CanvasLayout {
             text: text.is_some().then_some(&mut hook),
             variant: None,
             text_measure: measure_hook(&inputs),
+            values: Default::default(),
         };
         self.source
             .reorder_preview(model, container, order, options)
