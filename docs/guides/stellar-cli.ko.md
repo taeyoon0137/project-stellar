@@ -68,7 +68,7 @@ cargo run -q -p stellar-cli -- --help
 | `help` | `--help`, `-h` | 없음 | stdout에 텍스트 도움말, 종료 코드 0 |
 | `version` | `--version`, `-V` | 없음 | stdout에 결과 JSON |
 | `inspect` | 없음 | `<경로> [--structure]` | 프로젝트 검사, 구조·revision |
-| `query` | 없음 | `<경로> <대상>`, `<design 폴더> --source-span <node id>` | project·tree·node·tokens·components 및 component ID별 정의 조회. `--source-span`은 [node의 원본 줄 찾기](#query-source-span "텍스트 원본에서 node의 파일과 줄 범위") |
+| `query` | 없음 | `<경로> <대상>`, `<design 폴더> --source-span <node id>` | project·tree·node·tokens·components, component ID별 정의와 [컴포넌트 사용처](#component-uses "컴포넌트 사용처 찾기") 조회. `--source-span`은 [node의 원본 줄 찾기](#query-source-span "텍스트 원본에서 node의 파일과 줄 범위") |
 | `validate` | 없음 | `<경로>` | 저장 문서 검증 |
 | `diagnose` | 없음 | `<경로> [--kind <종류>]... [--severity info\|warning\|error] [--document <id>\|--project] [--source <id>] [--limit <n>] [--cursor <c>]` | 종류·최소 심각도·문서·source로 거른 무결성 진단 한 페이지. 진단이 있어도 종료 코드는 0 |
 | `semantic-diff` | 없음 | `<base> <target>` | 의미 차이와 [Flow 변경](#flow-changes "Flow 변경의 필드와 오류") |
@@ -516,6 +516,34 @@ stellar query . component 0195c530-3acd-7bc1-8414-c213f61cb965
 ```
 
 양쪽의 `nodes`는 루트부터 부모 우선·형제 표시 순서로 나옵니다. 각 node에는 `id`, `parent`(루트는 null), `order_key`, `display_name`, `kind`, `visible`, `locked`, `payload`, `bindings`가 있습니다. `kind`는 `frame`, `fragment`, `rectangle`, `ellipse`, `line`, `polygon`, `path`, `text`, `image`, `component-instance` 중 하나이고, `payload`의 필드는 종류마다 다릅니다. Frame의 `width`·`height`는 단위 없는 논리 픽셀 수이고, 다른 종류는 `120px`처럼 원본의 단위 표기를 씁니다. Frame `transform`의 여섯 수 중 마지막 두 수는 부모 좌표계에서의 위치입니다. 채우기·테두리·모서리·클립도 원본의 값을 유지합니다. 중첩 인스턴스는 정의를 펼치지 않고 override를 나열합니다. `bindings`는 node에 저장된 식의 목록이고, 없으면 `null`입니다. `payload`는 저장된 값이며 그 식을 적용하지 않습니다. CLI는 단일 정의 전체를 반환합니다. headless MCP의 다음 페이지에는 같은 URI에 `cursor`로 응답의 `next_cursor`를 넣습니다. 프로젝트 revision이나 선택한 파일의 `source_hash`가 바뀐 경우 첫 페이지부터 다시 읽습니다.
+
+<a id="component-uses"></a>
+
+### 컴포넌트 사용처 찾기
+
+컴포넌트를 바꾸기 전에 어디에서 쓰는지 확인합니다.
+
+```sh
+stellar query . component-uses 0195c530-3acd-7bc1-8414-c213f61cb965
+```
+
+```jsonl
+{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"stellar://component-uses/0195c530-3acd-7bc1-8414-c213f61cb965?limit=100"}}
+```
+
+`entries`에는 정의, 공개 속성, 문서나 다른 컴포넌트에 직접 배치한 인스턴스가 차례로 나옵니다.
+
+| `kind` | 필드 |
+|---|---|
+| `definition` | `name`과 루트 `node` |
+| `public-property` | `property` ID와 저장된 `declaration` |
+| `instance` | `node`, 인스턴스가 있는 `document` 또는 `owner_component`, `overrides` |
+
+- `file`과 `line`은 `design/` 안의 위치입니다. `line`은 문자열입니다.
+- 더 이상 맞지 않는 override에는 `diagnostic`이 붙습니다. 값은 `unknown-property`, `private-property`, `value-type-mismatch`, `nested-access` 중 하나입니다. 고칠 수 있도록 목록에 남깁니다.
+- 다른 컴포넌트를 펼쳐서 생긴 인스턴스는 나오지 않습니다.
+- 저장된 프로젝트와 일치하는 텍스트 원본이 필요합니다. 로컬 cache가 원본보다 새것이면 조회를 거부합니다.
+- CLI는 항목을 모두 반환합니다. MCP는 headless 세션에서만 페이지로 나누어 반환합니다.
 
 ### 저장된 문서의 진단 조회
 

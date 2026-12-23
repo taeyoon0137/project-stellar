@@ -198,6 +198,20 @@ pub const RESOURCES: &[ResourceDef] = &[
         ),
     },
     ResourceDef {
+        name: "component-uses",
+        title: "Component uses",
+        description: "저장된 텍스트 프로젝트에서 컴포넌트의 공개 속성, 직접 배치한 인스턴스와 맞지 않는 override의 위치",
+        uri: "stellar://component-uses/{component}{?cursor,limit}",
+        template: true,
+        availability: Availability::HeadlessOnly,
+        paginated: true,
+        content_schema: concat!(
+            r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["revision","component","source_digest","total","offset","limit","entries","next_cursor"],"properties":{"revision":"#,
+            revision_schema!(),
+            r#","component":{"type":"string"},"source_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"total":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"next_cursor":{"type":["string","null"]},"entries":{"type":"array","items":{"type":"object","required":["kind"],"properties":{"file":{"type":"string"},"line":{"type":"string","pattern":"^[1-9][0-9]*$"}},"oneOf":[{"required":["node","name"],"properties":{"kind":{"const":"definition"},"node":{"type":"string"},"name":{"type":"string"}}},{"required":["property","declaration","file","line"],"properties":{"kind":{"const":"public-property"},"property":{"type":"string"},"declaration":{"type":"object","required":["id","name","visibility","value_type"],"oneOf":[{"required":["default_expression","default_type","default"]},{"required":["default_expression","default_formula"]},{"required":["default_ast"]}],"properties":{"visibility":{"const":"public"}},"additionalProperties":{"type":"string"}}}},{"required":["node","overrides"],"oneOf":[{"required":["document"]},{"required":["owner_component"]}],"properties":{"kind":{"const":"instance"},"node":{"type":"string"},"document":{"type":"string"},"owner_component":{"type":"string"},"overrides":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["property","value"],"properties":{"property":{"type":"string"},"value":{"type":"string"},"diagnostic":{"enum":["nested-access","unknown-property","private-property","value-type-mismatch"]},"path":{"type":"array","items":{"type":"string"}}}}}}}],"unevaluatedProperties":false}}}}"#
+        ),
+    },
+    ResourceDef {
         name: "git-status",
         title: "Git status",
         description: "작업 트리 Git 상태 요약(경로·URL 없이 semantic 변경 수)",

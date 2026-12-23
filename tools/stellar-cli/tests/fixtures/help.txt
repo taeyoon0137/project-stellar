@@ -43,7 +43,9 @@ query 대상:
     node <문서 id> <node id>
         node 공통 필드와 속성
     component <컴포넌트 id>
-        저장된 공유 정의의 이름·루트·원본 hash·노드 트리와 Frame 속성
+        저장된 공유 정의의 이름·루트·원본 hash·노드 트리와 종류별 속성
+    component-uses <컴포넌트 id>
+        공개 속성과 직접 배치한 인스턴스의 위치, 맞지 않는 override
     tokens
         token 집합(저장 포맷 미정: chunk 수만 보고)
     components
