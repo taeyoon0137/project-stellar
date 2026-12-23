@@ -294,6 +294,26 @@ pub fn project_library(
     )
 }
 
+/// [`project_library`]에 snapshot이 읽은 interface 파일(공개 Property·Slot·변수)까지 적용합니다. 인스턴스의 최종 값을
+/// 내는 읽기와 내보내기가 씁니다. 정의 파일 집합만 비교하는 읽기는 [`project_library`]를 그대로 씁니다.
+pub fn resolved_library(
+    snapshot: &crate::snapshot::ProjectSnapshot,
+) -> Result<(ComponentLibrary, ComponentFiles), Error> {
+    use stellar_project::document_io::source_v4::interface;
+    let (mut library, files) = project_library(snapshot)?;
+    let mut applied = false;
+    for (path, text) in snapshot.source_files().iter().flat_map(|s| &s.files) {
+        if interface::is_interface_path(path) {
+            interface::apply(&mut library, path, text)?;
+            applied = true;
+        }
+    }
+    if applied {
+        library = interface::validate_library(library)?;
+    }
+    Ok((library, files))
+}
+
 /// 호출자가 이미 아는 신뢰 상태(예: 앱 창 세션)의 정책으로 원본을 읽습니다.
 pub fn project_library_with(
     snapshot: &crate::snapshot::ProjectSnapshot,
@@ -476,6 +496,36 @@ mod tests {
     use super::*;
     use crate::snapshot::open_snapshot;
     use crate::test_support::{scaffold_project, TempDir};
+
+    #[test]
+    fn a_resolved_library_has_the_public_properties_of_the_interface_file() {
+        let dir = TempDir::new("component-interface");
+        let root = &dir.path;
+        scaffold_project(root);
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/spec/conformance/text-source/definition-binding");
+        for file in [
+            "document.stellar.yaml",
+            "documents.stellar.yaml",
+            "tokens/brand.stellar.yaml",
+            "assets/catalog.stellar.yaml",
+            "pages/page/view.stellar.yaml",
+            "components/Toggle-dd7bb959fb32.stellar.yaml",
+            "interfaces/Toggle-dd7bb959fb32.stellar.yaml",
+            "documents/document-c51864b02eac/document.stellar.yaml",
+            "documents/document-c51864b02eac/assets/catalog.stellar.yaml",
+            "documents/document-c51864b02eac/pages/page-432adf379991/view.stellar.yaml",
+        ] {
+            let target = root.join("design").join(file);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::copy(sample.join(file), target).unwrap();
+        }
+        let snapshot = open_snapshot(root).unwrap();
+        let (library, _) = resolved_library(&snapshot).unwrap();
+        let entry = library.iter().next().unwrap();
+        assert_eq!(entry.definition().properties().len(), 1);
+        assert_eq!(entry.bindings().count(), 1);
+    }
 
     #[cfg(unix)]
     #[test]

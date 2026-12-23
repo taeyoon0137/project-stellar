@@ -357,7 +357,7 @@ nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오
 - root 문서는 첫 문서(`document.stellar.yaml`)와 `documents.stellar.yaml`이 가리키는 추가 root 문서입니다(ADR-0131 결정 3). 앱 창·CLI·MCP 편집과 저장은 첫 문서를 다루고, 추가 root 문서 파일은 CLI·MCP가 그 문서를 바꿀 때만 씁니다(아래 저장 절, ADR-0151).
 - 이름이 `._`로 시작하고 내용이 AppleDouble 머리(`00 05 16 07`)로 시작하는 파일은 macOS가 exFAT 같은 볼륨에 만드는 속성 파일이라 원본이 아닙니다. 읽기는 건너뛰고 저장은 건드리지 않습니다(ADR-0149 결정 7). 이름만 `._`인 보통 텍스트는 원본으로 읽습니다.
 - hard link가 없는 볼륨에서는 새 원본 파일을 대상이 없음을 확인한 뒤 rename으로 게시합니다(ADR-0149 결정 8).
-- `export-project`는 저장된 generation(로컬 cache)의 chunk 전체(문서 chunk, component library, asset metadata)를 소비하고, 다시 읽은 의미가 같을 때만 새 폴더에 씁니다. root 문서가 하나인 generation만 받습니다(`project::from_saved`). 출력이 프로젝트 루트 안이면 거부합니다. 이 검사는 generation이 원본이던 기본 저장 전환(V.10.7) 전의 이중 원본 방지 규칙(ADR-0061 결정 5)에서 왔고 전환 뒤에도 그대로입니다. 원본 없이 옛 배치만 있는 프로젝트(root 문서가 둘 이상인 것 포함)는 앱·CLI·MCP 열기의 관찰과 `stellar cache migrate --convert`가 원본으로 바꿉니다(ADR-0131 결정 3).
+- `export-project`는 저장된 generation(로컬 cache)의 chunk 전체(문서 chunk, component library, asset metadata)와 `design/`의 컴포넌트·interface 원본을 소비하고, 다시 읽은 의미가 같을 때만 새 폴더에 씁니다. root 문서가 하나인 generation만 받습니다(`project::from_saved`). 출력이 프로젝트 루트 안이면 거부합니다. 이 검사는 generation이 원본이던 기본 저장 전환(V.10.7) 전의 이중 원본 방지 규칙(ADR-0061 결정 5)에서 왔고 전환 뒤에도 그대로입니다. 원본 없이 옛 배치만 있는 프로젝트(root 문서가 둘 이상인 것 포함)는 앱·CLI·MCP 열기의 관찰과 `stellar cache migrate --convert`가 원본으로 바꿉니다(ADR-0131 결정 3).
 
 ### 저장
 

@@ -303,8 +303,8 @@ pub fn read_snapshot_context(
     let model = snapshot
         .document_model(document)
         .map_err(ContextReadError::Document)?;
-    let (library, _) =
-        crate::component_source::project_library(snapshot).map_err(ContextReadError::Components)?;
+    let (library, _) = crate::component_source::resolved_library(snapshot)
+        .map_err(ContextReadError::Components)?;
     let set = model.context().live(&model);
     let keys = ContextKeys::new(&set);
     fn members<'s>(

@@ -370,7 +370,7 @@ pub(crate) fn prepare_view(
         .map(|view| view.root_frame)
         .ok_or(ViewExportError::UnknownView(request.view))?;
     // 컴포넌트 원본을 읽지 못하면 instance는 변환이 skip으로 남깁니다(빠진 node 보고).
-    let library = crate::component_source::project_library(snapshot)
+    let library = crate::component_source::resolved_library(snapshot)
         .ok()
         .map(|(library, _)| library);
     let values = crate::node_values::view_values(

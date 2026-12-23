@@ -581,7 +581,8 @@ jq -jer '.result.html' /tmp/view-result.json > /tmp/view.html
 크기·affine·색공간/RGBA·solid 테두리·개별 radius·clipping을 투영합니다. root 캔버스 이동은 생략하고
 자식은 부모 border를 보정한 좌표를 사용합니다. Fragment를 펼치며 숨김과 OrderKey paint 순서를 유지합니다.
 Rectangle Shape는 크기·개별 radius와, 활성 Transform 0개 이상 뒤 단색 Fill 최대 1개인 modifier를 같은 CSS로
-냅니다. 배치한 Free Frame 컴포넌트 인스턴스는 `design/components/`의 정의로 펼칩니다.
+냅니다. 배치한 Free Frame 컴포넌트 인스턴스는 `design/components/`의 정의로 펼치고, `design/interfaces/`에 선언한
+공개 속성의 override를 적용합니다. `render`도 같은 값을 그립니다.
 미저장 active document나 앱의 활성 창은 읽지 않으므로 저장 후 문서 ID·View ID를 명시합니다.
 
 Text·layout 참조·Frame의 modifier·Rectangle의 그 밖의 modifier(Stroke 포함)·Ellipse·Line·Polygon·Path·

@@ -816,7 +816,7 @@ pub fn node_values(
         Ok(profile) => (profile, None),
         Err(issue) => (None, Some(issue.to_string())),
     };
-    let library = crate::component_source::project_library(snapshot)
+    let library = crate::component_source::resolved_library(snapshot)
         .ok()
         .map(|(library, _)| library);
     let inputs = crate::node_values::view_values(&model, library.as_ref(), root, profile.as_ref())
