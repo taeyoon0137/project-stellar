@@ -178,6 +178,8 @@ impl PropertyLinks {
 /// 값 출처.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ValueSource {
+    /// The value stored on the node itself.
+    Stored,
     /// View Variant 속성 patch.
     Variant,
     /// 인스턴스 Property override(연결된 정의 node 속성).
@@ -266,6 +268,7 @@ impl fmt::Display for UnappliedValue {
             write!(f, " 속성 0x{:04X}", key.0)?;
         }
         let source = match self.source {
+            ValueSource::Stored => "저장 값".to_string(),
             ValueSource::Variant => "View Variant 값".to_string(),
             ValueSource::Override { instance, property } => format!(
                 "인스턴스 {instance}의 Property {} override",

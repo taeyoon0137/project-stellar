@@ -877,3 +877,33 @@ fn slot_content_keeps_its_own_style_place_and_text() {
     session.run(vec![remove], 1, &library, "operand").unwrap();
     session.check(&library, "operand");
 }
+
+#[test]
+fn free_instance_uses_its_stored_size_and_reports_other_units() {
+    let (library, component) = library();
+    let mut model = world(component);
+    let mut record = stellar_document::layout_record::LayoutRecord::new(sid(15));
+    for (longhand, value) in [
+        (LayoutLonghand::Width, "240px"),
+        (LayoutLonghand::Height, "50%"),
+    ] {
+        record
+            .set(longhand, longhand.parse(value).unwrap())
+            .unwrap();
+    }
+    model.set_layout_record(record).unwrap();
+    let variant = VariantOverrideSet::new();
+    let built = document_scene_source(&model, sid(10), options(&library, &variant)).unwrap();
+    let root = built
+        .source
+        .get(SceneKey::virtual_node(&[sid(15)], sid(501)));
+    let SourceKind::Frame(root) = &root.unwrap().kind else {
+        panic!("frame");
+    };
+    // The definition is 60 x 30. Only the px width replaces it.
+    assert_eq!(root.size, Size2::new(240., 30.).unwrap());
+    let unapplied = unapplied_values(&model, sid(10), options(&library, &variant));
+    assert_eq!(unapplied.len(), 1);
+    assert_eq!(unapplied[0].reason, UnappliedReason::LayoutInput);
+    assert_eq!(unapplied[0].detail, "height: 50%");
+}

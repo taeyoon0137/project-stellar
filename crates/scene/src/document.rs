@@ -67,10 +67,12 @@ use stellar_document::component::expansion::{
 };
 use stellar_document::component::final_values::{
     apply_expanded_values, apply_scene_values, changed_marks, expanded_record, has_expanded_values,
-    instance_unapplied, BindingValues, PropertyLinks, SceneValueIndex, UnappliedValue, ValueInputs,
-    ValueRegistry,
+    instance_unapplied, BindingValues, PropertyLinks, SceneValueIndex, UnappliedReason,
+    UnappliedValue, ValueInputs, ValueRegistry, ValueSource,
 };
-use stellar_document::component::instance::{frame_instance_transform, placed_frame};
+use stellar_document::component::instance::{
+    frame_instance_transform, free_instance_size, placed_frame,
+};
 use stellar_document::component::variant_override::VariantOverrideSet;
 use stellar_document::frame::{Clipping, FramePayload};
 use stellar_document::model::DocumentModel;
@@ -1343,8 +1345,26 @@ impl<'a, 'o> Converter<'a, 'o> {
         }
     }
 
+    /// The px size that instance `id` stores for itself ([`free_instance_size`]). Values that need layout are reported and
+    /// leave the definition size.
+    fn stored_size(&self, id: StableId, unapplied: &mut Vec<UnappliedValue>) -> [Option<f32>; 2] {
+        free_instance_size(self.model.layout_record(id)).map(|axis| {
+            axis.unwrap_or_else(|(longhand, value)| {
+                unapplied.push(UnappliedValue {
+                    node: id,
+                    definition: None,
+                    key: Some(longhand.record_key()),
+                    source: ValueSource::Stored,
+                    reason: UnappliedReason::LayoutInput,
+                    detail: format!("{}: {value}", longhand.name()),
+                });
+                None
+            })
+        })
+    }
+
     /// ComponentInstance의 가상 subtree. 인스턴스 key는 Fragment입니다. `size`가 있으면 정의 root를 그 크기(layout 결과)로
-    /// 그립니다.
+    /// 그립니다. 자유 배치 인스턴스는 자기가 저장한 px 크기로 그립니다([`Self::stored_size`]).
     #[allow(clippy::too_many_arguments)]
     fn instance(
         &mut self,
@@ -1392,6 +1412,13 @@ impl<'a, 'o> Converter<'a, 'o> {
             &values.links,
             id,
         ));
+        let size = match size {
+            Some(size) => [Some(size.width()), Some(size.height())],
+            None if self.layout.rule(self.model, id) == layout::PlacementRule::Stored => {
+                self.stored_size(id, &mut unapplied)
+            }
+            None => [None, None],
+        };
         if !unapplied.is_empty() {
             self.skip(key, SkipReason::UnappliedValue, id);
             self.unapplied.extend(unapplied);
@@ -1455,7 +1482,7 @@ pub fn expand(
         id,
         instance,
         placement,
-        None,
+        [None, None],
         0,
         &mut budget,
         out,
@@ -1524,7 +1551,7 @@ fn expanded_values(
 /// Maximum depth of an expanded subtree. Expansion and scene evaluation recurse once per level.
 const MAX_INSTANCE_DEPTH: usize = 256;
 
-/// [`expand`] with a replacement size for the definition root (`root_size`, from the instance layout) and the final value inputs (`values`). `depth` is 0 at the
+/// [`expand`] with a replacement width and height for the definition root (`root_size`, from the instance) and the final value inputs (`values`). `depth` is 0 at the
 /// instance root.
 ///
 /// `budget` is the number of nodes that may still be visited. Every visited node takes one on entry, including skipped
@@ -1536,7 +1563,7 @@ fn expand_node(
     id: &ExpandedNodeId,
     instance: StableId,
     placement: Option<Transform2D>,
-    root_size: Option<Size2>,
+    root_size: [Option<f32>; 2],
     depth: usize,
     budget: &mut Option<usize>,
     out: &mut Vec<(SceneKey, SourceNode)>,
@@ -1616,12 +1643,21 @@ fn expand_node(
         skipped.push((key, SkipReason::Instance));
         return None;
     };
-    // The root of a nested definition does not use its canvas origin either. The nested instance node gives its place.
+    // The root of a nested definition does not use its canvas origin either. The nested instance node gives its place, and
+    // an instance in a Slot also gives its size.
+    let mut child_size = [None, None];
     let placement = if matches!(payload, NodePayload::ComponentInstance(_)) {
         let Some(placement) = frame_instance_transform(stack) else {
             skipped.push((key, SkipReason::UnsupportedModifiers));
             return None;
         };
+        if let (ExpandedNodeId::Owned(owned), Some(document)) = (id, values.document.as_deref()) {
+            let reported = values.unapplied.len();
+            child_size = document.stored_size(*owned, values.unapplied);
+            if values.unapplied.len() > reported {
+                skipped.push((key, SkipReason::UnappliedValue));
+            }
+        }
         Some(placement)
     } else {
         None
@@ -1634,7 +1670,7 @@ fn expand_node(
                 child,
                 instance,
                 placement,
-                None,
+                child_size,
                 depth + 1,
                 budget,
                 out,
@@ -1727,13 +1763,16 @@ fn definition_frame(
     source: StableId,
     frame: FramePayload,
     placement: Option<Transform2D>,
-    root_size: Option<Size2>,
+    root_size: [Option<f32>; 2],
     locked: bool,
 ) -> Result<FrameInput, SkipReason> {
     let mut frame = placed_frame(frame, placement).ok_or(SkipReason::LayoutNotEvaluated)?;
-    if let Some(size) = root_size {
-        frame.size = size;
-    }
+    let [width, height] = root_size;
+    frame.size = Size2::new(
+        width.unwrap_or(frame.size.width()),
+        height.unwrap_or(frame.size.height()),
+    )
+    .map_err(|_| SkipReason::InvalidValue)?;
     frame_input(source, &frame, locked).ok_or(SkipReason::InvalidValue)
 }
 

@@ -200,6 +200,14 @@ impl SharedScenes {
     }
 }
 
+/// Only a freely placed instance takes its size from its stored lengths. Flow and inset boxes need the computed layout.
+fn is_free_instance(model: &DocumentModel, root: StableId, id: StableId) -> bool {
+    use stellar_commands::arrange::align::{placement, Placement};
+    model
+        .style_set()
+        .is_ok_and(|set| placement(model, set, root, id) == Placement::Free)
+}
+
 impl CanvasCache {
     pub(crate) fn new(fonts: Arc<text::fonts::FaceLoader>) -> Self {
         Self {
@@ -553,6 +561,9 @@ impl CanvasScene {
                             id,
                             fields.locked,
                             model.modifier_stack(id),
+                            model
+                                .layout_record(id)
+                                .filter(|_| is_free_instance(model, root, id)),
                             entry,
                         )
                     });
