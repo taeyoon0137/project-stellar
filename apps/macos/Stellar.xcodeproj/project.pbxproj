@@ -9,11 +9,15 @@
 /* Begin PBXBuildFile section */
 		AA0000000000000000000013 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000012 /* Sparkle */; };
 		AA0000000000000000000016 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000015 /* AppIcon.icon */; };
+		AA0000000000000000000019 /* SKILL.md in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000017 /* SKILL.md */; };
+		AA000000000000000000001A /* SKILL.ko.md in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000018 /* SKILL.ko.md */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		AA000000000000000000000F /* Stellar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Stellar.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000015 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIcon.icon; path = ../../assets/icons/AppIcon.icon; sourceTree = SOURCE_ROOT; };
+		AA0000000000000000000017 /* SKILL.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = SKILL.md; path = "../../skills/stellar-design/SKILL.md"; sourceTree = SOURCE_ROOT; };
+		AA0000000000000000000018 /* SKILL.ko.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = SKILL.ko.md; path = "../../skills/stellar-design/SKILL.ko.md"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -54,6 +58,8 @@
 			children = (
 				AA0000000000000000000004 /* Stellar */,
 				AA0000000000000000000015 /* AppIcon.icon */,
+				AA0000000000000000000017 /* SKILL.md */,
+				AA0000000000000000000018 /* SKILL.ko.md */,
 				AA0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -137,6 +143,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000000000000000000016 /* AppIcon.icon in Resources */,
+				AA0000000000000000000019 /* SKILL.md in Resources */,
+				AA000000000000000000001A /* SKILL.ko.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
