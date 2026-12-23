@@ -19,10 +19,18 @@ else
   base="HEAD~1"
 fi
 
+# 이름 변경은 옛 경로도 함께 보고, 비 ASCII 경로는 그대로 받습니다. git이 실패하면 여기서 중단합니다.
+diff_names() { git -c core.quotePath=false diff --no-renames --name-only "$@" "${base}..HEAD"; }
+changed="$(diff_names)"
+# 지운 ADR은 변경을 설명하지 못하므로 뺍니다.
+deleted="$(diff_names --diff-filter=D)"
+
 paths=()
 while IFS= read -r path; do
-  [ -n "$path" ] && paths+=("$path")
-done < <(git diff --name-only "${base}..HEAD")
+  [ -n "$path" ] || continue
+  if [[ "$path" == docs/adr/* ]] && grep -Fxq -- "$path" <<< "$deleted"; then continue; fi
+  paths+=("$path")
+done <<< "$changed"
 
 if [ "${#paths[@]}" -eq 0 ]; then
   echo "✓ 변경 경로 없음 — ADR 정책 통과"

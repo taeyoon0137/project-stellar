@@ -129,7 +129,8 @@ if [ -n "$RPATHS" ]; then
   done <<< "$RPATHS"
 fi
 while IFS= read -r path; do
-  if otool -l "$APP/$path" | grep -qF "$REPO_ROOT"; then
+  LOAD_COMMANDS="$(otool -l "$APP/$path")" || fail "$path: load command를 읽지 못함"
+  if grep -qF "$REPO_ROOT" <<< "$LOAD_COMMANDS"; then
     fail "$path: load command에 빌드 경로($REPO_ROOT)가 있습니다"
   fi
 done <<< "$MACHO_FILES"
@@ -141,7 +142,7 @@ ABI_FUNCTIONS="$(xcrun clang -E -P -x c "$HEADER" | grep -oE '\bstellar_[a-z_]+\
 [ -n "$ABI_FUNCTIONS" ] || fail "헤더에서 C ABI 함수를 찾지 못함"
 ABI_COUNT=0
 while IFS= read -r symbol; do
-  printf '%s\n' "$DEFINED" | grep -qx "_$symbol" || fail "실행 파일에 $symbol 정의 없음"
+  grep -qx "_$symbol" <<< "$DEFINED" || fail "실행 파일에 $symbol 정의 없음"
   ABI_COUNT=$((ABI_COUNT + 1))
 done <<< "$ABI_FUNCTIONS"
 echo "✓ Rust 코어: C ABI 함수 ${ABI_COUNT}개가 실행 파일에 정의됨(staticlib 포함)"
@@ -153,17 +154,19 @@ if [ "$ADHOC" -eq 1 ]; then
     >/dev/null
   "$REPO_ROOT/scripts/macos/codesign_bundle.sh" - --timestamp=none "$APP" "$ADHOC_ENTITLEMENTS"
 else
-  if codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q "disable-library-validation"; then
+  ENTITLEMENTS="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)" ||
+    fail "서명 entitlement를 읽지 못함(서명되지 않은 번들일 수 있음)"
+  if grep -q "disable-library-validation" <<< "$ENTITLEMENTS"; then
     fail "서명된 앱이 library validation을 끄는 entitlement를 가짐"
   fi
 fi
 [ -f "$APP/Contents/_CodeSignature/CodeResources" ] || fail "_CodeSignature/CodeResources 없음(서명되지 않은 번들)"
 codesign --verify --deep --strict --verbose=2 "$APP"
 SIGNATURE_INFO="$(codesign -dvv "$APP" 2>&1)"
-printf '%s\n' "$SIGNATURE_INFO" | grep -q "^Sealed Resources version=2" || fail "Sealed Resources v2 아님"
-printf '%s\n' "$SIGNATURE_INFO" | grep -q "^Info.plist entries=" || fail "Info.plist가 서명에 bound되지 않음"
-printf '%s\n' "$SIGNATURE_INFO" | grep -q "flags=.*runtime" || fail "Hardened Runtime flag 없음"
-printf '%s\n' "$SIGNATURE_INFO" | grep -q "^Identifier=xyz.taeyoon.stellar$" || fail "서명 identifier가 번들 ID가 아님"
+grep -q "^Sealed Resources version=2" <<< "$SIGNATURE_INFO" || fail "Sealed Resources v2 아님"
+grep -q "^Info.plist entries=" <<< "$SIGNATURE_INFO" || fail "Info.plist가 서명에 bound되지 않음"
+grep -q "flags=.*runtime" <<< "$SIGNATURE_INFO" || fail "Hardened Runtime flag 없음"
+grep -q "^Identifier=xyz.taeyoon.stellar$" <<< "$SIGNATURE_INFO" || fail "서명 identifier가 번들 ID가 아님"
 APP_TEAM="$(printf '%s\n' "$SIGNATURE_INFO" | awk -F= '/^TeamIdentifier=/ {print $2}')"
 for nested in \
   "$SPARKLE_VERSION_DIR/XPCServices/Installer.xpc" \
@@ -172,7 +175,7 @@ for nested in \
   "$SPARKLE_VERSION_DIR/Updater.app" \
   "$SPARKLE_DIR"; do
   NESTED_INFO="$(codesign -dvv "$APP/$nested" 2>&1)"
-  printf '%s\n' "$NESTED_INFO" | grep -q "flags=.*runtime" || fail "$nested: Hardened Runtime flag 없음"
+  grep -q "flags=.*runtime" <<< "$NESTED_INFO" || fail "$nested: Hardened Runtime flag 없음"
   NESTED_TEAM="$(printf '%s\n' "$NESTED_INFO" | awk -F= '/^TeamIdentifier=/ {print $2}')"
   [ "$NESTED_TEAM" = "$APP_TEAM" ] || fail "$nested: TeamIdentifier($NESTED_TEAM)가 앱($APP_TEAM)과 다름"
 done

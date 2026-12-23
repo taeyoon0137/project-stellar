@@ -27,6 +27,9 @@ while read -r source new target old; do
     refs/heads/main) reject 'Only the Release workflow updates main.' ;;
   esac
 
+  case "$source" in
+    HEAD | @) source=$(git symbolic-ref -q HEAD) || reject 'Check out the work branch before pushing HEAD.' ;;
+  esac
   [ "$target" = "$source" ] || reject 'Push the work branch under its own name.'
   printf '%s\n' "${target#refs/heads/}" | grep -Eq '^(feat|fix|refactor|test|docs|chore)/[a-z0-9]+(-[a-z0-9]+)*$' ||
     reject 'Use a work branch such as docs/product-design.'

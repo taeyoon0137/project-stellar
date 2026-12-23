@@ -20,7 +20,7 @@ use std::time::SystemTime;
 use stellar_ops::lock::APP_DATA_DIR;
 use stellar_project::trust_store::{user_data_base_from, USER_DATA_DIR_ENV};
 
-use crate::adr_policy::check_adr_policy;
+use crate::adr_policy::{check_adr_policy, is_adr};
 use crate::commit_message::{validate_commit_subject, validate_work_subject};
 
 /// check-core 단계 정의.
@@ -190,6 +190,34 @@ fn git(repo_root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// 기준 커밋 뒤에 바뀐 경로(커밋하지 않은 파일 포함)입니다. 이름을 바꾼 파일은 옛 경로도 넣고, 지운 ADR은 변경을
+/// 설명하지 못하므로 뺍니다. git이 실패하면 `None`입니다.
+fn changed_paths(repo_root: &Path, base: &str) -> Option<Vec<String>> {
+    let raw = ["-c", "core.quotePath=false"];
+    let diff = |extra: &[&str]| {
+        let args = [
+            &raw[..],
+            &["diff", "--no-renames", "--name-only"],
+            extra,
+            &[base],
+        ]
+        .concat();
+        git(repo_root, &args)
+    };
+    let deleted = diff(&["--diff-filter=D"])?;
+    let deleted: Vec<&str> = deleted.lines().filter(|path| is_adr(path)).collect();
+    let untracked = [&raw[..], &["ls-files", "--others", "--exclude-standard"]].concat();
+    let untracked = git(repo_root, &untracked)?;
+    Some(
+        diff(&[])?
+            .lines()
+            .filter(|path| !deleted.contains(path))
+            .chain(untracked.lines())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// 기준 커밋(merge-base)을 정합니다(모듈 문서).
 fn base_commit(repo_root: &Path) -> Result<String, CheckCoreError> {
     let requested = std::env::var("STELLAR_CHECK_BASE").ok();
@@ -248,12 +276,10 @@ pub fn run_policy_checks(repo_root: &Path) -> Result<(), CheckCoreError> {
         code: 70,
         message: format!("git {what}을 읽지 못했습니다"),
     };
-    let diff = git(repo_root, &["diff", "--name-only", &base]).ok_or_else(|| internal("diff"))?;
-    let untracked = git(repo_root, &["ls-files", "--others", "--exclude-standard"])
-        .ok_or_else(|| internal("ls-files"))?;
+    let changed = changed_paths(repo_root, &base).ok_or_else(|| internal("diff"))?;
     let log = git(repo_root, &["log", "--format=%s", &format!("{base}..HEAD")])
         .ok_or_else(|| internal("log"))?;
-    let changed: Vec<&str> = diff.lines().chain(untracked.lines()).collect();
+    let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
     let subjects: Vec<&str> = log.lines().collect();
     let mut problems = policy_problems_with(&changed, &subjects, validate_work_subject);
     let merges = git(
@@ -373,6 +399,53 @@ mod tests {
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].starts_with("missing-adr"));
         assert!(problems[1].contains("fix: 소문자"));
+    }
+
+    #[test]
+    fn changed_paths_keep_renamed_and_non_ascii_files_and_drop_deleted_adrs() {
+        let dir = std::env::temp_dir().join(format!("stellar-xtask-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |path: &str, text: &str| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let run = |args: &[&str]| git(&dir, args).unwrap_or_else(|| panic!("git {args:?}"));
+        let commit = || {
+            run(&["add", "-A"]);
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            let hooks = [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            run(&[&identity[..], &hooks, &["commit", "-qm", "x"]].concat());
+            run(&["rev-parse", "HEAD"]).trim().to_string()
+        };
+        write("crates/storage/a.rs", "same content\n");
+        write("docs/adr/ADR-0001-x.md", "old decision\n");
+        run(&["init", "-q"]);
+        let base = commit();
+        write("crates/other/a.rs", "same content\n");
+        std::fs::remove_file(dir.join("crates/storage/a.rs")).unwrap();
+        std::fs::remove_file(dir.join("docs/adr/ADR-0001-x.md")).unwrap();
+        commit();
+        write("crates/ffi/한글.rs", "x\n");
+
+        let changed = changed_paths(&dir, &base).unwrap();
+        assert_eq!(
+            changed,
+            [
+                "crates/other/a.rs",
+                "crates/storage/a.rs",
+                "crates/ffi/한글.rs"
+            ]
+        );
+        let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
+        assert_eq!(check_adr_policy(&changed).len(), 1);
+        assert_eq!(changed_paths(&dir, "does-not-exist"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

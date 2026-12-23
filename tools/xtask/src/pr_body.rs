@@ -29,6 +29,12 @@ pub fn validate_pr_body(body: &str) -> Vec<PrBodyError> {
             && !body
                 .lines()
                 .any(|line| matches!(line, "## Decision" | "## Why" | "## Verification"));
+    if !legacy && !valid_roadmap(body) {
+        errors.push(PrBodyError::new(
+            "missing-roadmap",
+            "Start Decision with one Roadmap: <ID> line and a blank line. Use a row ID such as 2A.1 or a support ID such as S-guide-links.",
+        ));
+    }
     if !legacy && !valid_decision(body) {
         errors.push(PrBodyError::new(
             "invalid-decision",
@@ -102,6 +108,37 @@ fn without_comments(mut body: &str) -> String {
     visible
 }
 
+fn valid_roadmap(body: &str) -> bool {
+    let mut lines = body.lines().skip(1).skip_while(|line| line.is_empty());
+    let id = lines.next().and_then(|line| line.strip_prefix("Roadmap: "));
+    id.is_some_and(|id| is_row_id(id) || is_support_id(id))
+        && lines.next().is_none_or(str::is_empty)
+        && body.lines().filter(|l| l.starts_with("Roadmap:")).count() == 1
+}
+
+/// An implementation row such as `2A.1` or `4D.10`.
+fn is_row_id(id: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    id.split_once('.').is_some_and(|(unit, row)| {
+        digits(row)
+            && unit
+                .strip_suffix(|c: char| c.is_ascii_uppercase())
+                .is_some_and(digits)
+    })
+}
+
+/// A support ID such as `S-guide-links`.
+fn is_support_id(id: &str) -> bool {
+    id.strip_prefix("S-").is_some_and(|name| {
+        name.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+    })
+}
+
 fn valid_decision(body: &str) -> bool {
     let Some(body) = body.strip_prefix("## ") else {
         return false;
@@ -155,6 +192,37 @@ mod tests {
     fn valid_bodies_pass() {
         assert!(validate_pr_body(valid_a()).is_empty());
         assert!(validate_pr_body(valid_b()).is_empty());
+    }
+
+    #[test]
+    fn decision_needs_one_roadmap_id() {
+        let body = |decision: &str| {
+            let text = format!(
+                "## Decision\n\n{decision}\n\n## Why\n\nReason.\n\n## Verification\n\nPassed.\n"
+            );
+            validate_pr_body(&text)
+                .iter()
+                .map(|e| e.code)
+                .collect::<Vec<_>>()
+        };
+        for id in ["2A.1", "4D.10", "S-full-scan-fixes"] {
+            assert!(
+                body(&format!("Roadmap: {id}\n\nChange it.")).is_empty(),
+                "{id}"
+            );
+        }
+        for decision in [
+            "Change it.",
+            "Roadmap: <one implementation row ID or S-support-name>\n\nChange it.",
+            "Roadmap: S-Upper\n\nChange it.",
+            "Roadmap: 2A\n\nChange it.",
+            "Roadmap: 2A.1\nChange it.",
+            "Roadmap: 2A.1\n\nRoadmap: 2A.2",
+        ] {
+            assert_eq!(body(decision), ["missing-roadmap"], "{decision}");
+        }
+        let template = include_str!("../../../.github/pull_request_template.md");
+        assert!(!validate_pr_body(template).is_empty());
     }
 
     #[test]

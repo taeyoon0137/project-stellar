@@ -41,7 +41,7 @@ fn is_protected(path: &str) -> bool {
 }
 
 /// `docs/adr/ADR-*.md`(TEMPLATE 제외)인지 확인합니다.
-fn is_adr(path: &str) -> bool {
+pub(crate) fn is_adr(path: &str) -> bool {
     path.starts_with("docs/adr/") && path.ends_with(".md") && path != "docs/adr/TEMPLATE.md"
 }
 

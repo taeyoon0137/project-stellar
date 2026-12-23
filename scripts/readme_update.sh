@@ -24,15 +24,8 @@ fi
 # Fallback text drawn behind the hero images.
 PROJECT_NAME="Project Stellar"
 
-# Prefer the configured Git remote, then fall back to the canonical project URL.
-REPOSITORY_URL="$(git -C "$ROOT_DIR" config --get remote.origin.url || true)"
-if [ -z "$REPOSITORY_URL" ]; then
-  REPOSITORY_URL="https://github.com/taeyoon0137/project-stellar"
-fi
-
-REPOSITORY_URL="${REPOSITORY_URL#git+}"
-REPOSITORY_URL="${REPOSITORY_URL%.git}"
-REPOSITORY_URL="${REPOSITORY_URL/git@github.com:/https:\/\/github.com\/}"
+# The public URL. A local remote can name a fork or contain credentials.
+REPOSITORY_URL="https://github.com/taeyoon0137/project-stellar"
 
 # Generate assets/docs/readme-hero.svg:
 # - replace the fallback text with the project name
