@@ -23,6 +23,7 @@ use stellar_document::records::DocumentRecords;
 use stellar_history::window::WindowHistory;
 use stellar_project::document_io::load::{load_document, MemoryChunks};
 use stellar_project::document_io::serialize::{manifest_chunk_id, serialize_document};
+use stellar_project::document_io::session::read_source;
 use stellar_project::recovery::RecoverySnapshotStore;
 use stellar_project::recovery_payload::{OpenTab, RecoveryPayload, UnsavedChunk, Viewport};
 use stellar_project::recovery_probe::{judge_stored_snapshot, StoredSnapshot};
@@ -327,6 +328,8 @@ struct PreparedRecovery {
     candidate: RecoveryCandidate,
     lease: HeldLock,
     base: ContentHash,
+    /// Digest of the saved screen files at preparation time. `None` when the project has no text source.
+    document_source: Option<ContentHash>,
     model: DocumentModel,
     /// `model`의 영속 레코드. 복원한 창의 자동 저장 첫 증분 기준입니다(ADR-0172). worker에서 만들어 document thread가
     /// 레코드 전체를 복사하지 않게 합니다. 만들지 못했으면 `None`(첫 캡처가 만듦)입니다.
@@ -356,11 +359,18 @@ impl ProjectSummary {
             .ok_or("저장된 기준 세대가 없습니다")?;
         let model = load_model(&payload)?;
         let records = model.to_records().ok().map(Arc::new);
+        // An outside edit of the text source leaves the cache pointer alone, so the base generation cannot show it.
+        let document_source = read_source(project.canonical_target())
+            .map_err(|error| {
+                format!("저장된 화면 파일을 확인할 수 없어 복원하지 않았습니다. 복구본은 그대로 있습니다: {error}")
+            })?
+            .map(|files| files.base.document_digest());
         Ok(PreparedRecovery {
             project,
             candidate: candidate.clone(),
             lease,
             base,
+            document_source,
             model,
             records,
             payload,
@@ -477,12 +487,18 @@ fn apply_recovery(
         || w.has_unsaved_changes()
         || !w.holds_opened_document()
         || w.document_id() != Some(recovery.model.document_id())
+        // The window holds newer files than the generation the copy is based on until the cache catches up.
+        || w.reconcile_pending()
+        || w.source_base()
+            .filter(|base| !base.is_empty())
+            .map(|base| base.document_digest())
+            != recovery.document_source
         || w.loaded_generation().map(|g| g.manifest_hash) != Some(recovery.base)
         || read_current_pointer(w.identity().canonical_target()).ok() != Some(recovery.base)
     {
         return Err(Failure::new(
             RequestFailure::SaveStale,
-            "창 또는 디스크 세대가 바뀌어 복구본을 이 창에 복원할 수 없습니다",
+            "창이나 저장된 화면 파일이 바뀌어 복구본을 이 창에 복원할 수 없습니다. 복구본은 그대로 있습니다",
         ));
     }
     let p = recovery.payload;
