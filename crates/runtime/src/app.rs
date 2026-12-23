@@ -129,6 +129,8 @@ use stellar_project::trust_store::{os_user_data_base, FileTrustStore};
 
 /// The user's decisions about external agent connections (ADR-0224).
 pub mod agent_connections;
+/// Requests that wait for the user, and their review (ADR-0225).
+pub(crate) mod agent_reviews;
 pub(crate) mod canvas_gesture;
 mod components;
 mod create;

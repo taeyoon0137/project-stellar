@@ -28,7 +28,7 @@ pub enum ConnectionDecision {
     Revoke,
 }
 
-/// Why a connection call failed. Nothing changed.
+/// Why a connection call failed. Nothing changed, except for `Partial`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionError {
     /// The window is not open.
@@ -39,6 +39,14 @@ pub enum ConnectionError {
     NotTrusted,
     /// The connection is no longer waiting for this decision.
     NotWaiting,
+    /// The request was answered, withdrawn or expired.
+    UnknownRequest,
+    /// The request does something else than the review showed, or cannot be allowed. Read it again.
+    Changed,
+    /// The engine refused the request, for example because another agent holds the same elements.
+    Conflict,
+    /// Part of a large change was written before the rest failed. The written part can be undone.
+    Partial,
     /// The app is busy. The same call can be made again.
     Busy,
     /// The app is stopping.
@@ -52,6 +60,12 @@ impl fmt::Display for ConnectionError {
             ConnectionError::UnknownConnection => "이미 끝난 에이전트 연결입니다",
             ConnectionError::NotTrusted => "프로젝트 신뢰가 필요합니다",
             ConnectionError::NotWaiting => "이 결정을 기다리는 연결이 아닙니다",
+            ConnectionError::UnknownRequest => "이미 끝난 요청입니다",
+            ConnectionError::Changed => {
+                "검토한 내용과 달라졌거나 허용할 수 없습니다. 다시 확인하세요"
+            }
+            ConnectionError::Conflict => "요청을 적용할 수 없습니다",
+            ConnectionError::Partial => "변경 일부만 적용했습니다. 실행 취소로 되돌릴 수 있습니다",
             ConnectionError::Busy => "앱이 바쁩니다. 다시 시도하세요",
             ConnectionError::Stopped => "앱이 종료 중입니다",
         })
@@ -102,7 +116,7 @@ impl AgentConnections {
     /// `refused`. `proposals` is `not-requested`, `pending`, `allowed` or `refused`. A name is what the client reported
     /// and proves nothing about who it is.
     pub fn list(&self) -> Result<String, ConnectionError> {
-        let trusted = self.publisher.window_trusted(self.window);
+        let trusted = self.trusted();
         let connections = self.run(|agent, _| {
             let sessions = agent.agent().external.iter();
             let rows = sessions.map(|(id, name)| {
@@ -145,7 +159,7 @@ impl AgentConnections {
             decision,
             ConnectionDecision::Approve | ConnectionDecision::AllowProposals
         );
-        if grants && !self.publisher.window_trusted(self.window) {
+        if grants && !self.trusted() {
             return Err(ConnectionError::NotTrusted);
         }
         let id = AgentSessionId(id);
@@ -193,8 +207,32 @@ impl AgentConnections {
         })
     }
 
+    pub(super) fn trusted(&self) -> bool {
+        self.publisher.window_trusted(self.window)
+    }
+
+    /// Writes a proposal if it still does what the review with this digest showed.
+    pub(super) fn apply_reviewed(
+        &self,
+        session: AgentSessionId,
+        proposal: stellar_agent_edit::agent_history::ProposalId,
+        digest: stellar_storage::hash::ContentHash,
+    ) -> Result<
+        std::sync::mpsc::Receiver<crate::agent_edit::ProposalApplied>,
+        crate::agent_edit::AgentJobError,
+    > {
+        crate::agent_edit::apply_proposal(
+            self.publisher.clone(),
+            self.window,
+            session,
+            proposal,
+            Some(digest),
+            UserUiAction::from_user_interface(),
+        )
+    }
+
     /// Runs `job` on the document thread with this window and the trust its project session holds.
-    fn run<T: Send + 'static>(
+    pub(super) fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut AgentWindow<'_>, bool) -> Result<T, ConnectionError> + Send + 'static,
     ) -> Result<T, ConnectionError> {

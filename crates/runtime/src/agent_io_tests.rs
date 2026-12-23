@@ -224,3 +224,83 @@ fn revert_through_the_runtime_job_is_autosaved() {
         Some("에이전트 변경 되돌리기")
     );
 }
+
+/// Allowing a proposal writes exactly what the user read: an edit elsewhere keeps the review open, an older review and a
+/// late answer write nothing.
+#[test]
+fn only_the_last_review_of_a_waiting_proposal_can_be_allowed() {
+    let f = app("agent-io-review");
+    let io = f.app.agent_io();
+    let send = |request: AgentRequest| reply(io.submit(f.window, request).unwrap());
+    send(AgentRequest::Start {
+        session: session(),
+        origin: SessionOrigin::ExternalClient,
+        name: "client".into(),
+    })
+    .unwrap();
+    approve_connection(&f, session());
+    let window = f.app.agent_connections(f.window);
+    let field = |text: &str, name: &str| -> StableId {
+        let start = text.find(&format!("\"{name}\":\"")).expect(name) + name.len() + 4;
+        text[start..start + 36].parse().unwrap()
+    };
+    send(AgentRequest::BeginEdit {
+        session: session(),
+        lease: lease(),
+        targets: LeaseTargets {
+            document: sid(1),
+            targets: vec![sid(11)],
+            externals: Vec::new(),
+        },
+    })
+    .unwrap();
+    let lock = field(&window.requests().unwrap(), "id");
+    let review = window.review(lock).unwrap();
+    assert!(review.contains("첫 화면"), "{review}");
+    assert_eq!(window.allow(lock, field(&review, "review")), Ok(()));
+
+    let propose = |n: u64| {
+        let request = rename(base(&f), sid(1), 11, &format!("name {n}"));
+        send(AgentRequest::Propose {
+            session: session(),
+            lease: lease(),
+            id: command_id(n),
+            request,
+        })
+        .unwrap();
+        field(&window.requests().unwrap(), "id")
+    };
+    let change = propose(1);
+    let old = field(&window.review(change).unwrap(), "review");
+    let review = window.review(change).unwrap();
+    assert!(review.contains(r#""new":"name 1""#), "{review}");
+    f.app
+        .with_agent_edit(f.window, |agent| {
+            use crate::window_session::test_fixtures::rename;
+            let edit = rename(agent.session.document().unwrap(), 50, 12, "elsewhere");
+            agent.session.apply(&edit, 0).unwrap();
+        })
+        .unwrap()
+        .wait()
+        .unwrap()
+        .unwrap();
+    use crate::app::agent_connections::ConnectionError;
+    assert_eq!(window.allow(change, old), Err(ConnectionError::Changed));
+    let review = field(&review, "review");
+    assert_eq!(window.allow(change, review), Ok(()));
+    let again = window.allow(change, review);
+    assert_eq!(again, Err(ConnectionError::UnknownRequest));
+
+    let refused = propose(2);
+    let review = field(&window.review(refused).unwrap(), "review");
+    assert_eq!(window.refuse(refused), Ok(()));
+    let late = window.allow(refused, review);
+    assert_eq!(late, Err(ConnectionError::UnknownRequest));
+    let name = f.app.with_agent_edit(f.window, |agent| {
+        let model = agent.session.document().unwrap().model();
+        model.to_records().unwrap().nodes
+    });
+    let nodes = name.unwrap().wait().unwrap().unwrap();
+    let node = nodes.iter().find(|node| node.id == sid(11)).unwrap();
+    assert_eq!(node.display_name, "name 1");
+}
