@@ -419,6 +419,14 @@ typedef struct StellarSelectionTarget {
     uint64_t selection_count;
     uint8_t view[16];
 } StellarSelectionTarget;
+/* Public properties of the selected library component as UTF-8 JSON without a NUL terminator:
+ *   {"node":string,"editable":bool,"properties":[{"id":string,"name":string,"type":string,"overridden":bool,"color":string|null}]}
+ * color is what this instance sets. NO_ERROR means that the selection changed or has none. out_len always gets the full
+ * length. A null buf only asks for it. Waits for the document thread: call it from a worker thread. */
+StellarStatus stellar_window_library_properties(uint64_t handle, const StellarSelectionTarget *target, uint8_t *buf, size_t capacity, size_t *out_len);
+/* Sets one property of type Color or Optional<Color> from CSS text (at most 256 bytes), or returns it to the library's value
+ * with length 0. One Undo entry in this document. Completion is WINDOW_VIEW_CHANGED or REQUEST_FAILED. */
+StellarStatus stellar_window_set_library_color(uint64_t handle, const StellarSelectionTarget *target, const uint8_t property[16], const uint8_t *css, size_t css_len, uint64_t *out_request);
 #define STELLAR_SELECTION_DELETE 1
 #define STELLAR_SELECTION_DUPLICATE 2
 #define STELLAR_SELECTION_FORWARD 3
