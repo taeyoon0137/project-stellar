@@ -253,6 +253,47 @@ fn overlapping_external_change_leaves_the_two_choices_without_writing() {
     app.shutdown().unwrap();
 }
 
+/// While the document files are gone, the window keeps its document and does not go back to the older cache.
+#[test]
+fn a_missing_document_keeps_the_window_until_the_files_return() {
+    let project = saved_project("pipeline-missing-document");
+    let mut app = AppRuntime::start().unwrap();
+    app.enable_autosave_with(policy(60_000, 60_000));
+    let owner = open_project(&app, project.path());
+    let (a, _, _) = open_window(&app, owner);
+    edit(&app, a, 700, 12, "로컬");
+    let (design, away) = (project.path().join("design"), project.path().join("away"));
+    assert!(wait_for(|| design.join("document.stellar.yaml").exists()));
+    let names: Vec<_> = std::fs::read_dir(&design)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != "generations" && name != "objects")
+        .collect();
+    let sync = || {
+        app.sync_external_changes(owner).unwrap().wait().unwrap();
+        let status = app.external_status(a).unwrap().wait().unwrap().unwrap();
+        assert_eq!(name_of(&app, a, 12), "로컬");
+        assert!(dirty(&app, a));
+        status.rejection
+    };
+    std::fs::create_dir(&away).unwrap();
+    for name in &names {
+        std::fs::rename(design.join(name), away.join(name)).unwrap();
+    }
+    assert!(sync().unwrap().contains("document.stellar.yaml"));
+    // A save that meets the missing files stops. It must not stay stopped once they are back.
+    assert!(matches!(
+        app.flush_for_close(a, Duration::from_secs(5)),
+        FlushOutcome::Blocked(FlushBlock::Stale(_))
+    ));
+    for name in &names {
+        std::fs::rename(away.join(name), design.join(name)).unwrap();
+    }
+    assert_eq!(sync(), None);
+    assert_eq!(status(&app, a), AutosaveStatus::Pending);
+    app.shutdown().unwrap();
+}
+
 /// `.stellar/journal`을 파일로 막은 상태. [`BlockedJournal::restore`]가 되돌립니다.
 pub(crate) struct BlockedJournal {
     journal: std::path::PathBuf,

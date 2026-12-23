@@ -3190,7 +3190,7 @@ impl ProjectWindowSession {
             &self.identity,
             pick,
             chunk_only.as_deref(),
-            ReadMode::Reload,
+            self.source.reload_mode(),
         )?;
         // 여기부터 실패 없음(맞춤 쓰기 실패는 다음 저장이 다시 맞춤).
         let discarded = self.history.history().len() + self.history.history().redo_len();
@@ -3310,6 +3310,9 @@ impl ProjectWindowSession {
                 return ExternalSync::Unchanged;
             }
         }
+        // Trust a file list again only after a full read succeeds. Otherwise an event for an unrelated file
+        // would hide a rejected change.
+        self.disk_matches_base = false;
         let observed = self.source.base().map(|_| observe_source(&self.identity));
         // 문서 밖 의미 파일(컴포넌트·token)만 바뀌었으면 편집 여부와 관계없이 받습니다. 창 history 밖이고(ADR-0079
         // 결정 2) 이 창의 저장은 그 파일을 바꾸지 않습니다.
@@ -3324,14 +3327,8 @@ impl ProjectWindowSession {
                 self.disk_matches_base = true;
                 return ExternalSync::Unchanged;
             }
-            Ok(Some(state)) => {
-                self.disk_matches_base = false;
-                state
-            }
-            Err(error) => {
-                self.disk_matches_base = false;
-                return ExternalSync::Rejected(ExternalRejection::Pointer(error));
-            }
+            Ok(Some(state)) => state,
+            Err(error) => return ExternalSync::Rejected(ExternalRejection::Pointer(error)),
         };
         if self.history.history().preview_active() {
             return ExternalSync::Deferred;
@@ -3359,7 +3356,7 @@ impl ProjectWindowSession {
             &self.identity,
             DocumentPick::Document(document_id),
             chunk_only.as_deref(),
-            ReadMode::Reload,
+            self.source.reload_mode(),
         ) {
             Ok(disk) => disk,
             Err(error) => return ExternalSync::Rejected(ExternalRejection::Load(error)),
@@ -3518,7 +3515,7 @@ impl ProjectWindowSession {
             &self.identity,
             DocumentPick::Document(document_id),
             chunk_only.as_deref(),
-            ReadMode::Reload,
+            self.source.reload_mode(),
         ) {
             Ok(disk) => disk,
             // 외부 변경이 이 문서를 지웠으면 병합 대상이 없습니다(두 선택지).
