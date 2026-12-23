@@ -169,6 +169,8 @@ pub enum TextEditError {
     InvalidWidth,
     /// 새 Text가 쓸 기본 Text style(문단 0)이 문서에 없습니다.
     NoDefaultStyle,
+    /// The text is too long or has a character that a save could not keep.
+    NotStorable,
     /// history 기록 오류.
     History(HistoryError),
 }
@@ -188,6 +190,9 @@ impl std::fmt::Display for TextEditError {
             TextEditError::InvalidWidth => f.write_str("Text 폭이 유한 값이 아닙니다"),
             TextEditError::NoDefaultStyle => {
                 f.write_str("문서에 새 Text가 쓸 기본 Text style이 없습니다")
+            }
+            TextEditError::NotStorable => {
+                f.write_str("글이 너무 길거나 저장할 수 없는 글자가 있습니다. 나누어 입력하세요")
             }
             TextEditError::History(error) => write!(f, "history: {error}"),
         }
@@ -291,6 +296,25 @@ impl TextEditHost for HistoryHost<'_> {
             &SetSelection::new(Selection::new([node], Some(node))),
         )?)
     }
+}
+
+/// Longest text of one Text in bytes. The source reader takes no longer value.
+pub const MAX_CONFIRMED_TEXT_BYTES: usize =
+    stellar_project::yaml::loader::MAX_EVENT_LOOKAHEAD_CHARS;
+
+/// Refuses a text that the source reader could not open again after a save. Escaping can lengthen the saved value, so the
+/// check writes and reads it.
+pub(crate) fn check_storable(text: &str) -> Result<(), TextEditError> {
+    use stellar_project::yaml::{write_canonical_checked, YamlValue};
+    // In the real file the reader also takes in the indentation and the next key with the value, so leave room for them.
+    let padded = format!("{text}{}", " ".repeat(256));
+    let field = (YamlValue::scalar("content"), YamlValue::scalar(padded));
+    if text.len() > MAX_CONFIRMED_TEXT_BYTES
+        || write_canonical_checked(&YamlValue::Mapping(vec![field])).is_err()
+    {
+        return Err(TextEditError::NotStorable);
+    }
+    Ok(())
 }
 
 fn host_doc<H: TextEditHost>(host: &H) -> Result<&DocumentState, TextEditError> {
@@ -629,6 +653,13 @@ impl CanvasTextEditor {
         let Some(edit) = edit(&mut self.buffer) else {
             return Ok(false);
         };
+        // Deleting stays possible in a text that is already too long.
+        if !edit.replacement.is_empty() {
+            if let Err(error) = check_storable(self.buffer.text()) {
+                self.buffer = before;
+                return Err(error);
+            }
+        }
         let recorded = self.record(host, edit, id, clock);
         if recorded.is_err() {
             self.buffer = before;
@@ -766,6 +797,10 @@ impl CanvasTextEditor {
             };
             // 조합 문자열이 바꿀 범위의 본문과 같으면 교체 command 없이 style만 씁니다.
             if let Some(edit) = self.buffer.commit_composition() {
+                if let Err(error) = check_storable(self.buffer.text()) {
+                    self.buffer = before;
+                    return Err(error);
+                }
                 tx = tx.with_command(
                     revision,
                     Command::ReplaceText(ReplaceText {
