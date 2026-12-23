@@ -405,7 +405,7 @@ impl GitRunner {
     }
 
     /// 하나의 operation deadline 안에서 중첩 읽기를 제한하는 사본입니다.
-    pub(crate) fn with_timeout(mut self, timeout: Duration) -> Self {
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }

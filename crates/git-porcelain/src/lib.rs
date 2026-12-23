@@ -51,6 +51,9 @@ pub mod capability;
 /// 커밋 실행 (XIV.8.2~).
 pub mod commit;
 
+/// Commit of a reviewed copy of the index.
+pub mod commit_reviewed;
+
 /// commit identity 해석(IV.4.5·XIV.8.3 공통).
 pub mod identity;
 
