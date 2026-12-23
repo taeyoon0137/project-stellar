@@ -16,6 +16,7 @@
 use super::*;
 use crate::canvas::{CanvasComponentLibrary, LibraryOrder};
 use crate::document_thread::DocumentSender;
+use std::sync::atomic::AtomicBool;
 use stellar_ops::component_source::ExternalAccess;
 
 /// 감시 thread가 프로젝트·창 상태를 다시 확인하는 주기.
@@ -34,11 +35,15 @@ impl AppShared {
 /// `request`가 있으면 그 완료 event를 보냅니다. 없으면(감시가 예약한 읽기) 정의가 바뀐 경우에만 요청 없는
 /// `WINDOW_VIEW_CHANGED`를 보냅니다. 신뢰한 정책(외부 target 읽기 허용)으로 읽은 결과는 반영 시점에 신뢰가
 /// 철회됐으면 버립니다. 철회 뒤 셸이 다시 요청한 읽기는 외부 target을 읽지 않는 정책으로 정의를 채웁니다.
+///
+/// A drag or edit must not change what it shows, so a watched change that arrives meanwhile sets `retry` instead. So does
+/// one that the full document queue refused.
 fn reload_window_components(
     shared: &Arc<AppShared>,
     sender: &DocumentSender,
     session: WindowSessionHandle,
     request: Option<RequestId>,
+    retry: &Arc<AtomicBool>,
 ) {
     let order = shared.next_library_order();
     let state = shared.current_state();
@@ -50,6 +55,7 @@ fn reload_window_components(
     })
     .unwrap_or(None);
     let publish = Arc::clone(shared);
+    let held = Arc::clone(retry);
     let submitted = sender.submit(move |ctx| {
         let sessions = ctx.app_sessions_mut();
         let Some(entry) = sessions.windows.get_mut(&session) else {
@@ -62,6 +68,10 @@ fn reload_window_components(
             }
             return;
         };
+        if request.is_none() && entry.session.edit_in_progress() {
+            held.store(true, Ordering::SeqCst);
+            return;
+        }
         let trusted = sessions
             .projects
             .get(&entry.project)
@@ -86,6 +96,8 @@ fn reload_window_components(
                 failure: RequestFailure::SaveFailed,
                 message: "컴포넌트 캔버스 갱신을 접수하지 못했습니다".into(),
             });
+        } else {
+            retry.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -120,6 +132,7 @@ fn ensure_component_watch(
     // runtime이 끝나면 AppShared가 사라지므로 약한 참조로 감시를 끝냅니다.
     let weak = Arc::downgrade(shared);
     let sender = sender.clone();
+    let retry = Arc::new(AtomicBool::new(false));
     let live_windows = move |shared: &AppShared| -> Option<Vec<WindowSessionHandle>> {
         let state = shared.current_state();
         state.project(project)?;
@@ -155,9 +168,11 @@ fn ensure_component_watch(
                 }
                 break;
             };
-            if events.iter().any(FileWatchEvent::affects_component_sources) {
+            if retry.swap(false, Ordering::SeqCst)
+                || events.iter().any(FileWatchEvent::affects_component_sources)
+            {
                 for session in windows {
-                    reload_window_components(&shared, &sender, session, None);
+                    reload_window_components(&shared, &sender, session, None, &retry);
                 }
             }
         });
@@ -184,7 +199,7 @@ impl AppRuntime {
         let spawned = std::thread::Builder::new()
             .name("stellar-canvas-components".into())
             .spawn(move || {
-                reload_window_components(&shared, &sender, session, Some(request));
+                reload_window_components(&shared, &sender, session, Some(request), &Arc::default());
                 #[cfg(target_os = "macos")]
                 if let Some(window) = shared.current_state().window(session) {
                     ensure_component_watch(&shared, &sender, window.project);

@@ -271,10 +271,6 @@ impl AutosaveClock {
     }
 }
 
-fn gesture_active(window: &ProjectWindowSession) -> bool {
-    window.history().history().preview_active()
-}
-
 fn any_in_flight(sessions: &AppSessions) -> bool {
     sessions
         .windows
@@ -288,7 +284,7 @@ pub(super) fn observe(ctx: &mut DocumentContext) {
     // 제스처·쓰기가 끝난 창의 미룬 외부 변경을 먼저 반영합니다(UX.4.1 "제스처가 끝난 뒤 반영").
     for entry in sessions.windows.values_mut() {
         if entry.autosave.external_deferred
-            && !gesture_active(&entry.session)
+            && !entry.session.edit_in_progress()
             && entry.autosave.in_flight.is_none()
             && sync_window(entry).style_sets
         {
@@ -310,7 +306,7 @@ pub(super) fn observe(ctx: &mut DocumentContext) {
             .get_or_insert_with(|| AutosaveSchedule::new(setup.policy));
         let window = &entry.session;
         schedule.observe(now, window.revision(), window.needs_write());
-        let due = match schedule.decide(now, gesture_active(window)) {
+        let due = match schedule.decide(now, window.edit_in_progress()) {
             AutosaveDecision::Wait { until } => until,
             AutosaveDecision::Save => now,
             AutosaveDecision::Idle
@@ -436,6 +432,8 @@ fn sync_window_hinted(
         entry.autosave.external_deferred = true;
         return Reflected::default();
     }
+    // A held change came with its own file list. The list of a later event may not name those files.
+    let hint = hint.filter(|_| !entry.autosave.external_deferred);
     let before = style_sets_of(&entry.session);
     let notify = sync_session(entry, hint);
     Reflected {
@@ -579,7 +577,7 @@ fn sync_deferred(sessions: &mut AppSessions) -> Vec<WindowSessionHandle> {
     for (handle, entry) in sessions.windows.iter_mut() {
         if entry.autosave.external_deferred
             && entry.autosave.in_flight.is_none()
-            && !gesture_active(&entry.session)
+            && !entry.session.edit_in_progress()
         {
             let reflected = sync_window(entry);
             if reflected.style_sets {
@@ -655,7 +653,7 @@ fn run(ctx: &mut DocumentContext, shared: &AppShared, flush: bool) {
         let Some(schedule) = entry.autosave.schedule.as_ref() else {
             continue;
         };
-        let gesture = gesture_active(&entry.session);
+        let gesture = entry.session.edit_in_progress();
         let save = if flush {
             defer |= entry.autosave.in_flight.is_some();
             schedule.should_flush(gesture)
@@ -1183,7 +1181,7 @@ fn flush_window(ctx: &mut DocumentContext, session: WindowSessionHandle) -> Flus
     if !entry.session.needs_write() {
         return FlushOutcome::Clean;
     }
-    if gesture_active(&entry.session) {
+    if entry.session.edit_in_progress() {
         return FlushOutcome::Blocked(FlushBlock::GestureInProgress);
     }
     match entry.session.save_now() {
@@ -1224,7 +1222,7 @@ fn git_ui_state(entry: &WindowEntry) -> GitUiPreflight {
     if let Some(resolution) = entry.autosave.stale {
         return GitUiPreflight::Blocked(FlushBlock::Stale(resolution));
     }
-    if gesture_active(&entry.session) {
+    if entry.session.edit_in_progress() {
         return GitUiPreflight::Blocked(FlushBlock::GestureInProgress);
     }
     GitUiPreflight::PendingEdits {

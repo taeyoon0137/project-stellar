@@ -72,6 +72,29 @@ fn opening_recovers_an_interrupted_source_save_before_reading_the_source() {
     assert_eq!(json(&b), expected);
 }
 
+/// A shared component changed outside does not take effect in the middle of a drag.
+#[test]
+fn an_outside_component_change_waits_for_the_end_of_an_edit() {
+    use stellar_project::document_io::component_source::{create, ComponentSource};
+    let project = saved_project("source-component-in-drag");
+    let locks = TempDir::new("source-component-in-drag-locks");
+    let mut a = open(&project, &locks, 1);
+    a.history.begin_scrub(1).unwrap();
+    let source = ComponentSource::new(sid(70), "Card".into(), sid(71)).unwrap();
+    create(&project.path().join("design/components"), &source).unwrap();
+    let before = a.source.base().unwrap().digest();
+    let command = CommandId::from_bytes([9; 16]);
+    assert!(matches!(a.sync_external(command), ExternalSync::Deferred));
+    assert_eq!(a.source.base().unwrap().digest(), before);
+    let document = a.document.as_mut().unwrap();
+    a.history.cancel_preview(&mut document.state).unwrap();
+    assert!(matches!(
+        a.sync_external(command),
+        ExternalSync::Applied { .. }
+    ));
+    assert_ne!(a.source.base().unwrap().digest(), before);
+}
+
 /// `git init`과 같은 빈 저장소를 파일로 만듭니다(프로세스 없이).
 fn init_repository(root: &Path) {
     let git = root.join(".git");
