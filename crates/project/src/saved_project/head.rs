@@ -175,20 +175,22 @@ impl ProjectHead {
             crate::document_io::source_v4::project::DOCUMENT_PATH
         );
         let mut selected = vec![manifest.clone()];
-        if regular(Path::new(&document)).is_ok() {
-            for entry in &entries {
-                let path = entry.path.as_bytes();
-                if path.starts_with(b"design/")
-                    && path.ends_with(b".stellar.yaml")
-                    && matches!(
-                        entry.kind(),
-                        Some(FileModeKind::Regular | FileModeKind::Executable)
-                    )
-                {
-                    selected.push(entry.clone());
-                }
+        let text = regular(Path::new(&document)).is_ok();
+        // 옛 배치 commit에도 Flow는 텍스트로 있습니다.
+        let sources: &[u8] = if text { b"design/" } else { b"design/flows/" };
+        for entry in &entries {
+            let path = entry.path.as_bytes();
+            if path.starts_with(sources)
+                && path.ends_with(b".stellar.yaml")
+                && matches!(
+                    entry.kind(),
+                    Some(FileModeKind::Regular | FileModeKind::Executable)
+                )
+            {
+                selected.push(entry.clone());
             }
-        } else {
+        }
+        if !text {
             let legacy = |relative: &Path| {
                 stellar_storage::location::legacy_relative_path(relative).ok_or(HeadUnavailable)
             };
@@ -309,6 +311,11 @@ impl HeadGeneration {
     /// 고정한 HEAD tree에서 검증한 프로젝트 공용 정의.
     pub fn components(&self) -> &ComponentLibrary {
         &self.library
+    }
+
+    /// commit에서 꺼낸 원본 파일의 폴더. 이 값이 살아 있는 동안만 있습니다.
+    pub fn root(&self) -> &Path {
+        self._files.root()
     }
 
     /// 검증된 저장 세대.

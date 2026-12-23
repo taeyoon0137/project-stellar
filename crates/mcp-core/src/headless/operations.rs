@@ -766,6 +766,41 @@ pub(super) fn git_status(cached: &CachedRead, request: &PageRequest) -> Result<J
                         .collect(),
                 ),
             ),
+            (
+                "flows",
+                J::object(vec![
+                    ("staged_total", count(page.flow_staged_total)),
+                    ("unstaged_total", count(page.flow_unstaged_total)),
+                    (
+                        "changes",
+                        J::Array(
+                            page.flow_changes
+                                .iter()
+                                .map(|(area, change)| {
+                                    let mut fields = J::flow_change(change, false);
+                                    fields.insert(
+                                        0,
+                                        (
+                                            "area",
+                                            J::string(match area {
+                                                stellar_ops::git::StatusArea::Staged => "staged",
+                                                stellar_ops::git::StatusArea::Unstaged => {
+                                                    "unstaged"
+                                                }
+                                            }),
+                                        ),
+                                    );
+                                    J::object(fields)
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "errors",
+                        J::Array(page.flow_errors.iter().map(J::string).collect()),
+                    ),
+                ]),
+            ),
             ("next_cursor", J::opt_string(page.next_cursor.as_deref())),
         ]),
         Err(_) => J::Null,

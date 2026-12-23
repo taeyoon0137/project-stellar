@@ -385,6 +385,45 @@ fn status_json(report: &GitStatusReport) -> JsonValue {
                     JsonValue::Array(page.entries.iter().map(change_json).collect()),
                 ),
                 (
+                    "flows",
+                    JsonValue::object(vec![
+                        ("staged_total", views::count(page.flow_staged_total)),
+                        ("unstaged_total", views::count(page.flow_unstaged_total)),
+                        (
+                            "changes",
+                            JsonValue::Array(
+                                page.flow_changes
+                                    .iter()
+                                    .map(|(area, change)| {
+                                        let mut fields = JsonValue::flow_change(change, false);
+                                        fields.insert(
+                                            0,
+                                            (
+                                                "area",
+                                                JsonValue::string(match area {
+                                                    stellar_ops::git::StatusArea::Staged => {
+                                                        "staged"
+                                                    }
+                                                    stellar_ops::git::StatusArea::Unstaged => {
+                                                        "unstaged"
+                                                    }
+                                                }),
+                                            ),
+                                        );
+                                        JsonValue::object(fields)
+                                    })
+                                    .collect(),
+                            ),
+                        ),
+                        (
+                            "errors",
+                            JsonValue::Array(
+                                page.flow_errors.iter().map(JsonValue::string).collect(),
+                            ),
+                        ),
+                    ]),
+                ),
+                (
                     "next_cursor",
                     JsonValue::opt_string(page.next_cursor.as_deref()),
                 ),

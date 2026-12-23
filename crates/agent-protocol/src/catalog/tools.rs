@@ -67,7 +67,7 @@ pub const SEMANTIC_DIFF: ToolDef = ToolDef {
     name: "document.semantic_diff",
     title: "Semantic diff",
     description:
-        "같은 프로젝트의 Git HEAD와 작업 트리의 저장 문서·컴포넌트 원본 변경을 페이지로 읽습니다",
+        "같은 프로젝트의 Git HEAD와 작업 트리의 저장 문서·컴포넌트 원본 변경을 페이지로 읽습니다. Flow 변경은 그 뒤에 caller·call·outcome·property 위치와 함께 이어집니다",
     input_schema: concat!(
         r#"{"type":"object","additionalProperties":false,"properties":{"base":{"type":"string","enum":["HEAD"]},"#,
         page_args!(),
@@ -320,7 +320,7 @@ pub const GIT_STATUS: ToolDef = ToolDef {
     name: "git.status",
     title: "Git status",
     description:
-        "작업 트리의 원본 단위 상태와 semantic 변경 한 페이지를 읽습니다(index를 바꾸지 않음)",
+        "작업 트리의 원본 단위 상태와 semantic 변경 한 페이지를 읽습니다(index를 바꾸지 않음). semantic.flows에는 Flow 변경의 caller·call·outcome·property 위치가 있습니다",
     input_schema: concat!(
         r#"{"type":"object","additionalProperties":false,"properties":{"#,
         page_args!(),
