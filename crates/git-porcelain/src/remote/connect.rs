@@ -16,7 +16,7 @@ use std::path::Path;
 use super::github::{classify_github_url, GitHubRepo, GitHubUrlCheck, GitHubUrlProblem};
 use super::{redacted_failure, RemoteError, RemoteUrl};
 use crate::runner::argv;
-use crate::trust::GatedGitRunner;
+use crate::trust::{GatedGitRunner, GatedRunError};
 
 /// 원격 refs 상태.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,11 +214,15 @@ pub fn is_valid_remote_name(name: &str) -> bool {
 ///
 /// 순서: GitHub URL 검증 → 이름 검증 → 기존 remote 이름 확인(있으면 덮어쓰지 않고
 /// [`ConnectError::RemoteNameTaken`]) → `ls-remote`(ref가 있으면 [`ConnectError::RemoteHasHistory`])
-/// → 등록. 실패한 단계 이후는 실행하지 않으며 Git config를 바꾸지 않습니다.
+/// → `authorized` → 등록. 실패한 단계 이후는 실행하지 않으며 Git config를 바꾸지 않습니다.
+///
+/// `authorized` runs after the network round trip, which can outlast the window or the trust that allowed the request.
+/// When it returns `false`, nothing is written.
 pub fn connect_empty_github_remote(
     git: &GatedGitRunner,
     worktree: &Path,
     request: &ConnectRemoteRequest,
+    authorized: impl FnOnce() -> bool,
 ) -> Result<ConnectedRemote, ConnectError> {
     let repo = require_github(&request.url)?;
     let name = request
@@ -236,6 +240,9 @@ pub fn connect_empty_github_remote(
     {
         return Err(ConnectError::RemoteHasHistory { ref_count });
     }
+    if !authorized() {
+        return Err(RemoteError::Gate(GatedRunError::ProjectNotTrusted).into());
+    }
     let output = git
         .run(
             &argv(["remote", "add", "--", name.as_str(), request.url.expose()]),
@@ -246,4 +253,65 @@ pub fn connect_empty_github_remote(
         return Err(ConnectError::Remote(redacted_failure(&output)));
     }
     Ok(ConnectedRemote { name, repo })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::GitFixture;
+
+    /// Only an empty, reachable repository may become `origin`, and an existing `origin` always stays.
+    #[test]
+    fn connects_only_an_empty_repository_and_never_replaces_origin() {
+        let fixture = GitFixture::with_system_git("connect")
+            .unwrap()
+            .expect("system Git");
+        let url = "https://github.com/stellar/design.git";
+        let point_at = |target: &str| {
+            let key = format!("url.{target}.insteadOf");
+            fixture.git(["config", &key, url]).unwrap();
+        };
+        let connect = |authorized: bool| {
+            let request = ConnectRemoteRequest {
+                name: None,
+                url: RemoteUrl::new(url),
+            };
+            connect_empty_github_remote(&fixture.gated(), fixture.work(), &request, || authorized)
+        };
+        let origin = || {
+            let output = fixture.git(["config", "--default", "", "remote.origin.url"]);
+            String::from_utf8(output.unwrap().stdout).unwrap()
+        };
+
+        let original = origin();
+        assert!(matches!(
+            connect(true),
+            Err(ConnectError::RemoteNameTaken { .. })
+        ));
+        assert_eq!(origin(), original);
+        fixture.git(["remote", "remove", "origin"]).unwrap();
+
+        let missing = fixture.root().join("missing.git");
+        point_at(missing.to_str().unwrap());
+        assert!(matches!(connect(true), Err(ConnectError::Remote(_))));
+        let key = format!("url.{}.insteadOf", missing.display());
+        fixture.git(["config", "--unset", &key]).unwrap();
+
+        point_at(fixture.bare().to_str().unwrap());
+        assert!(matches!(connect(false), Err(ConnectError::Remote(_))));
+        fixture.commit_all("first").unwrap();
+        let bare = fixture.bare().to_str().unwrap();
+        fixture.git(["push", "-q", bare, "HEAD:main"]).unwrap();
+        assert!(matches!(
+            connect(true),
+            Err(ConnectError::RemoteHasHistory { .. })
+        ));
+        assert_eq!(origin().trim(), "");
+
+        fixture
+            .git(["--git-dir", bare, "update-ref", "-d", "refs/heads/main"])
+            .unwrap();
+        connect(true).unwrap();
+        assert_eq!(origin().trim(), url);
+    }
 }

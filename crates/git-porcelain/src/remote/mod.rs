@@ -115,6 +115,13 @@ impl RemoteUrl {
         &self.0
     }
 
+    /// The address when it is a canonical GitHub URL, which carries no credentials, query or local path.
+    pub fn github_url(&self) -> Option<&str> {
+        github::classify_github_url(&self.0)
+            .is_github()
+            .then_some(self.0.as_str())
+    }
+
     /// userinfo를 가린 표시용 문자열.
     pub fn redacted(&self) -> String {
         redact_credentials(&self.0)

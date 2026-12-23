@@ -289,6 +289,18 @@ StellarStatus stellar_project_create(uint64_t handle, const uint8_t *path, size_
 StellarStatus stellar_project_clone(uint64_t handle, const uint8_t *url, size_t url_len, const uint8_t *target, size_t target_len, uint64_t *out_request);
 StellarStatus stellar_project_clone_cancel(uint64_t handle, uint64_t request);
 
+/* Git work of a window's trusted project. These calls wait for Git and the network: call them from a worker thread.
+ * output receives UTF-8 JSON without a NUL terminator and out_len its length. capacity must be at least
+ * STELLAR_GIT_RESULT_MAX. A smaller buffer returns BUFFER_TOO_SMALL before anything runs. A refusal returns
+ * INVALID_ARGUMENT with its reason in stellar_last_error. */
+#define STELLAR_GIT_RESULT_MAX 4096
+/* {"connected":bool,"url":string|null}. Reads local settings only. url is null when origin is not a plain GitHub
+ * address or when fetch and push use different addresses. */
+StellarStatus stellar_window_git_origin(uint64_t handle, uint64_t session, uint8_t *output, size_t capacity, size_t *out_len);
+/* Adds an empty GitHub repository (HTTPS or SSH URL without credentials) as origin and returns the same
+ * JSON. Refuses a repository with history and never replaces an existing origin. */
+StellarStatus stellar_window_git_connect(uint64_t handle, uint64_t session, const uint8_t *url, size_t url_len, uint8_t *output, size_t capacity, size_t *out_len);
+
 /* 창의 컴포넌트 원본을 worker에서 다시 읽고 완료 WINDOW_VIEW_CHANGED를 보냅니다. 신뢰와 무관하게 읽고(신뢰하지
  * 않은 프로젝트는 프로젝트 밖 target 내용만 읽지 않음), 코어가 그 프로젝트의 원본 감시를 시작합니다. 이후 원본이
  * 바뀌면 요청 없는 WINDOW_VIEW_CHANGED(request 0)를 보냅니다. */
