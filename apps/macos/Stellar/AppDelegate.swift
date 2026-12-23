@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 앱 업데이트(XVI.9.5, ADR-0017). 구성이 완전한 빌드에서만 Sparkle updater를 시작합니다.
     private var updateController: AppUpdateController?
 
+    @MainActor
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApplication.shared.mainMenu = Self.makeMainMenu()
     }
@@ -65,10 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.window = window
     }
 
+    @MainActor
     private static func makeMainMenu() -> NSMenu {
         let mainMenu = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        SkillMenu.add(to: appMenu)
+        appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: String(localized: "Quit Stellar", comment: "App menu item"),
             action: #selector(NSApplication.terminate(_:)),
