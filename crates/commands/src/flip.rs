@@ -33,7 +33,7 @@ pub enum FlipAxis {
 }
 
 impl FlipAxis {
-    /// 명령 ID(`docs/design/ui/tools_menus.md`의 이름 규칙, 지금은 계획서 문구).
+    /// 명령 ID입니다. 문구는 구현 계획서를 따릅니다.
     pub fn command_id(self) -> &'static str {
         match self {
             FlipAxis::Horizontal => "object.flip_horizontal",

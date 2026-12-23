@@ -31,7 +31,10 @@ If the documentation and the code disagree, the code takes precedence.
   (`[[bin]] name = "stellar"` in `tools/stellar-cli/Cargo.toml`).
 - The table below and `stellar --help` list the current commands. The read-only `export-web` command produces HTML and CSS
   for fixed Free Frames, Fragments and Rectangles in a specified View.
-  `apply`, `migrate` and `text-source` support write operations.
+  These commands can write: `apply`, `migrate`, `flow-source put`, `component-source` except `check`, `text-source` `export`, `export-project` and `adopt`,
+  `css paste`, `style-defaults set`, `git` `stage`, `unstage` and `commit`, `library`, `cache`, `assets`, `diagnostics` `export`, `consent` and `enqueue`,
+  `merge-driver`, and any command given an output path (`--output` or `--out-dir`).
+  Commands that open a saved project, including read-only ones, first recover a save that was interrupted.
 - The CLI runs without the app. Its [direct dependencies](../../tools/stellar-cli/Cargo.toml "Build settings and dependencies of the CLI package") are the internal crates `stellar-ops` and `stellar-diagnostics`.
 - Each command writes a single line of JSON to stdout (schema `stellar-cli/result` v1) and human-readable diagnostics to stderr.
   Only help uses plain text on stdout. Usage errors go exclusively to stderr.
@@ -63,22 +66,45 @@ Run `stellar --help` to see command-specific options.
 | `help` | `--help`, `-h` | None | Plain-text help on stdout, exit code 0 |
 | `version` | `--version`, `-V` | None | JSON result on stdout |
 | `inspect` | None | `<path> [--structure]` | Project inspection, structure and revision |
-| `query` | None | `<path> <target>` | Queries for project, tree, node, tokens, components and individual definitions by component ID |
+| `query` | None | `<path> <target>`, `<design-folder> --source-span <node-id>` | Queries for project, tree, node, tokens, components and individual definitions by component ID. `--source-span` [finds the source lines of a node](#query-source-span "File and line range of a node in the text source"). |
 | `validate` | None | `<path>` | Validation of saved documents |
+| `diagnose` | None | `<path> [--kind <kind>]... [--severity info\|warning\|error] [--document <id>\|--project] [--source <id>] [--limit <n>] [--cursor <c>]` | One page of integrity diagnostics, filtered by kind, minimum severity, document or source. Finding diagnostics still exits with 0. |
 | `semantic-diff` | None | `<base> <target>` | Semantic differences |
 | `semantic-merge` | None | `<base> <ours> <theirs>` | In-memory merge and conflicts |
 | `migrate` | None | `<path> [--check]` | Schema migration or migration check |
 | `diff-summary` | None | `<base> <target> [--output <file>] [--include-content]` | Summary artifact |
 | `ci` | None | `<path>` | Lockfile, document and migration checks |
 | `apply` | None | `<path> <input-file or -> [--dry-run]` | Transaction validation followed by a save or a diff |
+| `css` | None | `copy <path> <document-id> <node-id>`, `paste <path> <document-id> <node-id,...> <input-file or -> [--dry-run]` | Copy node properties as CSS longhand declarations, or paste declarations in one transaction. Rejected declarations are skipped with a reason. |
+| `style-defaults` | None | `list <path>`, `show <path> [<set>]`, `set <path> <set> [--base <revision>] [--dry-run]`, `resolve <path> <document-id> <node-id>` | List default sets, show their values, change the active set in `stellar.yaml`, or show where a node's layout values come from |
+| `context` | None | `<path> <document-id> [--node <node-id> [--instances <id,...>]]` | Component Context declarations and diagnostics. `--node` adds the values resolved at that node. |
+| `guides` | None | `<path> <document-id> [--node <Frame-id>]` | Frame guides and layout grids, View variables and Variants. `--node` limits the output to one Frame. |
 | `flow-source` | None | `list <project>`, `show <project> <id>`, `put <project> <source> [expected-hash]` | [Read and save a Flow before creating screens](#flow-source "Check the saved hash and preserve undecided copy") |
-| `component-source` | None | `create <folder> <name> <id> <root-id>`, `check <folder>`, `resize <file> <source-hash> <width> <height>`, `set-fill <file> <source-hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <file> <source-hash> <parent-id> <new-id> <name> <width> <height>` | Create per-component files, reassemble the library, change root Frame size or fill, or add a nested Free Frame. See [Component source format](../spec/component-source-v1.md "Component file layout and editing rules"). |
-| `text-source` | None | `export <project> <new-file>`, `check <file>` | Create a single-View text source or check it read-only. See [Syntax and coverage](../spec/text-view-source-v1.md "Single-View syntax and limitations"). |
+| `component-source` | None | `create <folder> <name> <id> <root-id>`, `check <folder>`, `resize <file> <source-hash> <width> <height>`, `set-fill <file> <source-hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <file> <source-hash> <parent-id> <new-id> <name> <width> <height>`, `delete <file> <source-hash>` | Create per-component files, reassemble the library, change root Frame size or fill, add a nested Free Frame, or delete a definition together with its interface file. See [Component source format](../spec/component-source-v1.md "Component file layout and editing rules"). |
+| `text-source` | None | `export <project> <new-file>`, `check <file>`, `export-project <project> <new-design-folder>`, `check-project <design-folder>`, `adopt <project>` | Create a single-View text source or check it read-only. See [Syntax and coverage](../spec/text-view-source-v1.md "Single-View syntax and limitations"). `export-project` and `check-project` do the same for the multi-file source of a whole project. `adopt` converts a chunk project without a text source to one under `design/`. |
+| `git` | None | `status <path> [--cursor <c>] [--limit <n>]`, `stage\|unstage <path> <target>... [--with <target>]...`, `commit <path> -m <message>` | Git status, staging and commits by semantic unit, in trusted projects only. Required companion changes are reported, not added automatically. There is no push. |
+| `library` | None | `add <path> <name> <repository> (--tag\|--branch\|--commit) <value> [--component <id>]...`, `update <path> <name> [(--tag\|--branch\|--commit) <value>] [--allow-orphans] [--dry-run]`, `fetch <path>`, `import <path> <name> <component-id>... [--remove]` | Add or update an external library dependency, download locked libraries to the shared cache, or save external component references in `stellar.yaml` |
+| `cache` | None | `status <project>`, `rebuild [--discard-cache-edits] <project>`, `gc <project>`, `migrate [--convert] <project>`, `clean-journal <project> [--all \| <transaction-id>...]` | Inspect, rebuild or clean up the local cache outside Git, or move an old layout into it. `status` also moves an old layout when a text source exists. `migrate --convert` first converts an old chunk project without a text source to one under `design/`, which plain `migrate` refuses to change. `clean-journal` lists preserved save transactions and deletes only the ones you name, or all with `--all`. |
+| `assets` | None | `gc <project> [--dry-run]`, `attributes <project>` | Remove unreferenced image records and expired asset files, or add the `.gitattributes` line that turns off line-ending conversion for assets |
+| `diagnostics` | None | `preview`, `export --output <file>`, `scan <file>`, `consent [show\|grant\|decline\|revoke]`, `enqueue`, `schema`, with optional `[--data-dir <directory>] [--project <path>]...` | Preview, export or scan local diagnostics, view or change telemetry consent, and queue a preview after consent. `schema` takes no options, `scan` rejects `--data-dir` and `consent` rejects `--project`. Nothing is sent over the network. |
+| `merge-driver` | None | `<%O> <%A> <%B> <%P>`, `install <project>`, `resolve <project> [--resolve <number>=<action>]... [--apply]` | Run as a Git merge driver, register the driver for a trusted project, or show and resolve semantic conflicts. When the driver finds semantic conflicts, it also writes a JSON record under `.stellar/merge/`, outside Git, and removes it after a later successful merge of the same file. `resolve` writes only with `--apply` and never continues the merge or commits. |
 | `export-web` | `export web` | `<path> <document-id> <View-id> [--frame <Frame-id>]` | HTML and CSS for fixed Free Frames and Rectangles, revision and diagnostics. `--frame` limits the export to one Frame subtree in the View. |
+| `export-styles` | `export styles` | `<path> <document-id> <View-id> [--frame <Frame-id>] [--target web\|react-native]` | Layout styles as CSS rules and declarations for `web`, or a StyleSheet module for `react-native` |
 | `render` | `export png`, `export svg` | `<path> <document-id> <View-id> --output <file> [--format png\|svg] [options]` | Write a saved View to a PNG or SVG file. See [Render images and export files](#render-images-and-export-files "Render formats and output options"). |
 | `export` | None | `png\|svg\|web\|styles\|swiftui\|appkit\|compose <path> <document-id> <View-id> [options]` | Export subcommands. Use `--out-dir` to write generated code to files. |
 
 Running `stellar` alone or specifying an unknown command produces a usage error (64).
+
+<a id="query-source-span"></a>
+
+To find where a node is written in the text source, pass the project's `design` folder and the node ID.
+
+```sh
+stellar query /path/to/project/design --source-span NODE_UUID
+```
+
+The `result` contains `node`, `file` (relative to the `design` folder), `start_line` and `end_line`.
+If the text source has no such node, the command returns `source-span-not-found` (66).
 
 The `commands` array in `apply` accepts `set-frame-size` (`node`, `width`, `height`) for Frame dimensions as JSON numbers and
 `set-frame-transform` (`node`, `a`, `b`, `c`, `d`, `tx`, `ty`) for a local transform.
@@ -245,7 +271,7 @@ It calls `stellar_project::probe::probe_project` ([IV.5.1 Project probe](../task
 | `manifest_schema_version` | The `schema_version` field in `stellar.yaml` |
 | `project` | `{"id", "name"}` |
 | `git_link` | `"directory"` or `"gitfile"` |
-| `target_profiles` | An array of `{"id", "platform", "minimum_os", "baseline"}` objects. Absent optional fields are `null`. |
+| `target_profiles` | An array of objects with `id`, `platform`, `minimum_os`, `baseline`, `legacy`, `default`, `profile_schema_version`, `registry_version`, `apple_platform`, `api_level`, `ui_system_version` and `capability_set_version`. `legacy` and `default` are booleans. Absent optional fields are `null`. |
 | `dependencies` | An array of `{"name", "source", "version"}` objects |
 
 The JSON on stdout omits the input path, each dependency’s `repository` URL and its `library_id`.
@@ -340,7 +366,7 @@ Omit `document` to check the entire project for this session or specify a docume
 Parse `result.content[0].text` as JSON. The `valid`, `errors` and `warnings` fields cover the entire check.
 Each entry in `items` gives a document ID, severity, diagnostic code and message for the current page.
 Unresolved references are warnings. If `next_cursor` is a string, pass it as `arguments.cursor` in the next call for the same target.
-The page size defaults to 500 entries, with a maximum of 2,000 entries and a JSON size limit of 512 KiB.
+The page size defaults to 200 entries, with a maximum of 1,000 entries and a JSON size limit of 393,216 bytes (384 KiB).
 Older cursors are rejected after a save or when a new check finds different results. Start over from the first page.
 
 ### Compare Git HEAD with saved documents
@@ -357,7 +383,8 @@ In `result.content[0].text`, `base_commit` identifies the pinned HEAD commit, `r
 Each entry in `items` gives the target object, property path and before and after values or move positions.
 For a shared component change, `component` holds the definition ID and `document` is `null`.
 Pass `next_cursor` to the same tool as `arguments.cursor` for the next page. If the commit, storage generation or component files change, start over from the first page.
-Both inputs must have a `design/current` for the same project ID. At HEAD, the tool opens only definitions committed as regular files and rejects Git symlinks that would require resolving a target.
+Both sides must have the same project ID. HEAD must contain the committed text source under `design/`, or `design/current` in commits made before the text source.
+The working folder also needs its local cache. After a fresh clone, run `stellar cache rebuild <project>` first. At HEAD, the tool opens only definitions committed as regular files and rejects Git symlinks that would require resolving a target.
 
 ## Export fixed Frames from a View as HTML and CSS
 
@@ -380,7 +407,7 @@ Save first and specify the document and View IDs. Export does not read the unsav
 Unsupported input returns a diagnostic with the node ID, exit code 1 and `html: null`. This includes Text, layout references, Frame modifiers, other Rectangle modifiers (including Stroke),
 Ellipse, Line, Polygon, Path, Image, path clips, unresolvable records or profiles and values outside the supported numeric range.
 The export preserves color declarations and separately warns about browser compositing of partially transparent colors.
-The value of `result.format` is `fixed-free-frame-html`. See the [specification](../spec/web-frame-export.md "Output and errors for fixed Frame export") for other output and error contracts.
+The value of `result.format` is `fixed-free-frame-html` or `css-layout-html`. See the [specification](../spec/web-frame-export.md "Output and errors for fixed Frame export") for other output and error contracts.
 For images and file output, see [Render images and export files](#render-images-and-export-files "Image output commands and options").
 
 Browser appearance has no automated check. Follow the manual verification procedure in the specification.
@@ -454,14 +481,17 @@ Every key always appears in the order below. The schema rejects extra keys (`add
 | `ok` | `true` on success |
 | `exit_code` | Process exit code |
 | `exit_name` | Stable name of the exit code (see the table below) |
-| `result` | Command-specific result object, or `null` on failure |
+| `result` | Command-specific result object. On failure it is `null`, unless the command returns evidence for its verdict, such as `validate`, `ci`, `semantic-merge` or `export-web` |
 | `error` | `{"code", "message"}`, or `null` on success |
 | `diagnostics` | Array of `{"severity", "code", "message"}` objects. May be empty |
 
 - `severity` is one of `"error"`, `"warning"` or `"info"`.
 - `error.code` and `diagnostics[].code` are stable kebab-case codes. The human-readable `message`
-  contains no paths.
-- Successful `version` and `inspect` commands currently produce no diagnostics.
+  does not contain the input path. It can name a file inside the project, such as a text source file with its line and column.
+  A file system error while recovering an interrupted save can include the full path of the file.
+- A `result` can contain the output location you passed (`path`, `out_dir`) and the file names a command reports, some of them
+  as absolute paths. Check it before sharing.
+- Successful `version` and `inspect` commands currently produce no diagnostics. `inspect --structure` can report problems found while opening the project.
 
 ## Exit codes
 
@@ -471,19 +501,19 @@ or reuse it for another purpose. The `exit_codes_are_golden` test pins the value
 
 | Code | `exit_name` | Help description | When current commands return it |
 |---|---|---|---|
-| 0 | `ok` | Success | Successful `help`, `version` or `inspect` |
-| 1 | `failure` | Domain failure, such as a validation diagnostic | `inspect` receives a non-directory path, or `stellar.yaml` or `.git` is missing |
-| 64 | `usage` | Usage error | Missing command, unknown command or option, wrong argument count or a non-UTF-8 argument |
-| 65 | `dataerr` | Invalid input data format | `inspect` encounters invalid or disallowed YAML syntax, a schema error or a non-UTF-8 `stellar.yaml` |
-| 66 | `noinput` | Missing or unreadable input | The path passed to `inspect` does not exist |
-| 69 | `unavailable` | Required functionality unavailable | Currently unused |
-| 70 | `software` | Internal error | Unused by current command paths. The executable falls back to this value when converting an out-of-range code to an exit byte |
-| 73 | `cantcreat` | Cannot create output | Only for I/O errors of kind `AlreadyExists` |
-| 74 | `ioerr` | I/O error | Failed write to stdout or unclassified I/O error |
-| 75 | `tempfail` | Temporary failure, retry allowed | Only for I/O errors of kind `Interrupted`, `WouldBlock` or `TimedOut` |
+| 0 | `ok` | Success | The command succeeded. `diagnose` returns 0 even when it reports diagnostics |
+| 1 | `failure` | Domain failure, such as a validation diagnostic | The command ran, but the verdict or requested change failed: not a Stellar project root, validation errors, merge conflicts, failed `ci`, a rejected `apply`, or an export or render that could not be completed |
+| 64 | `usage` | Usage error | Missing command, unknown command or option, wrong argument count or format, or a non-UTF-8 argument |
+| 65 | `dataerr` | Invalid input data format | Invalid input content, such as `apply` JSON, CSS declarations or `component-source` values, unreadable or inconsistent project data, base revision mismatch, another write during `apply`, an invalid or stale cursor in `query tree`, or a stale cursor in `diagnose` |
+| 66 | `noinput` | Missing or unreadable input | The path, saved project, document, View, node or component does not exist |
+| 69 | `unavailable` | Required functionality unavailable | Git or a library is unavailable, another save is in progress when the project is opened, the text source cannot represent the project, `merge-driver` does not support the file, or `diagnostics` cannot find the user data folder |
+| 70 | `software` | Internal error | Internal processing failure, such as a projection, merge or PNG render error. The executable also falls back to this value when converting an out-of-range code to an exit byte |
+| 73 | `cantcreat` | Cannot create output | The output or project could not be created or saved, including I/O errors of kind `AlreadyExists` |
+| 74 | `ioerr` | I/O error | Failed write to stdout or another I/O error |
+| 75 | `tempfail` | Temporary failure, retry allowed | Save lock busy, text source or Git index changed during the command, library fetch failed, stale `git status` cursor, full `diagnostics` queue, or an I/O error of kind `Interrupted`, `WouldBlock` or `TimedOut` |
 | 76 | `protocol` | Protocol error | Currently unused |
-| 77 | `noperm` | Insufficient permissions | `inspect` lacks permission to access the path or `stellar.yaml` |
-| 78 | `config` | Configuration error | Currently unused |
+| 77 | `noperm` | Insufficient permissions | No permission to access a file, the project is not trusted, or `diagnostics enqueue` has no consent |
+| 78 | `config` | Configuration error | The user data folder for save locks, the Git identity or the library cache is not available |
 
 `ExitStatus::from_io_kind` maps I/O errors to exit codes as follows.
 
@@ -820,7 +850,7 @@ The output policy remains unchanged. stdout carries only JSON results and stderr
   writing. CLI dry runs and app saves without changes require no lock. The lockfile lives in the OS user's
   data directory outside the project and Git ([XXIV.4.5 Write lock](../task-reports/XXIV.4.5.md "Cross-process save locking")).
 - Recording the writer kind in generation metadata remains pending under [XXIV.4.4 Applying edits](../task-reports/XXIV.4.4.md "Validating, saving and previewing edit requests").
-- Merge driver mode writes only to temporary paths supplied by Git, so save locks and checks for a running app do not apply.
+- Merge driver mode writes merge results only to the temporary path supplied by Git and conflict records only under `.stellar/merge/`, so save locks and checks for a running app do not apply.
 - L1 can write while the app has the same project open. If the CLI saves first, an app still on the old generation
   gets a stale-generation failure when saving. Semantic reconciliation of external generations is follow-up work for [XXIV.4.6 External changes](../task-reports/XXIV.4.6.md "Reconciling CLI saves with the open app").
 - If a change overlaps an agent lease, the agent session ends without automatic rollback. L1 writes receive no
@@ -829,7 +859,7 @@ The output policy remains unchanged. stdout carries only JSON results and stderr
 ### Planned exit code meanings
 
 The exit codes and names follow [XXIV.1.2 Exit codes](../task-reports/XXIV.1.2.md "Exit codes and the JSON output contract"). The draft of [ADR-0005 §2 CLI](../adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "Initial proposal for command exit codes")
-adds the following meanings for future commands.
+proposed the following meanings. Current commands already return every code in this table except 76. See [Exit codes](#exit-codes "When current commands return each code") for when they do.
 
 | Code | Planned meaning |
 |---|---|

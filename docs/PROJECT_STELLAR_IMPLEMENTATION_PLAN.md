@@ -153,8 +153,7 @@ docs/
 └─ status/
 
 planning/
-├─ task-status.yaml
-└─ milestones.yaml
+└─ task-status.yaml
 
 rust-toolchain.toml
 Cargo.toml

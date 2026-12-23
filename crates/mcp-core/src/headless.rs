@@ -6,7 +6,9 @@
 //!   거부합니다.
 //! - 목록은 agent-protocol 정의에서 headless가 제공하는(`Availability::All`) 항목만 고릅니다. 쓰기 tool은
 //!   목록에 없고, 이름으로 불러도 모르는 tool입니다.
-//! - 프로젝트 파일을 만들거나 바꾸지 않습니다. ops의 dry-run·읽기 함수만 부릅니다.
+//! - 요청은 프로젝트를 편집하지 않고 ops의 dry-run·읽기 함수만 부릅니다. 다만 프로젝트를 열 때 중단된 저장을 마치거나
+//!   되돌리고 옛 저장 배치를 옮기거나 변환할 수 있습니다(`stellar_ops::snapshot`). 저장 복구는 `issues` 항목이 있는
+//!   응답에 나옵니다.
 mod comparison;
 mod components;
 mod context;

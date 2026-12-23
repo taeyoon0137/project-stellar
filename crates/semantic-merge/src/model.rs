@@ -76,8 +76,8 @@ pub enum ConflictKind {
     /// 한쪽이 ContextProvision을 지우고 다른 쪽이 그 provider 하위 트리에서 같은 key 소비를 추가(XXX.7.10, 아키텍처 §27.1).
     /// 대상 = provision 객체.
     ContextProvisionRemovedVsConsume = 11,
-    /// 한쪽이 ContextKey 값 타입을 바꾸고 다른 쪽이 그 key provision 값을 바꾸거나 provision을 추가(XXX.7.10). 대상 = key의
-    /// 값 타입 속성과 provision 값 속성(또는 추가된 provision 객체).
+    /// 한쪽이 ContextKey 값 타입을 바꾸고 다른 쪽이 그 key provision 값을 바꾸거나 provision을 추가(XXX.7.10). 대상 = key
+    /// 객체와 provision 값 속성(또는 추가된 provision 객체).
     ContextKeyTypeVsProvisionValue = 12,
 }
 

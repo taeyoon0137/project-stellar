@@ -2,7 +2,8 @@
 
 - 문서 종류: 규범(normative) 명세와 현재 구현 기록. 구현된 규칙을 코드에서 옮겨 적었습니다.
 - WBS: XXVIII.1.3
-- 기준 commit: `24728e3` 위의 구현(§2.5의 Text style 표는 `d966736` 구현에 맞춰 갱신). 이 문서의 모든 규칙은
+- 기준 commit: `24728e3` 위의 구현(§2.5의 Text style 표는 `d966736`, §3.2·§3.5~§3.7과 §6은
+  `e4ba248` 구현에 맞춰 갱신). 이 문서의 모든 규칙은
   근거로 적은 crate·module과 일치해야 합니다. 코드와 이 문서가 다르면 이 문서가 틀린 것이며, 문서를 고칩니다.
 - 공개 상태: 내부 명세입니다. 기술 아키텍처 §35의 공개 전 조건은 아직 충족되지 않았습니다.
 - 관련 문서: 저장 형식(chunk envelope·manifest·DocumentManifest·ViewTree 바깥 틀)은
@@ -46,8 +47,8 @@
   문서는 payload를 감싸는 node 레코드와 종류 분기(§2.3)만 정합니다.
 - 컴포넌트 library·token·asset record·expression AST·View Variant의 저장 형식. 기준 commit의 chunk model은
   이들을 저장하지 않습니다(§2.8).
-- Semantic Status 분류(HEAD→Index Staged, Index→WorkingTree Unstaged), 선택 Staging, conflict 해결.
-  구현되지 않았습니다(§7.6).
+- Semantic Status 분류(HEAD→Index Staged, Index→WorkingTree Unstaged), 선택 Staging, conflict 해결의 상세
+  규칙. 구현되어 있으며 §7.6이 구현 위치를 적습니다.
 - 성능 정책. 포맷 규칙이 아닙니다.
 
 ## 2. 문서 의미 레코드 (저장 계층)
@@ -373,6 +374,8 @@ map**으로 펼친 것입니다. 저장 형식이 아닙니다. diff·merge의 �
 | `0x0501` | Asset |
 | `0x0601` | ExpressionNode |
 | `0x0701` | Variant |
+| `0x0801` | ContextKey |
+| `0x0802` | ContextProvision |
 
 `ObjectKind::from_code`는 상위 byte가 `0x01`·`0x02`이면 하위 byte를 NodeKind·ModifierKind로 해석하고, 그 밖의
 code는 위 표와 정확히 같아야 합니다. 모르는 code(`0x0000`, `0x0100`, `0x01FF`, `0xFFFF` 등)는 `None`입니다.
@@ -433,6 +436,7 @@ code는 위 표와 정확히 같아야 합니다. 모르는 code(`0x0000`, `0x01
 
 | key | 이름 | 근거 |
 |---|---|---|
+| `0x0010`~`0x0025` | node 공통 layout item longhand(아래 목록) | `document::layout_record::keys` |
 | `0x0101` | 이전 Frame 크기 묶음(기존 snapshot·명령 읽기) | `document::frame::keys::SIZE` |
 | `0x0102` | frame transform | `TRANSFORM` |
 | `0x0103` | frame clipping | `CLIPPING` |
@@ -446,7 +450,21 @@ code는 위 표와 정확히 같아야 합니다. 모르는 code(`0x0000`, `0x01
 | `0x010b` | Frame border-top-right-radius | `BORDER_TOP_RIGHT_RADIUS` |
 | `0x010c` | Frame border-bottom-right-radius | `BORDER_BOTTOM_RIGHT_RADIUS` |
 | `0x010d` | Frame border-bottom-left-radius | `BORDER_BOTTOM_LEFT_RADIUS` |
-| `0x0601` | image asset 참조 | `document::image::IMAGE_PROP_ASSET` |
+| `0x0110`~`0x0121` | Frame layout container longhand(아래 목록) | `document::layout_record::frame_keys` |
+| `0x0301`, `0x0302` | 도형 width, height(Rectangle·Ellipse·Polygon) | `document::payload_metadata::shape_keys::WIDTH`, `HEIGHT` |
+| `0x0303`, `0x0304`, `0x0305`, `0x0306` | Rectangle 좌상·우상·우하·좌하 반경 | `BORDER_TOP_LEFT_RADIUS`, `BORDER_TOP_RIGHT_RADIUS`, `BORDER_BOTTOM_RIGHT_RADIUS`, `BORDER_BOTTOM_LEFT_RADIUS` |
+| `0x0307`, `0x0308`, `0x0309`, `0x030a` | Line 시작점 x·y, 끝점 x·y | `X1`, `Y1`, `X2`, `Y2` |
+| `0x030b` | Line cap(`LINE_CAP`) | `STROKE_LINECAP` |
+| `0x030c`, `0x030d`, `0x030e` | Polygon 변 수, 회전, 모서리 반경(`POLYGON_SIDES`, `POLYGON_ROTATION`, `POLYGON_CORNER_RADIUS`) | 같은 이름 |
+| `0x0401` | Path payload(`PATH_DATA`) | `document::payload_metadata::path_keys::PATH_DATA` |
+| `0x0501` | Text payload(`TEXT_PAYLOAD`) | `document::payload_metadata::text_keys::TEXT_CONTENT` |
+| `0x0510`~`0x0516` | 문서 typography의 font-family, font-size, font-weight, font-style, font-stretch, line-height, letter-spacing | `document::text_styles::keys::LONGHANDS` |
+| `0x0601` | image asset 참조(`IMAGE_ASSET`) | `document::image::IMAGE_PROP_ASSET` |
+| `0x0602`, `0x0603` | image width, height | `document::payload_metadata::image_keys::WIDTH`, `HEIGHT` |
+| `0x0604` | image fit(`IMAGE_FIT`) | `OBJECT_FIT` |
+| `0x0605` | image sampling(`IMAGE_SAMPLING`) | `IMAGE_RENDERING` |
+| `0x0606` | image crop(`IMAGE_CROP`) | `IMAGE_CROP` |
+| `0x0607` | image 색공간 override(`IMAGE_COLOR_SPACE`) | `IMAGE_COLOR_SPACE` |
 | `0x0A01` | instance 정의 참조 | `document::component::instance::keys::COMPONENT_REF` |
 | `0x0A02` | instance Property override | `PROPERTY_OVERRIDES` |
 | `0x0A03` | instance Slot override | `SLOT_OVERRIDES` |
@@ -458,47 +476,64 @@ code는 위 표와 정확히 같아야 합니다. 모르는 code(`0x0000`, `0x01
 | `0x1051`, `0x1061` | mask source, clip source | `MASK_SOURCE`, `CLIP_SOURCE` |
 | `0x1071` | fill color | `FILL_COLOR` |
 | `0x1081`, `0x1082` | stroke color, width | `STROKE_COLOR`, `STROKE_WIDTH` |
-| `0x1091`, `0x1092`, `0x1093` | shadow color, offset, blur | `SHADOW_COLOR`, `SHADOW_OFFSET`, `SHADOW_BLUR` |
+| `0x1091`, `0x1093` | shadow color, blur | `SHADOW_COLOR`, `SHADOW_BLUR` |
+| `0x1092` | 이전 shadow offset 묶음(기존 snapshot·명령 읽기) | `SHADOW_OFFSET` |
+| `0x1094`, `0x1095` | shadow offset x, y | `SHADOW_OFFSET_X`, `SHADOW_OFFSET_Y` |
 | `0x10A1` | blur radius | `BLUR_RADIUS` |
 | `0x10B1` | blend mode | `BLEND_MODE` |
 | `0x10C1` | opacity value | `OPACITY_VALUE` |
 
+layout item longhand: `0x0010` position, `0x0011` box-sizing, `0x0012` top, `0x0013` right, `0x0014` bottom, `0x0015` left, `0x0016` width, `0x0017` height, `0x0018` min-width, `0x0019` min-height, `0x001a` max-width, `0x001b` max-height, `0x001c` aspect-ratio, `0x001d` flex-grow, `0x001e` flex-shrink, `0x001f` flex-basis, `0x0020` align-self, `0x0021` justify-self, `0x0022` grid-column-start, `0x0023` grid-column-end, `0x0024` grid-row-start, `0x0025` grid-row-end.
+
+Frame layout container longhand: `0x0110` display, `0x0111` padding-top, `0x0112` padding-right, `0x0113` padding-bottom, `0x0114` padding-left, `0x0115` flex-direction, `0x0116` flex-wrap, `0x0117` justify-content, `0x0118` align-content, `0x0119` align-items, `0x011a` justify-items, `0x011b` row-gap, `0x011c` column-gap, `0x011d` grid-template-columns, `0x011e` grid-template-rows, `0x011f` grid-auto-columns, `0x0120` grid-auto-rows, `0x0121` grid-auto-flow.
+
 Frame의 네 반경은 각자 비음수 길이 하나를 가집니다. CLI와 MCP는 같은 Frame의 다른 모서리를
 서로 다른 속성 경로로 보고하며 semantic merge는 같은 모서리에 서로 다른 값을 쓴 경우만 충돌로
 처리합니다. 이전 `0x0106` snapshot과 명령·history는 좌상·우상·우하·좌하 순으로 읽습니다.
-묶음과 개별 경로가 혼합된 snapshot의 역변환은 거부합니다. 기존 View 및 컴포넌트 YAML의
-`corner_radius`는 한 줄에 네 값을 담으므로 일반 Git 줄 병합에서는 이 편집이 충돌할 수 있습니다.
+묶음과 개별 경로가 혼합된 snapshot의 역변환은 거부합니다. 지금 쓰는 View·컴포넌트 텍스트 원본은 모서리마다
+한 줄을 씁니다. 네 줄이 서로 붙어 있으므로, 일반 Git 줄 병합에서는 이웃한 두 모서리를 양쪽에서 하나씩 바꾼
+편집이 충돌할 수 있습니다. 읽기 전용인 이전 형식의 `corner_radius`는 한 줄에 네 값을 담습니다.
 
-snapshot 전용 key(`semantic-diff::keys`):
+snapshot 전용 key(`semantic-diff::keys`, Context key는 `semantic-diff::build::context`):
 
 | key | 상수 | key | 상수 |
 |---|---|---|---|
-| `0xE001` | `VISIBLE` | `0xE601` | `IMAGE_SIZE` |
-| `0xE002` | `LOCKED` | `0xE602` | `IMAGE_FIT` |
-| `0xE003` | `DISPLAY_NAME` | `0xE603` | `IMAGE_CROP` |
-| `0xE101` | `DOCUMENT_PAGES` | `0xE604` | `IMAGE_SAMPLING` |
-| `0xE102` | `PAGE_VIEWS` | `0xE605` | `IMAGE_COLOR_SPACE` |
-| `0xE103` | `VIEW_ROOT_FRAME` | `0xE701` | `COMPONENT_ROOT` |
-| `0xE201` | `PROJECT_METADATA` | `0xE702` | `COMPONENT_PROPERTIES` |
-| `0xE301` | `SHAPE_KIND` | `0xE703` | `COMPONENT_SLOTS` |
-| `0xE311` | `RECT_SIZE` | `0xE704` | `COMPONENT_LOCAL_TOKENS` |
-| `0xE312` | `RECT_CORNER_RADIUS` | `0xE711` | `SLOT_HOST` |
-| `0xE321` | `ELLIPSE_BOUNDS` | `0xE712` | `SLOT_ALLOWED_KINDS` |
-| `0xE331` | `LINE_START` | `0xE713` | `SLOT_MIN` |
-| `0xE332` | `LINE_END` | `0xE714` | `SLOT_MAX` |
-| `0xE333` | `LINE_CAP` | `0xE715` | `SLOT_DEFAULT_CONTENT` |
-| `0xE341` | `POLYGON_BOUNDS` | `0xE801` | `TOKEN_NAME` |
-| `0xE342` | `POLYGON_SIDES` | `0xE802` | `TOKEN_TYPE` |
-| `0xE343` | `POLYGON_ROTATION` | `0xE803` | `TOKEN_VALUE` |
-| `0xE344` | `POLYGON_CORNER_RADIUS` | `0xE804` | `TOKEN_EXPRESSION` |
-| `0xE401` | `PATH_DATA` | `0xE901` | `ASSET_CONTENT_HASH` |
-| `0xE402` | `TEXT_PAYLOAD` | `0xE902` | `ASSET_MEDIA_TYPE` |
-| | | `0xEA01` | `EXPR_PAYLOAD` |
-| | | `0xEA02` | `EXPR_CHILDREN` |
-| | | `0xEB01` | `VARIANT_PROPERTY_PATCH` |
-| | | `0xEB02` | `VARIANT_STRUCTURE_PATCH` |
-| | | `0xEB03` | `VARIANT_SLOT_CHANGE` |
+| `0xE001` | `VISIBLE` | `0xE704` | `COMPONENT_LOCAL_TOKENS` |
+| `0xE002` | `LOCKED` | `0xE705` | `COMPONENT_CONTEXT_REQUIREMENTS` |
+| `0xE003` | `DISPLAY_NAME` | `0xE711` | `SLOT_HOST` |
+| `0xE101` | `DOCUMENT_PAGES` | `0xE712` | `SLOT_ALLOWED_KINDS` |
+| `0xE102` | `PAGE_VIEWS` | `0xE713` | `SLOT_MIN` |
+| `0xE103` | `VIEW_ROOT_FRAME` | `0xE714` | `SLOT_MAX` |
+| `0xE104` | `TEXT_DEFAULT_TYPOGRAPHY` | `0xE715` | `SLOT_DEFAULT_CONTENT` |
+| `0xE105` | `TEXT_DEFAULT_FILL` | `0xE716` | `SLOT_CONTEXT_KEYS` |
+| `0xE106` | `TEXT_PARAGRAPH_STYLE` | `0xE801` | `TOKEN_NAME` |
+| `0xE107` | `TEXT_RUN_STYLE` | `0xE802` | `TOKEN_TYPE` |
+| `0xE108` | `TEXT_OPAQUE_TYPOGRAPHY` | `0xE803` | `TOKEN_VALUE` |
+| `0xE109` | `TEXT_FONT_ASSET` | `0xE804` | `TOKEN_EXPRESSION` |
+| `0xE10A` | `TEXT_STYLE_TYPOGRAPHY` | `0xE901` | `ASSET_CONTENT_HASH` |
+| `0xE10B` | `TEXT_STYLE_ALIGNMENT` | `0xE902` | `ASSET_MEDIA_TYPE` |
+| `0xE10C` | `TEXT_STYLE_WRAPPING` | `0xEA01` | `EXPR_PAYLOAD` |
+| `0xE10D` | `TEXT_STYLE_LINE_HEIGHT` | `0xEA02` | `EXPR_CHILDREN` |
+| `0xE10E` | `TEXT_STYLE_FILL` | `0xEB01` | `VARIANT_PROPERTY_PATCH` |
+| `0xE10F` | `TEXT_STYLE_LETTER_SPACING` | `0xEB02` | `VARIANT_STRUCTURE_PATCH` |
+| `0xE110` | `TEXT_STYLE_FEATURES` | `0xEB03` | `VARIANT_SLOT_CHANGE` |
+| `0xE111` | `TEXT_STYLE_VARIATIONS` | `0xEC01` | `CONTEXT_KEY_NAME` |
+| `0xE201` | `PROJECT_METADATA` | `0xEC02` | `CONTEXT_KEY_SCOPE` |
+| `0xE301` | `SHAPE_KIND` | `0xEC03` | `CONTEXT_KEY_TYPE` |
+| `0xE311` | `RECT_SIZE` | `0xEC04` | `CONTEXT_KEY_DEFAULT` |
+| `0xE312` | `RECT_CORNER_RADIUS` | `0xEC10` | `CONTEXT_PROVISION_VALUE` |
+| `0xE321` | `ELLIPSE_BOUNDS` | `0xEC11` | `CONTEXT_PROVISION_OWNER` |
+| `0xE331` | `LINE_START` | `0xEC12` | `CONTEXT_PROVISION_PROVIDER` |
+| `0xE332` | `LINE_END` | `0xEC13` | `CONTEXT_PROVISION_KEY` |
+| `0xE341` | `POLYGON_BOUNDS` | `0xED01` | `NODE_GUIDE` |
+| `0xE601` | `IMAGE_SIZE` | `0xED02` | `NODE_LAYOUT_GRIDS` |
+| `0xE701` | `COMPONENT_ROOT` | `0xED10` | `VIEW_VARIABLE` |
+| `0xE702` | `COMPONENT_PROPERTIES` | `0xED11` | `VARIANT_CONDITION` |
+| `0xE703` | `COMPONENT_SLOTS` | `0xED20` | `NODE_BINDING` |
 
+- `RECT_SIZE`, `RECT_CORNER_RADIUS`, `LINE_START`, `LINE_END`, `IMAGE_SIZE`는 상수만 남아 있고 builder는 쓰지 않습니다.
+  같은 값은 위 재사용 key의 경로별 속성으로 씁니다(`multi_value_fields_project_to_document_longhand_paths`).
+- `ELLIPSE_BOUNDS`와 `POLYGON_BOUNDS`는 이름과 달리 원점 (x, y)만 담습니다. 크기는 `0x0301`, `0x0302`입니다.
 - 모든 key는 서로 달라야 합니다(`keys_are_unique`). 전용 key는 `0xE000`~`0xEFFF` 안에 있어야 합니다
   (`snapshot_only_keys_stay_in_reserved_band`).
 - asset 참조 key 목록 `ASSET_REFERENCE_KEYS`는 `[0x0601]` 하나입니다. 경로의 첫 key가 이 목록에 있으면 asset
@@ -516,12 +551,14 @@ snapshot 전용 key(`semantic-diff::keys`):
 | `DocumentRecords` | Document, Page, View | Document | Page → 문서, View → page | 없음 |
 | `DocumentRecords` | scene Node | Document | 레코드 parent | 레코드 OrderKey |
 | `DocumentRecords` | Modifier(stack 항목마다) | Document | 소유 node | 항목 OrderKey |
+| `DocumentRecords` | Variant(View의 Variant마다) | Document | View | 없음 |
 | `ComponentLibrary` | Component, 정의 tree Node, ComponentSlot | 문서 라이브러리는 Component, 프로젝트 라이브러리는 ProjectComponent | 정의 Node만 레코드 parent | 정의 Node만 OrderKey |
 | `InstanceNode` | scene ComponentInstance Node | Document | 입력 parent | 입력 OrderKey |
 | `TokenEntry` | Token | 문서가 없으면 Project, 있으면 Document | 없음 | 없음 |
 | `AssetEntry` | Asset | Project | 없음 | 없음 |
 | `ExpressionNodeEntry` | ExpressionNode(AST node마다) | 문서가 없으면 Project, 있으면 Document | owner | 없음 |
 | `VariantEntry` | Variant | Document | owner | 없음 |
+| `ContextSet` | ContextKey, ContextProvision | Document | 없음 | 없음 |
 
 - 각 `add_*`는 원자적이어야 합니다. 같은 StableId가 이미 있거나 한 묶음 안에서 겹치면
   `SnapshotError::DuplicateObject`로 묶음 전체를 넣지 않습니다. 같은 경로 속성이 두 번이면
@@ -535,26 +572,43 @@ snapshot 전용 key(`semantic-diff::keys`):
 | Project | `[PROJECT_METADATA]` + Key(항목 이름) | Text(값) | 항목마다 |
 | Document | `DISPLAY_NAME` | Text | |
 | Document | `DOCUMENT_PAGES` | Ids(page id, 정의 순서) | |
+| Document | `TEXT_DEFAULT_TYPOGRAPHY`, `TEXT_DEFAULT_FILL` | Id(typography resource), Typed(Color) | 값이 있을 때 |
+| Document | `[0x0510]`~`[0x0516]` + Key(typography resource StableId) | Bytes(longhand 값) | 해석할 수 있는 typography마다 |
+| Document | `[TEXT_OPAQUE_TYPOGRAPHY]` + Key(typography resource StableId) | Bytes(원본) | 해석할 수 없는 typography마다 |
+| Document | `[TEXT_PARAGRAPH_STYLE]`, `[TEXT_RUN_STYLE]` + Index(style 번호) | Bool(true) | style마다 |
+| Document | `[TEXT_PARAGRAPH_STYLE, 필드]` + Index(style 번호) | `TEXT_STYLE_ALIGNMENT`·`TEXT_STYLE_WRAPPING` Uint, `TEXT_STYLE_LINE_HEIGHT` Bytes, `TEXT_STYLE_TYPOGRAPHY` Id | typography는 값이 있을 때 |
+| Document | `[TEXT_RUN_STYLE, 필드]` + Index(style 번호) | `TEXT_STYLE_TYPOGRAPHY` Id, `TEXT_STYLE_FILL` Typed(Color), `TEXT_STYLE_LETTER_SPACING`·`TEXT_STYLE_FEATURES`·`TEXT_STYLE_VARIATIONS` Bytes | 필드마다 값이 있을 때 |
+| Document | `[TEXT_FONT_ASSET]` + Key(글꼴 파일 hash) | Bytes(그 글꼴 하나만 담은 `DocumentTextStyles::encode`) | 글꼴마다 |
+| Document | `[COMPONENT_CONTEXT_REQUIREMENTS]` + Key(컴포넌트 StableId), `[SLOT_CONTEXT_KEYS]` + Key(Slot StableId) | Ids(ContextKey) | 목록이 있고 그 Component·Slot 객체가 snapshot에 없을 때 |
 | Page | `DISPLAY_NAME`, `PAGE_VIEWS` | Text, Ids(View id, 정의 순서) | |
 | View | `DISPLAY_NAME`, `VIEW_ROOT_FRAME` | Text, Id | |
+| View | `[VIEW_VARIABLE]` + Key(변수 StableId) | Bytes(변수 canonical bytes) | 변수마다 |
 | 모든 Node | `VISIBLE`, `LOCKED`, `DISPLAY_NAME` | Bool, Bool, Text | |
-| Frame | `frame::SIZE` | Floats[width, height] | |
+| 문서 Node | layout longhand key(§3.5) | Text(정규 CSS 값) | 명시한 longhand마다 |
+| 문서 Node | `[NODE_BINDING]` + Key(binding StableId) | Bytes(`BindingRecord::encode`) | 이 node가 target인 binding마다 |
+| 문서 Node | `[NODE_GUIDE]` + Key(가이드 StableId) | Text(가이드 한 줄) | 가이드마다 |
+| 문서 Node | `NODE_LAYOUT_GRIDS` | Text(그리드 줄을 줄바꿈으로 이은 값) | 그리드가 있을 때 |
+| Frame | `frame::WIDTH`, `frame::HEIGHT` | 각각 Floats[값] | |
 | Frame | `frame::TRANSFORM` | Floats[a, b, c, d, tx, ty] | |
 | Frame | `frame::CLIPPING` | Uint(0 disabled, 1 frame bounds) 또는 Id(clip path node) | |
 | Frame | `frame::BACKGROUND` | Typed(Color) | 배경이 있을 때 |
 | Frame | `[frame::BORDER]` + Index(0), Index(1) | Typed(Color), Floats[thickness] | border가 있을 때 |
-| Frame | `frame::CORNER_RADIUS` | Floats[tl, tr, br, bl] | |
+| Frame | `frame::BORDER_TOP_LEFT_RADIUS`, `BORDER_TOP_RIGHT_RADIUS`, `BORDER_BOTTOM_RIGHT_RADIUS`, `BORDER_BOTTOM_LEFT_RADIUS` | 각각 Floats[반경] | |
 | Frame | `frame::LAYOUT_MODE` | Id | layout mode가 있을 때 |
 | Fragment | 없음 | — | |
 | Shape | `SHAPE_KIND` | Uint(`ShapeKind::tag`) | |
-| Shape Rectangle | `RECT_SIZE`, `RECT_CORNER_RADIUS` | Floats[w, h], Floats[tl, tr, br, bl] | |
-| Shape Ellipse | `ELLIPSE_BOUNDS` | Floats[x, y, w, h] | |
-| Shape Line | `LINE_START`, `LINE_END`, `LINE_CAP` | Floats[x, y], Floats[x, y], Uint(0 butt, 1 round, 2 square) | |
-| Shape Polygon | `POLYGON_BOUNDS`, `POLYGON_SIDES`, `POLYGON_ROTATION`, `POLYGON_CORNER_RADIUS` | Floats[x, y, w, h], Uint, Floats[도], Floats[r] | |
+| Shape Rectangle | `shape_keys::WIDTH`, `HEIGHT` | 각각 Floats[값] | |
+| Shape Rectangle | `shape_keys::BORDER_TOP_LEFT_RADIUS`, `BORDER_TOP_RIGHT_RADIUS`, `BORDER_BOTTOM_RIGHT_RADIUS`, `BORDER_BOTTOM_LEFT_RADIUS` | 각각 Floats[반경] | |
+| Shape Ellipse | `shape_keys::WIDTH`, `HEIGHT`, `ELLIPSE_BOUNDS` | Floats[값], Floats[값], Floats[x, y] | |
+| Shape Line | `shape_keys::X1`, `Y1`, `X2`, `Y2` | 각각 Floats[값] | |
+| Shape Line | `LINE_CAP` | Uint(0 butt, 1 round, 2 square) | |
+| Shape Polygon | `shape_keys::WIDTH`, `HEIGHT`, `POLYGON_BOUNDS` | Floats[값], Floats[값], Floats[x, y] | |
+| Shape Polygon | `POLYGON_SIDES`, `POLYGON_ROTATION`, `POLYGON_CORNER_RADIUS` | Uint, Floats[도], Floats[r] | |
 | Path | `PATH_DATA` | Bytes(payload 전체 encoding) | |
 | Text | `TEXT_PAYLOAD` | Bytes(payload 전체 encoding) | |
 | Image | `IMAGE_ASSET`(`0x0601`) | Id(asset) | |
-| Image | `IMAGE_SIZE`, `IMAGE_FIT`, `IMAGE_CROP`, `IMAGE_SAMPLING` | Floats[w, h], Uint(0 fill, 1 contain, 2 cover, 3 none), Floats[4], Uint(0 linear, 1 nearest) | |
+| Image | `image_keys::WIDTH`, `HEIGHT` | 각각 Floats[값] | |
+| Image | `IMAGE_FIT`, `IMAGE_CROP`, `IMAGE_SAMPLING` | Uint(0 fill, 1 contain, 2 cover, 3 none), Floats[4], Uint(0 linear, 1 nearest) | |
 | Image | `IMAGE_COLOR_SPACE` | Uint(`ColorSpace::tag`) | override가 있을 때 |
 | ComponentInstance | `instance::COMPONENT_REF` | Id(정의) | |
 | ComponentInstance | `[instance::PROPERTY_OVERRIDES]` + Key(override segment) | Typed(override 값) | override마다 |
@@ -563,9 +617,11 @@ snapshot 전용 key(`semantic-diff::keys`):
 | Modifier | kind별 key(§3.5 재사용 key) | Floats·Uint·Ids·Id·Typed(Color) | payload 필드마다 |
 | Component | `DISPLAY_NAME`, `COMPONENT_ROOT` | Text, Id | |
 | Component | `COMPONENT_PROPERTIES`, `COMPONENT_SLOTS`, `COMPONENT_LOCAL_TOKENS` | Ids(정의 순서) | |
+| Component | `COMPONENT_CONTEXT_REQUIREMENTS` | Ids(ContextKey) | requirement가 있을 때 |
 | ComponentSlot | `SLOT_HOST`, `SLOT_MIN`, `SLOT_DEFAULT_CONTENT` | Id, Uint, Ids | |
 | ComponentSlot | `SLOT_ALLOWED_KINDS` | Bytes(NodeKind `u16` LE, 오름차순) | |
 | ComponentSlot | `SLOT_MAX` | Uint | 상한이 있을 때 |
+| ComponentSlot | `SLOT_CONTEXT_KEYS` | Ids(ContextKey) | 공개한 key가 있을 때 |
 | Token | `TOKEN_NAME`, `TOKEN_TYPE` | Text, Uint | |
 | Token | `TOKEN_VALUE` / `TOKEN_EXPRESSION` | Typed / Id(AST root) | 있을 때 |
 | Asset | `ASSET_CONTENT_HASH`, `ASSET_MEDIA_TYPE` | Bytes, Text | |
@@ -574,6 +630,9 @@ snapshot 전용 key(`semantic-diff::keys`):
 | Variant | `[VARIANT_PROPERTY_PATCH]` + Key(대상 경로 `to_canonical_bytes`의 소문자 hex) | Typed | patch마다 |
 | Variant | `[VARIANT_STRUCTURE_PATCH]` + Key(node StableId) | Bytes(그 항목 하나만 담은 `VariantOverrideSet::encode`) | patch마다 |
 | Variant | `[VARIANT_SLOT_CHANGE]` + Key(`인스턴스 StableId/slot StableId`) | Bytes(그 항목 하나만 담은 `VariantOverrideSet::encode`) | slot change마다 |
+| Variant | `VARIANT_CONDITION` | Bytes(조건 canonical bytes) | `DocumentRecords`에서 만든 Variant |
+| ContextKey | `CONTEXT_KEY_NAME`, `CONTEXT_KEY_SCOPE`, `CONTEXT_KEY_TYPE`, `CONTEXT_KEY_DEFAULT` | Text, Bytes, Bytes, Bytes(default AST) | |
+| ContextProvision | `CONTEXT_PROVISION_VALUE`, `CONTEXT_PROVISION_OWNER`, `CONTEXT_PROVISION_PROVIDER`, `CONTEXT_PROVISION_KEY` | Bytes(값 AST), Bytes, Id(provider node), Id(ContextKey) | |
 
 - override segment는 `OverrideKey` 경로의 인스턴스 StableId를 순서대로 각각 뒤에 `/`를 붙여 잇고, 마지막에
   Property StableId를 붙인 문자열입니다(`override_segment`).
@@ -593,7 +652,7 @@ snapshot 전용 key(`semantic-diff::keys`):
 - `asset_references()`: 첫 key가 asset 참조 key이고 값이 Id인 속성을 모아 asset StableId → 경로 집합으로
   돌려줍니다.
 - 오류(`SnapshotError`): `DuplicateObject`, `PropertyRootMismatch`, `DuplicateProperty`, `NonFiniteValue`,
-  `DefinitionPayload`.
+  `LayoutOwnerMissing`, `GuidesOwnerMissing`, `BindingTargetMissing`, `ContextOwnerMissing`, `DefinitionPayload`.
 
 ## 4. Semantic Diff 규칙
 
@@ -816,7 +875,8 @@ Floats `[1.0]` → `06 01000000 0000803f`, Bool true → `01 01`.
 
 - 입력 `MergeInput { base, ours, theirs }`: 공통 조상과 양쪽의 Semantic Snapshot.
 - 결과 `MergeResult`:
-  - `merged`: 자동 병합한 candidate snapshot. conflict 대상은 base 상태를 유지해야 합니다.
+  - `merged`: 자동 병합한 candidate snapshot. conflict 대상은 base 상태를 유지해야 합니다. 정의 목록(§6.3)만
+    예외로, conflict가 있어도 원소를 candidate에 남은 소속 객체와 맞춥니다.
   - `changes`: `diff(base, merged)`(canonical 순서).
   - `conflicts`: 자동 병합하지 못한 `SemanticConflict` 목록. 비어 있으면 clean입니다(`is_clean`).
 - conflict는 base·ours·theirs 세 상태를 모두 기록해야 합니다. 해결 단계는 이 기록만으로 선택지를 만듭니다.
@@ -841,13 +901,40 @@ Floats `[1.0]` → `06 01000000 0000803f`, Bool true → `01 01`.
    교체입니다. 구조 변경이 있는 객체에는 다른 대상의 변경이 없습니다(§4.1).
 2. 한쪽이라도 구조 변경이 있으면 객체 conflict 하나를 만들고 그 객체의 양쪽 변경은 하나도 받아들이지 않습니다.
    종류는 §6.4의 구조 판정입니다.
-3. 위치: 한쪽만 바꿨으면 받아들입니다. 양쪽의 `to`가 같으면 한 번 받아들입니다. 다르면 conflicting-reorder
+3. Token에서 한쪽이 `TOKEN_TYPE`을, 다른 쪽이 `TOKEN_VALUE`나 `TOKEN_EXPRESSION`을 바꿨고 양쪽 결과의 (타입, 값,
+   expression)이 다르면 token-type-vs-value(대상 객체)를 만들고 그 token의 양쪽 변경은 하나도 받아들이지 않습니다.
+4. 위치: 한쪽만 바꿨으면 받아들입니다. 양쪽의 `to`가 같으면 한 번 받아들입니다. 다르면 conflicting-reorder
    (대상 위치)입니다.
-4. 속성: 두 쪽 경로의 합집합을 경로 순으로 봅니다. 한쪽만 바꾼 경로는 받아들입니다. 양쪽의 `new`가 canonical로
+5. 속성: 두 쪽 경로의 합집합을 경로 순으로 봅니다. 한쪽만 바꾼 경로는 받아들입니다. 양쪽의 `new`가 canonical로
    같으면(둘 다 삭제 포함) ours 변경 하나를 받아들입니다. 다르면 속성 conflict(대상 속성)입니다.
+   양쪽이 함께 바꾼 정의 목록은 여기서 판정하지 않고 아래 정의 목록 병합에 맡깁니다.
 
 위치와 속성, 서로 다른 속성 경로는 서로 겹치지 않습니다. 받아들인 변경 목록은 semantic-diff `apply`(§4.7)로
 base에 적용해 candidate를 만듭니다.
+
+객체별 판정이 끝나면 적용하기 전에 서로 다른 객체 사이의 전용 conflict를 다음 순서로 찾습니다.
+
+1. 컴포넌트 Property(`interface_use_conflicts`): 한쪽이 `COMPONENT_PROPERTIES`에서 Property를 빼고, 그 Property를 목록에
+   남긴 다른 쪽이 이를 사용하는 변경을 더하면 목록 변경을 받아들이지 않고 목록 속성에 conflict를 남깁니다. 사용하는
+   변경은 받아들입니다. 사용처가 문서 인스턴스의 override이면 component-property-removed-vs-override, 컴포넌트 정의
+   안 인스턴스의 override이거나 값이 그 Property를 참조하면 drilling-chain-break입니다. 둘 다 있으면 앞의 종류입니다.
+   양쪽이 목록을 다르게 바꿔 목록 속성 conflict가 이미 있으면 그 conflict의 종류만 바꿉니다.
+2. Context(`context_conflicts`):
+   - 한쪽이 ContextProvision을 지우고 다른 쪽이 그 provider 하위 트리에서 같은 key를 읽는 변경을 더하면 삭제를
+     받아들이지 않고 context-provision-removed-vs-consume(대상 provision 객체)을 남깁니다. 읽는 객체의 트리 위치를 알
+     수 없으면 같은 문서에 있을 때 conflict로 봅니다.
+   - 한쪽이 ContextKey의 값 타입을 바꾸고 다른 쪽이 그 key의 provision 값을 바꾸거나 provision을 추가하면 key 객체의
+     변경 전체와 그 provision 변경을 받아들이지 않습니다. key 객체와, provision 값 속성 또는 추가된 provision 객체에
+     각각 context-key-type-vs-provision-value를 남깁니다.
+
+정의 목록 병합(`reconcile_member_lists`)은 후처리 1\~3(§6.6\~§6.8) 다음에 실행합니다. 정의 목록은 Document의
+`DOCUMENT_PAGES`, Page의 `PAGE_VIEWS`, Component의 `COMPONENT_SLOTS`입니다.
+
+- 목록의 원소는 candidate에 남은 소속 객체와 같게 맞춥니다. 양쪽의 독립 삽입과 삭제는 순서를 유지하며 합칩니다.
+- 한쪽만 순서를 바꿨으면 그 순서를 씁니다. 양쪽이 서로 다른 순서로 바꿨으면 base 순서를 쓰고 목록 속성에
+  conflicting-reorder를 남깁니다. owner 객체에 이미 객체 conflict가 있으면 base 순서를 쓰고 목록 conflict는 따로 만들지
+  않습니다.
+- 세 입력 중 하나라도 목록 값이 Ids가 아니면 일반 속성으로 판정합니다.
 
 ### 6.4 conflict 종류와 분류
 
@@ -859,8 +946,14 @@ base에 적용해 candidate를 만듭니다.
 | 2 | DeleteVsModify | `delete-vs-modify` | 객체 |
 | 3 | DeleteVsMove | `delete-vs-move` | 객체 |
 | 4 | TypeChangeVsValueChange | `type-change-vs-value-change` | 속성 |
-| 5 | ConflictingReorder | `conflicting-reorder` | 위치 |
+| 5 | ConflictingReorder | `conflicting-reorder` | 위치, 또는 정의 목록 속성 |
 | 6 | InconsistentDefinition | `inconsistent-definition` | 객체 |
+| 7 | ComponentPropertyRemovedVsOverride | `component-property-removed-vs-override` | 속성(`COMPONENT_PROPERTIES`) |
+| 8 | TokenTypeVsValue | `token-type-vs-value` | 객체(token) |
+| 9 | DrillingChainBreak | `drilling-chain-break` | 속성(`COMPONENT_PROPERTIES`) |
+| 10 | InvalidResult | `invalid-result` | 되돌린 변경의 객체·위치·속성(§6.9) |
+| 11 | ContextProvisionRemovedVsConsume | `context-provision-removed-vs-consume` | 객체(provision) |
+| 12 | ContextKeyTypeVsProvisionValue | `context-key-type-vs-provision-value` | 객체(key, 추가된 provision), 속성(provision 값) |
 
 구조 판정(§6.3 2단계):
 
@@ -870,7 +963,7 @@ base에 적용해 candidate를 만듭니다.
 | 삭제만이 아님 | 삭제만 | ours 기준으로 같은 규칙 |
 | 그 밖 | 그 밖 | InconsistentDefinition(서로 다른 추가, 서로 다른 교체, 교체 대 수정) |
 
-속성 판정(§6.3 4단계): 양쪽 변경이 모두 old·new 값을 가지고, 한쪽은 값 타입(§3.4 `ValueType`)을 바꾸고 다른
+속성 판정(§6.3 5단계): 양쪽 변경이 모두 old·new 값을 가지고, 한쪽은 값 타입(§3.4 `ValueType`)을 바꾸고 다른
 쪽은 같은 타입 안에서 값만 바꿨으면 TypeChangeVsValueChange입니다. 그 밖(양쪽 모두 타입 변경, 한쪽이 속성
 추가·삭제)은 PropertyValue입니다.
 
@@ -880,7 +973,10 @@ base에 적용해 candidate를 만듭니다.
 |---|---|---|
 | 객체 | base 객체(없으면 ours, theirs 순)의 기본 출처 | 각 snapshot의 객체 전체 또는 `Missing` |
 | 위치 | base 객체(없으면 ours)의 기본 출처 | 각 snapshot의 위치 또는 `Missing` |
-| 속성 | ours 속성 변경의 출처 | 각 snapshot의 값(`Value(None)` = 속성 없음) 또는 객체가 없으면 `Missing` |
+| 속성(PropertyValue, TypeChangeVsValueChange) | ours 속성 변경의 출처 | 각 snapshot의 값(`Value(None)` = 속성 없음) 또는 객체가 없으면 `Missing` |
+
+그 밖의 속성 대상 conflict는 base 객체의 기본 출처를 씁니다. 정의 목록 conflict와 invalid-result는 base에 객체가 없으면
+ours, theirs 순으로 찾습니다. 세 상태를 기록하는 방법은 표와 같습니다.
 
 `SemanticConflict::property_values()`는 대상이 속성이고 세 상태가 모두 값일 때만 세 값을 돌려줍니다.
 
@@ -929,24 +1025,22 @@ parent가 있던 경우만 merge가 만든 고아로 봅니다. 입력에 이미
 
 ### 6.9 결과 정렬과 실패
 
-- conflict는 `(소유 문서, 객체 StableId, 대상, 종류 code)` 순으로 정렬해야 합니다. 대상 순서는 객체 < 위치 <
-  속성(경로 순)이고, 소유 문서는 프로젝트 범위(`None`)가 먼저입니다.
+- 후처리와 정의 목록 병합을 마친 candidate를 semantic-diff의 snapshot validator로 검사합니다. base·ours·theirs 어디에도
+  없던 위반만 봅니다(`introduced_violations`).
+  - 새 위반이 있으면 관련된 받아들인 변경을 되돌리고, 되돌린 변경마다 invalid-result를 기록한 뒤 후처리부터 다시
+    실행합니다. 되돌릴 때마다 받아들인 변경이 줄어들므로 유한 번에 끝납니다.
+  - 되돌릴 변경이 없으면 남은 위반의 대표 대상에 invalid-result를 기록하고 끝냅니다. 그래서 새 위반이 있는 결과는
+    clean이 되지 않습니다.
+- conflict는 `(객체 StableId, 대상, 종류 code)` 순으로 정렬해야 합니다. 대상 순서는 객체 < 위치 < 속성(경로 순)입니다.
+  같은 (객체, 대상)에는 code가 가장 작은 conflict 하나만 남깁니다(`canonical_conflicts`).
 - 받아들인 변경을 적용할 수 없으면 `MergeError::Apply(ApplyError)`로 실패합니다.
 
 ### 6.10 알려진 위험과 미구현 (현재 구현)
 
 | ID | 내용 | 근거 |
 |---|---|---|
-| M1 | 후처리 순서가 고아 방지 → cycle입니다. cycle 되돌림이 이동을 base 위치로 돌리면서 그 base parent가 이미 받아들인 삭제로 없을 수 있는데, 고아 방지를 다시 하지 않습니다. 결과 candidate에 고아가 남고 그 parent 삭제에 대한 conflict는 없습니다. base: R → P, Y; P → X. ours: X를 Y 아래로 + P 삭제. theirs: Y를 X 아래로 → conflict는 X·Y conflicting-reorder 둘이고 candidate의 X는 없는 P를 parent로 가집니다. 재현했습니다 | `merge` 후처리 순서 |
-| M2 | merged snapshot을 문서 validator로 검증하지 않습니다(XIV.10.8 미구현). M1 같은 결과가 conflict와 함께 그대로 나옵니다 | 계획 XIV.10.8 `[ ]` |
-| M3 | token 타입(`TOKEN_TYPE`) 변경 대 값(`TOKEN_VALUE`) 변경은 서로 다른 경로라 conflict 없이 병합됩니다. 아키텍처 §27.1의 "Token 타입 변경 대 값 변경" conflict가 아닙니다. 재현했습니다 | 계획 XIV.10.7 `[ ]` |
-| M4 | 컴포넌트 공개 Property 삭제(Component `COMPONENT_PROPERTIES`) 대 인스턴스 override 추가(instance 객체)는 다른 객체라 conflict 없이 병합됩니다. 재현했습니다 | XIV.10.7 `[ ]` |
-| M5 | Context·Binding 공급자 삭제 대 참조 추가, drilling chain break 전용 conflict가 없습니다 | XIV.10.7 `[ ]` |
 | M6 | 이동하지 않은 cycle 구성원도 conflicting-reorder를 받습니다(§6.7) | `merge` |
 | M7 | MergeResult decoder가 변경 반복·conflict 순서·merged 일치를 검사하지 않습니다(§5.4) | `MergeResult::from_canonical_bytes` |
-
-계획서의 XIV.10.9(결과·conflict 결정론 정렬)는 `[ ]`이지만 §6.9의 정렬은 기준 commit에 구현되어 있습니다.
-입력 map 순서를 바꿔 같은 bytes인지 보는 검증 기준 fixture는 없습니다.
 
 ## 7. Git 연결 규칙
 
@@ -1018,6 +1112,7 @@ parent가 있던 경우만 merge가 만든 고아로 봅니다. 입력에 이미
 3. non-Stellar conflict 경로는 어느 side에도 넣지 않고 raw conflict로 돌려줍니다.
 4. 항목은 경로 순으로 정렬합니다. 작업 트리와 index는 읽기만 합니다.
 
+아래 함수는 chunk를 Git에 넣던 옛 배치를 여는 경로이며, 지금은 테스트만 호출합니다. 제품은 7.6의 `ConflictSession`을 씁니다.
 `project::conflict_open::open_conflict_projects`는 세 디렉터리를 실제 프로젝트 열기 loader(`stellar.yaml` →
 current pointer → manifest → chunk)로 열고, side별 결과(성공 또는 그 side의 열기 오류)를 따로 보존합니다. 한
 side가 실패해도 다른 side와 raw conflict 목록은 그대로 씁니다. 임시 디렉터리는 소유자 전용 session root 아래에
@@ -1025,6 +1120,8 @@ side가 실패해도 다른 side와 raw conflict 목록은 그대로 씁니다. 
 
 ### 7.5 저장 형식과 Git 병합
 
+- Git 원본은 `design/`의 텍스트 원본이며, chunk는 Git에 넣지 않는 로컬 캐시(`.stellar/cache/`)입니다. 아래 두 항목은
+  chunk를 Git에 넣던 옛 배치의 병합을 설명합니다.
 - chunk와 generation manifest 파일은 content-addressed이고 불변입니다(형식 명세 §6.3, §10.3). 두 branch가
   각각 저장하면 내용 hash 이름의 새 파일이 추가됩니다. chunk 경로는 payload hash만으로 정해지고 header의 kind는
   경로에 들어가지 않습니다(형식 명세 §6.1, §6.2).
@@ -1036,53 +1133,57 @@ side가 실패해도 다른 side와 raw conflict 목록은 그대로 씁니다. 
   이름)의 줄 끝 변환을 끕니다(ADR-0159 결정 1). Stellar 전용 merge driver나 `.starchunk`·`.starmanifest`의
   binary 표시는 없습니다.
 
-### 7.6 미구현 (현재 구현)
+### 7.6 기준 commit 뒤에 구현한 항목
+
+아래 항목은 기준 commit 뒤에 구현되었습니다. 앱 셸이 쓰는 FFI와 해결 UI는 아직 없습니다.
 
 | 계획 ID | 내용 | 상태 |
 |---|---|---|
-| XIV.4.1~XIV.4.3, XIV.4.5 | HEAD→Index Staged, Index→WorkingTree Unstaged semantic status, 세 값 보존, untracked, corrupt 처리 | 없음 |
-| XIV.5~XIV.7 | 선택 Staging·Unstage | 없음 |
-| XIV.11.3 | 세 side 프로젝트를 Semantic Snapshot으로 바꿔 merge 엔진에 넘기고 conflict 경로 → 객체 mapping 유지 | 없음. 열린 프로젝트(`SavedProject`)를 `SnapshotBuilder` 입력으로 바꾸는 코드가 없습니다 |
-| XIV.12 | conflict 해결(resolution action, 검증, generation save, `git add`) | 없음 |
+| XIV.4.1~XIV.4.3, XIV.4.5 | HEAD→Index Staged, Index→WorkingTree Unstaged semantic status, 세 값 보존, untracked, corrupt 처리 | 구현. `semantic-diff::status`가 분류하고 `stellar-ops`의 `GitSession::status`가 세 snapshot을 만들어 호출합니다. snapshot을 읽지 못하면 semantic 변경 대신 이유를 돌려주고 raw Git status는 그대로 제공합니다 |
+| XIV.5~XIV.7 | 선택 Staging·Unstage | 구현. `semantic-diff::stage`·`dependency`·`validate`가 계획과 검증을, `GitSession::select`가 index 기록을 맡습니다. 필수 동반 변경은 자동으로 넣지 않고 목록으로 돌려줍니다 |
+| XIV.11.3 | 세 side 프로젝트를 Semantic Snapshot으로 바꿔 merge 엔진에 넘기고 conflict 경로 → 객체 mapping 유지 | 구현. `stellar-ops`의 `candidate::session::ConflictSession`이 컴포넌트 원본은 파일마다, 나머지 텍스트 원본은 문서 하나로 묶어 세 snapshot을 만들고, 단위마다 raw 경로와 객체 집합을 보관합니다. 텍스트 원본이 없는 옛 chunk 프로젝트의 `design/current` conflict는 병합하지 않고 이유를 보고합니다 |
+| XIV.12 | conflict 해결(resolution action, 검증, 파일 저장, `git add`) | 구현. `semantic-merge::candidate`가 해결과 검증을, `stellar-ops`의 `candidate::apply`가 저장 journal 한 거래의 쓰기와 `git add`를 맡습니다. merge를 이어 가거나 commit하지 않습니다 |
 
-semantic-diff·semantic-merge crate는 기준 commit에서 제품 코드가 호출하지 않습니다. semantic-diff를 쓰는 곳은
-semantic-merge crate와 두 crate의 테스트, `xtask`의 crate graph 목록뿐입니다.
+제품 코드는 두 crate를 `stellar-ops`를 거쳐 씁니다. CLI(`stellar git`, `semantic-diff`, `semantic-merge`,
+`merge-driver`), headless MCP, 앱 runtime의 창 병합과 staging이 같은 `stellar-ops` 함수를 호출합니다.
 
 ## 8. 기술 아키텍처 §26·§27과의 차이
 
 | 아키텍처 | 구현(이 명세) |
 |---|---|
-| §26.1 HEAD·Index·Working Tree snapshot 비교 | snapshot 원천·materialize는 있음(§7.1). semantic status 계산은 없음(§7.6) |
-| §26.2 Binding 경로 변경 | binding 전용 객체·key 없음. binding expression은 owner를 가진 ExpressionNode로 표현 가능(§3.6) |
+| §26.1 HEAD·Index·Working Tree snapshot 비교 | 구현. snapshot 원천·materialize(§7.1), semantic status 계산(§7.6) |
+| §26.2 Binding 경로 변경 | 구현. binding마다 target node 객체의 `NODE_BINDING` 속성 하나(§3.6) |
 | §27.1 자동 병합 "충돌하지 않는 자식 삽입" | 구현(§6.3, §6.8) |
-| §27.1 conflict "Token 타입 변경 대 값 변경" | 같은 속성 경로의 값 타입 변경 대 값 변경만 분류(§6.4). token의 타입 key와 값 key는 경로가 달라 병합됨(M3) |
-| §27.1 conflict "Component Property 삭제 대 사용처 추가" | 없음(M4) |
-| §27.1 conflict "Context·Binding 공급자 삭제 대 참조 추가" | 없음(M5) |
+| §27.1 conflict "Token 타입 변경 대 값 변경" | TokenTypeVsValue(§6.3 3단계, §6.4) |
+| §27.1 conflict "Component Property 삭제 대 사용처 추가" | ComponentPropertyRemovedVsOverride, DrillingChainBreak(§6.3, §6.4) |
+| §27.1 conflict "Context·Binding 공급자 삭제 대 참조 추가" | Context는 ContextProvisionRemovedVsConsume(§6.3, §6.4). Binding 전용 종류는 없고, 삭제한 Property를 참조하는 binding만 DrillingChainBreak |
 | §27.1 "동일 StableId의 불일치 정의" | InconsistentDefinition(§6.4) |
-| §27.2 해결 UI, `git add` | 없음(§7.6) |
+| §27.2 해결 UI, `git add` | 해결 적용과 `git add`는 구현(§7.6). 해결 UI는 없음 |
 
 ## 부록 A. merge corpus ↔ 명세 대응표
 
 merge corpus는 `crates/semantic-merge/src/merge.rs`·`model.rs`의 테스트, 그 안의 `conflict_matrix` 행, 그리고
-`core-types::order_key_merge_fixtures`의 fixture입니다. 모든 항목이 아래 표에 있습니다.
+`core-types::order_key_merge_fixtures`의 fixture입니다. 아래 표는 규칙별 대표 항목이며 전체 목록이 아닙니다. 전체
+테스트는 [`crates/semantic-merge/src`](../../crates/semantic-merge/src/)와
+[`crates/semantic-merge/tests`](../../crates/semantic-merge/tests/)에서 확인합니다.
 
 ### A.1 semantic-merge 테스트
 
 | 테스트 | 고정하는 규칙 |
 |---|---|
 | `different_objects_merge_without_conflict` | §6.3 한쪽만 변경한 객체 |
-| `same_object_different_paths_merge_without_conflict` | §6.3 4단계 서로 다른 경로, 위치 대 속성 |
+| `same_object_different_paths_merge_without_conflict` | §6.3 5단계 서로 다른 경로, 위치 대 속성 |
 | `independent_additions_and_deletions_merge` | §6.3 한쪽만 변경, §3.7 `children` 순서 |
 | `one_sided_merge_returns_that_side` | §6.1 `merged`·`changes`, 한쪽만 변경 |
-| `overlapping_edits_are_conflicts_not_silent` | §6.3 4단계, §6.1 conflict 대상 base 유지 |
+| `overlapping_edits_are_conflicts_not_silent` | §6.3 5단계, §6.1 conflict 대상 base 유지 |
 | `disjoint_random_edits_merge_without_conflict` | §6.3 서로 다른 객체(무작위 100 seed) |
-| `identical_edit_merges_as_one_change` | §6.3 1·3·4단계 같은 변경 한 번 |
+| `identical_edit_merges_as_one_change` | §6.3 1·4·5단계 같은 변경 한 번 |
 | `same_edits_on_both_sides_property` | §6.3 `merge(base, X, X) == X` |
 | `different_values_conflict_preserves_all_three_values` | §6.5 세 상태·출처, §6.9 정렬, §5.4 round-trip |
 | `conflict_matrix` | §6.4 분류 표(A.2) |
 | `delete_conflict_keeps_base_object_and_records_sides` | §6.5 객체 대상 상태, §6.1 base 유지 |
 | `order_key_merge_fixtures_pass` | §6.8 재배정(A.3) |
-| `conflicting_reorder_of_same_child` | §6.3 3단계, §6.5 위치 상태 |
+| `conflicting_reorder_of_same_child` | §6.3 4단계, §6.5 위치 상태 |
 | `independent_moves_forming_a_cycle_are_conflicts` | §6.7 cycle 되돌림 |
 | `child_added_under_deleted_parent_is_conflict` | §6.6 고아 방지 |
 | `conflict_kind_codes_golden` | §6.4 code·이름 |
@@ -1110,9 +1211,10 @@ base는 root 10 ─ 11(a) ─ 13(c), 12(b)입니다. 기대 conflict는 모두 �
 | `delete parent vs move child in` | 11·13 삭제 | 12를 11 아래로 | DeleteVsMove | §6.6 base 객체 고아 |
 | `replace vs modify` | 11을 token으로 교체 | 11 이름 변경 | InconsistentDefinition | §6.4 그 밖 |
 | `delete vs delete` | 11·13 삭제 | 11·13 삭제 | 없음 | §6.3 1단계 |
-| `move vs move elsewhere` | 11을 12 아래로 | 11 재정렬 | ConflictingReorder | §6.3 3단계 |
+| `move vs move elsewhere` | 11을 12 아래로 | 11 재정렬 | ConflictingReorder | §6.3 4단계 |
 
-matrix는 여섯 conflict 종류를 모두 냅니다.
+matrix는 code 1\~6 종류를 모두 냅니다. code 7\~9는 `crates/semantic-merge/tests/dedicated_conflicts.rs`, code 10은
+`crates/semantic-merge/tests/result_validation.rs`, code 11·12는 `tests/integration/tests/context_semantic.rs`가 다룹니다.
 
 ### A.3 OrderKey merge fixture
 
@@ -1129,6 +1231,9 @@ fixture 자체의 스키마 검증(`validate`: 두 branch 모두 삽입, id 유�
 ## 부록 B. diff corpus ↔ 명세 대응표
 
 ### B.1 semantic-diff 단위 테스트
+
+아래 표는 규칙별 대표 테스트이며 전체 목록이 아닙니다. 전체 테스트는 각 module 파일이 있는
+[`crates/semantic-diff/src`](../../crates/semantic-diff/src/)에서 확인합니다.
 
 | module | 테스트 | 고정하는 규칙 |
 |---|---|---|

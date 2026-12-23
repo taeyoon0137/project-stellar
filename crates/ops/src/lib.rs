@@ -3,12 +3,11 @@
 //! L1 계층입니다. 실행 중 앱 없이 core crate로 프로젝트 폴더를 직접 열어 조회·검증·편집합니다.
 //! `stellar` 명령(package `stellar-cli`)과 L2 MCP backend가 같은 구현을 in-process로 호출합니다.
 //!
-//! - 의존 방향: 이 crate는 project, document, commands, history, storage, semantic-diff,
-//!   semantic-merge, diagnostics, codegen, accessibility, target-profile에만 직접 의존할 수 있고,
-//!   local-ipc·agent-protocol·mcp-core·
-//!   agent-host·ffi에는 전이적으로도 도달하지 않습니다(`cargo xtask validate-crate-graph`).
+//! - 의존 방향: 직접 의존할 수 있는 crate는 `docs/architecture/crate-dependency-graph.md`에 있습니다.
+//!   local-ipc·agent-protocol·mcp-core·agent-host·ffi에는 전이적으로도 도달하지 않습니다(`cargo xtask validate-crate-graph`).
 //! - AI·MCP·모델·에이전트 관련 코드를 두지 않습니다.
-//! - 읽기 경로([`snapshot`])는 프로젝트 파일을 만들거나 바꾸지 않습니다.
+//! - 읽기 경로([`snapshot`])는 프로젝트를 편집하지 않습니다. 다만 프로젝트를 열 때 중단된 저장을 마치거나 되돌리고,
+//!   옛 저장 배치를 옮기거나 변환할 수 있습니다.
 //!
 //! 결과 타입은 출력 형식(JSON 등)과 무관한 Rust 값입니다. 출력 형식은 호출자가 정합니다.
 

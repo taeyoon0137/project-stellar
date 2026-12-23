@@ -12,16 +12,18 @@ stellar export-web /path/to/project DOCUMENT_UUID VIEW_UUID > /tmp/view-result.j
 jq -jer '.result.html' /tmp/view-result.json > /tmp/view.html
 ```
 
-입력은 `ProjectSnapshot`이 연 **저장 generation의 명시한 문서·View**입니다. 앱에서 편집 중인 active
+입력은 `ProjectSnapshot`이 연 **저장된 프로젝트의 명시한 문서·View**입니다. 텍스트 원본이 로컬 캐시보다 앞서거나
+읽을 수 있는 캐시가 없으면 텍스트 원본에서 읽고, 그 밖에는 캐시 generation에서 읽습니다. 앱에서 편집 중인 active
 document를 내보내려면 먼저 저장하고 그 문서 ID와 View ID를 지정합니다. CLI가 앱의 활성 창을 추측하거나
 미저장 편집을 읽지 않습니다. `ViewDefinition.root_frame` 아래만 출력하며 다른 View의 node는 포함하지
 않습니다. 문서 loader는 같은 문서의 모든 View를 검증하므로, 선택 밖 View의 저장 손상까지 무시하지는 않습니다.
 
-ADR-0059는 텍스트 원본 전환 방향을 정하지만 현재 기본 loader는 여전히 generation입니다.
-`text-source export/check`의 opt-in 파일을 이 명령으로 직접 열거나 기본 저장 경로를 전환하지 않습니다.
+텍스트 원본이 기본 원본이고 generation은 로컬 캐시입니다. 이 명령은 프로젝트 폴더를 받으며,
+`text-source export`로 따로 내보낸 단일 View 파일은 받지 않습니다.
 
 출력은 기존 `stellar-cli/result` v1 JSON envelope입니다. `result`는 `revision`, `document`, `view`,
-`root_frame`, `format: "fixed-free-frame-html"`, `html`을 가집니다. `html`은 doctype·UTF-8 meta·viewport·
+`root_frame`, `format`, `html`을 가집니다. `format`은 `fixed-free-frame-html` 또는 `css-layout-html`입니다.
+출력하는 요소에 layout 기록이 있거나 활성 기본값 세트가 그 요소 종류의 Web 기본값과 다르면 `css-layout-html`입니다. `html`은 doctype·UTF-8 meta·viewport·
 내장 CSS를 가진 독립 문서입니다. 외부 stylesheet·script·font·asset·네트워크 요청이 없습니다.
 CLI 자체는 파일을 만들거나 Git·프로젝트를 수정하지 않습니다. 리다이렉션 위치는 호출자가 정합니다.
 
@@ -56,8 +58,10 @@ CLI 자체는 파일을 만들거나 Git·프로젝트를 수정하지 않습니
 
 선택 View에 인스턴스가 있으면 요청당 한 번 프로젝트의 `design/components/*.stellar.yaml`을 기존 라이브러리
 로더로 검증합니다. 같은 정의를 가리키는 모든 인스턴스가 같은 메모리 사본을 사용합니다. `result.revision`은
-저장된 문서의 generation을 가리키고, 이 경우 추가되는 `result.component_source_hash`는 읽은 파일명과
-바이트 집합의 SHA-256입니다. Git에서 정의만 바꾸면 같은 generation에서도 다음 호출의 결과가 달라집니다.
+캐시에서 읽으면 그 generation을 가리키고, 텍스트 원본에서 읽으면 다음 generation 번호와 현재 캐시·원본 파일
+집합으로 계산한 hash입니다. 활성 기본값 세트가 `css`가 아니면 그 선택도 hash에 더합니다. 인스턴스가 있을 때 추가되는 `result.component_source_hash`는 읽은 파일명과
+바이트 집합의 SHA-256입니다. 텍스트 원본으로 옮기지 않은 프로젝트에서는 Git에서 정의만 바꾸면 `revision`이 같아도
+다음 호출의 결과가 달라집니다.
 
 캔버스와 같은 방식으로 정의 root Frame의 원래 tx·ty를 제거하고 선형 변환 뒤에 인스턴스의 활성
 Transform을 순서대로 합성합니다. 자식은 정의의 상대 좌표와 OrderKey, 부모의 배치·테두리·클립을 따릅니다.
@@ -110,7 +114,7 @@ Fill·Stroke, Stroke 뒤 Fill, Opacity·그 밖의 활성 modifier는 오류입�
 색공간·straight RGBA·부분 투명 경고·부모 Frame border 보정·숨김·선택 View 범위·숫자 한계는
 기존 Frame과 같습니다. 실제 renderer처럼 누적 affine의 역변환이 없는 Rectangle은 거부합니다.
 
-저장된 generation을 여는 실제 CLI fixture는 modifier 순서·비활성·무채우기·색·반경·변환·실패·
+저장된 프로젝트를 여는 실제 CLI fixture는 modifier 순서·비활성·무채우기·색·반경·변환·실패·
 선택 밖 subtree·프로젝트 바이트 불변을 검사합니다. snapshot은 이후 modifier를 저장해도 고정됩니다.
 변환된 실효 반경에서 모서리의 안티앨리어싱은 브라우저와 캔버스에 따라 달라질 수 있습니다. 둥근
 Rectangle은 node ID를 포함한 `browser-rectangle-curve` 경고를 반환합니다. 직각 Rectangle에는
@@ -132,16 +136,16 @@ Rectangle은 node ID를 포함한 `browser-rectangle-curve` 경고를 반환합�
 | 숫자·테두리·변환 범위 위반 | `unsupported-frame-value` |
 | 설정된 target profile(저장 profile ↔ capability pin 연결 없음) | `unsupported-target-profile` |
 | document-manifest/view-tree 외 chunk | `unsupported-record` |
-| 문서 manifest schema 1·2, View/subtree schema 1, 실제 인스턴스가 들어 있는 subtree schema 2 외 포인터 | `unsupported-record-schema` |
+| 캐시에서 읽을 때 문서 manifest schema 1·2, 그 밖의 chunk schema 1 외 포인터. 텍스트 원본에서 읽으면 검사하지 않음 | `unsupported-record-schema` |
 | 기존 접근성 mapper/정적 검사 오류 | `accessibility-mapping`, `html-accessibility-check` |
 
 해석하지 못하는 project chunk·profile은 선택 View에 대한 영향 범위를 판정할 수 없으므로 **선택 root ID**에
 진단하고 보수적으로 실패합니다. node 의미·control·binding·token·Variant·Context·Motion을 빈 가상 데이터로
-채우지 않습니다. 현재 지원하는 Frame/Fragment/Rectangle 저장 레코드에는 그런 의미가 연결되지 않아 `fixed-free-frame-only`
-범위 경고를 항상 출력합니다. Text는 문자열만으로 글꼴·paragraph·run 스타일을 복구할 수 없어 거부합니다.
-반응형 layout·동작하는 control·Text UI는 후속 구현입니다.
+채우지 않습니다. 현재 지원하는 Frame/Fragment/Rectangle 저장 레코드에는 그런 의미가 연결되지 않아 범위 경고를 항상
+출력합니다. 경고 code는 `css-layout-html`로 출력하면 `css-layout-scope`, 그 밖에는 `fixed-free-frame-only`입니다. Text는 문자열만으로 글꼴·paragraph·run 스타일을 복구할 수 없어 거부합니다.
+저장된 layout longhand는 `css-layout-html`로 출력합니다. 반응형 layout·동작하는 control·Text UI는 후속 구현입니다.
 
-없는 프로젝트·저장 generation·문서·View는 66, 손상·미지원 generation schema는 65, 인자 오류는 64입니다.
+없는 프로젝트·문서·View와 generation도 텍스트 원본도 없는 프로젝트는 66, 손상·미지원 generation schema는 65, 인자 오류는 64입니다.
 인자 오류는 기존 CLI 규칙대로 stdout에 JSON을 출력하지 않습니다.
 
 ## 구현 경계와 검증

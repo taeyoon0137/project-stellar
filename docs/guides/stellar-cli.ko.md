@@ -32,7 +32,10 @@
   (`tools/stellar-cli/Cargo.toml`의 `[[bin]] name = "stellar"`).
 - 현재 명령은 아래 표와 `stellar --help`에서 확인합니다. `export-web`은 지정 View의 고정 Free Frame·
   Fragment·Rectangle의 HTML+CSS를 읽기 전용으로 만듭니다.
-  `apply`, `migrate`, `text-source`에는 쓰기 동작이 있습니다.
+  다음 명령은 파일을 쓸 수 있습니다. `apply`, `migrate`, `flow-source put`, `check`를 뺀 `component-source`, `text-source`의 `export`·`export-project`·`adopt`,
+  `css paste`, `style-defaults set`, `git`의 `stage`·`unstage`·`commit`, `library`, `cache`, `assets`, `diagnostics`의 `export`·`consent`·`enqueue`,
+  `merge-driver`, 그리고 출력 경로(`--output`, `--out-dir`)를 지정한 명령입니다.
+  저장된 프로젝트를 여는 명령은 읽기 전용이어도 중단된 저장을 먼저 복구합니다.
 - 앱 없이 동작하며 [직접 의존성](../../tools/stellar-cli/Cargo.toml "CLI 패키지의 빌드 설정과 의존성")은 내부 crate인 `stellar-ops`와 `stellar-diagnostics`입니다.
 - 명령이 실행되면 stdout에는 결과 JSON 한 줄(schema `stellar-cli/result` v1)만, stderr에는 사람이
   읽는 진단만 씁니다. 텍스트 출력은 도움말뿐이고, 사용법 오류는 stderr에만 씁니다.
@@ -64,22 +67,45 @@ cargo run -q -p stellar-cli -- --help
 | `help` | `--help`, `-h` | 없음 | stdout에 텍스트 도움말, 종료 코드 0 |
 | `version` | `--version`, `-V` | 없음 | stdout에 결과 JSON |
 | `inspect` | 없음 | `<경로> [--structure]` | 프로젝트 검사, 구조·revision |
-| `query` | 없음 | `<경로> <대상>` | project·tree·node·tokens·components 및 component ID별 정의 조회 |
+| `query` | 없음 | `<경로> <대상>`, `<design 폴더> --source-span <node id>` | project·tree·node·tokens·components 및 component ID별 정의 조회. `--source-span`은 [node의 원본 줄 찾기](#query-source-span "텍스트 원본에서 node의 파일과 줄 범위") |
 | `validate` | 없음 | `<경로>` | 저장 문서 검증 |
+| `diagnose` | 없음 | `<경로> [--kind <종류>]... [--severity info\|warning\|error] [--document <id>\|--project] [--source <id>] [--limit <n>] [--cursor <c>]` | 종류·최소 심각도·문서·source로 거른 무결성 진단 한 페이지. 진단이 있어도 종료 코드는 0 |
 | `semantic-diff` | 없음 | `<base> <target>` | 의미 차이 |
 | `semantic-merge` | 없음 | `<base> <ours> <theirs>` | 메모리 내 merge·conflict |
 | `migrate` | 없음 | `<경로> [--check]` | 스키마 migration 또는 판정 |
 | `diff-summary` | 없음 | `<base> <target> [--output <파일>] [--include-content]` | 요약 artifact |
 | `ci` | 없음 | `<경로>` | lockfile·문서·migration 검사 |
 | `apply` | 없음 | `<경로> <입력 파일 또는 -> [--dry-run]` | transaction 검증·저장 또는 diff |
+| `css` | 없음 | `copy <경로> <문서 id> <node id>`, `paste <경로> <문서 id> <node id,…> <입력 파일 또는 -> [--dry-run]` | node 속성을 CSS longhand 선언으로 복사하거나 선언을 한 transaction으로 붙여넣기. 받지 못한 선언은 이유와 함께 건너뜀 |
+| `style-defaults` | 없음 | `list <경로>`, `show <경로> [<세트>]`, `set <경로> <세트> [--base <revision>] [--dry-run]`, `resolve <경로> <문서 id> <node id>` | 기본값 세트 목록·값 조회, `stellar.yaml`의 활성 세트 변경, node layout 값의 출처 조회 |
+| `context` | 없음 | `<경로> <문서 id> [--node <node id> [--instances <id,…>]]` | Component Context 선언과 진단. `--node`를 주면 그 node에서 해석한 값도 출력 |
+| `guides` | 없음 | `<경로> <문서 id> [--node <Frame id>]` | Frame 가이드·레이아웃 그리드와 View 변수·Variant. `--node`는 Frame 하나만 출력 |
 | `flow-source` | 없음 | `list <project>`, `show <project> <id>`, `put <project> <source> [expected-hash]` | [화면 없이 Flow 저장과 조회](#flow-source "기존 정의의 해시와 미정 상태") |
-| `component-source` | 없음 | `create <폴더> <이름> <id> <root-id>`, `check <폴더>`, `resize <파일> <원본 hash> <너비> <높이>`, `set-fill <파일> <원본 hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이>` | 컴포넌트별 파일 생성·라이브러리 재조립·root Frame 크기 수정·root Frame 채우기 수정·중첩 Free Frame 추가. [컴포넌트 원본 형식](../spec/component-source-v1.md "컴포넌트 파일의 구조와 편집 규칙") |
-| `text-source` | 없음 | `export <프로젝트> <새 파일>`, `check <파일>` | 단일 View 텍스트 원본 생성·읽기 전용 검사. [문법과 지원 범위](../spec/text-view-source-v1.md "단일 View 텍스트 형식과 제한") |
+| `component-source` | 없음 | `create <폴더> <이름> <id> <root-id>`, `check <폴더>`, `resize <파일> <원본 hash> <너비> <높이>`, `set-fill <파일> <원본 hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이>`, `delete <파일> <원본 hash>` | 컴포넌트별 파일 생성·라이브러리 재조립·root Frame 크기 수정·root Frame 채우기 수정·중첩 Free Frame 추가·정의와 그 interface 파일 삭제. [컴포넌트 원본 형식](../spec/component-source-v1.md "컴포넌트 파일의 구조와 편집 규칙") |
+| `text-source` | 없음 | `export <프로젝트> <새 파일>`, `check <파일>`, `export-project <프로젝트> <새 design 폴더>`, `check-project <design 폴더>`, `adopt <프로젝트>` | 단일 View 텍스트 원본 생성·읽기 전용 검사. [문법과 지원 범위](../spec/text-view-source-v1.md "단일 View 텍스트 형식과 제한"). `export-project`와 `check-project`는 프로젝트 전체의 다중 파일 원본에 같은 일을 함. `adopt`는 텍스트 원본이 없는 chunk 프로젝트를 `design/` 텍스트 원본으로 변환 |
+| `git` | 없음 | `status <경로> [--cursor <c>] [--limit <n>]`, `stage\|unstage <경로> <대상>... [--with <대상>]...`, `commit <경로> -m <메시지>` | 신뢰한 프로젝트에서만 의미 단위 Git 상태 조회·stage·commit. 필수 동반 변경은 자동으로 넣지 않고 알림. push 없음 |
+| `library` | 없음 | `add <경로> <이름> <repository> (--tag\|--branch\|--commit) <값> [--component <id>]...`, `update <경로> <이름> [(--tag\|--branch\|--commit) <값>] [--allow-orphans] [--dry-run]`, `fetch <경로>`, `import <경로> <이름> <component id>... [--remove]` | 외부 library 의존성 추가·갱신, lock의 library를 공용 cache에 받기, 외부 component 참조를 `stellar.yaml`에 저장 |
+| `cache` | 없음 | `status <프로젝트>`, `rebuild [--discard-cache-edits] <프로젝트>`, `gc <프로젝트>`, `migrate [--convert] <프로젝트>`, `clean-journal <프로젝트> [--all \| <거래 ID>...]` | Git 밖 로컬 cache의 상태 조회·다시 만들기·정리, 옛 배치를 cache로 이동. `status`도 텍스트 원본이 있으면 옛 배치를 옮김. `migrate --convert`는 텍스트 원본이 없는 옛 chunk 프로젝트를 먼저 `design/` 텍스트 원본으로 변환하며, `--convert` 없는 `migrate`는 이런 프로젝트를 바꾸지 않고 거부. `clean-journal`은 보존한 저장 거래를 보여 주고, 지정한 것만 또는 `--all`이면 모두 삭제 |
+| `assets` | 없음 | `gc <프로젝트> [--dry-run]`, `attributes <프로젝트>` | 참조 없는 이미지 record와 유예가 지난 에셋 파일 정리, 에셋의 줄 끝 변환을 끄는 `.gitattributes` 줄 추가 |
+| `diagnostics` | 없음 | `preview`, `export --output <파일>`, `scan <파일>`, `consent [show\|grant\|decline\|revoke]`, `enqueue`, `schema`, 선택 `[--data-dir <디렉터리>] [--project <경로>]...` | 로컬 진단 미리 보기·내보내기·검사, 텔레메트리 동의 조회·변경, 동의한 경우 미리 보기를 대기열에 추가. `schema`는 옵션을 받지 않고, `scan`은 `--data-dir`를, `consent`는 `--project`를 거부. 네트워크 전송 없음 |
+| `merge-driver` | 없음 | `<%O> <%A> <%B> <%P>`, `install <프로젝트>`, `resolve <프로젝트> [--resolve <번호>=<action>]... [--apply]` | Git merge driver로 실행, 신뢰한 프로젝트에 driver 등록, semantic conflict 조회·해결. driver가 semantic conflict를 찾으면 Git 밖 `.stellar/merge/`에 JSON 기록도 남기고, 나중에 같은 파일의 병합이 성공하면 지움. `resolve`는 `--apply`일 때만 쓰며 merge를 이어 가거나 commit하지 않음 |
 | `export-web` | `export web` | `<경로> <문서 id> <View id> [--frame <Frame id>]` | 고정 Free Frame·Rectangle HTML+CSS·revision·진단. `--frame`은 View 안 Frame 하나의 subtree만 투영 |
+| `export-styles` | `export styles` | `<경로> <문서 id> <View id> [--frame <Frame id>] [--target web\|react-native]` | layout 스타일. `web`은 CSS 규칙과 선언, `react-native`는 StyleSheet 모듈 |
 | `render` | `export png`, `export svg` | `<경로> <문서 id> <View id> --output <파일> [--format png\|svg] [옵션]` | 저장 View를 PNG·SVG 파일로 저장. [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령 "렌더링 형식과 저장 옵션") |
 | `export` | 없음 | `png\|svg\|web\|styles\|swiftui\|appkit\|compose <경로> <문서 id> <View id> [옵션]` | 내보내기 명령 체계. `--out-dir`로 생성 코드 파일 쓰기 |
 
 명령이 없거나(`stellar`만 실행) 알 수 없는 명령이면 사용법 오류(64)입니다.
+
+<a id="query-source-span"></a>
+
+텍스트 원본에서 node가 적힌 위치를 찾으려면 프로젝트의 `design` 폴더와 node ID를 지정합니다.
+
+```sh
+stellar query /path/to/project/design --source-span NODE_UUID
+```
+
+`result`에는 `node`, `file`(`design` 폴더 기준 경로), `start_line`, `end_line`이 있습니다.
+텍스트 원본에 그 node가 없으면 `source-span-not-found`(66)를 반환합니다.
 
 `apply`의 `commands` 배열에는 Frame 크기를 JSON 숫자로 지정하는
 `set-frame-size`(`node`, `width`, `height`)와 local 변환을 지정하는
@@ -250,7 +276,7 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 | `manifest_schema_version` | `stellar.yaml`의 `schema_version` |
 | `project` | `{"id", "name"}` |
 | `git_link` | `"directory"` 또는 `"gitfile"` |
-| `target_profiles` | `{"id", "platform", "minimum_os", "baseline"}` 배열. 값이 없는 선택 필드는 `null` |
+| `target_profiles` | `id`, `platform`, `minimum_os`, `baseline`, `legacy`, `default`, `profile_schema_version`, `registry_version`, `apple_platform`, `api_level`, `ui_system_version`, `capability_set_version`을 가진 객체 배열. `legacy`와 `default`는 bool. 값이 없는 선택 필드는 `null` |
 | `dependencies` | `{"name", "source", "version"}` 배열 |
 
 stdout JSON에는 입력 경로를 넣지 않습니다. 의존성의 `repository` URL과 `library_id`도 출력하지
@@ -332,7 +358,7 @@ stellar query . component 0195c530-3acd-7bc1-8414-c213f61cb965
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"document.validate","arguments":{"document":"00000000-0001-7000-8000-000000000001","limit":100}}}
 ```
 
-`result.content[0].text`를 JSON으로 읽습니다. `valid`, `errors`, `warnings`는 전체 검사 결과이고 `items`에는 이 페이지의 문서 ID·심각도·진단 코드·메시지가 있습니다. 미해결 참조는 경고입니다. `next_cursor`가 문자열이면 같은 대상의 다음 호출에서 `arguments.cursor`로 전달합니다. 개수는 기본 500개, 최대 2,000개이며 JSON 페이지 한도는 512 KiB입니다. 저장했거나 다시 검사한 결과가 달라지면 이전 cursor는 거부되므로 첫 페이지부터 다시 읽습니다.
+`result.content[0].text`를 JSON으로 읽습니다. `valid`, `errors`, `warnings`는 전체 검사 결과이고 `items`에는 이 페이지의 문서 ID·심각도·진단 코드·메시지가 있습니다. 미해결 참조는 경고입니다. `next_cursor`가 문자열이면 같은 대상의 다음 호출에서 `arguments.cursor`로 전달합니다. 개수는 기본 200개, 최대 1,000개이며 JSON 페이지 한도는 393,216 bytes(384 KiB)입니다. 저장했거나 다시 검사한 결과가 달라지면 이전 cursor는 거부되므로 첫 페이지부터 다시 읽습니다.
 
 ### Git HEAD와 저장 문서의 변경 조회
 
@@ -342,7 +368,7 @@ stellar query . component 0195c530-3acd-7bc1-8414-c213f61cb965
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"document.semantic_diff","arguments":{"base":"HEAD","limit":100}}}
 ```
 
-`result.content[0].text`에서 `base_commit`은 고정 HEAD의 commit ID, `revision`은 현재 저장 세대, `component_source_hash`는 현재 프로젝트의 컴포넌트 파일 집합 hash입니다. `items`에는 대상 객체, 속성 경로, 이전·이후 값 또는 이동 위치가 있습니다. 공유 컴포넌트 변경에는 `component`에 정의 ID, `document`에 `null`을 반환합니다. 다음 페이지는 `next_cursor`를 같은 도구의 `arguments.cursor`로 요청합니다. commit·저장 세대·컴포넌트 파일 중 하나라도 바뀌면 첫 페이지부터 다시 읽습니다. 두 입력에는 같은 project ID의 `design/current`가 있어야 합니다. HEAD는 일반 파일로 커밋된 정의만 열고, 대상을 해석해야 하는 Git symlink는 거부합니다.
+`result.content[0].text`에서 `base_commit`은 고정 HEAD의 commit ID, `revision`은 현재 저장 세대, `component_source_hash`는 현재 프로젝트의 컴포넌트 파일 집합 hash입니다. `items`에는 대상 객체, 속성 경로, 이전·이후 값 또는 이동 위치가 있습니다. 공유 컴포넌트 변경에는 `component`에 정의 ID, `document`에 `null`을 반환합니다. 다음 페이지는 `next_cursor`를 같은 도구의 `arguments.cursor`로 요청합니다. commit·저장 세대·컴포넌트 파일 중 하나라도 바뀌면 첫 페이지부터 다시 읽습니다. 양쪽의 프로젝트 ID가 같아야 합니다. HEAD에는 커밋된 텍스트 원본(`design/`)이 있어야 하며, 텍스트 원본 도입 전 커밋은 `design/current`를 읽습니다. 작업 폴더에는 로컬 cache도 필요하므로 새로 복제했다면 먼저 `stellar cache rebuild <프로젝트>`를 실행합니다. HEAD는 일반 파일로 커밋된 정의만 열고, 대상을 해석해야 하는 Git symlink는 거부합니다.
 
 ## 지정 View의 고정 Frame HTML+CSS
 
@@ -365,7 +391,7 @@ Rectangle Shape는 크기·개별 radius와, 활성 Transform 0개 이상 뒤 �
 Text·layout 참조·Frame의 modifier·Rectangle의 그 밖의 modifier(Stroke 포함)·Ellipse·Line·Polygon·Path·
 Image·Path clip·해석할 수 없는 record/profile·지원 숫자 범위 밖 입력은 node ID
 진단과 종료 코드 1, `html: null`로 실패합니다. 색 선언은 보존하지만 부분 투명 색의 브라우저 합성은
-별도 경고를 냅니다. `result.format`은 `fixed-free-frame-html`입니다. 다른 출력·오류 계약은
+별도 경고를 냅니다. `result.format`은 `fixed-free-frame-html` 또는 `css-layout-html`입니다. 다른 출력·오류 계약은
 [명세](../spec/web-frame-export.md "고정 Frame 내보내기의 출력과 오류")에 있습니다. 이미지 렌더와 파일 내보내기는
 [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령 "이미지 출력을 위한 명령과 옵션")을 봅니다.
 
@@ -441,14 +467,17 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
 | `ok` | 성공이면 `true` |
 | `exit_code` | 프로세스 종료 코드와 같은 값 |
 | `exit_name` | 종료 코드의 고정 이름(아래 표) |
-| `result` | 명령별 결과 object. 실패하면 `null` |
+| `result` | 명령별 결과 object. 실패하면 `null`이지만 `validate`, `ci`, `semantic-merge`, `export-web`처럼 판정 근거를 돌려주는 명령은 실패해도 object를 담습니다 |
 | `error` | `{"code", "message"}`. 성공하면 `null` |
 | `diagnostics` | `{"severity", "code", "message"}` 배열. 비어 있을 수 있습니다 |
 
 - `severity`는 `"error"`, `"warning"`, `"info"` 중 하나입니다.
 - `error.code`와 `diagnostics[].code`는 고정된 kebab-case 코드입니다. `message`는 사람이 읽는
-  설명이며 경로를 담지 않습니다.
-- 현재 `version`과 `inspect`는 성공할 때 진단을 만들지 않습니다.
+  설명이며 입력 경로를 담지 않습니다. 텍스트 원본 파일과 줄·열처럼 프로젝트 안의 파일 이름은 들어갈 수 있습니다.
+  중단된 저장을 복구하다 파일 시스템 오류가 나면 그 파일의 전체 경로가 들어갈 수 있습니다.
+- `result`에는 사용자가 지정한 출력 위치(`path`, `out_dir`)와 명령이 보고하는 파일 이름이 들어갈 수 있고, 일부는
+  절대 경로입니다. 공유하기 전에 확인합니다.
+- 현재 `version`과 `inspect`는 성공할 때 진단을 만들지 않습니다. `inspect --structure`는 프로젝트를 열며 찾은 문제를 진단으로 낼 수 있습니다.
 
 ## 종료 코드
 
@@ -458,19 +487,19 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
 
 | 코드 | `exit_name` | 도움말 설명 | 현재 명령에서 나오는 경우 |
 |---|---|---|---|
-| 0 | `ok` | 성공 | `help`, `version`, `inspect` 성공 |
-| 1 | `failure` | 도메인 실패(검증 진단 등) | `inspect`: 디렉터리가 아님, `stellar.yaml` 없음, `.git` 없음 |
-| 64 | `usage` | 사용법 오류 | 명령 없음, 알 수 없는 명령·옵션, 인자 개수 오류, UTF-8이 아닌 인자 |
-| 65 | `dataerr` | 입력 데이터 형식 오류 | `inspect`: YAML 문법·제한 위반, 스키마 오류, UTF-8이 아닌 `stellar.yaml` |
-| 66 | `noinput` | 입력 없음·읽을 수 없음 | `inspect`: 경로가 없음 |
-| 69 | `unavailable` | 필요한 기능 사용 불가 | 현재 쓰지 않음 |
-| 70 | `software` | 내부 오류 | 현재 명령 경로에서는 쓰지 않음. 실행 파일이 범위 밖 코드를 종료 byte로 바꿀 때의 대체 값 |
-| 73 | `cantcreat` | 출력 생성 불가 | io 오류 종류가 `AlreadyExists`일 때만 |
-| 74 | `ioerr` | 입출력 오류 | stdout 쓰기 실패, 분류되지 않은 io 오류 |
-| 75 | `tempfail` | 일시적 실패(재시도 가능) | io 오류 종류가 `Interrupted`, `WouldBlock`, `TimedOut`일 때만 |
+| 0 | `ok` | 성공 | 명령 성공. `diagnose`는 진단이 있어도 0 |
+| 1 | `failure` | 도메인 실패(검증 진단 등) | 명령은 실행됐지만 판정이나 요청한 변경이 실패함: Stellar 프로젝트 root가 아님, 검증 오류, merge conflict, `ci` 실패, 거부된 `apply`, 끝내지 못한 내보내기·렌더 |
+| 64 | `usage` | 사용법 오류 | 명령 없음, 알 수 없는 명령·옵션, 인자 개수·형식 오류, UTF-8이 아닌 인자 |
+| 65 | `dataerr` | 입력 데이터 형식 오류 | `apply` JSON·CSS 선언·`component-source` 값 같은 입력 내용 오류, 읽을 수 없거나 서로 맞지 않는 프로젝트 데이터, base revision 불일치, `apply` 도중 다른 쓰기, `query tree`의 잘못되거나 오래된 cursor, `diagnose`의 오래된 cursor |
+| 66 | `noinput` | 입력 없음·읽을 수 없음 | 경로, 저장된 프로젝트, 문서, View, node, 컴포넌트가 없음 |
+| 69 | `unavailable` | 필요한 기능 사용 불가 | Git이나 library를 쓸 수 없음, 프로젝트를 열 때 다른 저장이 진행 중, 텍스트 원본으로 나타낼 수 없는 프로젝트, `merge-driver`가 지원하지 않는 파일, `diagnostics`가 사용자 데이터 폴더를 찾지 못함 |
+| 70 | `software` | 내부 오류 | 투영·merge·PNG 렌더 오류 같은 내부 처리 실패. 실행 파일이 범위 밖 코드를 종료 byte로 바꿀 때의 대체 값이기도 함 |
+| 73 | `cantcreat` | 출력 생성 불가 | 출력이나 프로젝트를 만들거나 저장하지 못함. io 오류 종류가 `AlreadyExists`인 경우 포함 |
+| 74 | `ioerr` | 입출력 오류 | stdout 쓰기 실패, 그 밖의 io 오류 |
+| 75 | `tempfail` | 일시적 실패(재시도 가능) | 저장 잠금 사용 중, 명령 도중 텍스트 원본이나 Git index가 바뀜, library 받기 실패, 오래된 `git status` cursor, 가득 찬 `diagnostics` 대기열, io 오류 종류가 `Interrupted`, `WouldBlock`, `TimedOut` |
 | 76 | `protocol` | 프로토콜 오류 | 현재 쓰지 않음 |
-| 77 | `noperm` | 권한 부족 | `inspect`: 경로나 `stellar.yaml`에 접근 권한 없음 |
-| 78 | `config` | 설정 오류 | 현재 쓰지 않음 |
+| 77 | `noperm` | 권한 부족 | 파일 접근 권한 없음, 신뢰하지 않은 프로젝트, 동의 없는 `diagnostics enqueue` |
+| 78 | `config` | 설정 오류 | 저장 잠금에 쓸 사용자 데이터 폴더, Git identity, library cache를 쓸 수 없음 |
 
 io 오류 종류는 `ExitStatus::from_io_kind`가 다음처럼 분류합니다.
 
@@ -807,7 +836,7 @@ missing-manifest
   쓰기 전에 잠금 안에서 현재 세대를 확인합니다. CLI dry-run과 앱의 무변경 저장에는 잠금이 필요 없습니다.
   잠금 파일은 프로젝트·Git 밖의 OS 사용자 데이터에 둡니다([XXIV.4.5 저장 잠금](../task-reports/XXIV.4.5.md "프로세스 사이의 동시 저장 방지")).
 - generation의 writer 종류 기록은 [XXIV.4.4 변경 적용](../task-reports/XXIV.4.4.md "편집 요청 검증, 저장과 미리보기")의 남은 작업입니다.
-- merge driver 모드는 Git이 넘긴 임시 경로만 쓰므로 저장 잠금과 앱 공존 검사 대상이 아닙니다.
+- merge driver 모드는 병합 결과를 Git이 넘긴 임시 경로에만, conflict 기록을 `.stellar/merge/`에만 쓰므로 저장 잠금과 앱 공존 검사 대상이 아닙니다.
 - 앱이 같은 프로젝트를 열고 있어도 L1 쓰기를 허용합니다. CLI가 먼저 저장하면 옛 세대를 연 앱의
   저장은 stale로 실패합니다. 외부 세대의 semantic reconciliation은 [XXIV.4.6 외부 변경 반영](../task-reports/XXIV.4.6.md "CLI 저장과 앱 창의 변경 비교")의 후속 작업입니다.
 - 변경이 에이전트 lease와 겹치면 그 에이전트 세션을 끝냅니다(자동 rollback 없음). L1 쓰기는 에이전트
@@ -815,8 +844,8 @@ missing-manifest
 
 ### 종료 코드의 계획 의미
 
-종료 코드 값과 이름은 지금 표 그대로이고, 표는 [XXIV.1.2 종료 코드 정의](../task-reports/XXIV.1.2.md "종료 코드와 JSON 출력 계약")를 따릅니다. [ADR-0005 §2 CLI](../adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령별 종료 코드 초안") 초안은 앞으로의
-명령에서 다음 뜻을 더합니다.
+종료 코드 값과 이름은 지금 표 그대로이고, 표는 [XXIV.1.2 종료 코드 정의](../task-reports/XXIV.1.2.md "종료 코드와 JSON 출력 계약")를 따릅니다. [ADR-0005 §2 CLI](../adr/ADR-0005-agent-tool-layers.md#2-l1-stellar-명령 "명령별 종료 코드 초안") 초안은
+다음 뜻을 제안했습니다. 현재 명령은 76을 뺀 이 표의 모든 코드를 이미 반환합니다. 반환하는 경우는 [종료 코드](#종료-코드 "현재 명령이 각 코드를 반환하는 경우")에 있습니다.
 
 | 코드 | 계획 의미 |
 |---|---|
