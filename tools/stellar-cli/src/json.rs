@@ -126,8 +126,8 @@ impl From<&stellar_ops::component_source::SourceValue> for JsonValue {
     }
 }
 
-impl From<&stellar_ops::component_source::DefinitionFrame> for JsonValue {
-    fn from(node: &stellar_ops::component_source::DefinitionFrame) -> Self {
+impl From<&stellar_ops::component_source::DefinitionNode> for JsonValue {
+    fn from(node: &stellar_ops::component_source::DefinitionNode) -> Self {
         Self::object(vec![
             ("id", Self::string(node.id.to_string())),
             (
@@ -137,10 +137,14 @@ impl From<&stellar_ops::component_source::DefinitionFrame> for JsonValue {
             ),
             ("order_key", Self::string(&node.order_key)),
             ("display_name", Self::string(&node.display_name)),
-            ("kind", Self::string("frame")),
+            ("kind", Self::string(node.kind)),
             ("visible", Self::Bool(node.visible)),
             ("locked", Self::Bool(node.locked)),
             ("payload", Self::from(&node.payload)),
+            (
+                "bindings",
+                node.bindings.as_ref().map_or(Self::Null, Self::from),
+            ),
         ])
     }
 }

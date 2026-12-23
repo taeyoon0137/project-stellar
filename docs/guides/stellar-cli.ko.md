@@ -515,7 +515,7 @@ stellar query . component 0195c530-3acd-7bc1-8414-c213f61cb965
 {"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"stellar://components/0195c530-3acd-7bc1-8414-c213f61cb965?limit=100"}}
 ```
 
-양쪽의 `nodes`는 루트부터 부모 우선·형제 표시 순서로 나옵니다. 각 Frame에는 `id`, `parent`(루트는 null), `order_key`, `display_name`, `kind`, `visible`, `locked`, `payload`가 있습니다. `payload.width`·`height`는 논리 픽셀, `transform`의 여섯 수 중 마지막 두 수는 부모 좌표계에서의 위치입니다. 채우기·테두리·모서리·클립도 원본의 값을 유지합니다. CLI는 단일 정의 전체를 반환합니다. headless MCP의 다음 페이지에는 같은 URI에 `cursor`로 응답의 `next_cursor`를 넣습니다. 프로젝트 revision이나 선택한 파일의 `source_hash`가 바뀐 경우 첫 페이지부터 다시 읽습니다.
+양쪽의 `nodes`는 루트부터 부모 우선·형제 표시 순서로 나옵니다. 각 node에는 `id`, `parent`(루트는 null), `order_key`, `display_name`, `kind`, `visible`, `locked`, `payload`, `bindings`가 있습니다. `kind`는 `frame`, `fragment`, `rectangle`, `ellipse`, `line`, `polygon`, `path`, `text`, `image`, `component-instance` 중 하나이고, `payload`의 필드는 종류마다 다릅니다. Frame의 `width`·`height`는 단위 없는 논리 픽셀 수이고, 다른 종류는 `120px`처럼 원본의 단위 표기를 씁니다. Frame `transform`의 여섯 수 중 마지막 두 수는 부모 좌표계에서의 위치입니다. 채우기·테두리·모서리·클립도 원본의 값을 유지합니다. 중첩 인스턴스는 정의를 펼치지 않고 override를 나열합니다. `bindings`는 node에 저장된 식의 목록이고, 없으면 `null`입니다. `payload`는 저장된 값이며 그 식을 적용하지 않습니다. CLI는 단일 정의 전체를 반환합니다. headless MCP의 다음 페이지에는 같은 URI에 `cursor`로 응답의 `next_cursor`를 넣습니다. 프로젝트 revision이나 선택한 파일의 `source_hash`가 바뀐 경우 첫 페이지부터 다시 읽습니다.
 
 ### 저장된 문서의 진단 조회
 

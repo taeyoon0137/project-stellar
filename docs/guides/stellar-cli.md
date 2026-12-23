@@ -499,9 +499,11 @@ stellar query . component 0195c530-3acd-7bc1-8414-c213f61cb965
 ```
 
 Both interfaces return `nodes` starting at the root, with parents before children and siblings in display order.
-Each Frame has `id`, `parent` (null for the root), `order_key`, `display_name`, `kind`, `visible`, `locked` and `payload`.
-The `payload.width` and `height` fields use logical pixels. The last two of the six numbers in `transform` give the position in the parent’s coordinate system.
-Fills, borders, corners and clipping retain their source values.
+Each node has `id`, `parent` (null for the root), `order_key`, `display_name`, `kind`, `visible`, `locked`, `payload` and `bindings`.
+`kind` is `frame`, `fragment`, `rectangle`, `ellipse`, `line`, `polygon`, `path`, `text`, `image` or `component-instance`. The `payload` fields depend on it.
+In a Frame, `width` and `height` are plain numbers in logical pixels. Other kinds use the source notation with a unit, such as `120px`. The last two of the six numbers in a Frame’s `transform` give the position in the parent’s coordinate system.
+Fills, borders, corners and clipping retain their source values. A nested instance lists its overrides without expanding its definition.
+`bindings` lists the formulas stored on the node, or is `null`. `payload` keeps the stored values and does not apply those formulas.
 The CLI returns a complete definition. To page through headless MCP results, use the returned `next_cursor` as `cursor` on the same URI.
 If the project revision or the selected file’s `source_hash` changes, start over from the first page.
 

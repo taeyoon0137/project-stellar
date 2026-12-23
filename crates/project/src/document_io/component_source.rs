@@ -61,6 +61,26 @@ pub fn frame_source_properties(frame: &FramePayload) -> YamlValue {
     super::text_codec::frame(frame)
 }
 
+/// Source kind and stored properties of one node, for component queries. Frames keep the published
+/// unitless keys. Other kinds use the keys and units of the source file.
+pub fn node_source_properties(
+    payload: &NodePayload,
+) -> Result<(&'static str, YamlValue), TextSourceError> {
+    let properties = match payload {
+        NodePayload::Frame(frame) => frame_source_properties(frame),
+        other => source_v4::node::payload(other)?,
+    };
+    Ok((source_v4::node::kind_name(payload), properties))
+}
+
+/// Bindings stored on one node, as the source file writes them.
+pub fn node_source_bindings(
+    node: StableId,
+    bindings: &[&BindingRecord],
+) -> Result<Option<YamlValue>, TextSourceError> {
+    source_v4::binding::bindings_value(node, bindings)
+}
+
 /// 기본 앱이 선택된 원본 한 개에 수행하는 root Frame 편집.
 #[derive(Clone, Copy)]
 pub enum ComponentRootEdit {

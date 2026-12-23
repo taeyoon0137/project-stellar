@@ -17,9 +17,9 @@ use stellar_storage::hash::ContentHash;
 /// 검증된 원본의 Frame 속성 값입니다. 수치와 색은 텍스트 원본의 정확한 표현을 유지합니다.
 pub use stellar_project::yaml::YamlValue as SourceValue;
 
-/// 단일 정의에 소속된 Frame의 공통 메타데이터와 정규 원본 속성.
+/// 단일 정의에 소속된 node의 공통 메타데이터와 정규 원본 속성.
 #[derive(Debug)]
-pub struct DefinitionFrame {
+pub struct DefinitionNode {
     /// 정의 안에서 안정적인 node ID.
     pub id: StableId,
     /// 부모 ID. 정의 root에는 없습니다.
@@ -28,12 +28,16 @@ pub struct DefinitionFrame {
     pub order_key: String,
     /// 사용자가 지정한 이름.
     pub display_name: String,
+    /// 원본의 종류 이름. 도형은 `rectangle`처럼 구체적인 이름입니다.
+    pub kind: &'static str,
     /// 저장된 자체 표시 여부.
     pub visible: bool,
     /// 저장된 자체 잠금 여부.
     pub locked: bool,
-    /// 크기, local affine, 채우기·테두리 등 원본 Frame payload.
+    /// 종류별 원본 속성. 참조를 풀거나 override를 적용하지 않습니다.
     pub payload: SourceValue,
+    /// 이 node에 저장된 Binding. 적용한 값이 아니라 저장된 식입니다.
+    pub bindings: Option<SourceValue>,
 }
 
 /// 현재 프로젝트의 한 공유 정의. node 순서는 부모 우선, 형제는 OrderKey 순입니다.
@@ -54,7 +58,7 @@ pub struct ComponentDetail {
     /// 읽을 때 검증한 전체 원본 집합. 다른 파일의 ID 충돌도 다시 검증합니다.
     pub library_hash: ContentHash,
     /// 정의 tree 전체.
-    pub nodes: Vec<DefinitionFrame>,
+    pub nodes: Vec<DefinitionNode>,
 }
 
 /// 승인된 snapshot의 프로젝트 폴더에서 정의를 찾습니다. 다른 프로젝트의 ID는 찾을 수 없습니다.
@@ -73,14 +77,11 @@ pub fn detail(
     let mut pending = vec![root];
     while let Some(id) = pending.pop() {
         let node = tree.node(id).expect("validated component tree");
-        let NodePayload::Frame(frame) = decode_payload(node.kind, &node.payload)
-            .map_err(|err| Error::Invalid(err.to_string()))?
-        else {
-            return Err(Error::Unsupported(
-                "컴포넌트 원본은 Free Frame만 지원합니다".into(),
-            ));
-        };
-        nodes.push(DefinitionFrame {
+        let payload = decode_payload(node.kind, &node.payload)
+            .map_err(|err| Error::Invalid(err.to_string()))?;
+        let (kind, payload) = component_source::node_source_properties(&payload)?;
+        let bindings: Vec<_> = entry.node_bindings(id).collect();
+        nodes.push(DefinitionNode {
             id,
             parent: node.parent,
             order_key: node
@@ -90,9 +91,11 @@ pub fn detail(
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
             display_name: node.display_name.clone(),
+            kind,
             visible: node.visible,
             locked: node.locked,
-            payload: component_source::frame_source_properties(&frame),
+            payload,
+            bindings: component_source::node_source_bindings(id, &bindings)?,
         });
         pending.extend(tree.children(id).iter().rev().copied());
     }
