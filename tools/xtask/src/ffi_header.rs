@@ -482,6 +482,10 @@ StellarStatus stellar_text_mark(uint64_t handle, uint64_t session, uint64_t toke
 StellarStatus stellar_text_commit(uint64_t handle, uint64_t session, uint64_t token, const uint8_t *text, size_t len, uint64_t *out_request);
 StellarStatus stellar_text_cancel(uint64_t handle, uint64_t session, uint64_t token, uint64_t *out_request);
 StellarStatus stellar_text_replace(uint64_t handle, uint64_t session, const uint8_t view[16], const uint8_t node[16], uint64_t revision, uint32_t start, uint32_t end, const uint8_t *text, size_t len, uint64_t *out_request);
+/* For an edit confirmed outside the canvas, such as in a text field: one Undo entry of its own and no canvas editor. The
+ * node must be the only selection, and the range must not split a visible character. Fails and changes nothing when an
+ * edit is in progress, when the result is blank or when it is too long to save (32768 bytes). */
+StellarStatus stellar_text_replace_once(uint64_t handle, uint64_t session, const uint8_t view[16], const uint8_t node[16], uint64_t revision, uint32_t start, uint32_t end, const uint8_t *text, size_t len, uint64_t *out_request);
 StellarStatus stellar_text_content(uint64_t handle, uint64_t session, const uint8_t view[16], const uint8_t node[16], uint64_t revision, uint8_t *buf, size_t capacity, size_t *out_len);
 
 /* 표시한 View·revision의 레이어 이름을 UTF-8로 바꿉니다. 코어가 View 소속과 조상 잠금을 확인하고 RenameNode 하나를

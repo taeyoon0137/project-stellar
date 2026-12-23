@@ -22,17 +22,19 @@ use crate::canvas::text::TextPreview;
 use crate::document_thread::JobTicket;
 use crate::window_session::history_label;
 use stellar_commands::{
-    id::CommandId,
+    command::Command,
+    id::{CommandId, CommandOrigin},
     lock::{edit_permission, EditIntent},
     selection::Selection,
     state::DocumentState,
+    text_edit::ReplaceText,
     transaction::CommandTransaction,
 };
 use stellar_core_types::{clock::MonotonicClock, value::Vec2};
 use stellar_document::records::NodePayload;
 use stellar_document::text::scalar_len;
 use stellar_history::entry::{GroupingKey, HistorySequence};
-use stellar_text::edit::{EditSelection, ScalarRange};
+use stellar_text::edit::{EditSelection, ScalarRange, TextEditBuffer};
 
 pub use stellar_document::text::TextRange;
 
@@ -580,6 +582,52 @@ impl AppRuntime {
         })
     }
 
+    /// Replaces `range` of the only selected Text with `text` as one Undo entry of its own (ADR-0207). For an edit that was
+    /// confirmed outside the canvas, such as in a text field: it starts no canvas editor and never joins earlier typing.
+    pub fn replace_canvas_text_once(
+        &self,
+        session: WindowSessionHandle,
+        view: StableId,
+        revision: DocumentRevision,
+        node: StableId,
+        range: TextRange,
+        text: String,
+    ) -> Result<RequestId, RequestError> {
+        self.submit(move |ctx, request| {
+            let entry = entry_mut(ctx, session)?;
+            let window = &mut entry.session;
+            if entry.text.is_some()
+                || window.edit_in_progress()
+                || window.revision() != revision
+                || window.view().selection().ids() != [node]
+            {
+                return Err(stale());
+            }
+            let content = editable_text(window, view, node).ok_or_else(stale)?;
+            let mut buffer = TextEditBuffer::new(content);
+            let selection = selection_of(range);
+            // The buffer moves an end that is out of bounds or inside one visible character.
+            if !buffer.set_selection(selection) || buffer.selection() != selection {
+                return Err(stale());
+            }
+            if buffer.insert(&text).is_some() {
+                check_storable_text(buffer.text())?;
+                let id = command_id(window.window(), request);
+                let replace = ReplaceText {
+                    node,
+                    range,
+                    replacement: text,
+                };
+                let transaction = CommandTransaction::new(id, CommandOrigin::User)
+                    .with_command(revision, Command::ReplaceText(replace));
+                window
+                    .apply(&transaction, history_label::TYPING)
+                    .map_err(view_failure)?;
+            }
+            Ok(RuntimeEvent::WindowViewChanged { request, session })
+        })
+    }
+
     /// 편집 가능한 Text의 저장된 본문. 편집 상태를 만들거나 바꾸지 않습니다.
     pub fn canvas_text_content(
         &self,
@@ -721,5 +769,32 @@ mod tests {
         assert_eq!(rig.content(sid(11)).unwrap(), "🎨한\n끝");
         assert!(rig.done(rig.app.undo(rig.window)));
         assert_eq!(rig.content(sid(11)).unwrap(), "🎨old\n끝");
+    }
+
+    /// Adjacent insertions typed on the canvas share one Undo entry. Confirmed edits must not.
+    #[test]
+    fn each_confirmed_edit_is_its_own_undo_step_and_leaves_no_editor() {
+        let rig = Rig::new("text-input-once");
+        let (token, _) = rig.begin(TextTarget::Node(sid(11)), range(1, 1)).unwrap();
+        assert!(rig.done(rig.app.end_canvas_text(rig.window, token)));
+        let depth = rig.summary().undo_depth;
+        let replace = |at: TextRange, text: &str| {
+            let (view, revision) = (sid(VIEW), rig.revision());
+            rig.done(rig.app.replace_canvas_text_once(
+                rig.window,
+                view,
+                revision,
+                sid(11),
+                at,
+                text.into(),
+            ))
+        };
+        assert!(replace(range(1, 1), "a"));
+        assert!(replace(range(2, 2), "b"));
+        assert!(!replace(range(0, 8), " "));
+        assert_eq!(rig.content(sid(11)).unwrap(), "🎨abold\n끝");
+        assert_eq!(rig.summary().undo_depth, depth + 2);
+        assert!(rig.done(rig.app.undo(rig.window)));
+        assert_eq!(rig.content(sid(11)).unwrap(), "🎨aold\n끝");
     }
 }
