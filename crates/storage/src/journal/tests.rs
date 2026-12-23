@@ -294,6 +294,20 @@ fn recovery_never_overwrites_external_edits() {
     assert_eq!(snapshot(&dir.path), expected);
 }
 
+/// Only a committed save counts, even when every target already shows the new bytes.
+#[test]
+fn confirmation_waits_for_recovery() {
+    for (at, landed) in [(Step::WriteMarker, false), (Step::Cleanup, true)] {
+        let dir = crashed_at("journal-confirm", at);
+        assert_eq!(snapshot(&dir.path), new_tree(), "{at:?}");
+        assert_eq!(
+            recover_and_confirm(&dir.path, &changes(), LIMIT).unwrap(),
+            landed,
+            "{at:?}"
+        );
+    }
+}
+
 /// A quarantined transaction still holds both versions of every file, also of those already rolled back.
 #[test]
 fn quarantine_keeps_both_versions() {
