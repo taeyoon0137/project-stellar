@@ -128,7 +128,18 @@ fn format_option_and_extension_rules() {
     let (document, view) = ids();
     let path = dir.path.to_str().unwrap();
     let file = |name: &str| out.path.join(name).to_str().unwrap().to_string();
+    let repeated = |flag| {
+        let file = file("repeated.svg");
+        [
+            "render", path, &document, &view, "--output", &file, flag, flag,
+        ]
+        .map(str::to_string)
+    };
+    let repeated = [repeated("--accept-issues"), repeated("--omit-skipped")];
     for args in [
+        // 확인 옵션을 두 번 씀.
+        repeated[0].iter().map(String::as_str).collect(),
+        repeated[1].iter().map(String::as_str).collect(),
         // 형식을 정할 수 없음.
         vec![
             "render",
