@@ -18,7 +18,7 @@
 //! - node마다 modifier stack을 한 번만 훑어 요약하고 속성 행은 그 요약에서 읽습니다(속성 수만큼 stack을 다시
 //!   훑거나 복제하지 않음).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use stellar_core_types::color::{Color, ColorSpace};
 use stellar_core_types::ids::StableId;
@@ -1032,6 +1032,44 @@ fn node_commands(
         _ => true,
     });
     Ok(out)
+}
+
+/// Selected shapes whose direct fill is exactly the fill of `sample`, in selection order. Compares
+/// the stored color, including color space and alpha. Shapes without a fill and shapes whose fill
+/// comes from a binding never match.
+pub fn matching_direct_fills(
+    model: &DocumentModel,
+    selection: &[StableId],
+    sample: StableId,
+) -> Result<Vec<StableId>, InspectorEditError> {
+    let mut fills: HashMap<StableId, Color> = selection
+        .iter()
+        .filter(|id| {
+            model
+                .payload(**id)
+                .is_some_and(|payload| P::Fill.applies(NodeClass::of(payload)))
+        })
+        .filter_map(|id| {
+            // The fill that the panel shows and `edit_commands` changes. Effects do not matter.
+            let ModifierPayload::Fill { color } = paint(model, *id).fill?.payload else {
+                return None;
+            };
+            Some((*id, color))
+        })
+        .collect();
+    for binding in model.all_bindings() {
+        if binding.target.keys().contains(&modifier_keys::FILL_COLOR) {
+            fills.remove(&binding.node());
+        }
+    }
+    let color = fills
+        .get(&sample)
+        .ok_or_else(|| reject("기준 도형에 직접 입력한 채우기 색이 없습니다"))?;
+    Ok(selection
+        .iter()
+        .copied()
+        .filter(|id| fills.get(id) == Some(color))
+        .collect())
 }
 
 /// 선택 전체에 `input`을 적용하는 command 목록. 값이 모두 같으면 빈 목록입니다.
