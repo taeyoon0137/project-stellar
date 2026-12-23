@@ -40,6 +40,7 @@ use stellar_dependencies::content_hash::ContentHashText;
 use stellar_dependencies::declaration::{
     CommitId, DependencyDeclaration, LogicalName, RepositoryUrl, SourceKind, VersionSelector,
 };
+use stellar_dependencies::git::{git_args, GitCommandRunner};
 use stellar_dependencies::git_refs::{FetchedRefs, GitSelectorResolver};
 use stellar_dependencies::graph::{DependencyNodeKey, DependencyPath};
 use stellar_dependencies::library_snapshot::{
@@ -47,7 +48,7 @@ use stellar_dependencies::library_snapshot::{
 };
 use stellar_dependencies::lock::{LockBuildError, LockDocument};
 use stellar_dependencies::lock_preference::LockPreferringResolver;
-use stellar_dependencies::mirror::MirrorCache;
+use stellar_dependencies::mirror::{MirrorCache, PinnedCommit};
 use stellar_dependencies::resolver::{
     resolve_dependency_graph, LibraryManifest, LibraryManifestSource, ManifestSourceError,
     ResolveError,
@@ -58,7 +59,7 @@ use stellar_dependencies::validation::validate_declarations;
 use stellar_project::library_entry::ProjectLibraryValidator;
 use stellar_project::library_exports::SourceExports;
 use stellar_project::library_git::SystemGitCommands;
-use stellar_project::library_open::{read_lock, LibraryOpenProblem};
+use stellar_project::library_open::{read_declarations, read_lock, LibraryOpenProblem};
 use stellar_project::library_refs::external_instance_usages;
 use stellar_project::library_resolve::{CachedManifestSource, ManifestEdit, ManifestEditError};
 use stellar_project::lockfile_write::{
@@ -162,6 +163,15 @@ pub enum LibraryCommandError {
         /// 원인.
         error: MaterializeError,
     },
+    /// The fetch failed while user Git settings that can redirect or block it are set.
+    FetchSettings {
+        /// First path that reached the library.
+        path: DependencyPath,
+        /// Setting names. URLs inside them are replaced by `*`.
+        settings: Vec<String>,
+        /// Cause.
+        error: MaterializeError,
+    },
     /// 받은 entry가 올바른 library가 아니거나 export를 읽지 못함.
     Rejected {
         /// 처음 도달한 경로.
@@ -235,6 +245,15 @@ impl fmt::Display for LibraryCommandError {
             LibraryCommandError::Materialize { path, error } => {
                 write!(f, "{path}: library를 받지 못했습니다: {error}")
             }
+            LibraryCommandError::FetchSettings {
+                path,
+                settings,
+                error,
+            } => write!(
+                f,
+                "{path}: library를 받지 못했습니다: {error}. 이 요청에 적용된 Git 설정을 확인하세요: {}",
+                settings.join(", ")
+            ),
             LibraryCommandError::Rejected { path, error } => {
                 write!(f, "{path}: library를 사용할 수 없습니다: {error}")
             }
@@ -873,8 +892,63 @@ fn check_project_usages(
     (orphans, ambiguous)
 }
 
+/// Every declaration must still have the lock entry it was resolved to. Without this check a
+/// changed `stellar.yaml` would silently restore the previous version.
+fn check_lock_matches(root: &Path, lock: &LockDocument) -> Result<(), LibraryCommandError> {
+    let declarations = read_declarations(root).map_err(LibraryCommandError::Lock)?;
+    let conflicts: Vec<String> = declarations
+        .iter()
+        .filter(|d| {
+            !lock.entries().iter().any(|e| {
+                e.dependency_path.names() == std::slice::from_ref(&d.name)
+                    && e.library_id == d.library_id
+                    && e.repository == d.repository
+                    && e.requested == d.version
+            })
+        })
+        .map(|d| {
+            format!(
+                "{}: stellar.yaml 선언이 stellar.lock.yaml과 다릅니다(stellar library update로 갱신하세요)",
+                d.name
+            )
+        })
+        .collect();
+    if conflicts.is_empty() {
+        Ok(())
+    } else {
+        Err(LibraryCommandError::Declarations { conflicts })
+    }
+}
+
+/// Names the user's Git settings that can redirect or block a fetch. The middle part of a name
+/// can hold a URL with credentials, so it is never returned.
+fn fetch_settings(tools: &LibraryTools) -> Vec<String> {
+    let args = git_args([
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        r"^(url\..*\.insteadof|core\.(sshcommand|hookspath)|protocol\.(.*\.)?allow|http\.(.*\.)?(proxy|followredirects))$",
+    ]);
+    let Ok(out) = tools.git.clone().run_git(&args, tools.cache.root().path()) else {
+        return Vec::new();
+    };
+    let names: BTreeSet<String> = String::from_utf8_lossy(&out.stdout)
+        .split_terminator('\0')
+        .filter_map(|name| {
+            let (section, rest) = name.split_once('.')?;
+            Some(match rest.rsplit_once('.') {
+                Some((_, key)) => format!("{section}.*.{key}"),
+                None => name.to_owned(),
+            })
+        })
+        .collect();
+    names.into_iter().collect()
+}
+
 /// lock의 모든 node를 공용 cache에 받습니다(lock·`stellar.yaml`은 바꾸지 않음). cache에 있는 commit은 Git을 실행하지 않습니다.
-/// 받은 entry의 content hash가 lock 값과 다르면 실패합니다(lock 무결성, XV.4.4).
+/// 선언이 lock과 다르면 받지 않습니다. 없는 commit은 그 commit만 받고, content hash가 lock 값과 다르면 cache에 공개하기
+/// 전에 실패합니다(lock 무결성, XV.4.4, ADR-0203).
 pub fn fetch(
     root: &Path,
     tools: &mut LibraryTools,
@@ -882,7 +956,8 @@ pub fn fetch(
 ) -> Result<FetchReport, LibraryCommandError> {
     check_cache_location(tools, root)?;
     let lock = read_previous_lock(root)?.ok_or(LibraryCommandError::NotLocked)?;
-    let mirrors = new_mirrors(tools);
+    check_lock_matches(root, &lock)?;
+    let mut mirrors = new_mirrors(tools).into_inner();
     let mut runner = tools.git.clone();
     let mut nodes: Vec<NodeReport> = Vec::new();
     let mut repositories = BTreeMap::new();
@@ -894,22 +969,33 @@ pub fn fetch(
         let materialized = tools
             .cache
             .store_mut()
-            .materialize(
+            .materialize_checked(
                 &mut runner,
-                &mut SharedMirrors(&mirrors),
+                &mut PinnedCommit::new(&mut mirrors, &entry.exact_commit),
                 &entry.repository,
                 &entry.exact_commit,
+                Some(&entry.content_hash),
                 now_unix_ms,
             )
-            .map_err(|error| LibraryCommandError::Materialize {
-                path: entry.dependency_path.clone(),
-                error,
+            .map_err(|error| {
+                let path = entry.dependency_path.clone();
+                if error == MaterializeError::ContentHashMismatch {
+                    return LibraryCommandError::ContentHashMismatch { path };
+                }
+                let settings = match &error {
+                    MaterializeError::Mirror(_) => fetch_settings(tools),
+                    _ => Vec::new(),
+                };
+                if settings.is_empty() {
+                    LibraryCommandError::Materialize { path, error }
+                } else {
+                    LibraryCommandError::FetchSettings {
+                        path,
+                        settings,
+                        error,
+                    }
+                }
             })?;
-        if materialized.content_hash != entry.content_hash {
-            return Err(LibraryCommandError::ContentHashMismatch {
-                path: entry.dependency_path.clone(),
-            });
-        }
         repositories.insert(node.clone(), entry.repository.clone());
         nodes.push(NodeReport {
             path: entry.dependency_path.clone(),

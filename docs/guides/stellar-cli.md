@@ -96,6 +96,10 @@ Run `stellar --help` to see command-specific options.
 
 Running `stellar` alone or specifying an unknown command produces a usage error (64).
 
+`library fetch` downloads exactly the commits in `stellar.lock.yaml`, even if their branch is gone. It changes neither the lock nor `stellar.yaml`.
+If a dependency in `stellar.yaml` no longer matches the lock, the command returns `declaration-conflict` (1). Run `library update` for that dependency first.
+Content that differs from the locked hash is not added to the cache. If a download fails, the error lists the names of Git settings that can redirect or block it, with addresses replaced by `*`.
+
 <a id="query-source-span"></a>
 
 To find where a node is written in the text source, pass the project's `design` folder and the node ID.

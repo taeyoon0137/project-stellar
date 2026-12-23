@@ -264,6 +264,8 @@ pub enum MaterializeError {
     },
     /// `cat-file` 응답이 `ls-tree` 항목과 다름(object id·종류·크기).
     BlobMismatch,
+    /// The content differs from the hash the caller expected.
+    ContentHashMismatch,
     /// cache index 읽기·쓰기 실패.
     Index(CacheIndexError),
     /// cache lock 실패(XV.3.6).
@@ -306,6 +308,9 @@ impl fmt::Display for MaterializeError {
                 write!(f, "총 크기가 {max_bytes} byte를 넘습니다")
             }
             MaterializeError::BlobMismatch => f.write_str("cat-file 응답이 tree 항목과 다릅니다"),
+            MaterializeError::ContentHashMismatch => {
+                f.write_str("library 내용이 기대한 content hash와 다릅니다")
+            }
             MaterializeError::Index(e) => write!(f, "cache index 오류: {e}"),
             MaterializeError::Lock(e) => write!(f, "{e}"),
             MaterializeError::Io { stage, kind } => write!(f, "cache entry {stage} 실패: {kind:?}"),
@@ -665,8 +670,29 @@ impl<H: Sha256Digest, K: RepositoryKeyer> LibraryEntryStore<H, K> {
         R: GitCommandRunner + ?Sized,
         F: FetchedRefs + ?Sized,
     {
+        self.materialize_checked(runner, mirrors, repository, commit, None, now_unix_ms)
+    }
+
+    /// Like [`Self::materialize`], but fails before publishing an entry or changing the
+    /// index when the content differs from `expected`.
+    pub fn materialize_checked<R, F>(
+        &mut self,
+        runner: &mut R,
+        mirrors: &mut F,
+        repository: &RepositoryUrl,
+        commit: &CommitId,
+        expected: Option<&ContentHashText>,
+        now_unix_ms: u64,
+    ) -> Result<MaterializedEntry, MaterializeError>
+    where
+        R: GitCommandRunner + ?Sized,
+        F: FetchedRefs + ?Sized,
+    {
         let key = self.keyer.repository_key(repository);
         if let Some(hit) = self.lookup(repository, commit)? {
+            if expected.is_some_and(|hash| *hash != hit.content_hash) {
+                return Err(MaterializeError::ContentHashMismatch);
+            }
             self.touch(&key, commit, now_unix_ms)?;
             return Ok(MaterializedEntry {
                 dir: self.entry_dir(&hit.content_hash),
@@ -712,6 +738,9 @@ impl<H: Sha256Digest, K: RepositoryKeyer> LibraryEntryStore<H, K> {
         std::fs::create_dir(&staging.path).map_err(io_error("create-staging"))?;
         let records = self.write_files(runner, &git_dir, &files, &staging.path)?;
         let content_hash = entry_content_hash(&records, &self.hasher);
+        if expected.is_some_and(|hash| *hash != content_hash) {
+            return Err(MaterializeError::ContentHashMismatch);
+        }
         let dir = self.entry_dir(&content_hash);
 
         let reuse = if dir.is_dir() {
@@ -1013,6 +1042,7 @@ impl<H: Sha256Digest, K: RepositoryKeyer> CachedContentSource for LibraryEntrySt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mirror::{MirrorCache, PinnedCommit};
     use crate::test_support::{FakeSha256, FnvKeyer, SystemGit, TempDir};
 
     /// 이미 fetch한 mirror를 대신하는 bare 저장소.
@@ -1123,5 +1153,60 @@ mod tests {
             .map(|d| d.map(|e| e.unwrap().file_name()).collect())
             .unwrap_or_default();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn a_locked_commit_is_restored_after_its_branch_is_gone() {
+        let tmp = TempDir::new("entry-restore");
+        let mut git = SystemGit::new(tmp.path());
+        let root = LibraryCacheRoot::in_app_data(&tmp.path().join("app")).unwrap();
+        let repository = tmp.path().join("repository.git");
+        for dir in ["objects", "refs"] {
+            std::fs::create_dir_all(repository.join(dir)).unwrap();
+        }
+        std::fs::write(repository.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let commit = |branch: &str, version: &str| {
+            format!(
+                "commit refs/heads/{branch}\nmark :1\n\
+                 committer Fixture <fixture@example.com> 0 +0000\ndata 1\nc\n{}\nget-mark :1\n",
+                inline("100644", "stellar.yaml", version)
+            )
+        };
+        let imported = git
+            .run_git_with_input(
+                &git_args(["fast-import", "--quiet"]),
+                &repository,
+                (commit("main", "schema_version: 1") + &commit("gone", "schema_version: 2"))
+                    .as_bytes(),
+            )
+            .unwrap();
+        let ids = String::from_utf8(imported.stdout).unwrap();
+        let pin: CommitId = ids.lines().last().unwrap().parse().unwrap();
+        let removed = git
+            .run_git(
+                &git_args(["update-ref", "-d", "refs/heads/gone"]),
+                &repository,
+            )
+            .unwrap();
+        assert!(removed.success());
+
+        let url = RepositoryUrl::new(repository.to_str().unwrap()).unwrap();
+        let mut mirrors =
+            MirrorCache::new(root.clone(), SystemGit::new(tmp.path()), FnvKeyer::new(7));
+        let mut store = LibraryEntryStore::new(root, FakeSha256, FnvKeyer::new(7));
+        let mut restore = |expected: Option<&ContentHashText>| {
+            let mut refs = PinnedCommit::new(&mut mirrors, &pin);
+            let result = store.materialize_checked(&mut git, &mut refs, &url, &pin, expected, 1);
+            (result, store.lookup(&url, &pin).unwrap().is_some())
+        };
+
+        let wrong = ContentHashText::from_sha256_digest([0; 32]);
+        assert_eq!(
+            restore(Some(&wrong)),
+            (Err(MaterializeError::ContentHashMismatch), false)
+        );
+        let (restored, indexed) = restore(None);
+        assert_eq!(restored.unwrap().reuse, EntryReuse::Created);
+        assert!(indexed);
     }
 }
