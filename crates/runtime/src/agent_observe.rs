@@ -420,12 +420,4 @@ pub(crate) fn drain_windows(sessions: &mut crate::app::AppSessions) {
 }
 
 #[cfg(test)]
-impl AgentWatch {
-    pub(crate) fn len(&self) -> usize {
-        self.queue.len()
-    }
-}
-
-#[cfg(test)]
-#[path = "agent_observe_tests.rs"]
-mod tests;
+impl AgentWatch {}

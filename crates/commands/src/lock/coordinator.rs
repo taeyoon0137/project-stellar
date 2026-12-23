@@ -334,7 +334,7 @@ impl ProjectLockCoordinator {
         }
         if let Err(error) = file
             .write_all(text.as_bytes())
-            .and_then(|()| file.sync_data())
+            .and_then(|()| stellar_core_types::durable::sync(&file))
         {
             let _ = std::fs::remove_file(&path);
             return Err(io_error("쓰기", &path, &error).into());

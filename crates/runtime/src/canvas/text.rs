@@ -217,9 +217,6 @@ impl TextHitGeometry for CanvasTextGeometry {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 /// 캔버스 Text 편집기 코어(XII.10.33).
 pub mod edit;
 

@@ -573,14 +573,3 @@ pub fn render_js(idl: &Idl) -> String {
     out.push_str("  };\n}\n");
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn case_conversion() {
-        assert_eq!(pascal("read_snapshot"), "ReadSnapshot");
-        assert_eq!(camel("tree_page"), "treePage");
-    }
-}

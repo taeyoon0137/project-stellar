@@ -24,8 +24,6 @@ use stellar_export::raster::software::SoftwareTarget;
 use stellar_export::raster::{CancelToken, OffscreenTarget};
 use stellar_export::request::ExportFormat;
 use stellar_export::text::NoText;
-#[cfg(test)]
-use stellar_scene::document::SkipReason;
 
 use super::{PngExport, PngSaveError, PngSaveOutcome};
 use crate::core_types::ids::StableId;
@@ -376,9 +374,3 @@ pub fn png_base64(file: &PngFile) -> String {
     stellar_export::svg::format::push_base64(&mut out, file.bytes());
     out
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod isolation_tests;

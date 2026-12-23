@@ -478,7 +478,3 @@ impl AgentChangeProvenance {
         count
     }
 }
-
-#[cfg(test)]
-#[path = "provenance_tests.rs"]
-mod tests;

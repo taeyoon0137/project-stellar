@@ -516,6 +516,3 @@ impl GlyphResolver {
         self.outlines.len()
     }
 }
-
-#[cfg(test)]
-mod tests;

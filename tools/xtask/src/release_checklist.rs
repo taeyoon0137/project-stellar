@@ -478,7 +478,7 @@ pub fn render_markdown(checklist: &Checklist) -> String {
          다시 만듭니다(XVI.11.9, ADR-0144).\n",
     );
     out.push_str(
-        "- 증빙 종류: 자동(테스트 artifact 링크가 모두 유효), 수동(owner·증거·절차), 보류(ADR 결정), 미증빙(연결 없음 \
+        "- 증빙 종류: 자동(테스트 artifact 링크가 모두 유효), 수동(owner·증거·절차. `권장:` 절차는 선택 사항), 보류(ADR 결정), 미증빙(연결 없음 \
          또는 링크 무효).\n",
     );
     out.push_str(
@@ -620,6 +620,3 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
         Err((65, format!("release checklist 위반 {}건", violations.len())))
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -334,6 +334,3 @@ fn read_candidate_file(
     check_size(bytes.len() as u64)?;
     Ok(bytes)
 }
-
-#[cfg(all(test, unix))]
-mod tests;

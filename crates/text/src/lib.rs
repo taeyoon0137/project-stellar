@@ -63,21 +63,11 @@ pub mod edit;
 /// worker process에서 실행할 수 있는 font face 검사 (XVI.7.4, ADR-0143).
 pub mod isolate;
 
-/// 내부 루프 작업량 계수기(테스트 빌드에서만 셈, 성능 회귀 검사용).
-mod op_count;
-
 /// run·segment·BiDi paragraph 범위 목록의 정렬 불변식 확인(debug 빌드에서만 확인).
 mod tiling;
 
-#[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 mod test_fonts;
-
-#[cfg(feature = "test-support")]
-/// 다른 crate의 실물 SFNT 파이프라인 검증에 쓰는 테스트 전용 API.
-pub mod test_support {
-    pub use crate::test_fonts::outline_test_font;
-}
 
 #[cfg(test)]
 mod golden;

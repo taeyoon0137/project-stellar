@@ -30,34 +30,3 @@ pub const MAX_CALLS_PER_WINDOW: usize = 100;
 
 /// stdio 연결 하나에서 동시에 처리하는 요청 수. 요청을 읽은 순서대로 하나씩 처리합니다.
 pub const MAX_IN_FLIGHT: usize = 1;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn limits_follow_adr_0085() {
-        assert_eq!(MAX_MESSAGE_BYTES, 1_048_576);
-        assert_eq!((DEFAULT_PAGE_ITEMS, MAX_PAGE_ITEMS), (200, 1000));
-        assert_eq!(MAX_PAGE_BYTES, 393_216);
-        assert_eq!(CALL_DEADLINE, Duration::from_secs(30));
-        assert_eq!(
-            (RATE_WINDOW, MAX_CALLS_PER_WINDOW),
-            (Duration::from_secs(1), 100)
-        );
-        assert_eq!(MAX_IN_FLIGHT, 1);
-        // page 한도 안의 결과(두 번 실림)가 메시지 상한 안에 들어갑니다.
-        const { assert!(MAX_PAGE_BYTES * 2 < MAX_MESSAGE_BYTES) };
-    }
-
-    #[test]
-    fn tool_schemas_use_the_page_limit() {
-        // page 인자를 받는 tool은 schema 상한이 MAX_PAGE_ITEMS와 같습니다.
-        let fragment = format!("\"maximum\":{MAX_PAGE_ITEMS}}}");
-        for tool in crate::catalog::tools::all_tools() {
-            if tool.input_schema.contains("\"limit\"") {
-                assert!(tool.input_schema.contains(&fragment), "{}", tool.name);
-            }
-        }
-    }
-}

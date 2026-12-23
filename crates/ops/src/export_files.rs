@@ -162,6 +162,3 @@ pub fn code_files(
 pub fn write_code_files(out_dir: &Path, files: &GeneratedFiles) -> Result<WriteReport, WriteError> {
     replace_directory(out_dir, files)
 }
-
-#[cfg(test)]
-mod tests;

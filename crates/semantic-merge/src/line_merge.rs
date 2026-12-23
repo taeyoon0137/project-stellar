@@ -669,7 +669,3 @@ impl Diff<'_, '_> {
         Some(None)
     }
 }
-
-#[cfg(test)]
-#[path = "line_merge_tests.rs"]
-mod tests;

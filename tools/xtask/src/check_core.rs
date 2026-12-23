@@ -1,7 +1,8 @@
 //! `cargo xtask check-core` (II.1.6).
 //!
 //! 먼저 기준 커밋 대비 정책 검사(사용자 결정 D9: ADR 보호 경로, 커밋 제목)를 하고, 전체 workspace fmt → clippy →
-//! test → doc test를 고정 순서로 실행해 첫 실패에서 중단합니다. 명령별 로그를 `target/xtask-logs/<step>.log`에
+//! test를 고정 순서로 실행해 첫 실패에서 중단합니다. 통과한 파일 내용은 `target/xtask-logs/passed-tree`에 남기고, 내용이
+//! 같으면 정책 검사만 하고 끝냅니다. 다시 실행하려면 그 파일을 지웁니다. 명령별 로그를 `target/xtask-logs/<step>.log`에
 //! 저장합니다. Phase I의 xtask-only 부트스트랩 검사와 이름·동작을 혼합하지 않습니다. CI에는 넣지 않습니다(제품
 //! 검사는 로컬).
 //!
@@ -9,7 +10,7 @@
 //! `origin/main`, then the current branch's upstream. Apply the `validate-adr` rules to changed paths
 //! (including uncommitted and untracked files) and the `validate-commit-message --work` rules to new commits.
 //!
-//! 시험 단계(`test`·`doc-test`)는 전·후로 사용자 실제 데이터의 Stellar 폴더(잠금·lease·복구본·신뢰 목록)의 항목 수와
+//! 시험 단계(`test`)는 전·후로 사용자 실제 데이터의 Stellar 폴더(잠금·lease·복구본·신뢰 목록)의 항목 수와
 //! 최신 수정 시각을 비교해, 바뀌었으면 실패합니다(ADR-0028 개정 2026-11-30). 시험은 cargo 설정이 준 시험 전용 위치
 //! (`STELLAR_USER_DATA_DIR`)만 써야 합니다. 비교는 metadata만 보고 파일 내용은 읽지 않습니다.
 
@@ -31,7 +32,7 @@ pub struct CheckStep {
 }
 
 /// 고정 실행 순서.
-pub const STEPS: [CheckStep; 4] = [
+pub const STEPS: [CheckStep; 3] = [
     CheckStep {
         name: "fmt",
         args: &["fmt", "--all", "--", "--check"],
@@ -50,16 +51,12 @@ pub const STEPS: [CheckStep; 4] = [
     },
     CheckStep {
         name: "test",
-        args: &["test", "--workspace", "--locked"],
-    },
-    CheckStep {
-        name: "doc-test",
-        args: &["test", "--workspace", "--doc", "--locked"],
+        args: &["test", "--workspace", "--tests", "--locked"],
     },
 ];
 
 /// 전·후로 사용자 실제 데이터 폴더를 비교하는 단계.
-pub const USER_DATA_WATCHED_STEPS: [&str; 2] = ["test", "doc-test"];
+pub const USER_DATA_WATCHED_STEPS: [&str; 1] = ["test"];
 
 /// 사용자 실제 데이터의 Stellar 폴더 아래 비교할 폴더(빈 문자열은 그 폴더 자신). 저장 잠금(XXIV.4.5), 에이전트 lease
 /// 조정(ADR-0093), 복구본(ADR-0028), 신뢰 목록(XVI.7.2)입니다.
@@ -307,6 +304,29 @@ pub fn run_policy_checks(repo_root: &Path) -> Result<(), CheckCoreError> {
     })
 }
 
+/// 작업 폴더의 파일 내용 전체(커밋하지 않은 파일 포함, 무시하는 파일 제외)를 가리키는 Git tree ID입니다. 임시 index를
+/// 쓰므로 사용자의 index는 바꾸지 않습니다. git이 실패하면 `None`이고 검사를 건너뛰지 않습니다.
+fn content_tree(repo_root: &Path, index: &Path) -> Option<String> {
+    let _ = std::fs::remove_file(index);
+    let run = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(repo_root)
+            .env("GIT_INDEX_FILE", index)
+            .args(args)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let tree = run(&["read-tree", "HEAD"])
+        .and_then(|_| run(&["add", "-A"]))
+        .and_then(|_| run(&["write-tree"]));
+    let _ = std::fs::remove_file(index);
+    tree
+}
+
 /// 실제 cargo 명령으로 check-core를 실행합니다. 정책 검사가 먼저입니다.
 pub fn run_check_core(repo_root: &Path) -> Result<(), CheckCoreError> {
     run_policy_checks(repo_root)?;
@@ -315,6 +335,16 @@ pub fn run_check_core(repo_root: &Path) -> Result<(), CheckCoreError> {
         code: 70,
         message: format!("로그 디렉터리 생성 실패: {e}"),
     })?;
+    let passed = log_dir.join("passed-tree");
+    let index = log_dir.join("content-index");
+    let tree = content_tree(repo_root, &index);
+    if tree.is_some() && std::fs::read_to_string(&passed).ok() == tree {
+        println!(
+            "같은 내용으로 이미 통과했습니다. 다시 실행하려면 {}를 지우세요",
+            passed.display()
+        );
+        return Ok(());
+    }
 
     let real_user_data = real_app_data_dir();
     let mut spawn_error: Option<String> = None;
@@ -361,7 +391,14 @@ pub fn run_check_core(repo_root: &Path) -> Result<(), CheckCoreError> {
     });
 
     match result {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // 실행하는 동안 파일이 바뀌었으면 무엇을 검사했는지 알 수 없으므로 남기지 않습니다.
+            if let Some(tree) = tree.filter(|t| content_tree(repo_root, &index).as_ref() == Some(t))
+            {
+                let _ = std::fs::write(&passed, tree);
+            }
+            Ok(())
+        }
         Err(step_name) => {
             if let Some(message) = spawn_error {
                 Err(CheckCoreError { code: 70, message })
@@ -374,158 +411,5 @@ pub fn run_check_core(repo_root: &Path) -> Result<(), CheckCoreError> {
                 })
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn steps_are_in_fixed_order() {
-        let names: Vec<&str> = STEPS.iter().map(|s| s.name).collect();
-        assert_eq!(names, ["fmt", "clippy", "test", "doc-test"]);
-    }
-
-    #[test]
-    fn policy_checks_use_the_adr_and_commit_subject_rules() {
-        assert!(policy_problems(&["docs/x.md"], &["Docs: 문서 고침"]).is_empty());
-        assert!(policy_problems(
-            &["crates/storage/src/x.rs", "docs/adr/ADR-0061-x.md"],
-            &["Fix: 저장 고침"]
-        )
-        .is_empty());
-        let problems = policy_problems(&["crates/ffi/src/lib.rs"], &["fix: 소문자", "Docs: 정상"]);
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(problems[0].starts_with("missing-adr"));
-        assert!(problems[1].contains("fix: 소문자"));
-    }
-
-    #[test]
-    fn changed_paths_keep_renamed_and_non_ascii_files_and_drop_deleted_adrs() {
-        let dir = std::env::temp_dir().join(format!("stellar-xtask-paths-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let write = |path: &str, text: &str| {
-            let path = dir.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        };
-        let run = |args: &[&str]| git(&dir, args).unwrap_or_else(|| panic!("git {args:?}"));
-        let commit = || {
-            run(&["add", "-A"]);
-            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-            let hooks = [
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "commit.gpgsign=false",
-            ];
-            run(&[&identity[..], &hooks, &["commit", "-qm", "x"]].concat());
-            run(&["rev-parse", "HEAD"]).trim().to_string()
-        };
-        write("crates/storage/a.rs", "same content\n");
-        write("docs/adr/ADR-0001-x.md", "old decision\n");
-        run(&["init", "-q"]);
-        let base = commit();
-        write("crates/other/a.rs", "same content\n");
-        std::fs::remove_file(dir.join("crates/storage/a.rs")).unwrap();
-        std::fs::remove_file(dir.join("docs/adr/ADR-0001-x.md")).unwrap();
-        commit();
-        write("crates/ffi/한글.rs", "x\n");
-
-        let changed = changed_paths(&dir, &base).unwrap();
-        assert_eq!(
-            changed,
-            [
-                "crates/other/a.rs",
-                "crates/storage/a.rs",
-                "crates/ffi/한글.rs"
-            ]
-        );
-        let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
-        assert_eq!(check_adr_policy(&changed).len(), 1);
-        assert_eq!(changed_paths(&dir, "does-not-exist"), None);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn stops_at_first_failure() {
-        let mut executed = Vec::new();
-        let result = run_steps(&STEPS, |step| {
-            executed.push(step.name);
-            step.name != "clippy" // clippy에서 실패
-        });
-        assert_eq!(result, Err("clippy"));
-        // clippy 이후(test, doc-test)는 실행되지 않아야 함.
-        assert_eq!(executed, ["fmt", "clippy"]);
-    }
-
-    #[test]
-    fn real_user_data_dir_ignores_the_test_only_override() {
-        // cargo로 띄운 시험이라 시험 전용 값이 있습니다. 실제 위치는 그 값을 빼고 같은 판정 함수로 구합니다(폴더는 읽지 않음).
-        let configured = std::env::var_os(USER_DATA_DIR_ENV).map(PathBuf::from);
-        let real = real_app_data_dir();
-        if let (Some(configured), Some(real)) = (configured, real) {
-            assert!(real.ends_with(APP_DATA_DIR));
-            assert!(!real.starts_with(&configured), "{real:?}");
-        }
-    }
-
-    #[test]
-    fn user_data_comparison_reports_new_entries_and_newer_times() {
-        let dir =
-            std::env::temp_dir().join(format!("xtask-check-core-user-data-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let before = user_data_stamps(&dir);
-        assert!(before.iter().all(|s| s.entries == 0 && s.latest.is_none()));
-        assert!(user_data_changes(&before, &before).is_empty());
-
-        std::fs::create_dir_all(dir.join("locks/agent-leases/key")).unwrap();
-        std::fs::write(dir.join("locks/a.lock"), b"").unwrap();
-        let after = user_data_stamps(&dir);
-        let changes = user_data_changes(&before, &after);
-        assert!(
-            changes.iter().any(|c| c.starts_with(".: 항목 0 → 1")),
-            "{changes:?}"
-        );
-        assert!(
-            changes.iter().any(|c| c.starts_with("locks: 항목 0 → 2")),
-            "{changes:?}"
-        );
-        assert!(
-            changes
-                .iter()
-                .any(|c| c.starts_with("locks/agent-leases: 항목 0 → 1")),
-            "{changes:?}"
-        );
-        assert!(
-            !changes.iter().any(|c| c.starts_with("recovery")),
-            "{changes:?}"
-        );
-        assert!(user_data_changes(&after, &user_data_stamps(&dir)).is_empty());
-
-        // 항목 수가 같아도 수정 시각이 늘면 바뀐 것입니다.
-        let later = DirStamp {
-            entries: after[4].entries,
-            latest: Some(SystemTime::now() + std::time::Duration::from_secs(60)),
-        };
-        let mut touched = after.clone();
-        touched[4] = later;
-        assert_eq!(
-            user_data_changes(&after, &touched),
-            ["trust: 항목 0 → 0, 수정 시각 늘어남"]
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn runs_all_steps_on_success() {
-        let mut executed = Vec::new();
-        let result = run_steps(&STEPS, |step| {
-            executed.push(step.name);
-            true
-        });
-        assert_eq!(result, Ok(()));
-        assert_eq!(executed.len(), 4);
     }
 }

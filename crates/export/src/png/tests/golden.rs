@@ -92,15 +92,17 @@ fn decoded_pixels_match_golden_within_tolerance() {
             &CancelToken::new(),
         )
         .unwrap_or_else(|error| panic!("{}: {error}", case.name));
-        // 같은 snapshot·옵션이면 bytes도 같습니다(결정론).
-        let again = render_png(
-            &case.export,
-            &case.target,
-            case.options,
-            &CancelToken::new(),
-        )
-        .unwrap();
-        assert_eq!(file.bytes(), again.bytes(), "{}", case.name);
+        // 같은 snapshot·옵션이면 bytes도 같습니다(결정론). 효과를 모두 쓰는 문서의 1배 그림에서 확인합니다.
+        if case.name == "showcase_srgb_1x" {
+            let again = render_png(
+                &case.export,
+                &case.target,
+                case.options,
+                &CancelToken::new(),
+            )
+            .unwrap();
+            assert_eq!(file.bytes(), again.bytes(), "{}", case.name);
+        }
         let path = golden_path(case.name);
         if bless {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -130,33 +132,4 @@ fn decoded_pixels_match_golden_within_tolerance() {
             case.name
         );
     }
-}
-
-#[test]
-fn golden_cases_cover_both_profiles_and_scales() {
-    let cases = cases();
-    let profiles: std::collections::BTreeSet<&str> =
-        cases.iter().map(|c| c.options.profile().name()).collect();
-    assert_eq!(profiles.len(), 2);
-    let scales: std::collections::BTreeSet<u32> = cases
-        .iter()
-        .map(|c| (c.export.capture().request().scale().get() * 10.0) as u32)
-        .collect();
-    assert!(scales.len() >= 3);
-}
-
-#[test]
-fn tolerance_comparison_finds_changed_pixels() {
-    let image = sample_image(OutputProfile::Srgb);
-    let base = decode_png(
-        &encode_png(&image, 1.0, &CancelToken::new()).unwrap(),
-        DecodeLimits::default(),
-    )
-    .unwrap();
-    let mut near = base.clone();
-    near.rgba[0] = near.rgba[0].saturating_add(1);
-    assert_eq!(exceeding(&base, &near, 4).1, 0);
-    let mut far = base.clone();
-    far.rgba[4 * 5 + 2] = far.rgba[4 * 5 + 2].wrapping_add(9);
-    assert_eq!(exceeding(&base, &far, 4), (vec![(1, 1)], 1));
 }

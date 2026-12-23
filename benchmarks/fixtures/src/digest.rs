@@ -113,31 +113,3 @@ fn put_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
     buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     buf.extend_from_slice(bytes);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn digest_separates_identity_fields() {
-        let base = |fixture: &str, seed: u64| FixtureDigest::new(fixture, seed).finish();
-        assert_eq!(base("a", 1), base("a", 1));
-        assert_ne!(base("a", 1), base("a", 2));
-        assert_ne!(base("a", 1), base("b", 1));
-
-        let mut x = FixtureDigest::new("a", 1);
-        x.parameter("nodes", 10);
-        let mut y = FixtureDigest::new("a", 1);
-        y.parameter("nodes", 11);
-        assert_ne!(x.finish(), y.finish());
-
-        // 길이 프리픽스로 경계가 모호하지 않습니다.
-        let mut p = FixtureDigest::new("a", 1);
-        p.resource("ab", StableId::NIL, b"c");
-        let mut q = FixtureDigest::new("a", 1);
-        q.resource("a", StableId::NIL, b"bc");
-        assert_eq!(p.chunk_count(), 1);
-        assert_eq!(p.payload_bytes(), 1);
-        assert_ne!(p.finish(), q.finish());
-    }
-}

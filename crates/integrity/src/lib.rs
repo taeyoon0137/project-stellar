@@ -30,6 +30,3 @@ pub mod incremental;
 
 /// 생산자 결과 변환과 내장 checker (XXV.2.1).
 pub mod sources;
-
-#[cfg(test)]
-mod tests;

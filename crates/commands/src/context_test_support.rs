@@ -1,6 +1,4 @@
-#![cfg(any(test, feature = "test-support"))]
-//! **테스트 전용** Context 편집 command 생성기(XXX.7.8, VII.6.1). property test·fuzz가 [`crate::test_support`]를 거쳐 씁니다.
-//! 프로덕션 경로는 이 모듈을 호출하지 않습니다.
+//! **테스트 전용** Context 편집 command 생성기(XXX.7.8, VII.6.1). [`crate::test_support`]가 씁니다.
 
 use stellar_core_types::ids::StableId;
 use stellar_document::context::key::ContextKey;

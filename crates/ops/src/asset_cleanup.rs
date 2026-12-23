@@ -522,39 +522,9 @@ fn write_catalog_without(
 mod tests {
     use super::*;
 
-    #[test]
-    fn attribute_rule_reads_only_the_stellar_line_and_later_overrides() {
-        let scaffold = stellar_project::scaffold::DEFAULT_GITATTRIBUTES;
-        assert!(attributes_protect_assets(scaffold));
-        // ADR-0159 전 기본 내용(마지막 줄 없음).
-        let old = scaffold.replace("assets/** -text\n", "");
-        assert!(!attributes_protect_assets(&old));
-        assert!(!attributes_protect_assets(""));
-        // `* text=auto`가 뒤에 오면 앞의 줄을 덮습니다.
-        assert!(!attributes_protect_assets(&format!(
-            "{scaffold}* text=auto\n"
-        )));
-        assert!(!attributes_protect_assets(&format!(
-            "{scaffold}assets/** !text\n"
-        )));
-        // merge driver 줄처럼 text를 건드리지 않는 뒤 줄은 괜찮습니다.
-        assert!(attributes_protect_assets(&format!(
-            "{scaffold}design/**/*.stellar.yaml merge=stellar\n# 주석 text\n"
-        )));
-        // 같은 효과의 다른 표기.
-        assert!(attributes_protect_assets(
-            "* text=auto eol=lf\n/assets/** binary\n"
-        ));
-        assert!(!attributes_protect_assets(
-            "* text=auto eol=lf\nassets/*.svg -text\n"
-        ));
-    }
-
     use crate::core_types::reference::AssetRef;
     use crate::core_types::value::Size2;
-    use crate::integrity::diagnostic::DiagnosticKind;
-    use crate::integrity::index::DiagnosticFilter;
-    use crate::test_support::{file_digest, large_document, scaffold_project, TempDir};
+    use crate::test_support::{large_document, scaffold_project, TempDir};
     use stellar_assets::media_type::MediaType;
     use stellar_document::image::ImagePayload;
     use stellar_document::model::DocumentModel;
@@ -582,12 +552,10 @@ mod tests {
     }
 
     /// 이미지 node 하나가 `used`를 가리키는 문서와, 참조 없는 record `unused`, record 없는 파일 하나를 텍스트 원본으로
-    /// 저장합니다(원본 → cache → 짝 표시).
+    /// 저장합니다(cache는 없음).
     struct Fixture {
         _dir: TempDir,
         root: PathBuf,
-        used: StableId,
-        unused: StableId,
         used_file: PathBuf,
         unused_file: PathBuf,
         orphan_file: PathBuf,
@@ -615,138 +583,13 @@ mod tests {
             images: BTreeMap::from([(used, used_record), (unused, unused_record)]),
         };
         commit(&root, &SourceBase::default(), &project).unwrap();
-        rebuild_from_text(&root).unwrap();
         Fixture {
             _dir: dir,
             root,
-            used,
-            unused,
             used_file,
             unused_file,
             orphan_file,
         }
-    }
-
-    fn asset_diagnostics(root: &Path) -> Vec<(DiagnosticKind, String, String)> {
-        let snapshot = crate::snapshot::open_snapshot(root).unwrap();
-        let diagnostics = crate::integrity::diagnose_snapshot(&snapshot);
-        let filter = DiagnosticFilter {
-            kinds: BTreeSet::from([
-                DiagnosticKind::UnreferencedAsset,
-                DiagnosticKind::AssetLineEndings,
-            ]),
-            ..DiagnosticFilter::default()
-        };
-        diagnostics
-            .engine
-            .index()
-            .page(&filter, None, 100)
-            .unwrap()
-            .items
-            .into_iter()
-            .map(|d| (d.kind(), d.code().to_string(), d.key.subject.clone()))
-            .collect()
-    }
-
-    fn hash_of(root: &Path, relative: &Path) -> String {
-        ContentHash::compute(&std::fs::read(root.join(relative)).unwrap()).to_string()
-    }
-
-    fn later() -> SystemTime {
-        SystemTime::now() + Duration::from_secs(5)
-    }
-
-    #[test]
-    fn diagnose_reports_unreferenced_record_and_files_and_gc_cleans_them() {
-        let fx = fixture("asset-gc");
-        let root = &fx.root;
-        // S20: 지운 이미지의 record와 파일, record 없는 파일을 진단이 알립니다. 새 scaffold라 줄 끝 경고는 없습니다.
-        let mut expected = vec![
-            (
-                DiagnosticKind::UnreferencedAsset,
-                "unreferenced-asset-file".to_string(),
-                hash_of(root, &fx.unused_file),
-            ),
-            (
-                DiagnosticKind::UnreferencedAsset,
-                "unreferenced-asset-file".to_string(),
-                hash_of(root, &fx.orphan_file),
-            ),
-            (
-                DiagnosticKind::UnreferencedAsset,
-                "unreferenced-image-record".to_string(),
-                fx.unused.to_string(),
-            ),
-        ];
-        expected.sort();
-        let mut found = asset_diagnostics(root);
-        found.sort();
-        assert_eq!(found, expected);
-
-        // 미리 보기는 아무것도 쓰지 않습니다.
-        let before = file_digest(root);
-        let preview = collect(
-            root,
-            &LockPolicy::None,
-            GcOptions {
-                dry_run: true,
-                grace: Duration::ZERO,
-                now: later(),
-            },
-        )
-        .unwrap();
-        assert_eq!(preview.removed_records, vec![fx.unused]);
-        assert!(!preview.catalog_written);
-        let mut deleted = preview.deleted_files.clone();
-        deleted.sort();
-        let mut want = vec![fx.unused_file.clone(), fx.orphan_file.clone()];
-        want.sort();
-        assert_eq!(deleted, want);
-        assert_eq!(file_digest(root), before);
-
-        // 유예 시간 안의 파일은 두고 record만 뺍니다.
-        let first = collect(
-            root,
-            &LockPolicy::None,
-            GcOptions {
-                dry_run: false,
-                grace: Duration::from_secs(3600),
-                now: later(),
-            },
-        )
-        .unwrap();
-        assert_eq!(first.removed_records, vec![fx.unused]);
-        assert!(first.catalog_written);
-        assert!(matches!(first.cache, Some(Ok(Rebuild::Rebuilt { .. }))));
-        assert!(first.deleted_files.is_empty());
-        assert_eq!(first.kept_in_grace, 2);
-        let source = read_source(root).unwrap().unwrap();
-        let project = decode_source(&source).unwrap();
-        assert_eq!(
-            project.images.keys().copied().collect::<Vec<_>>(),
-            vec![fx.used]
-        );
-
-        // 유예 시간이 지나면 파일을 지웁니다. 쓰는 이미지 파일은 남습니다.
-        let second = collect(
-            root,
-            &LockPolicy::None,
-            GcOptions {
-                dry_run: false,
-                grace: Duration::ZERO,
-                now: later(),
-            },
-        )
-        .unwrap();
-        assert!(second.removed_records.is_empty() && !second.catalog_written);
-        assert_eq!(second.deleted_files.len(), 2);
-        assert!(root.join(&fx.used_file).exists());
-        assert!(!root.join(&fx.unused_file).exists() && !root.join(&fx.orphan_file).exists());
-        assert!(asset_diagnostics(root).is_empty());
-        // 남은 문서는 그대로 열리고 이미지 참조가 풀립니다.
-        let snapshot = crate::snapshot::open_snapshot(root).unwrap();
-        let report = crate::validate::validate_snapshot(&snapshot);
-        assert_eq!((report.error_count(), report.warning_count()), (0, 0));
     }
 
     /// 리뷰 지적: 앱 창이 오래된 참조 없는 파일과 같은 이미지를 다시 가져온 뒤(dedup, 아직 저장 전) 정리 명령이 돌면
@@ -795,176 +638,5 @@ mod tests {
         assert_eq!(report.kept_in_grace, 1);
         assert!(root.join(&fx.orphan_file).exists());
         assert!(root.join(&fx.used_file).exists());
-    }
-
-    #[test]
-    fn records_referenced_only_by_component_definitions_are_kept() {
-        use stellar_project::document_io::component_source::{create, ComponentSource};
-        let fx = fixture("asset-gc-component");
-        let root = &fx.root;
-        // 컴포넌트 정의 tree의 Image node만 `unused`를 가리키게 합니다.
-        let source = ComponentSource::new(sid(10), "Card".into(), sid(11)).unwrap();
-        let folder = root.join("design/components");
-        let (file, _) = create(&folder, &source).unwrap();
-        let mut files = read_source(root).unwrap().unwrap();
-        let mut project = decode_source(&files).unwrap();
-        let mut library = stellar_document::component::definition::ComponentLibrary::new();
-        for entry in project.components.iter() {
-            let mut tree = entry.tree().clone();
-            tree.insert(stellar_document::component::definition::DefinitionNode {
-                id: sid(12),
-                parent: Some(sid(11)),
-                order_key: crate::core_types::order_key::OrderKey::between(None, None),
-                visible: true,
-                locked: false,
-                display_name: "Photo".into(),
-                kind: NodeKind::Image,
-                payload: stellar_document::record_codec::encode_payload(&NodePayload::Image(
-                    ImagePayload::new(AssetRef::new(fx.unused), Size2::new(4.0, 4.0).unwrap()),
-                )),
-            })
-            .unwrap();
-            library.insert(entry.definition().clone(), tree).unwrap();
-        }
-        project.components = library;
-        std::fs::remove_file(&file).unwrap();
-        files = read_source(root).unwrap().unwrap();
-        commit(root, &files.base, &project).unwrap();
-        let saved = read_source(root).unwrap().unwrap();
-        // 컴포넌트 원본에 Image node가 실제로 저장되었습니다.
-        assert!(decode_source(&saved)
-            .unwrap()
-            .components
-            .iter()
-            .any(|entry| entry.tree().iter().any(|node| node.kind == NodeKind::Image)));
-        let usage = usage_from_source(&saved).unwrap();
-        assert!(usage.unreferenced_records.is_empty(), "{usage:?}");
-        // 진단 경로(snapshot 읽기)도 같은 판정입니다.
-        assert!(!asset_diagnostics(root)
-            .iter()
-            .any(|(_, code, _)| code == "unreferenced-image-record"));
-    }
-
-    #[test]
-    fn records_referenced_only_by_a_view_variant_are_kept() {
-        use crate::core_types::order_key::OrderKey;
-        use stellar_document::component::variant_override::{VariantNode, VariantOverrideSet};
-        use stellar_document::view_variant::commands::{ViewVariantCommand, ViewVariantModel};
-        use stellar_document::view_variant::condition::VariantCondition;
-        use stellar_document::view_variant::resolver::{ViewVariant, ViewVariantId};
-        let fx = fixture("asset-gc-variant");
-        let files = read_source(&fx.root).unwrap().unwrap();
-        let mut project = decode_source(&files).unwrap();
-        let view = {
-            let records = project.document.to_records().unwrap();
-            let view = records.views().next().unwrap();
-            (view.id, view.root_frame)
-        };
-        // Only the Image node added by the Variant's structure patch refers to `unused`.
-        let mut overrides = VariantOverrideSet::new();
-        overrides.set_structure(
-            sid(20),
-            StructurePatch::Add {
-                node: VariantNode {
-                    id: sid(20),
-                    kind: NodeKind::Image,
-                    visible: true,
-                    locked: false,
-                    display_name: "Photo".into(),
-                    payload: stellar_document::record_codec::encode_payload(&NodePayload::Image(
-                        ImagePayload::new(AssetRef::new(fx.unused), Size2::new(4.0, 4.0).unwrap()),
-                    )),
-                },
-                parent: view.1,
-                order_key: OrderKey::between(None, None),
-            },
-        );
-        let mut variants = ViewVariantModel::new(view.0);
-        ViewVariantCommand::CreateVariant(ViewVariant::new(
-            ViewVariantId::new(sid(21)),
-            VariantCondition::new(),
-            overrides,
-        ))
-        .apply(&mut variants)
-        .unwrap();
-        project.document.set_view_variants(variants).unwrap();
-        commit(&fx.root, &files.base, &project).unwrap();
-        let usage = usage_from_source(&read_source(&fx.root).unwrap().unwrap()).unwrap();
-        assert!(usage.unreferenced_records.is_empty(), "{usage:?}");
-    }
-
-    #[test]
-    fn line_ending_diagnostic_and_explicit_fix_for_existing_projects() {
-        let fx = fixture("asset-attributes");
-        let root = &fx.root;
-        // ADR-0159 전 scaffold 내용(마지막 줄 없음)인 기존 프로젝트.
-        let old = stellar_project::scaffold::DEFAULT_GITATTRIBUTES.replace("assets/** -text\n", "");
-        std::fs::write(root.join(ATTRIBUTES_FILE), &old).unwrap();
-        assert!(asset_diagnostics(root)
-            .iter()
-            .any(|(kind, code, _)| *kind == DiagnosticKind::AssetLineEndings
-                && code == "asset-text-conversion"));
-        let report = protect_line_endings(root).unwrap();
-        assert!(report.added);
-        let text = std::fs::read_to_string(root.join(ATTRIBUTES_FILE)).unwrap();
-        assert_eq!(text, format!("{old}{ASSETS_ATTRIBUTE_LINE}\n"));
-        assert!(!asset_diagnostics(root)
-            .iter()
-            .any(|(kind, _, _)| *kind == DiagnosticKind::AssetLineEndings));
-        // 다시 불러도 바꾸지 않습니다(멱등).
-        assert!(!protect_line_endings(root).unwrap().added);
-        assert_eq!(
-            std::fs::read_to_string(root.join(ATTRIBUTES_FILE)).unwrap(),
-            text
-        );
-        // 파일이 없으면 새로 만듭니다.
-        std::fs::remove_file(root.join(ATTRIBUTES_FILE)).unwrap();
-        assert!(protect_line_endings(root).unwrap().added);
-        assert_eq!(
-            std::fs::read_to_string(root.join(ATTRIBUTES_FILE)).unwrap(),
-            format!("{ASSETS_ATTRIBUTE_LINE}\n")
-        );
-    }
-
-    /// 리뷰 지적: UTF-8이 아닌 bytes(Latin-1 주석 등)가 있는 `.gitattributes`도 다른 줄의 bytes를 바꾸지 않고 끝에 한 줄만
-    /// 더합니다. 마지막 줄 끝에 줄바꿈이 없으면 하나를 넣습니다.
-    #[test]
-    fn attributes_fix_keeps_other_bytes_even_when_not_utf8() {
-        let fx = fixture("asset-attributes-bytes");
-        let root = &fx.root;
-        for original in [
-            b"# caf\xe9 comment\n* text=auto eol=lf\n*.png binary\n".as_slice(),
-            b"# caf\xe9 comment\r\n*.png binary".as_slice(),
-        ] {
-            std::fs::write(root.join(ATTRIBUTES_FILE), original).unwrap();
-            assert!(protect_line_endings(root).unwrap().added);
-            let mut expected = original.to_vec();
-            if !expected.ends_with(b"\n") {
-                expected.push(b'\n');
-            }
-            expected.extend_from_slice(format!("{ASSETS_ATTRIBUTE_LINE}\n").as_bytes());
-            assert_eq!(std::fs::read(root.join(ATTRIBUTES_FILE)).unwrap(), expected);
-            // 다시 불러도 바꾸지 않습니다.
-            assert!(!protect_line_endings(root).unwrap().added);
-            assert_eq!(std::fs::read(root.join(ATTRIBUTES_FILE)).unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn projects_without_text_source_are_not_judged() {
-        let dir = TempDir::new("asset-gc-no-source");
-        scaffold_project(&dir.path);
-        assert!(matches!(
-            collect(
-                &dir.path,
-                &LockPolicy::None,
-                GcOptions {
-                    dry_run: true,
-                    grace: Duration::ZERO,
-                    now: later(),
-                },
-            ),
-            Err(AssetCleanupError::NoTextSource)
-        ));
     }
 }

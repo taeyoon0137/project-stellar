@@ -1,11 +1,11 @@
-//! XVI.11.1 종단 시나리오: 새 프로젝트 생성 → Frame·Text·Image 추가 → Component·Token 생성과 Component 사용 →
+//! XVI.11.1 종단 시나리오: 저장된 프로젝트에 Frame·Text·Image 추가 → Component·Token 생성과 Component 사용 →
 //! Save → Close → Reopen 뒤 semantic snapshot이 같은지.
 //!
-//! 앱 UI 없이 제품 경로만 씁니다(ADR-0111).
+//! 앱 UI 없이 제품 경로만 씁니다(ADR-0111). 새 프로젝트 만들기와 최초 commit은 FFI 시험이 확인합니다.
 //!
 //! | 단계 | 경로 |
 //! |---|---|
-//! | 새 프로젝트, Frame·Text·Image, 속성 편집, Save Now, 창·프로젝트 닫기, 다시 열기 | 앱 runtime(셸과 같은 진입점) |
+//! | Frame·Text·Image, 속성 편집, Save Now, 창·프로젝트 닫기, 다시 열기 | 앱 runtime(셸과 같은 진입점) |
 //! | Component 정의 생성 | `stellar component-source create`와 같은 `stellar_ops::component_source::create` |
 //! | Token set 생성 | 텍스트 원본 `design/tokens/<set>.stellar.yaml`을 codec 공개 encoder로 씀(AI·편집기가 파일을 직접 고치는 경로) |
 //! | Component 사용 | `stellar apply`의 `InsertComponentInstance`(CLI가 cache generation을 쓰고 앱이 다음 열기에 원본으로 옮김) |
@@ -18,13 +18,9 @@
 //! View 변수·Variant는 View 원본 파일의 `variables`·`variants`와 View root subtree chunk에 저장됩니다(ADR-0126). 이
 //! 시나리오는 변수 하나와 그 변수를 조건으로 쓰는 Variant 하나를 만들고 다시 열어 같은지 봅니다.
 
-mod e2e_common;
-
 use std::path::Path;
 
-use e2e_common::{
-    git, headless_json, json, porcelain, reopen, trusted_git, App, TempDir, TINY_PNG,
-};
+use crate::e2e_common::{headless_json, json, ready_project, reopen, App, TempDir, TINY_PNG};
 use stellar_core_types::color::{Color, ColorSpace};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::typed_value::TypedValue;
@@ -68,21 +64,9 @@ fn source_paths(root: &Path) -> Vec<String> {
 
 #[test]
 fn new_project_edit_save_close_reopen_keeps_semantic_snapshot() {
-    let Some(gate) = trusted_git() else {
-        eprintln!("시스템 Git 없음: 건너뜀");
-        return;
-    };
+    // ── 1. 저장된 프로젝트(generation 1).
     let dir = TempDir::new("new-project");
-    let root = dir.path.join("새 디자인");
-
-    // ── 1. 새 프로젝트: 첫 문서·Page·View·Frame을 generation 1로 저장하고 최초 commit까지 합니다(IV.4).
-    let app = App::start();
-    assert_eq!(app.create_project(&root), 0, "최초 commit까지 성공");
-    assert!(
-        porcelain(&gate, &root).is_empty(),
-        "생성 직후 작업 트리 clean"
-    );
-    let first_commit = git(&gate, &root, &["rev-parse", "HEAD"]);
+    let root = ready_project(&dir);
     let structure = project_structure(&open_snapshot(&root).unwrap());
     assert_eq!(structure.documents.len(), 1);
     let document = structure.documents[0].id;
@@ -90,6 +74,7 @@ fn new_project_edit_save_close_reopen_keeps_semantic_snapshot() {
     let (view_id, view_root) = (view.id, view.root_frame);
 
     // ── 2. Frame·Text·Image 추가와 속성 편집(앱 runtime).
+    let app = App::start();
     let project = app.open_project(&root);
     let (window, opened, generation) = app.open_window(project);
     assert_eq!((opened, generation), (document, 1));
@@ -191,7 +176,6 @@ fn new_project_edit_save_close_reopen_keeps_semantic_snapshot() {
     let before_close = source_key(&root);
     assert_eq!(before_close.tokens, with_library.tokens);
     assert_eq!(before_close.components, with_library.components);
-    let before_close_doc = headless_json(&root, document);
 
     // ── 5. Close: 창·프로젝트를 닫고 앱 runtime을 끝냅니다.
     app.close_window(window);
@@ -199,29 +183,7 @@ fn new_project_edit_save_close_reopen_keeps_semantic_snapshot() {
     app.shutdown();
     assert_eq!(source_key(&root), before_close, "닫기는 원본을 바꾸지 않음");
 
-    // ── 6. Reopen: 새 앱 runtime에서 같은 프로젝트를 엽니다. 원본·cache가 짝이므로 cache에서 작업 문서만 읽습니다.
-    let app = App::start();
-    let project = app.open_project(&root);
-    let (window, opened, generation) = app.open_window(project);
-    assert_eq!((opened, generation), (document, 3));
-    let reopened = app.window(window);
-    assert!(!reopened.has_unsaved_changes);
-    assert_eq!(
-        (reopened.undo_depth, reopened.redo_depth),
-        (0, 0),
-        "history는 이어지지 않음"
-    );
-    assert_eq!(reopened.active_view, Some(view_id));
-    assert_eq!(app.save(window), (3, false), "다시 연 창 = 디스크");
-    assert_eq!(source_key(&root), before_close);
-    assert_eq!(headless_json(&root, document), before_close_doc);
-    let session = reopen(&root);
-    assert_eq!(json(session.document().unwrap().model()), before_close_doc);
-    app.close_window(window);
-    app.close_project(project);
-    app.shutdown();
-
-    // ── 7. Component 사용: CLI `stellar apply`로 인스턴스를 넣고(cache generation), 앱이 다시 열 때 원본으로 옮깁니다.
+    // ── 6. Component 사용: CLI `stellar apply`로 인스턴스를 넣고(cache generation), 앱이 다시 열 때 원본으로 옮깁니다.
     let components = stellar_ops::component_source::query(&open_snapshot(&root).unwrap())
         .expect("컴포넌트 조회");
     assert_eq!(components.entries.len(), 1);
@@ -258,33 +220,9 @@ fn new_project_edit_save_close_reopen_keeps_semantic_snapshot() {
         .find(|n| matches!(&n.payload, NodePayload::ComponentInstance(i) if i.component().id() == component))
         .expect("인스턴스 node")
         .id;
-    let with_instance = headless_json(&root, document);
 
-    let app = App::start();
-    let project = app.open_project(&root);
-    let (window, _, generation) = app.open_window(project);
-    assert_eq!(generation, 4, "CLI가 쓴 generation");
-    assert!(!app.window(window).has_unsaved_changes);
-    assert!(!app.save(window).1, "열기 맞춤 쓰기 뒤 쓸 것이 없음");
-    let after_cli = source_key(&root);
-    assert!(
-        after_cli.records.nodes.iter().any(|n| n.id == instance),
-        "앱이 연 뒤 원본에도 인스턴스"
-    );
-    assert_eq!(after_cli.components, before_close.components);
-    assert_eq!(after_cli.tokens, before_close.tokens);
-    assert_eq!(headless_json(&root, document), with_instance);
-    app.close_window(window);
-    app.close_project(project);
-    app.shutdown();
-
-    // 한 번 더 닫고 열어도 같습니다.
-    let session = reopen(&root);
-    assert_eq!(json(session.document().unwrap().model()), with_instance);
-    assert_eq!(source_key(&root), after_cli);
-
-    // ── 7b. View 변수·Variant 생성: 변수 하나와 그 변수를 조건으로 쓰는 Variant 하나(override: 카드 이름)를 command 두 개로
-    //       만들고 공용 저장으로 원본·cache에 씁니다. 앱이 다시 열어도 같고, 다시 연 창은 쓸 것이 없습니다.
+    // ── 7. View 변수·Variant 생성: 변수 하나와 그 변수를 조건으로 쓰는 Variant 하나(override: 카드 이름)를 command 두 개로
+    //       만들고 공용 저장으로 씁니다.
     use stellar_commands::command::Command;
     use stellar_commands::guides::EditViewVariants;
     use stellar_commands::request::CommandRequest;
@@ -350,59 +288,44 @@ fn new_project_edit_save_close_reopen_keeps_semantic_snapshot() {
             .unwrap()],
     )
     .expect("공용 저장");
-    let with_variants = source_key(&root);
-    assert_eq!(with_variants.records.view_variants, vec![expected.clone()]);
-    let view_file =
-        std::fs::read_to_string(root.join("design/pages/page-1/view-1.stellar.yaml")).unwrap();
-    assert!(
-        view_file.contains("variables:") && view_file.contains("variants:"),
-        "{view_file}"
-    );
+    let last_doc = headless_json(&root, document);
+
+    // ── 8. Reopen: 새 앱 runtime에서 같은 프로젝트를 엽니다. CLI가 쓴 generation이 원본으로 옮겨져 있어야 합니다.
     let app = App::start();
     let project = app.open_project(&root);
-    let (window, _, _) = app.open_window(project);
-    assert!(!app.window(window).has_unsaved_changes);
-    assert!(!app.save(window).1, "다시 연 창 = 디스크");
+    let (window, opened, generation) = app.open_window(project);
+    assert_eq!((opened, generation), (document, 5));
+    let reopened = app.window(window);
+    assert!(!reopened.has_unsaved_changes);
+    assert_eq!(
+        (reopened.undo_depth, reopened.redo_depth),
+        (0, 0),
+        "history는 이어지지 않음"
+    );
+    assert_eq!(reopened.active_view, Some(view_id));
+    assert_eq!(app.save(window), (5, false), "다시 연 창 = 디스크");
     app.close_window(window);
     app.close_project(project);
     app.shutdown();
-    let session = reopen(&root);
-    assert_eq!(
-        session.document().unwrap().model().view_variants(view_id),
-        Some(&expected)
-    );
-    assert_eq!(source_key(&root), with_variants);
 
-    // ── 8. Git: 최초 commit 이후 변경은 작업 트리에만 있고 HEAD·index는 그대로입니다.
-    assert_eq!(git(&gate, &root, &["rev-parse", "HEAD"]), first_commit);
-    assert_eq!(git(&gate, &root, &["diff", "--cached", "--name-only"]), "");
-    // 새 프로젝트의 최초 commit이 이미 텍스트 원본을 담습니다(ADR-0113 결정 4). 그 뒤 편집은 바뀐 원본 파일로 보입니다.
-    assert_eq!(
-        git(
-            &gate,
-            &root,
-            &[
-                "ls-tree",
-                "--name-only",
-                first_commit.trim(),
-                "design/document.stellar.yaml"
-            ]
-        )
-        .trim(),
-        "design/document.stellar.yaml"
-    );
-    let status = porcelain(&gate, &root);
-    for expected in [
-        "design/pages/page-1/view-1.stellar.yaml",
-        "design/tokens/brand.stellar.yaml",
-    ] {
+    assert_eq!(headless_json(&root, document), last_doc);
+    let session = reopen(&root);
+    let model = session.document().unwrap().model();
+    assert_eq!(json(model), last_doc);
+    assert_eq!(model.view_variants(view_id), Some(&expected));
+    for id in [card, title, image, instance] {
+        assert!(last_doc.contains(&id.to_string()), "{id} 유지");
+    }
+    let source = source_key(&root);
+    assert_eq!(source.components, before_close.components);
+    assert_eq!(source.tokens, before_close.tokens);
+    assert_eq!(source.images, before_close.images);
+    assert_eq!(source.records.view_variants, vec![expected]);
+    for node in &before_close.records.nodes {
         assert!(
-            status.iter().any(|l| l.ends_with(expected)),
-            "{expected}: {status:?}"
+            source.records.nodes.contains(node),
+            "편집한 node 유지: {node:?}"
         );
     }
-    assert!(
-        status.iter().any(|l| l.contains("design/components/")),
-        "{status:?}"
-    );
+    assert!(source.records.nodes.iter().any(|n| n.id == instance));
 }

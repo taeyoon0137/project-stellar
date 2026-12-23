@@ -63,8 +63,7 @@
 
 ### 2.1 NodeKind
 
-`document::node_kind::NodeKind`의 `u16` 값은 저장 형식의 일부입니다(golden test
-`golden_numeric_kinds_are_stable`).
+`document::node_kind::NodeKind`의 `u16` 값은 저장 형식의 일부이므로 바꾸지 않습니다.
 
 | 값 | 종류 | 이름 | 레코드 저장 |
 |---|---|---|---|
@@ -269,7 +268,7 @@ entry = id:raw16 ‖ key_len:u32 LE ‖ key[key_len] ‖ kind:u16 LE ‖ enabled
   `Malformed { reason: "알 수 없는 modifier kind" }`, 끝 잔여는 `Malformed { reason: "trailing bytes" }`입니다.
 - 비활성 modifier는 평가에서 건너뛰지만 저장에는 남습니다.
 
-`ModifierKind`(`u16`, golden test로 고정)와 payload:
+`ModifierKind`(`u16`, 값 고정)와 payload:
 
 | 값 | kind | payload bytes | 길이 | 값 검증 |
 |---|---|---|---|---|
@@ -339,7 +338,7 @@ map**으로 펼친 것입니다. 저장 형식이 아닙니다. diff·merge의 �
 ### 3.1 원칙
 
 - **runtime cache 제외**: RuntimeEntityId·평가 결과·layout·render cache를 담을 필드가 없습니다. 같은 영속
-  레코드는 runtime 이력과 무관하게 같은 snapshot이 되어야 합니다(`record_order_and_runtime_history_do_not_matter`).
+  레코드는 runtime 이력과 무관하게 같은 snapshot이 되어야 합니다.
 - **저장 배치 무관**: 객체는 StableId 순으로만 있고 chunk·파일 배치를 기록하지 않습니다. 레코드 순서나 chunk
   분할만 바뀌면 snapshot은 같아야 합니다.
 - **식별**: 객체는 StableId로만 찾습니다. 이름·geometry 유사도를 쓰면 안 됩니다.
@@ -532,10 +531,9 @@ snapshot 전용 key(`semantic-diff::keys`, Context key는 `semantic-diff::build:
 | `0xE703` | `COMPONENT_SLOTS` | `0xED20` | `NODE_BINDING` |
 
 - `RECT_SIZE`, `RECT_CORNER_RADIUS`, `LINE_START`, `LINE_END`, `IMAGE_SIZE`는 상수만 남아 있고 builder는 쓰지 않습니다.
-  같은 값은 위 재사용 key의 경로별 속성으로 씁니다(`multi_value_fields_project_to_document_longhand_paths`).
+  같은 값은 위 재사용 key의 경로별 속성으로 씁니다.
 - `ELLIPSE_BOUNDS`와 `POLYGON_BOUNDS`는 이름과 달리 원점 (x, y)만 담습니다. 크기는 `0x0301`, `0x0302`입니다.
-- 모든 key는 서로 달라야 합니다(`keys_are_unique`). 전용 key는 `0xE000`~`0xEFFF` 안에 있어야 합니다
-  (`snapshot_only_keys_stay_in_reserved_band`).
+- 모든 key는 서로 달라야 합니다. 전용 key는 `0xE000`~`0xEFFF` 안에 있어야 합니다.
 - asset 참조 key 목록 `ASSET_REFERENCE_KEYS`는 `[0x0601]` 하나입니다. 경로의 첫 key가 이 목록에 있으면 asset
   참조 속성입니다.
 
@@ -642,8 +640,7 @@ snapshot 전용 key(`semantic-diff::keys`, Context key는 `semantic-diff::build:
 - Path와 Text는 내부 offset·point id가 서로 묶여 있어 payload 전체를 값 하나로 둡니다. 그 밖의 payload는
   필드별 속성으로 나눠 같은 객체의 다른 필드 변경이 따로 비교·병합되게 합니다.
 - expression AST는 node마다 객체 하나이고, Variant는 patch 항목마다 속성 하나입니다. operator 하나·patch
-  하나의 변경은 변경 하나가 되어야 합니다(`ast_operator_change_is_one_node_change`,
-  `variant_patch_change_is_one_entry_change`).
+  하나의 변경은 변경 하나가 되어야 합니다.
 
 ### 3.7 snapshot 연산
 
@@ -678,7 +675,7 @@ snapshot 전용 key(`semantic-diff::keys`, Context key는 `semantic-diff::build:
 - parent가 같고 OrderKey가 다르면 ReorderObject입니다.
 - 위치 변경은 `from`(base 위치)과 `to`(target 위치)를 담습니다.
 - 순서는 OrderKey의 byte 사전순입니다. 레코드 배열 순서·chunk·파일 배치는 snapshot에 없으므로 저장 chunk
-  이동만 있으면 변경이 0이어야 합니다(`rechunk_only_change_has_zero_semantic_diff`).
+  이동만 있으면 변경이 0이어야 합니다.
 
 ### 4.3 속성
 
@@ -751,14 +748,14 @@ code 5는 [ADR-0061](../adr/ADR-0061-text-source-format-and-layout.md) 결정 9�
 5. 남은 동률은 변경 canonical bytes(§5.3) 사전순.
 
 객체 경로에는 diff 양쪽에서 바뀔 수 있는 tree 경로 대신 불변 StableId를 씁니다. 같은 변경 집합은 만드는 방법
-(입력 레코드 순서, builder 호출 순서, 목록 순서)과 무관하게 같은 순서·같은 bytes가 되어야 합니다
-(`diff_bytes_ignore_input_order`). 같은 객체의 교체는 이 순서에 따라 정렬됩니다(같은 문서면 AddObject(1)이
+(입력 레코드 순서, builder 호출 순서, 목록 순서)과 무관하게 같은 순서·같은 bytes가 되어야 합니다.
+같은 객체의 교체는 이 순서에 따라 정렬됩니다(같은 문서면 AddObject(1)이
 RemoveObject(2)보다 먼저).
 
 ### 4.7 적용
 
 `apply(base, changes)`는 새 snapshot을 돌려줍니다. 실패하면 아무것도 돌려주지 않고 base는 바뀌지 않아야
-합니다. `apply(base, diff(base, target)) == target`이어야 합니다(`apply_diff_reproduces_target_property`).
+합니다. `apply(base, diff(base, target)) == target`이어야 합니다.
 
 목록 검증(base와 무관):
 
@@ -790,7 +787,7 @@ RemoveObject(2)보다 먼저).
 
 - `change.inverse().inverse() == change`.
 - `inverse(changes)`는 canonical 순서로 다시 정렬한 `SemanticDiff`입니다.
-- `apply(target, inverse(diff(base, target))) == base`여야 합니다(`apply_inverse_restores_base`).
+- `apply(target, inverse(diff(base, target))) == base`여야 합니다.
 
 ## 5. 교환용 canonical 인코딩
 
@@ -825,7 +822,7 @@ Snapshot은 저장하지 않습니다.
   "object.properties" }`, `InvalidValue { field: "object.property_root" }`).
 - snapshot의 객체는 StableId 순으로 엄격히 증가해야 합니다(`NonCanonicalOrder { field: "snapshot.objects" }`).
 
-예(golden test `canonical_bytes_golden`): Uint `0x0102` → `02 0201000000000000`, Text `"ab"` → `03 02000000 6162`,
+예: Uint `0x0102` → `02 0201000000000000`, Text `"ab"` → `03 02000000 6162`,
 Floats `[1.0]` → `06 01000000 0000803f`, Bool true → `01 01`.
 
 ### 5.3 변경과 diff
@@ -1127,7 +1124,7 @@ side가 실패해도 다른 side와 raw conflict 목록은 그대로 씁니다. 
   경로에 들어가지 않습니다(형식 명세 §6.1, §6.2).
 - current pointer `design/current`는 manifest hash 한 줄입니다(형식 명세 §11). 두 branch가 같은 문서를 서로
   다르게 저장한 뒤 병합하면 Stellar conflict 경로는 `design/current` 하나이고, 세 side는 각자 자기 generation을
-  엽니다(통합 테스트 `crates/project/tests/conflict_project_open.rs`).
+  엽니다.
 - 새 프로젝트의 `.gitattributes`는 `* text=auto eol=lf`, 흔한 이미지 확장자 `binary` 표시, 마지막 줄
   `assets/** -text`를 담습니다(`project::scaffold::DEFAULT_GITATTRIBUTES`). 마지막 줄은 에셋 파일(content hash
   이름)의 줄 끝 변환을 끕니다(ADR-0159 결정 1). Stellar 전용 merge driver나 `.starchunk`·`.starmanifest`의
@@ -1162,35 +1159,16 @@ side가 실패해도 다른 side와 raw conflict 목록은 그대로 씁니다. 
 
 ## 부록 A. merge corpus ↔ 명세 대응표
 
-merge corpus는 `crates/semantic-merge/src/merge.rs`·`model.rs`의 테스트, 그 안의 `conflict_matrix` 행, 그리고
-`core-types::order_key_merge_fixtures`의 fixture입니다. 아래 표는 규칙별 대표 항목이며 전체 목록이 아닙니다. 전체
-테스트는 [`crates/semantic-merge/src`](../../crates/semantic-merge/src/)와
-[`crates/semantic-merge/tests`](../../crates/semantic-merge/tests/)에서 확인합니다.
+merge corpus는 `crates/semantic-merge/src/merge.rs`의 테스트와 그 안의 `conflict_matrix` 행, 그리고 `core-types::order_key_merge_fixtures`의 fixture입니다.
+아래 표에는 이 crate의 테스트만 있습니다.
 
 ### A.1 semantic-merge 테스트
 
 | 테스트 | 고정하는 규칙 |
 |---|---|
-| `different_objects_merge_without_conflict` | §6.3 한쪽만 변경한 객체 |
-| `same_object_different_paths_merge_without_conflict` | §6.3 5단계 서로 다른 경로, 위치 대 속성 |
-| `independent_additions_and_deletions_merge` | §6.3 한쪽만 변경, §3.7 `children` 순서 |
-| `one_sided_merge_returns_that_side` | §6.1 `merged`·`changes`, 한쪽만 변경 |
-| `overlapping_edits_are_conflicts_not_silent` | §6.3 5단계, §6.1 conflict 대상 base 유지 |
-| `disjoint_random_edits_merge_without_conflict` | §6.3 서로 다른 객체(무작위 100 seed) |
-| `identical_edit_merges_as_one_change` | §6.3 1·4·5단계 같은 변경 한 번 |
-| `same_edits_on_both_sides_property` | §6.3 `merge(base, X, X) == X` |
-| `different_values_conflict_preserves_all_three_values` | §6.5 세 상태·출처, §6.9 정렬, §5.4 round-trip |
 | `conflict_matrix` | §6.4 분류 표(A.2) |
-| `delete_conflict_keeps_base_object_and_records_sides` | §6.5 객체 대상 상태, §6.1 base 유지 |
-| `order_key_merge_fixtures_pass` | §6.8 재배정(A.3) |
-| `conflicting_reorder_of_same_child` | §6.3 4단계, §6.5 위치 상태 |
-| `independent_moves_forming_a_cycle_are_conflicts` | §6.7 cycle 되돌림 |
-| `child_added_under_deleted_parent_is_conflict` | §6.6 고아 방지 |
-| `conflict_kind_codes_golden` | §6.4 code·이름 |
-| `property_values_accessor` | §6.5 `property_values` |
-| `merge_result_round_trips` | §5.4 MergeResult, 절단 입력 거부 |
-| `merge_input_round_trips` | §5.4 MergeInput, `TrailingBytes`, `BadMagic` |
-| `malformed_conflict_is_rejected` | §5.4 모르는 kind, `conflict.path_root` |
+| `independent_page_and_view_insertions_merge_without_conflict` | §6.3 양쪽의 독립 삽입 |
+| `deleted_target_vs_new_reference_is_not_clean` | §6.4 code 10 |
 
 ### A.2 `conflict_matrix` 행
 
@@ -1213,8 +1191,8 @@ base는 root 10 ─ 11(a) ─ 13(c), 12(b)입니다. 기대 conflict는 모두 �
 | `delete vs delete` | 11·13 삭제 | 11·13 삭제 | 없음 | §6.3 1단계 |
 | `move vs move elsewhere` | 11을 12 아래로 | 11 재정렬 | ConflictingReorder | §6.3 4단계 |
 
-matrix는 code 1\~6 종류를 모두 냅니다. code 7\~9는 `crates/semantic-merge/tests/dedicated_conflicts.rs`, code 10은
-`crates/semantic-merge/tests/result_validation.rs`, code 11·12는 `tests/integration/tests/context_semantic.rs`가 다룹니다.
+matrix는 code 1\~6 종류를 모두 냅니다. code 10은 `crates/semantic-merge/src/merge.rs`의 `deleted_target_vs_new_reference_is_not_clean`이 다룹니다. code 7\~9와
+11·12를 다루는 테스트는 없습니다.
 
 ### A.3 OrderKey merge fixture
 
@@ -1223,73 +1201,16 @@ matrix는 code 1\~6 종류를 모두 냅니다. code 7\~9는 `crates/semantic-me
 | `same_gap_deterministic_key_tie_break` | base 0x40·0xC0 사이에 양쪽이 같은 key로 삽입. 기대 순서 c0, a, b, c1 | §6.8 같은 key 묶음 재배정, StableId 순 유지 |
 | `disjoint_front_and_back_inserts` | 한쪽은 맨 앞, 다른 쪽은 맨 뒤 삽입. 기대 순서 a, c0, c1, b | §6.3 독립 삽입 |
 
-fixture 자체의 스키마 검증(`validate`: 두 branch 모두 삽입, id 유일, key 정규형, 기대 순서가 `(key, id)` 순)과 그
-테스트(`all_fixtures_pass_schema_validation`, `same_gap_fixture_has_colliding_keys_resolved_by_id`,
-`validate_rejects_empty_branch`, `validate_rejects_wrong_expected_order`, `validate_rejects_non_permutation`)는
-`core-types` 안에 있습니다.
+fixture 자체의 스키마 검증(`validate`: 두 branch 모두 삽입, id 유일, key 정규형, 기대 순서가 `(key, id)` 순)은
+`core-types` 안에 있습니다. 이 fixture를 실행하는 테스트는 없습니다.
 
 ## 부록 B. diff corpus ↔ 명세 대응표
 
 ### B.1 semantic-diff 단위 테스트
 
-아래 표는 규칙별 대표 테스트이며 전체 목록이 아닙니다. 전체 테스트는 각 module 파일이 있는
-[`crates/semantic-diff/src`](../../crates/semantic-diff/src/)에서 확인합니다.
+아래 표에는 이 crate의 테스트만 있습니다. 실제 Git 저장소에서 변경을 비교하고 Stage하는 흐름은
+`tools/stellar-cli/tests/git.rs`의 `status_stage_commit_then_git_log_shows_commit`이 확인합니다.
 
 | module | 테스트 | 고정하는 규칙 |
 |---|---|---|
-| `value` | `canonical_eq_matches_canonical_bytes` | §3.4 비교 = bytes 비교 |
-| `value` | `bit_different_finite_floats_are_different` | §3.4 bit 비교, `-0.0` 정규화 |
-| `value` | `value_type_distinguishes_typed_tags` | §3.4 `ValueType` |
-| `value` | `canonical_bytes_golden` | §5.2 값 bytes 예 |
-| `keys` | `keys_are_unique` | §3.5 key 유일 |
-| `keys` | `snapshot_only_keys_stay_in_reserved_band` | §3.5 전용 대역 |
-| `keys` | `asset_reference_classification` | §3.5 asset 참조 key |
-| `snapshot` | `object_kind_codes_round_trip` | §3.2 `ObjectKind` code |
-| `snapshot` | `property_root_must_be_owner` | §3.1 속성 소유, §3.7 오류 |
-| `snapshot` | `duplicate_object_is_rejected_and_children_are_ordered` | §3.7 `children`, `DuplicateObject` |
-| `build` | `head_index_working_tree_snapshots_build` | §3.6 구성, chunk 경유 동일 |
-| `build` | `record_order_and_runtime_history_do_not_matter` | §3.1 runtime·배치 무관 |
-| `build` | `ast_operator_change_is_one_node_change` | §3.6 AST node 단위 |
-| `build` | `variant_patch_change_is_one_entry_change` | §3.6 Variant 항목 단위 |
-| `build` | `project_tokens_assets_and_components` | §3.6 Project·Token·Asset·Component, 원자성 |
-| `build` | `duplicate_metadata_names_are_rejected` | §3.6 `DuplicateProperty`, 원자성 |
-| `change` | `kind_codes_and_names_golden` | §4.4 code·이름 |
-| `change` | `provenance_codes_golden` | §4.5 code |
-| `change` | `classification_table` | §4.4 `property_for` |
-| `change` | `token_objects_use_token_kinds` | §4.4 token 종류 |
-| `diff` | `identical_snapshots_have_no_changes` | §4.1 |
-| `diff` | `same_name_different_id_is_add_and_remove` | §4.1 이름 추정 금지 |
-| `diff` | `same_id_different_kind_is_replace` | §4.1 3, §4.6 교체 순서 |
-| `diff` | `bit_different_finite_float_is_detected` | §4.3, §3.4 |
-| `diff` | `property_paths_are_compared_independently` | §4.3 경로별, `None` ↔ 값 |
-| `diff` | `negative_zero_is_not_a_change` | §3.4 정규화 |
-| `diff` | `property_kinds_follow_classification` | §4.4 AssetRefChange·ChangeToken |
-| `diff` | `reorder_within_parent_is_not_move` | §4.2 |
-| `diff` | `parent_change_is_move_with_new_key` | §4.2, §4.6 위치가 속성보다 먼저 |
-| `diff` | `modifier_reorder_is_reorder` | §4.2 modifier 위치 |
-| `diff` | `rechunk_only_change_has_zero_semantic_diff` | §4.2 저장 배치 무관 |
-| `diff` | `definition_change_and_instance_override_have_distinct_provenance` | §4.5 InstanceOverride·ComponentDefinition |
-| `diff` | `instance_scene_fields_are_document_changes` | §4.5 공통 필드는 Document |
-| `diff` | `diff_bytes_ignore_input_order` | §4.6 결정론 |
-| `diff` | `canonical_order_key_is_document_object_path_kind` | §4.6 정렬 key |
-| `diff` | `diff_bytes_round_trip_and_reject_non_canonical_order` | §5.3 |
-| `diff` | `whole_snapshot_add_and_remove` | §4.1 1·2 |
-| `codec` | `snapshot_round_trips` | §5.2 snapshot |
-| `codec` | `malformed_snapshot_bytes_are_rejected` | §5.5 |
-| `codec` | `non_canonical_values_are_rejected` | §5.1 비정규 값, 과할당 금지 |
-| `apply` | `apply_diff_reproduces_target_property` | §4.7 |
-| `apply` | `apply_inverse_restores_base` | §4.8 |
-| `apply` | `inverse_swaps_each_change` | §4.8 |
-| `apply` | `stale_base_is_rejected` | §4.7 stale 오류 |
-| `apply` | `invalid_change_lists_are_rejected` | §4.7 목록 검증 |
-
-### B.2 semantic-diff fuzz harness (`crates/semantic-diff/tests/semantic_diff_fuzz.rs`)
-
-| 테스트 | 고정하는 규칙 |
-|---|---|
-| `valid_pairs_apply_and_inverse_reproduce` | §4.7, §4.8, §5.2·§5.3 round-trip(유효 편집·무관 문서) |
-| `malformed_bytes_never_panic_and_accepted_inputs_are_canonical` | §5.1 panic 금지, 수용 입력은 byte-identical 재인코딩 |
-| `stale_and_foreign_diffs_never_panic` | §4.7 stale·남의 diff는 구조화 오류 |
-| `campaign_is_deterministic` | §4.6 결정론 |
-
-반복 수 기본값은 400이고 `STELLAR_SEMANTIC_FUZZ_ITERATIONS`로 늘릴 수 있습니다.
+| `stage` | `unstaging_one_of_two_staged_changes_inverts_it_on_the_index` | §4.7 적용, §4.8 역변경 |

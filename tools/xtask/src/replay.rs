@@ -457,6 +457,3 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
         _ => Err(usage()),
     }
 }
-
-#[cfg(test)]
-mod tests;

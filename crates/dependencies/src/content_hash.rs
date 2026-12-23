@@ -58,28 +58,3 @@ impl fmt::Debug for ContentHashText {
         write!(f, "ContentHashText({})", self.0)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn format_is_sha256_lowercase_hex() {
-        let ok = format!("sha256:{}", "0a".repeat(32));
-        assert_eq!(ok.parse::<ContentHashText>().unwrap().as_str(), ok);
-        assert_eq!(ContentHashText::from_sha256_digest([0x0a; 32]).as_str(), ok);
-        for bad in [
-            format!("sha256:{}", "0A".repeat(32)),
-            format!("sha256:{}", "0a".repeat(31)),
-            format!("sha1:{}", "0a".repeat(32)),
-            "0a".repeat(32),
-            "sha256:".to_string(),
-        ] {
-            assert_eq!(
-                bad.parse::<ContentHashText>(),
-                Err(ValueError::InvalidContentHash),
-                "{bad}"
-            );
-        }
-    }
-}

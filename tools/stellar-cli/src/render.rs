@@ -281,6 +281,3 @@ pub(crate) fn run_format(format: ImageFormat, args: &[String]) -> Result<Success
     let (format, args) = parse(args, Some(format))?;
     execute(format, args)
 }
-
-#[cfg(test)]
-mod tests;

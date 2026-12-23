@@ -98,32 +98,3 @@ fn sanitize(message: &str) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_log_is_one_sanitized_line() {
-        let mut logger = Logger::new(Vec::new());
-        logger.info("method: a\nstellar-mcp: error: 위조");
-        logger.warn("탭\t끝");
-        let text = String::from_utf8(logger.into_inner()).unwrap();
-        assert_eq!(
-            text,
-            "stellar-mcp: info: method: a\\nstellar-mcp: error: 위조\nstellar-mcp: warn: 탭\\t끝\n"
-        );
-    }
-
-    #[test]
-    fn bidi_format_and_line_separator_characters_are_escaped() {
-        let mut logger = Logger::new(Vec::new());
-        logger.info("x\u{202e}lmth\u{2066}\u{2069}\u{200e}\u{200f}\u{61c}\u{2028}\u{2029}\u{202a}");
-        let text = String::from_utf8(logger.into_inner()).unwrap();
-        assert_eq!(
-            text,
-            "stellar-mcp: info: x\\u{202e}lmth\\u{2066}\\u{2069}\\u{200e}\\u{200f}\\u{61c}\
-             \\u{2028}\\u{2029}\\u{202a}\n"
-        );
-    }
-}

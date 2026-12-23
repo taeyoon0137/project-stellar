@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::atomic_file::{
-    hard_link, links_unsupported, publish_new, sync_parent_dir, write_file_atomic,
+    links_unsupported, publish_new, sync_parent_dir, write_file_atomic,
     write_file_atomic_observed_with_permissions, NoopObserver,
 };
 use crate::fs_guard::{
@@ -862,7 +862,7 @@ fn write_new_file(path: &Path, bytes: &[u8], permissions: Option<Permissions>) -
     }
     file.write_all(bytes)?;
     file.flush()?;
-    file.sync_all()
+    stellar_core_types::durable::sync(&file)
 }
 
 fn stage_and_publish(
@@ -1145,7 +1145,7 @@ fn resolve(
 /// 판정을 하도록). hard link로 설치하고, hard link가 없는 볼륨에서는 같은 권한의 사본을 temp로 쓰고 fsync한 뒤 대상이
 /// 없음을 확인하고 게시합니다(ADR-0149 결정 8). 대상이 이미 있으면 `AlreadyExists`입니다.
 fn install_new(source: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
-    match hard_link(source, target) {
+    match std::fs::hard_link(source, target) {
         Err(error) if links_unsupported(&error) => {
             let permissions = std::fs::symlink_metadata(source)?.permissions();
             write_file_atomic_observed_with_permissions(

@@ -2,7 +2,7 @@
 
 - 문서 종류: 규범(normative) 명세. 구현된 한도와 동작을 코드에서 모았습니다.
 - WBS: XXVIII.1.4
-- 기준 commit: `78a574a` 위의 구현(§9.2 seed 설명·§9.3 fuzz 목록·R5는 `24728e3`에 맞춰 갱신). 형식 자체는 [`stellar-format.md`](stellar-format.md)(XXVIII.1.2,
+- 기준 commit: `78a574a` 위의 구현(R5는 `24728e3`에 맞춰 갱신). 형식 자체는 [`stellar-format.md`](stellar-format.md)(XXVIII.1.2,
   이하 "형식 명세")가 정합니다. 이 문서의 절 번호 앞의 "형식 §"는 그 문서의 절입니다.
 - 표기: 형식 명세 §0과 같습니다("해야 합니다", "하면 안 됩니다", "현재 구현", 근거 표기
   `storage::chunk::store` 등).
@@ -329,30 +329,12 @@ fallback scanner는 이름이 형식에 맞지 않는 파일과 검증에 실패
 
 ## 9. fuzz corpus 연결
 
-두 harness 모두 외부 fuzz 도구 없이 고정 seed SplitMix64로 결정론적으로 실행하는 `#[test]`입니다.
-입력마다 (1) panic 없음(`catch_unwind`), (2) hang 없음(입력당 3초, 전체 watchdog 60초), (3) 과도한
-할당 없음(thread-local 할당 계측)을 판정합니다. 기본 반복 수는 25,000이고 변형 입력은 64 KiB까지입니다.
+자동으로 실행하는 fuzz harness는 없습니다. 파일 형식에 해당하는 seed 입력은 [`conformance/`](conformance/)에 있고,
+`cargo xtask conformance`가 입력마다 기대 결과를 검사합니다. 아래 표는 각 입력이 확인하는 명세를 정리합니다.
 
 ### 9.1 chunk·canonical decoder harness (XVI.6.2)
 
-`crates/storage/tests/chunk_canonical_fuzz.rs`. 대상 7개를 모든 입력에 적용합니다.
-
-| target | 대상 | 명세 |
-|---|---|---|
-| `stream` | 입력 byte가 정한 순서의 canonical op(`take_*`) 16종, map value·field payload는 중첩 stream(깊이 3) | 형식 §3, 이 문서 §5.1 |
-| `envelope` | `ChunkEnvelope::decode`, kind registry 해석, object 경로 생성 | 형식 §6.1, §6.2, §7 |
-| `pointer` | `ChunkPointer::decode` | 형식 §8 |
-| `manifest` | `GenerationManifest::decode` | 형식 §10, 이 문서 §5.4 |
-| `view_tree` | `ViewTreeChunk::decode` | 형식 §9.1 |
-| `text` | `ContentHash`·`ChunkId` 문자열 parse(current pointer 형식 포함) | 형식 §4, §5.2, §11, 이 문서 §5.2 |
-| `chunk_file` | 입력을 chunk 경로에 쓴 뒤 `read_chunk`, `write_chunk`(기존 파일 검증) | 형식 §6.3, §6.4, 이 문서 §5.3 |
-
-추가 판정: 수용한 입력은 다시 인코딩하면 소비한 bytes와 같아야 하고, hash 문자열은 표기 그대로
-다시 써져야 하며, chunk 읽기 성공은 요청 주소의 canonical 파일일 때뿐이고, 읽기·쓰기는 파일을
-바꾸면 안 됩니다. 할당 상한은 `64 × 입력 길이 + 256 KiB`입니다.
-
-seed corpus `crates/storage/tests/fuzz_corpus/chunk_canonical/`(19개, 파일마다 `target`·`expect` 지시문,
-`corpus_seeds_have_expected_outcomes`가 기대 결과를 검사):
+입력은 `docs/spec/conformance/binary/`에 있습니다.
 
 | 파일 | target | 기대 | 명세 |
 |---|---|---|---|
@@ -364,46 +346,15 @@ seed corpus `crates/storage/tests/fuzz_corpus/chunk_canonical/`(19개, 파일마
 | `manifest_minimal.hex` | manifest | ok | 형식 §10.1 |
 | `manifest_misordered_pointers.hex` | manifest | err | 형식 §10.2, 이 문서 §5.4 |
 | `pointer_hash_multibyte_4byte.hex` | pointer | err | 이 문서 §5.2(ADR-0015 회귀) |
-| `stream_all_ops.hex` | stream | ok | 형식 §3, unknown optional tag 건너뛰기(형식 §15) |
-| `stream_f32_nan.hex` | stream | err | 형식 §3.2 |
-| `stream_f64_negative_zero.hex` | stream | err | 형식 §3.2 |
-| `stream_fields_unknown_mandatory.hex` | stream | err | 형식 §15 |
-| `stream_length_overflow.hex` | stream | err | 이 문서 §2 P2, §3.2 |
-| `stream_map_duplicate_key.hex` | stream | err | 형식 §3.5 |
-| `stream_map_misordered.hex` | stream | err | 형식 §3.5 |
 | `text_current_pointer.hex` | text | ok | 형식 §11 |
 | `text_hash_multibyte_2byte.hex` | text | err | 이 문서 §5.2, §5.5(ADR-0015 회귀) |
 | `view_tree_duplicate_root.hex` | view_tree | err | 형식 §9.1 |
 | `view_tree_minimal.hex` | view_tree | ok | 형식 §9.1 |
 
-고정 stress 입력 48개(모든 target에 적용):
-
-| 범주 | 입력 이름 | 명세 |
-|---|---|---|
-| count·길이 최대값과 빈 본문 | `stream-map-count-max-no-entries`, `stream-fields-count-max-no-entries`, `stream-bytes-len-max`, `stream-string-len-over-by-one`, `envelope-len-u64-max`, `envelope-hash-len-u32-max`, `manifest-pointer-count-max`, `manifest-root-count-max`, `view-tree-count-max` | 이 문서 §2 P2·P3, §3.2, §3.3 |
-| 대량 항목(1 MiB) | `stream-many-map-entries`, `stream-many-fields`, `stream-many-u8-ops`, `stream-nested-maps`, `chunk-large-payload`, `manifest-many-pointers`, `manifest-many-roots`, `view-tree-many-subtrees` | 이 문서 §3.3, §3.4 |
-| manifest 구조 규칙 | `manifest-zero-generation`, `manifest-invalid-parent`, `manifest-duplicate-roots`, `manifest-conflicting-pointers`, `manifest-duplicate-pointers` | 형식 §10.2, 이 문서 §5.4 |
-| hash 문자열 | `envelope-hash-uppercase`, `current-pointer-valid` | 형식 §4, §11 |
-| 다중 byte hash 문자열(ADR-0015) | `multibyte-2-even`, `multibyte-2-odd`, `multibyte-3-even`, `multibyte-3-odd`, `multibyte-4-even`, `multibyte-4-odd`, `multibyte-3-last` 7종. 각각 `envelope-`·`pointer-`·`text-` 접두어가 붙은 입력 3개(envelope hash, pointer hash, current pointer 형식)로 만들어 21개 | 이 문서 §5.2 |
-| 무의미 대량 입력 | `zeros`, `all-ff`, `magic-repeated` | 이 문서 §2 P1, P5 |
-
-변형 연산: bit 뒤집기, 경계 byte, 삽입, 구간 삭제, `u32`·`u64` 경계값 덮어쓰기, token 삽입, 구간 복제,
-splice, 구간 반복, 절단, 인접 구간 교환, 같은 길이 다중 byte UTF-8 덮어쓰기.
-
-current pointer 파일 읽기와 fallback scanner의 파일 이름 해석은 mutation campaign의 target이 아니며,
-고정 회귀 테스트 `multibyte_hash_text_is_rejected_on_every_path`만 다룹니다. 두 경로가 쓰는
-`ContentHash` parse는 `text` target이 다룹니다.
-
 ### 9.2 제한 YAML harness (XVI.6.1)
 
-`crates/project/tests/restricted_yaml_fuzz.rs`. 대상은 `load_restricted`이고, 수용한 입력은
-`Manifest::from_yaml`, `Lockfile::from_yaml`, 엄격 스칼라 해석, `write_canonical` 재기록 후 재로드 일치까지
-실행합니다. 할당 상한은 `64 × 입력 길이 + 384 × min(입력 길이, 32,768) + 256 KiB`입니다.
-
-입력 bytes는 `String::from_utf8_lossy`로 문자열로 바꾼 뒤 넣습니다(loader API가 `&str`). 판정은 공통 세
-기준과, 수용한 입력의 재기록·재로드 값 일치(round-trip)입니다.
-
-seed corpus `crates/project/tests/fuzz_corpus/restricted_yaml/`(12개, 파일별 기대 결과 지시문은 없음):
+입력은 `docs/spec/conformance/yaml/`에 있습니다. 깊은 중첩과 최상위 중복 키의 거부는 `crates/project/src/yaml/loader.rs`의
+`deep_block_nesting_is_rejected_without_stack_overflow`와 `rejects_top_level_duplicate_key`도 검사합니다.
 
 | 파일 | 내용 | 명세 |
 |---|---|---|
@@ -420,27 +371,12 @@ seed corpus `crates/project/tests/fuzz_corpus/restricted_yaml/`(12개, 파일별
 | `scalar_styles_directives.yaml` | `%YAML`·`%TAG`, null 표기, 인용·literal·folded 스칼라, escape | 형식 §14.2, §14.3 |
 | `yaml11_scalars.yaml` | YAML 1.1 불리언·진법·부호·`_`·`.inf`·`.nan`·timestamp | 형식 §14.3 |
 
-고정 stress 입력 22개:
-
-| 범주 | 입력 이름 | 명세 |
-|---|---|---|
-| 깊은 중첩 | `deep-block-sequence`, `deep-block-mapping`, `deep-flow-over-u8`, `deep-flow-within-u8`, `deep-flow-mapping`, `nesting-at-limit` | 이 문서 §4 `nesting-too-deep`, P4 |
-| 많은 키·항목 | `many-block-keys`, `many-flow-keys`, `many-sequence-items` | 이 문서 §4 중복 키 선형 판정 |
-| 긴 token | `long-plain-scalar`, `long-folded-plain-scalar`, `many-escapes`, `long-simple-key`, `whitespace-run`, `comment-run` | 이 문서 §4 `lookahead-too-large` |
-| 다중 document·alias | `many-documents`, `alias-amplification` | 형식 §14.2 |
-| 문자 집합·줄바꿈 | `nul-run`, `tab-run`, `crlf-lines` | 이 문서 §4 `non-printable`, 형식 §14.1 |
-| 크기 경계 | `exact-size-limit`, `over-size-limit` | 이 문서 §4 `input-too-large` |
-
-변형 연산: byte 뒤집기, 삽입, 구간 삭제, YAML token 삽입, 구간 복제, splice, 구간 반복, 절단,
-들여쓰기 변경, CRLF 변환.
-
 ### 9.3 fuzz 대상이 아닌 parser
 
-다음은 아직 fuzz target이 없습니다: 문서 loader·validator(`document_io::load`, `document::record_codec`,
-`document::validate`, XVI.6.3), DocumentManifest payload, 표현식(XVI.6.4), Semantic Merge(XVI.6.6). 이 문서를
-쓴 뒤 Semantic Diff/apply/inverse(`crates/semantic-diff/tests/semantic_diff_fuzz.rs`, XVI.6.5)와 command
-실행·sequence(`commands::fuzz`, `commands::sequence_fuzz`, VII.6.3·XVI.6.7) target이 추가되었습니다. 이 둘의
-corpus는 이 문서 §9 연결 대상에 넣지 않았습니다. 복구 스냅샷 decoder와 AssetRecord decoder도 fuzz target이 없습니다(단위 테스트만 있음).
+지금은 어떤 parser에도 자동으로 실행하는 fuzz target이 없습니다. 문서 loader·validator(`document_io::load`,
+`document::record_codec`, `document::validate`), 표현식, Semantic Diff와 Merge, 복구 스냅샷 decoder, AssetRecord decoder의
+입력은 이 절의 표에도 없습니다. command 순서는 `crates/commands/src/sequence_fuzz.rs`의
+`smoke_command_sequence_fuzz_is_crash_free`가 고정 seed로 짧게 실행합니다.
 
 ## 10. 알려진 위험과 차이
 

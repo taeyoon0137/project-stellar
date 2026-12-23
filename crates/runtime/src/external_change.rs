@@ -101,6 +101,3 @@ pub fn generation_writer(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

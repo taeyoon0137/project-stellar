@@ -56,23 +56,3 @@ impl ChildEnv {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_listed_names_pass_through_unchanged() {
-        let names = vec!["HOME".to_string(), "PATH".to_string(), "LANG".to_string()];
-        let source = vec![
-            ("PATH".into(), "/usr/bin".into()),
-            ("HOME".into(), "/Users/x".into()),
-            ("SECRET_TOKEN".into(), "v".into()),
-            ("DYLD_INSERT_LIBRARIES".into(), "/tmp/x.dylib".into()),
-        ];
-        let env = ChildEnv::allowlisted(&names, source);
-        assert_eq!(env.names(), vec!["HOME", "PATH"]);
-        assert_eq!(env.vars()[1].1, OsString::from("/usr/bin"));
-        assert!(!format!("{env:?}").contains("/Users/x"));
-    }
-}

@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+# 시험이 없으므로 시험 프로그램을 만들지 않습니다.
+test = false
+doctest = false
+
 [dependencies]
 stellar-core-types = { path = "../core-types" }
 

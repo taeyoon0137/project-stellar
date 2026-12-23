@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use stellar_core_types::color::ColorSpace;
 use stellar_scene::builder::{FrameClipInput, StrokeInput};
 use stellar_scene::node::{CornerRadii, ImageFit, ImageSampling};
 use stellar_scene::stack::{Opacity, Paint};
@@ -15,15 +14,12 @@ use crate::raster::tests::{
     capture_of, frame, leaf_frame, quad_png, request, scene, srgb, text_layout, Assets, Glyphs,
     LAYOUT,
 };
-use crate::raster::{CancelToken, OffscreenError, OutputProfile, RgbaImage};
-use crate::request::{ExportBackground, ExportFormat};
+use crate::raster::{CancelToken, OutputProfile, RgbaImage};
+use crate::request::ExportBackground;
 use crate::test_fixtures as fx;
 
 /// encode·해석·색 정보·encoder 옵션 테스트 (XX.2.2).
 mod codec;
-
-/// worker 실행 테스트 (XX.2.3).
-mod job;
 
 /// golden 비교 테스트 (XX.2.4).
 mod golden;
@@ -43,13 +39,6 @@ fn assets() -> Assets {
     let mut map = HashMap::new();
     map.insert(fx::asset(1), quad_png());
     Assets(map)
-}
-
-fn software() -> Arc<SoftwareTarget> {
-    Arc::new(SoftwareTarget::new(
-        Arc::new(assets()),
-        Arc::new(Glyphs::default()),
-    ))
 }
 
 /// golden fixture scene: 둥근 clip Frame 안 opacity 그룹, 테두리, path stroke, image, text.

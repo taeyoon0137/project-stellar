@@ -41,16 +41,3 @@ pub struct StorageGeneration(
 /// ```
 #[cfg(doctest)]
 struct RevisionCompileFailDocs;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn same_type_compares_and_orders() {
-        assert_eq!(DocumentRevision(1), DocumentRevision(1));
-        assert!(DocumentRevision(1) < DocumentRevision(2));
-        assert_eq!(SceneRevision(5).0, 5);
-        assert_eq!(StorageGeneration(7).0, 7);
-    }
-}

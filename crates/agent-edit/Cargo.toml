@@ -12,8 +12,5 @@ publish = false
 stellar-ops = { path = "../ops" }
 stellar-agent-protocol = { path = "../agent-protocol" }
 
-[dev-dependencies]
-stellar-ops = { path = "../ops", features = ["test-support"] }
-
 [lints]
 workspace = true

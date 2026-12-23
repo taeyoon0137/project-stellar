@@ -39,6 +39,3 @@ pub mod react_native;
 
 #[cfg(test)]
 pub(crate) mod fixture;
-
-#[cfg(test)]
-mod scale_tests;

@@ -1,71 +1,8 @@
 //! 플러그인 data namespace (XXI.6.2): 플러그인 데이터는 `plugins/<plugin-id>/`에만 있고, 지워도 프로젝트 core가 열립니다.
 
-mod support;
-
-use std::collections::BTreeMap;
-
-use stellar_ops::snapshot::open_snapshot;
-use stellar_ops::test_support::file_digest;
-use stellar_ops::validate::validate_project;
+use crate::support::{json, Fixture, PLUGIN_ID};
 use stellar_plugin_host::json::JsonValue;
 use stellar_plugin_host::permission::Permission;
-use support::{json, Fixture, PLUGIN_ID};
-
-fn core_files(digest: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    digest
-        .iter()
-        .filter(|(path, _)| !path.starts_with("plugins/"))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
-}
-
-#[test]
-fn plugin_data_lives_only_in_its_namespace_and_core_opens_without_it() {
-    let fx = Fixture::new("plugin-data", 3);
-    let before = open_snapshot(&fx.project).unwrap().revision();
-    let core_before = core_files(&file_digest(&fx.project));
-    let dispatcher = fx.dispatcher(&[Permission::File, Permission::DocumentRead]);
-
-    for (path, text) in [("presence.json", "{}"), ("threads/1.json", "[]")] {
-        dispatcher
-            .call(
-                "file.write",
-                &json(&format!(r#"{{"path":"{path}","text":"{text}"}}"#)),
-            )
-            .unwrap();
-    }
-    let list = dispatcher.call("file.list", &json("{}")).unwrap();
-    let paths: Vec<&str> = list
-        .get("paths")
-        .and_then(JsonValue::as_array)
-        .unwrap()
-        .iter()
-        .filter_map(JsonValue::as_str)
-        .collect();
-    assert_eq!(paths, ["presence.json", "threads/1.json"]);
-
-    // 모든 플러그인 파일은 plugins/<id>/ 아래에 있고 core 파일은 그대로입니다.
-    let after = file_digest(&fx.project);
-    let plugin_files: Vec<&String> = after.keys().filter(|p| p.starts_with("plugins/")).collect();
-    assert_eq!(plugin_files.len(), 2);
-    assert!(plugin_files
-        .iter()
-        .all(|p| p.starts_with(&format!("plugins/{PLUGIN_ID}/"))));
-    assert_eq!(core_files(&after), core_before, "core metadata 0");
-    assert_eq!(open_snapshot(&fx.project).unwrap().revision(), before);
-    assert!(validate_project(&fx.project).unwrap().is_valid());
-
-    // 플러그인 제거(데이터 삭제) 뒤에도 프로젝트 core가 그대로 열립니다.
-    std::fs::remove_dir_all(fx.project.join("plugins")).unwrap();
-    let reopened = open_snapshot(&fx.project).unwrap();
-    assert_eq!(reopened.revision(), before);
-    assert!(validate_project(&fx.project).unwrap().is_valid());
-    assert!(dispatcher
-        .call("document.read_snapshot", &json("{}"))
-        .is_ok());
-    let empty = dispatcher.call("file.list", &json("{}")).unwrap();
-    assert_eq!(write_paths(&empty), "[]");
-}
 
 fn write_paths(value: &JsonValue) -> String {
     stellar_plugin_host::json::write(value.get("paths").unwrap())

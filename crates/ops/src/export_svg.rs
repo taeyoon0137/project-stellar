@@ -147,6 +147,3 @@ pub fn export_view_svg_with(
         accepted: rendered.accepted,
     })
 }
-
-#[cfg(test)]
-mod tests;

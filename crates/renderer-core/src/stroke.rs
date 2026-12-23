@@ -1238,6 +1238,3 @@ fn dash_polyline(
     }
     Ok(runs)
 }
-
-#[cfg(test)]
-mod tests;

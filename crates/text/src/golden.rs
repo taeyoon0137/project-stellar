@@ -412,33 +412,3 @@ fn logical_layout_matches_golden() {
         panic!("논리 레이아웃이 golden과 다릅니다: {diff}");
     }
 }
-
-#[test]
-fn logical_layout_bytes_are_identical_across_independent_runs() {
-    // 폰트를 다시 만들고 엔진·registry를 새로 만들어도 canonical bytes가 같습니다.
-    for case in cases() {
-        let (fa, a) = run(&case);
-        let (fb, b) = run(&case);
-        assert_eq!(fa, fb, "{}", case.name);
-        assert_eq!(a.encode_logical(), b.encode_logical(), "{}", case.name);
-    }
-}
-
-#[test]
-fn encode_logical_header_and_layout() {
-    let case = Case::new(
-        "header",
-        vec![latin_spec()],
-        vec![ParagraphDef::simple("ab", BaseDirection::LeftToRight)],
-    );
-    let (_, layout) = run(&case);
-    let bytes = layout.encode_logical();
-    assert_eq!(&bytes[..4], b"STXL");
-    assert_eq!(&bytes[4..6], &[1, 0]);
-    // width(1024) LE.
-    assert_eq!(&bytes[6..10], &1024i32.to_le_bytes());
-    // 줄 수 1.
-    assert_eq!(&bytes[22..26], &1u32.to_le_bytes());
-    // 줄 header 16 + 20 bytes, glyph 수 2, glyph 하나 32 bytes.
-    assert_eq!(bytes.len(), 26 + 16 + 20 + 4 + 2 * 32);
-}

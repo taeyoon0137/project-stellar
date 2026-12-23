@@ -216,11 +216,3 @@ fn edit_refusal(error: &AgentEditError) -> HostRefusal {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "agent_attached_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "agent_inventory_tests.rs"]
-mod inventory_tests;

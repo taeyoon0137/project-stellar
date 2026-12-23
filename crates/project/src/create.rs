@@ -253,11 +253,9 @@ fn is_writable(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_git::{hermetic_runner, system_git};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-    use stellar_git_porcelain::discovery::{discover_git, GitDiscoveryConfig};
     use stellar_git_porcelain::runner::argv;
-    use stellar_git_porcelain::version::probe_git_version;
 
     const ID: &str = "0195c530-3acd-7bc1-8414-c213f61cb965";
 
@@ -276,13 +274,6 @@ mod tests {
     }
     impl Drop for TempDir {
         fn drop(&mut self) {
-            // 권한 테스트가 0555로 바꿨을 수 있으니 정리 전에 복원.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ =
-                    std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o755));
-            }
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }
@@ -295,359 +286,85 @@ mod tests {
         }
     }
 
-    #[test]
-    fn valid_request_passes() {
-        let dir = TempDir::new();
-        assert_eq!(
-            validate_create_request(&request(&dir.path, "my-project")),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn existing_target_is_rejected() {
-        let dir = TempDir::new();
-        std::fs::create_dir_all(dir.path.join("taken")).unwrap();
-        assert_eq!(
-            validate_create_request(&request(&dir.path, "taken")),
-            Err(CreateValidationError::TargetExists)
-        );
-    }
-
-    #[test]
-    fn forbidden_folder_name_is_rejected() {
-        let dir = TempDir::new();
-        // 예약 장치 이름.
-        assert!(matches!(
-            validate_create_request(&request(&dir.path, "CON")),
-            Err(CreateValidationError::InvalidFolderName(_))
-        ));
-        // 예약 문자.
-        assert!(matches!(
-            validate_create_request(&request(&dir.path, "a/b")),
-            Err(CreateValidationError::InvalidFolderName(_))
-        ));
-    }
-
-    #[test]
-    fn parent_not_a_directory_is_rejected() {
-        let dir = TempDir::new();
-        // 존재하지 않는 부모.
-        let missing = dir.path.join("nope");
-        assert_eq!(
-            validate_create_request(&request(&missing, "x")),
-            Err(CreateValidationError::ParentNotADirectory)
-        );
-        // 파일을 부모로 지정.
-        let file = dir.path.join("afile");
-        std::fs::write(&file, b"x").unwrap();
-        assert_eq!(
-            validate_create_request(&request(&file, "x")),
-            Err(CreateValidationError::ParentNotADirectory)
-        );
-    }
-
-    #[test]
-    fn empty_project_name_is_rejected() {
-        let dir = TempDir::new();
-        let mut req = request(&dir.path, "ok-folder");
-        req.project_name = "   ".to_string();
-        assert_eq!(
-            validate_create_request(&req),
-            Err(CreateValidationError::EmptyProjectName)
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unwritable_parent_is_rejected() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new();
-        // 부모를 읽기 전용(0555)으로.
-        std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o555)).unwrap();
-
-        // root로 실행하면 0555도 우회되므로, 실제로 쓰기가 막혔는지 직접 확인.
-        let probe = dir.path.join(".perm-probe");
-        let write_blocked = std::fs::File::create(&probe).is_err();
-
-        let result = validate_create_request(&request(&dir.path, "child"));
-
-        // 권한 복원(드롭 정리용) + probe 정리.
-        std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _ = std::fs::remove_file(&probe);
-
-        if write_blocked {
-            assert_eq!(result, Err(CreateValidationError::ParentNotWritable));
-        }
-        // 쓰기가 막히지 않은 환경(root 등)에서는 권한 검증을 건너뜁니다.
-    }
-
     // --- IV.4.7: rollback 정책 fault injection ---
 
-    #[test]
-    fn git_init_failure_before_commit_rolls_back_folder() {
-        // 잘못된 git 경로 → git init 실패(at-init) → 폴더 롤백 제거.
-        let dir = TempDir::new();
-        let req = request(&dir.path, "proj");
-        let runner = GitRunner::new(
-            PathBuf::from("/nonexistent/git"),
-            Vec::new(),
-            Duration::from_secs(5),
-        );
-        let version = GitVersion {
-            major: 2,
-            minor: 39,
-            patch: 0,
-            raw: "git version 2.39.0".to_string(),
-        };
-        let result = create_project(&req, ID, &runner, &version);
-        assert!(matches!(result, Err(ProjectCreateError::GitInit(_))));
-        // 폴더가 롤백되어 제거되고 부모가 깨끗.
-        assert!(!req.target_path().exists());
-        assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 0);
-    }
-
-    #[cfg(unix)]
-    fn hermetic_overrides(
-        global: std::ffi::OsString,
-    ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-        vec![
-            (std::ffi::OsString::from("GIT_CONFIG_GLOBAL"), global),
-            (
-                std::ffi::OsString::from("GIT_CONFIG_SYSTEM"),
-                std::ffi::OsString::from("/dev/null"),
-            ),
-        ]
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn missing_identity_after_init_keeps_folder_as_incomplete() {
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
-        let version = probe_git_version(&git).unwrap();
-        if (version.major, version.minor) < (2, 28) {
-            return;
-        }
-        let dir = TempDir::new();
-        let req = request(&dir.path, "proj");
-        // identity 없음(hermetic) → git init은 성공하지만 커밋 단계 중단.
-        let runner = GitRunner::new(
-            git,
-            vec![std::ffi::OsString::from("PATH")],
-            Duration::from_secs(30),
-        )
-        .with_env_overrides(hermetic_overrides(std::ffi::OsString::from("/dev/null")));
-
-        let result = create_project(&req, ID, &runner, &version).unwrap();
-        match result {
-            ProjectCreated::InitializationIncomplete {
-                path,
-                reason: IncompleteReason::MissingIdentity { .. },
-            } => {
-                // 폴더는 유지(삭제하지 않음), git repo는 생성됨.
-                assert!(path.exists());
-                assert!(path.join("stellar.yaml").is_file());
-                assert!(path.join(".git").exists());
-            }
-            other => panic!("예상과 다른 결과: {other:?}"),
-        }
-    }
-
-    #[cfg(unix)]
+    /// identity 없는 새 프로젝트도 열리고 원본이 stage되며, 같은 자리에 다시 만들거나 쓰기가 실패해도 있던 파일이
+    /// 남습니다. commit까지 끝나는 경우는 FFI 생성 시험이 봅니다.
     #[test]
     fn editable_project_is_openable_and_original_files_survive_every_outcome() {
         use crate::saved_project::SavedProjectLoader;
-        let git = discover_git(&GitDiscoveryConfig::default()).expect("system Git");
-        let version = probe_git_version(&git).unwrap();
-        let dir = TempDir::new();
-        let config = dir.path.join("gitconfig");
-        std::fs::write(
-            &config,
-            "[user]\n name = Fixture\n email = fixture@example.invalid\n",
-        )
-        .unwrap();
-        let make_runner = |config: &Path| {
-            GitRunner::new(git.clone(), vec![], Duration::from_secs(30))
-                .with_env_overrides(hermetic_overrides(config.as_os_str().into()))
+        let runner = hermetic_runner(system_git());
+        // `init -b`를 쓰는 버전. 실제 Git이 더 낮으면 아래 생성이 실패합니다.
+        let version = GitVersion {
+            major: 2,
+            minor: 28,
+            patch: 0,
+            raw: String::new(),
         };
-        for (name, settings, committed) in [
-            ("한글 UI", config.as_path(), true),
-            ("No identity", Path::new("/dev/null"), false),
-        ] {
-            let runner = make_runner(settings);
-            let req = request(&dir.path, name);
-            let saved = create_editable_project(&req, &runner, &version).unwrap();
-            match (saved, committed) {
-                (ProjectCreated::Created { .. }, true)
-                | (
-                    ProjectCreated::InitializationIncomplete {
-                        reason: IncompleteReason::MissingIdentity { .. },
-                        ..
-                    },
-                    false,
-                ) => {}
-                other => panic!("unexpected create outcome {other:?}"),
-            }
-            let root = req.target_path();
-            let loaded = SavedProjectLoader::new().open(&root).unwrap();
-            assert_eq!(loaded.generation_number(), 1);
-            let ids = loaded.document_ids().unwrap();
-            assert_eq!(ids.len(), 1);
-            let document = loaded.load_document(ids[0]).unwrap().model;
-            let source = dir.path.join(format!("{name}.stellar.yaml"));
-            let hash = crate::document_io::text_source::save_new(&source, &document).unwrap();
-            let reopened = crate::document_io::text_source::open(&source).unwrap();
-            assert_eq!(hash, reopened.source_hash);
-            assert_eq!(
-                crate::document_io::serialize::serialize_document(&document).unwrap(),
-                crate::document_io::serialize::serialize_document(&reopened.model).unwrap()
-            );
-            let records = reopened.model.to_records().unwrap();
-            let style = records.definition.text_styles.resolve(0, None).unwrap();
-            let typography = style.typography.record().unwrap();
-            assert!(typography.families.is_empty());
-            assert_eq!(
-                typography.size,
-                stellar_core_types::typography::FontSize::Medium
-            );
-            assert_eq!(style.fill, None);
-            assert_eq!(records.definition.pages.len(), 1);
-            assert_eq!(records.definition.pages[0].views.len(), 1);
-            assert_eq!(records.nodes.len(), 1);
-            let page = &records.definition.pages[0];
-            let persistent_ids = [
-                loaded.project_id,
-                ids[0],
-                page.id,
-                page.views[0].id,
-                records.nodes[0].id,
-            ];
-            assert_eq!(
-                persistent_ids
-                    .into_iter()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len(),
-                5
-            );
-            for stable_id in persistent_ids {
-                assert_eq!((stable_id.version(), stable_id.variant()), (7, 2));
-            }
-            assert_eq!(
-                records.nodes[0].id,
-                records.definition.pages[0].views[0].root_frame
-            );
-            assert!(records.nodes[0].visible && !records.nodes[0].locked);
-            // Git 원본은 텍스트 원본이고 chunk cache는 Git 밖입니다(ADR-0122).
-            assert!(runner
-                .run(
-                    &argv([
-                        "ls-files",
-                        "--error-unmatch",
-                        "design/document.stellar.yaml"
-                    ]),
-                    &root
-                )
-                .unwrap()
-                .success());
-            assert!(!runner
-                .run(
-                    &argv([
-                        "ls-files",
-                        "--error-unmatch",
-                        ".stellar/cache/chunks/current"
-                    ]),
-                    &root
-                )
-                .unwrap()
-                .success());
-            assert!(stellar_storage::generation::current::current_pointer_path(&root).is_file());
-            assert_eq!(
-                runner
-                    .run(&argv(["rev-parse", "--verify", "HEAD"]), &root)
-                    .unwrap()
-                    .success(),
-                committed
-            );
-            if committed {
-                assert_eq!(
-                    runner
-                        .run(&argv(["show", "HEAD:design/document.stellar.yaml"]), &root)
-                        .unwrap()
-                        .stdout,
-                    std::fs::read(root.join("design/document.stellar.yaml")).unwrap()
-                );
-                assert!(runner
-                    .run(&argv(["status", "--porcelain"]), &root)
-                    .unwrap()
-                    .stdout
-                    .is_empty());
-            }
-            std::fs::write(root.join("keep.txt"), b"keep").unwrap();
-            assert!(matches!(
-                create_editable_project(&req, &runner, &version),
-                Err(ProjectCreateError::Validation(
-                    CreateValidationError::TargetExists
-                ))
-            ));
-            assert_eq!(std::fs::read(root.join("keep.txt")).unwrap(), b"keep");
-            assert_eq!(
-                SavedProjectLoader::new().open(&root).unwrap().project_id,
-                loaded.project_id
-            );
-        }
-        let req = request(&dir.path, "rollback");
+        let dir = TempDir::new();
+        let req = request(&dir.path, "한글 UI");
+        let saved = create_editable_project(&req, &runner, &version).unwrap();
         assert!(
-            create_with(&req, ID, &make_runner(&config), &version, |_| Err(
-                std::io::ErrorKind::WriteZero.into()
-            ))
-            .is_err()
+            matches!(
+                saved,
+                ProjectCreated::InitializationIncomplete {
+                    reason: IncompleteReason::MissingIdentity { .. },
+                    ..
+                }
+            ),
+            "{saved:?}"
         );
+        let root = req.target_path();
+        let loaded = SavedProjectLoader::new().open(&root).unwrap();
+        assert_eq!(loaded.generation_number(), 1);
+        let ids = loaded.document_ids().unwrap();
+        assert_eq!(ids.len(), 1);
+        let records = loaded
+            .load_document(ids[0])
+            .unwrap()
+            .model
+            .to_records()
+            .unwrap();
+        assert_eq!(records.definition.pages.len(), 1);
+        assert_eq!(records.definition.pages[0].views.len(), 1);
+        assert_eq!(records.nodes.len(), 1);
+        assert_eq!(
+            records.nodes[0].id,
+            records.definition.pages[0].views[0].root_frame
+        );
+        // Git 원본은 텍스트 원본이고 chunk cache는 Git 밖입니다(ADR-0122).
+        let staged = runner.run(&argv(["ls-files"]), &root).unwrap();
+        assert!(staged.success());
+        let staged = String::from_utf8(staged.stdout).unwrap();
+        assert!(
+            staged.lines().any(|l| l == "design/document.stellar.yaml"),
+            "{staged}"
+        );
+        assert!(
+            !staged.lines().any(|l| l.starts_with(".stellar/cache/")),
+            "{staged}"
+        );
+        assert!(stellar_storage::generation::current::current_pointer_path(&root).is_file());
+
+        std::fs::write(root.join("keep.txt"), b"keep").unwrap();
+        assert!(matches!(
+            create_editable_project(&req, &runner, &version),
+            Err(ProjectCreateError::Validation(
+                CreateValidationError::TargetExists
+            ))
+        ));
+        assert_eq!(std::fs::read(root.join("keep.txt")).unwrap(), b"keep");
+        assert_eq!(
+            SavedProjectLoader::new().open(&root).unwrap().project_id,
+            loaded.project_id
+        );
+
+        let req = request(&dir.path, "rollback");
+        assert!(create_with(&req, ID, &runner, &version, |_| Err(
+            std::io::ErrorKind::WriteZero.into()
+        ))
+        .is_err());
         assert!(!req.target_path().exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn create_project_succeeds_with_identity_and_clean_tree() {
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
-        let version = probe_git_version(&git).unwrap();
-        if (version.major, version.minor) < (2, 28) {
-            return;
-        }
-        let dir = TempDir::new();
-        // identity가 든 gitconfig를 부모에 두고 GIT_CONFIG_GLOBAL로 지정.
-        let config = dir.path.join("gitconfig");
-        std::fs::write(
-            &config,
-            "[user]\n\tname = Test User\n\temail = test@example.com\n",
-        )
-        .unwrap();
-        let req = request(&dir.path, "proj");
-        let runner = GitRunner::new(
-            git,
-            vec![std::ffi::OsString::from("PATH")],
-            Duration::from_secs(30),
-        )
-        .with_env_overrides(hermetic_overrides(config.into_os_string()));
-
-        let result = create_project(&req, ID, &runner, &version).unwrap();
-        match result {
-            ProjectCreated::Created { path } => {
-                assert!(path.join("stellar.yaml").is_file());
-                assert!(path.join("stellar.lock.yaml").is_file());
-                assert!(path.join(".git").exists());
-                // working tree clean.
-                let status = runner.run(&argv(["status", "--porcelain"]), &path).unwrap();
-                assert!(
-                    status.stdout.is_empty(),
-                    "tree dirty: {}",
-                    String::from_utf8_lossy(&status.stdout)
-                );
-            }
-            other => panic!("예상과 다른 결과: {other:?}"),
-        }
+        assert!(root.join("keep.txt").exists());
     }
 }

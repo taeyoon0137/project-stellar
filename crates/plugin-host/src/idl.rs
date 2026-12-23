@@ -570,38 +570,3 @@ pub fn conforms(idl: &Idl, value: &JsonValue, ty: &TypeRef, at: &str) -> Result<
         Err(format!("{at}: 형식이 다름"))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repository_idl_parses() {
-        let idl = Idl::source();
-        assert_eq!(idl.host_api_version, crate::HOST_API_VERSION);
-        assert!(idl.methods().count() >= 10);
-    }
-
-    #[test]
-    fn rejects_high_frequency_namespace_and_unknown_refs() {
-        let base = IDL_SOURCE.replace("\"name\": \"network\",", "\"name\": \"pointer\",");
-        assert!(Idl::parse(&base).unwrap_err().0.contains("고빈도"));
-        let bad = IDL_SOURCE.replace("\"result\": \"HostInfo\"", "\"result\": \"Nope\"");
-        assert!(Idl::parse(&bad).is_err());
-        let event = IDL_SOURCE.replace(
-            "\"name\": \"session.changed\"",
-            "\"name\": \"pointer.moved\"",
-        );
-        assert!(Idl::parse(&event).unwrap_err().0.contains("고빈도"));
-        let payload = IDL_SOURCE.replace(
-            "\"payload\": \"DocumentChangedEvent\"",
-            "\"payload\": \"Nope\"",
-        );
-        assert!(Idl::parse(&payload).is_err());
-        let perm = IDL_SOURCE.replace(
-            "\"permission\": \"git.read\"",
-            "\"permission\": \"git.write\"",
-        );
-        assert!(Idl::parse(&perm).is_err());
-    }
-}

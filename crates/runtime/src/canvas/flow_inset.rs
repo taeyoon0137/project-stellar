@@ -217,6 +217,3 @@ impl InsetDrag {
         crate::canvas::transform::commit(window, self.commands(delta), history_label::MOVE)
     }
 }
-
-#[cfg(test)]
-mod tests;

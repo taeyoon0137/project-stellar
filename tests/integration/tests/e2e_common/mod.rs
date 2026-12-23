@@ -3,14 +3,14 @@
 //! 앱 UI 없이 제품 경로만 씁니다.
 //!
 //! - **앱 runtime**: [`App`]은 셸이 C ABI로 부르는 [`AppRuntime`]을 같은 순서(요청 → 완료 event → 상태 snapshot)로
-//!   부릅니다. 새 프로젝트 생성, 창 열기·닫기, Frame·Text·Image 배치, 속성 패널 편집, Save Now, 자동 저장, stale
+//!   부릅니다. 창 열기·닫기, Frame·Text·Image 배치, 속성 패널 편집, Save Now, 자동 저장, stale
 //!   두 선택지, 복구가 모두 셸과 같은 진입점입니다.
-//! - **headless**: CLI·MCP가 쓰는 `stellar_ops`(apply·component_source·git·merge 세션)를 in-process로 부릅니다.
+//! - **headless**: CLI·MCP가 쓰는 `stellar_ops`(apply·component_source)를 in-process로 부릅니다.
+//! - **프로젝트**: [`ready_project`]가 저장된 프로젝트 fixture를 복사합니다. 새 프로젝트 만들기와 최초 commit은 FFI 시험이
+//!   확인합니다.
 //! - **환경**: 테스트 프로세스의 `HOME`을 임시 폴더로 바꿔(한 번만) 저장 잠금·신뢰 저장소·복구본이 사용자 실제
 //!   데이터 폴더에 닿지 않게 합니다. 사용자 데이터 위치가 그 `HOME`에서 나오도록 cargo 설정이 준 시험 전용 위치
-//!   (`STELLAR_USER_DATA_DIR`)는 지웁니다. Git은 그 `HOME`의 전역 설정 파일(identity·`url.<bare>.insteadOf`)만 읽고
-//!   시스템 설정은 읽지 않습니다. 네트워크는 쓰지 않습니다.
-#![allow(dead_code)]
+//!   (`STELLAR_USER_DATA_DIR`)는 지웁니다. 네트워크는 쓰지 않습니다.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,15 +19,12 @@ use std::time::{Duration, Instant};
 
 use stellar_core_types::ids::StableId;
 use stellar_core_types::ids::WindowSessionId;
-use stellar_core_types::revision::DocumentRevision;
 use stellar_core_types::value::{Rect, Size2, Vec2};
 use stellar_document::model::DocumentModel;
 use stellar_document::test_support::semantic_snapshot::model_snapshot_json;
-use stellar_git_porcelain::runner::GitRunner;
-use stellar_git_porcelain::trust::{GatedGitRunner, GitTrust};
-use stellar_ops::git::{system_git_runner, GitSession};
+use stellar_ops::query::project_structure;
 use stellar_ops::snapshot::open_snapshot;
-use stellar_project::identity::{parse_project_id, ProjectIdentity};
+use stellar_project::identity::ProjectIdentity;
 use stellar_runtime::app::text_input::{TextRange, TextTarget};
 use stellar_runtime::app::{
     AppRuntime, ImagePlacement, ProjectSessionId, RequestFailure, RequestId, RuntimeEvent,
@@ -50,86 +47,48 @@ pub fn test_home() -> &'static Path {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
         // 비정상 종료 시나리오의 자식 프로세스는 부모의 HOME(복구본·잠금 위치)을 그대로 이어받습니다.
-        if let Some(inherited) = std::env::var_os(INHERITED_HOME) {
-            let home = PathBuf::from(inherited);
-            std::env::remove_var(stellar_project::trust_store::USER_DATA_DIR_ENV);
-            std::env::set_var("HOME", &home);
-            std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
-            std::env::set_var("GIT_CONFIG_GLOBAL", home.join(".gitconfig"));
-            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
-            return home;
-        }
-        remove_stale_homes();
-        let home = std::env::temp_dir().join(format!("{HOME_PREFIX}{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).expect("테스트 HOME 생성");
-        let home = home.canonicalize().expect("테스트 HOME 실제 경로");
-        let config = home.join(".gitconfig");
-        std::fs::write(
-            &config,
-            "[user]\n\tname = Stellar E2E\n\temail = e2e@stellar.invalid\n\
-             [core]\n\tautocrlf = false\n\tfsmonitor = false\n\
-             [commit]\n\tgpgsign = false\n\
-             [init]\n\tdefaultBranch = main\n",
-        )
-        .expect("전역 gitconfig 기록");
+        let home = std::env::var_os(INHERITED_HOME).map_or_else(
+            || {
+                remove_stale_homes();
+                let home = work_dir().join(format!("home-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&home);
+                std::fs::create_dir_all(&home).expect("테스트 HOME 생성");
+                home.canonicalize().expect("테스트 HOME 실제 경로")
+            },
+            PathBuf::from,
+        );
         std::env::remove_var(stellar_project::trust_store::USER_DATA_DIR_ENV);
         std::env::set_var("HOME", &home);
         std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
-        std::env::set_var("GIT_CONFIG_GLOBAL", &config);
-        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
-        for key in [
-            "GIT_AUTHOR_NAME",
-            "GIT_AUTHOR_EMAIL",
-            "GIT_COMMITTER_NAME",
-            "GIT_COMMITTER_EMAIL",
-            "EMAIL",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-        ] {
-            std::env::remove_var(key);
-        }
         home
     })
 }
 
-/// 테스트 HOME 접두사.
-const HOME_PREFIX: &str = "stellar-e2e-home-";
+/// 이 시험들의 임시 폴더. 시스템 임시 폴더에는 항목이 수만 개일 수 있어 정리할 때 이 폴더만 봅니다.
+fn work_dir() -> PathBuf {
+    std::env::temp_dir().join("stellar-e2e")
+}
 
 /// 이 정도 지난 테스트 HOME은 끝난 실행이 남긴 것으로 봅니다. 테스트 binary 하나는 이보다 훨씬 짧게 끝나므로,
 /// 동시에 도는 다른 테스트 프로세스의 HOME을 지우지 않습니다.
 const STALE_HOME_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// 테스트 HOME은 같은 프로세스의 모든 테스트와 비정상 종료 시나리오의 자식 프로세스가 함께 쓰므로 프로세스 안에서는
-/// 지우지 않습니다(std에는 프로세스 종료 hook이 없음). 대신 새 HOME을 만들 때 오래된 테스트 HOME을 지워 쌓이지 않게 합니다.
+/// 지우지 않습니다(std에는 프로세스 종료 hook이 없음). 대신 새 HOME을 만들 때 오래된 폴더를 지워 쌓이지 않게 합니다.
 fn remove_stale_homes() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+    let Ok(entries) = std::fs::read_dir(work_dir()) else {
         return;
     };
     for entry in entries.flatten() {
-        let is_home = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(HOME_PREFIX));
-        let stale = entry
+        let age = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > STALE_HOME_AGE);
-        if is_home && stale && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            .and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|age| age > STALE_HOME_AGE) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
-}
-
-/// 테스트 HOME의 전역 gitconfig에 한 줄 설정을 더합니다(`git config --global`과 같은 효과).
-pub fn add_global_git_config(section: &str, key: &str, value: &str) {
-    let config = test_home().join(".gitconfig");
-    let mut text = std::fs::read_to_string(&config).expect("gitconfig 읽기");
-    text.push_str(&format!("[{section}]\n\t{key} = {value}\n"));
-    std::fs::write(&config, text).expect("gitconfig 쓰기");
 }
 
 /// 임시 디렉터리(drop 시 삭제). 경로는 symlink를 해석한 실제 경로입니다(macOS `/var` → `/private/var`).
@@ -144,8 +103,7 @@ impl TempDir {
         test_home();
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("stellar-e2e-{tag}-{}-{n}", std::process::id()));
+        let path = work_dir().join(format!("{tag}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("임시 디렉터리 생성");
         TempDir {
@@ -167,7 +125,7 @@ pub fn wait_until(timeout: Duration, mut until: impl FnMut() -> bool) -> bool {
         if until() {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(1));
     }
     until()
 }
@@ -205,10 +163,10 @@ impl App {
         }
     }
 
-    /// 복구 체크포인트(테스트 HOME의 앱 데이터)를 켠 runtime.
+    /// 복구 체크포인트(테스트 HOME의 앱 데이터)를 켠 runtime. 체크포인트는 마지막 편집 5 ms 뒤에 씁니다.
     pub fn start_with_recovery() -> App {
         let mut app = App::start();
-        app.rt.enable_recovery();
+        app.rt.enable_recovery_with(Duration::from_millis(5));
         app
     }
 
@@ -244,15 +202,6 @@ impl App {
     pub fn ok(&self, request: RequestId, label: &str) -> RuntimeEvent {
         self.complete(request)
             .unwrap_or_else(|f| panic!("{label}: {:?} {}", f.failure, f.message))
-    }
-
-    /// 새 프로젝트를 `target`(아직 없는 폴더)에 만듭니다. 반환: Git 초기화 상태(0 = 최초 commit까지 성공).
-    pub fn create_project(&self, target: &Path) -> u32 {
-        let request = self.rt.create_project(target).expect("생성 요청");
-        match self.ok(request, "새 프로젝트") {
-            RuntimeEvent::ProjectCreated { git_state, .. } => git_state,
-            other => panic!("생성 완료 event가 아님: {other:?}"),
-        }
     }
 
     /// 프로젝트를 엽니다.
@@ -415,15 +364,6 @@ impl App {
             .expect("새 Image 선택")
     }
 
-    /// 창 선택을 바꿉니다.
-    pub fn select(&self, session: WindowSessionHandle, ids: &[StableId]) {
-        let request = self
-            .rt
-            .set_selection(session, ids.to_vec())
-            .expect("선택 요청");
-        self.ok(request, "선택");
-    }
-
     /// 확정 선택에 속성 패널 값 하나를 확정 입력합니다(CSS 값 텍스트는 속성 문법 parser 하나로 해석).
     pub fn edit_property(
         &self,
@@ -451,15 +391,49 @@ impl App {
     }
 }
 
+/// 앱이 새로 만든 프로젝트 fixture(`tests/fixtures/new-project`)를 `dir` 아래에 복사하고, commit이 없는
+/// `.git`과 원본에서 만든 cache를 둡니다.
+pub fn ready_project(dir: &TempDir) -> PathBuf {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("폴더 생성");
+        for entry in std::fs::read_dir(from).expect("fixture 읽기") {
+            let entry = entry.expect("항목");
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).expect("fixture 복사");
+            }
+        }
+    }
+    let root = dir.path.join("새 디자인");
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/new-project"),
+        &root,
+    );
+    let git = root.join(".git");
+    std::fs::create_dir_all(git.join("objects")).expect("objects");
+    std::fs::create_dir_all(git.join("refs/heads")).expect("refs");
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    std::fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+    )
+    .expect("config");
+    stellar_project::cache::prepare_snapshot(&root).expect("cache 준비");
+    root
+}
+
+/// 첫 View의 root Frame.
+pub fn view_root(root: &Path) -> StableId {
+    let structure = project_structure(&open_snapshot(root).expect("프로젝트 snapshot"));
+    structure.documents[0].pages[0].views[0].root_frame
+}
+
 /// 프로젝트 `root`의 매니페스트 project id.
 pub fn project_id_of(root: &Path) -> StableId {
     let snapshot = open_snapshot(root).expect("프로젝트 snapshot");
     snapshot.project_id()
-}
-
-/// 매니페스트 project id 텍스트를 StableId로.
-pub fn parse_id(text: &str) -> StableId {
-    parse_project_id(text).expect("UUID")
 }
 
 /// 디스크에서 새로 연 창 session(앱이 다음 실행에서 여는 것과 같은 열기 경로).
@@ -485,49 +459,11 @@ pub fn headless_json(root: &Path, document: StableId) -> String {
     json(&snapshot.document_model(document).expect("저장 문서"))
 }
 
-/// 시스템 Git 실행기(테스트 HOME의 전역 설정만 읽음)를 신뢰 gate로 감쌉니다. 신뢰 판정은 테스트가 정합니다
-/// (사용자 신뢰 등록은 테스트 HOME에 없음). 시스템 Git이 없으면 `None`.
-pub fn trusted_git() -> Option<GatedGitRunner> {
-    test_home();
-    let runner: GitRunner = system_git_runner().ok()?;
-    Some(GatedGitRunner::new(runner, GitTrust::Trusted))
-}
-
-/// Git을 실행하고 성공을 강제합니다. stdout(UTF-8 lossy)을 돌려줍니다.
-pub fn git(gate: &GatedGitRunner, dir: &Path, args: &[&str]) -> String {
-    let argv = stellar_git_porcelain::runner::argv(args.iter().copied());
-    let out = gate.run(&argv, dir).expect("git 실행");
-    assert!(
-        out.success(),
-        "git {args:?} 실패: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// `git status --porcelain=v1 -uall` 줄(경로 정렬).
-pub fn porcelain(gate: &GatedGitRunner, dir: &Path) -> Vec<String> {
-    let mut lines: Vec<String> = git(gate, dir, &["status", "--porcelain=v1", "-uall"])
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    lines.sort();
-    lines
-}
-
-/// Git 엔진 세션(신뢰 gate).
-pub fn git_session(gate: &GatedGitRunner, root: &Path) -> GitSession {
-    GitSession::open(gate.clone(), root).expect("Git 세션")
-}
-
-/// 프로젝트 폴더 전체(상대 경로 → bytes). `.git`은 뺍니다.
+/// 프로젝트 폴더 전체(상대 경로 → bytes). `.git`도 담아 Git 상태를 바꾸지 않았는지 함께 봅니다.
 pub fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
         for entry in std::fs::read_dir(dir).expect("디렉터리 읽기") {
             let path = entry.expect("항목").path();
-            if path.file_name().is_some_and(|n| n == ".git") {
-                continue;
-            }
             if path.is_dir() {
                 walk(base, &path, out);
             } else {
@@ -541,9 +477,4 @@ pub fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
     walk(root, root, &mut out);
     out
-}
-
-/// revision 비교 helper.
-pub fn rev(n: u64) -> DocumentRevision {
-    DocumentRevision(n)
 }

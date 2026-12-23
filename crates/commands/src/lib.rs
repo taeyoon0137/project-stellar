@@ -95,15 +95,15 @@ pub mod path_edit;
 /// Component Context 편집 command (XXX.7.8, ADR-0099).
 pub mod context;
 
-/// 테스트 전용 Context 편집 command 생성기 (XXX.7.8). 프로덕션 경로에서 사용하지 않습니다.
-#[cfg(any(test, feature = "test-support"))]
+/// 테스트 전용 Context 편집 command 생성기 (XXX.7.8).
+#[cfg(test)]
 mod context_test_support;
 
 /// 가이드·레이아웃 그리드와 View 변수·Variant 편집 command (XII.10.19·XII.10.20·XVI.11.1, ADR-0126).
 pub mod guides;
 
-/// 테스트 전용 가이드·View 변수 편집 command 생성기 (ADR-0126). 프로덕션 경로에서 사용하지 않습니다.
-#[cfg(any(test, feature = "test-support"))]
+/// 테스트 전용 가이드·View 변수 편집 command 생성기 (ADR-0126).
+#[cfg(test)]
 mod guides_test_support;
 
 /// 기본값 세트 선택과 명시 layout longhand command (SD.4, ADR-0086).
@@ -130,26 +130,10 @@ pub mod selection;
 /// 창별 열린 탭·active view·viewport (XII.2.5).
 pub mod view_tabs;
 
-/// 테스트 전용 command 생성기 (VII.6). 프로덕션 경로에서 사용하지 않습니다.
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
-
-/// command 왕복 property test (VII.6.1).
+/// 테스트 전용 command 생성기 (VII.6).
 #[cfg(test)]
-mod property_tests;
+mod test_support;
 
-/// command 검증 증분 index 시험과 release 측정 (XVI.4.7).
+/// 무작위 command sequence 시험 (XVI.6.7).
 #[cfg(test)]
-mod index_tests;
-
-/// 테스트 전용 command 실행 fuzz target (VII.6.3). 프로덕션 경로에서 사용하지 않습니다.
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-support"))]
-pub mod fuzz;
-
-/// 테스트 전용 command sequence fuzz target과 장기 실행 harness (XVI.6.7). 프로덕션 경로에서 사용하지
-/// 않습니다.
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-support"))]
-pub mod sequence_fuzz;
+mod sequence_fuzz;

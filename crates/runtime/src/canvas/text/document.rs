@@ -303,24 +303,6 @@ impl FontCache {
         Some(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn layout(
-        &mut self,
-        model: &stellar_document::model::DocumentModel,
-        root: &Path,
-        id: StableId,
-        payload: &TextPayload,
-    ) -> Option<(DocumentText, Size2, Transform2D)> {
-        self.layout_input(
-            root,
-            id,
-            payload,
-            &model.definition().text_styles,
-            model.modifier_stack(id),
-            &mut IncrementalTextLayout::new(),
-        )
-    }
-
     pub(crate) fn layout_input(
         &mut self,
         root: &Path,

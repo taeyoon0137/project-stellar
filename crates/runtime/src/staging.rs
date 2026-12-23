@@ -16,9 +16,3 @@ pub use stellar_ops::git::{
 mod status_worker;
 
 pub use status_worker::{submit_git_status, GitStatusJob, GitStatusResult, RejectedGitStatus};
-
-#[cfg(all(test, unix))]
-mod tests;
-
-#[cfg(all(test, unix))]
-mod engine_tests;

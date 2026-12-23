@@ -246,21 +246,9 @@ impl PipelineCache {
         }
     }
 
-    /// 만든 pipeline 수.
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.states.len()
-    }
-
     /// 실제 library compile 횟수.
     pub(crate) fn library_compiles(&self) -> u64 {
         self.libraries.compiles()
-    }
-
-    /// pipeline state를 실제로 만든 횟수(실패 포함).
-    #[cfg(test)]
-    pub(crate) fn state_creations(&self) -> u64 {
-        self.state_creations
     }
 
     /// 마지막 shader 오류.

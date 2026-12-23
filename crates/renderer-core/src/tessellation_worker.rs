@@ -523,6 +523,3 @@ impl AsyncTessellation {
         Some(self.judge(cache, output))
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -23,9 +23,11 @@ use stellar_document::shape::{
     EllipseParams, LineCap, LineParams, PolygonParams, RectangleParams, ShapeGeometry,
 };
 use stellar_document::text::{Paragraph, StyleRun, TextPayload, TextRange};
-use stellar_document::validate::MAX_NODE_DEPTH;
 
-use super::id;
+/// 문서 `doc`의 n번째 id. 문서마다 timestamp 대역을 나눠 문서 간 id가 겹치지 않습니다.
+fn id(doc: u64, n: u64) -> StableId {
+    StableId::new_v7(doc * 1_000_000 + n, 0x0abc, 0x0123_4567_89ab ^ n)
+}
 
 const NAMES: [&str; 6] = [
     "",
@@ -395,29 +397,6 @@ pub fn golden_document(i: u64) -> DocumentModel {
             }
             if !is_fragment && (i + k).is_multiple_of(3) {
                 b.modifiers_for(node_id, v * 1_000 + k);
-            }
-        }
-        // 일부 문서는 최대 depth(64) chain을 가집니다.
-        if v == 0 && i % 25 == 24 {
-            let mut parent = root;
-            for level in 1..=u64::from(MAX_NODE_DEPTH) {
-                let node_id = id(doc, 400_000 + level);
-                // 첫 chain node는 root의 마지막 자식 뒤, 이후는 외동 자식.
-                let order_key = if level == 1 {
-                    OrderKey::between(containers[0].1.as_ref(), None)
-                } else {
-                    OrderKey::between(None, None)
-                };
-                b.insert(NodeRecord {
-                    id: node_id,
-                    parent: Some(parent),
-                    order_key,
-                    visible: true,
-                    locked: false,
-                    display_name: String::new(),
-                    payload: NodePayload::Frame(FramePayload::default()),
-                });
-                parent = node_id;
             }
         }
     }

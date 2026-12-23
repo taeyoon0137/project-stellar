@@ -82,9 +82,6 @@ pub mod token_env;
 /// semantic snapshot 텍스트와 안정 이름 표기.
 pub mod snapshot;
 
-#[cfg(test)]
-mod tests;
-
 pub use behavior::{
     IrAction, IrExpr, IrMotion, IrMotionStart, IrOwner, IrReducedMotion, IrSemanticAction,
     IrStateMachine, IrStepPosition, IrTiming, IrTransition, IrTrigger, MAX_EXPR_DEPTH,

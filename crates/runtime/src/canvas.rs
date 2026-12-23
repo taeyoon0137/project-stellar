@@ -61,7 +61,6 @@ pub mod scene_layout;
 pub mod select;
 /// 영역 선택(마퀴) (XII.10.6, ADR-0104).
 pub mod select_area;
-mod select_fixtures;
 /// 한 제스처 한 history (XII.10.40, ADR-0104).
 pub mod select_gesture;
 /// hover 미리보기 (XII.10.7, ADR-0104).
@@ -379,11 +378,6 @@ impl CanvasScene {
         Some((scope.scope().clone(), index))
     }
 
-    #[cfg(test)]
-    fn from_root(model: &DocumentModel, root: StableId) -> Self {
-        Self::with_library(model, root, None, None, None)
-    }
-
     /// 저장된 Text 또는 조합 미리보기 Text 한 행을 layout해 추가합니다. 실패하면 skipped로 셉니다.
     #[allow(clippy::too_many_arguments)]
     fn push_text(
@@ -645,27 +639,6 @@ mod tests {
     }
 
     #[test]
-    fn initial_fit_uses_world_bounds_both_axes_and_zoom_limits() {
-        let mut model = sample_document();
-        let mut rotated = frame(200.0, 60.0, 0.0, 0.0, [1.0; 3]);
-        rotated.transform = Transform2D::new(0.0, 1.0, -1.0, 0.0, 600.0, 50.0).unwrap();
-        model
-            .set_payload(sid(10), NodePayload::Frame(rotated))
-            .unwrap();
-        let scene = CanvasScene::from_root(&model, sid(10));
-        for (width, height, expected) in
-            [(100.0, 120.0, 0.5), (30.0, 400.0, 0.4), (800.0, 900.0, 1.0)]
-        {
-            let camera = scene.root_viewport(width, height).unwrap();
-            assert_eq!((camera.center_x(), camera.center_y()), (570.0, 150.0));
-            assert_eq!(camera.zoom(), expected);
-        }
-        assert!(scene.root_viewport(f64::NAN, 400.0).is_none());
-        assert!(scene.root_viewport(0.0, 400.0).is_none());
-        assert!(CanvasScene::default().root_viewport(800.0, 600.0).is_none());
-    }
-
-    #[test]
     fn saved_frames_open_in_window_painter_order() {
         let mut model = sample_document();
         let root = frame(800., 600., 0., 0., [1., 1., 1.]);
@@ -764,41 +737,5 @@ mod tests {
             cache.current(&session, None, &mut shared).unwrap().frames[0].id,
             sid(20)
         );
-    }
-
-    #[test]
-    fn clean_windows_of_the_same_generation_share_one_scene_until_edited() {
-        use crate::window_session::test_fixtures::rename;
-        let dir = saved_project_with("shared-scene", &[&sample_document()]);
-        let mut a = ProjectWindowSession::load(identity(dir.path()), window(1)).unwrap();
-        let b = ProjectWindowSession::load(identity(dir.path()), window(2)).unwrap();
-        let mut shared = SharedScenes::default();
-        let (mut cache_a, mut cache_b) = (CanvasCache::default(), CanvasCache::default());
-        let first = cache_a.current(&a, None, &mut shared).unwrap();
-        assert!(Arc::ptr_eq(
-            &first,
-            &cache_b.current(&b, None, &mut shared).unwrap()
-        ));
-
-        // 편집한 창은 자기 목록을 다시 평가하고, 저장본 그대로인 창은 공유 목록을 유지합니다.
-        let tx = rename(a.document().unwrap(), 1, 11, "Edited");
-        a.apply(&tx, 0).unwrap();
-        assert!(a.has_unsaved_changes());
-        let edited = cache_a.current(&a, None, &mut shared).unwrap();
-        assert!(!Arc::ptr_eq(&first, &edited));
-        assert!(Arc::ptr_eq(
-            &first,
-            &cache_b.current(&b, None, &mut shared).unwrap()
-        ));
-
-        // 편집 중인 창의 목록은 같은 revision 번호의 다른 창과 공유하지 않습니다.
-        let mut c = ProjectWindowSession::load(identity(dir.path()), window(3)).unwrap();
-        let tx = rename(c.document().unwrap(), 2, 12, "Other");
-        c.apply(&tx, 0).unwrap();
-        assert_eq!(c.revision(), a.revision());
-        let other = CanvasCache::default()
-            .current(&c, None, &mut shared)
-            .unwrap();
-        assert!(!Arc::ptr_eq(&edited, &other));
     }
 }

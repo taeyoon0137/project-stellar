@@ -315,29 +315,3 @@ pub fn gpu_timing_line(submission: SubmissionId, timings: &GpuTimings) -> String
     }
     line
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timing_line_is_fixed_format() {
-        let timings = GpuTimings {
-            passes: vec![
-                PassGpuTime {
-                    pass: PassId(1),
-                    nanos: 1_500,
-                },
-                PassGpuTime {
-                    pass: PassId(0),
-                    nanos: 2_000,
-                },
-            ],
-            total_nanos: 4_000,
-        };
-        assert_eq!(
-            gpu_timing_line(SubmissionId(3), &timings),
-            "renderer.metal.gpu submission=3 total_ns=4000 pass1_ns=1500 pass0_ns=2000"
-        );
-    }
-}

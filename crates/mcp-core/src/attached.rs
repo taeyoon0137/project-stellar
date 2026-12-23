@@ -428,7 +428,3 @@ fn reply_result(reply: LinkReply) -> Result<JsonValue, RpcError> {
         Err(fail_text(reply.kind, reply.message))
     }
 }
-
-#[cfg(test)]
-#[path = "attached_tests.rs"]
-mod tests;

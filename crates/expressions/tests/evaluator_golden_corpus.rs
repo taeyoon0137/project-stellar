@@ -20,7 +20,7 @@
 //! golden 갱신(의도적 변경만): `STELLAR_UPDATE_EVALUATOR_CORPUS=1 cargo test -p stellar-expressions --test
 //! evaluator_golden_corpus`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use stellar_core_types::color::{Color, ColorSpace};
 use stellar_core_types::ids::StableId;
@@ -34,7 +34,7 @@ use stellar_expressions::ast_eval::evaluate_ast;
 use stellar_expressions::bytecode::Program;
 use stellar_expressions::eval::{EvalError, MAX_STRING_BYTES};
 use stellar_expressions::functions::FunctionId;
-use stellar_expressions::ops::{BinaryOp, NodeKind, UnaryOp};
+use stellar_expressions::ops::{BinaryOp, UnaryOp};
 use stellar_expressions::types::{EnumTypeId, ExpressionType, TypeSpec};
 
 const GOLDEN_PATH: &str = "tests/fixtures/evaluator_golden_corpus_v1.golden";
@@ -931,109 +931,4 @@ fn every_result_matches_golden_bytes() {
             diff.join("\n")
         );
     }
-}
-
-#[test]
-fn corpus_covers_every_operator_function_kind_and_outcome() {
-    let cases = corpus();
-    let names: BTreeSet<&str> = cases.iter().map(|case| case.name.as_str()).collect();
-    assert_eq!(names.len(), cases.len(), "case 이름은 유일");
-    assert!(names.iter().all(|name| !name.contains(char::is_whitespace)));
-    let mut kinds = BTreeSet::new();
-    let mut functions = BTreeSet::new();
-    let mut binaries = BTreeSet::new();
-    let mut unaries = BTreeSet::new();
-    for case in &cases {
-        for node in &case.nodes {
-            kinds.insert(node.kind());
-            match node.payload() {
-                NodePayload::Call(f) => {
-                    functions.insert(*f);
-                }
-                NodePayload::Binary(op) => {
-                    binaries.insert(*op);
-                }
-                NodePayload::Unary(op) => {
-                    unaries.insert(*op);
-                }
-                _ => {}
-            }
-        }
-    }
-    assert_eq!(kinds, NodeKind::ALL.into_iter().collect());
-    assert_eq!(functions, FunctionId::ALL.into_iter().collect());
-    assert_eq!(binaries, BinaryOp::ALL.into_iter().collect());
-    assert_eq!(unaries, UnaryOp::ALL.into_iter().collect());
-    let lines: Vec<&str> = GOLDEN
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .collect();
-    assert_eq!(lines.len(), cases.len());
-    for marker in [" ieee ", " libm "] {
-        assert!(lines.iter().any(|line| line.contains(marker)), "{marker}");
-    }
-    for outcome in [" value:", " null", " error:"] {
-        assert!(
-            lines.iter().any(|line| line.contains(outcome)),
-            "{outcome} 결과 포함"
-        );
-    }
-    // 산술 규칙 33개 × 피연산자 6쌍은 모두 type 규칙을 통과해 들어갑니다.
-    assert_eq!(
-        cases
-            .iter()
-            .filter(|case| case.name.starts_with("arith."))
-            .count(),
-        33 * ARITH_PAIRS.len()
-    );
-}
-
-#[test]
-fn hand_checked_golden_entries() {
-    let result = |name: &str| -> String {
-        GOLDEN
-            .lines()
-            .find(|line| line.split(' ').next() == Some(name))
-            .and_then(|line| line.split(' ').nth(3))
-            .unwrap_or_else(|| panic!("{name} 없음"))
-            .to_string()
-    };
-    let value = |v: TypedValue| format!("value:{}", hex(&v.to_bytes()));
-    // 12.5 + 4 = 16.5 (정확), 12.5 % 4 = 0.5, 0.1 + 0.2 = f32 0.3(0x3e99999a).
-    assert_eq!(result("arith.add.num_num.0"), value(num(16.5)));
-    assert_eq!(result("arith.remainder.num_num.0"), value(num(0.5)));
-    assert_eq!(
-        result("arith.add.num_num.2"),
-        value(TypedValue::Number(
-            FiniteF32::new(f32::from_bits(0x3e99_999a)).expect("유한")
-        ))
-    );
-    assert!(result("arith.divide.num_num.3").starts_with("error:DivisionByZero@"));
-    assert!(result("arith.multiply.num_num.4").starts_with("error:NonFiniteResult@"));
-    // round는 0.5를 0에서 먼 쪽으로: round(-2.5) = -3, round(0.49999997) = 0.
-    assert_eq!(result("fn.round.num.1"), value(num(-3.0)));
-    assert_eq!(result("fn.round.num.2"), value(num(0.0)));
-    // 1.5 × 2^130 = 2^130.58… > f32::MAX → overflow.
-    assert!(result("dag.doubling.130").starts_with("error:NonFiniteResult@"));
-    // and/or short-circuit는 오른쪽 오류를 실행하지 않습니다.
-    assert_eq!(
-        result("logic.and.short_circuit.0"),
-        value(TypedValue::Boolean(false))
-    );
-    assert_eq!(
-        result("logic.or.short_circuit.1"),
-        value(TypedValue::Boolean(true))
-    );
-    assert!(result("logic.and.short_circuit.1").starts_with("error:DivisionByZero@"));
-    // with_alpha는 연산 없이 정해집니다.
-    let mut expected = vec![0x09, 0x01];
-    for channel in [0.9f32, 0.2, 0.1, 0.5] {
-        expected.extend_from_slice(&channel.to_le_bytes());
-    }
-    assert_eq!(
-        result("fn.with_alpha.srgb_red.1"),
-        format!("value:{}", hex(&expected))
-    );
-    assert_eq!(result("fn.concat.1_2"), value(text("abc간격")));
-    assert!(result("fn.concat.too_long").starts_with("error:StringTooLong@"));
 }

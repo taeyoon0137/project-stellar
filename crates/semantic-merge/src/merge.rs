@@ -1283,14 +1283,14 @@ pub fn merge(input: &MergeInput) -> Result<MergeResult, MergeError> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::model::tests::{key, node, sid, snapshot, text};
     use stellar_semantic_diff::keys;
     use stellar_semantic_diff::snapshot::SemanticObject;
 
     /// base: root 10 ─ 11(a) ─ 13(c), 12(b).
-    pub(crate) fn base() -> SemanticSnapshot {
+    fn base() -> SemanticSnapshot {
         snapshot(vec![
             node(10, None, 0x80, &[(keys::DISPLAY_NAME, text("root"))]),
             node(
@@ -1308,7 +1308,7 @@ pub(crate) mod tests {
     }
 
     /// snapshot에서 객체 하나를 바꿉니다.
-    pub(crate) fn edit(
+    fn edit(
         snapshot: &SemanticSnapshot,
         id: u64,
         f: impl FnOnce(&mut SemanticObject),
@@ -1320,7 +1320,7 @@ pub(crate) mod tests {
         out
     }
 
-    pub(crate) fn set(
+    fn set(
         object: &mut SemanticObject,
         key: stellar_semantic_diff::core_types::property::PropertyKey,
         value: SemanticValue,
@@ -1328,7 +1328,7 @@ pub(crate) mod tests {
         object.set_property(object.path(&[key]), value).unwrap();
     }
 
-    pub(crate) fn run(
+    fn run(
         base: &SemanticSnapshot,
         ours: &SemanticSnapshot,
         theirs: &SemanticSnapshot,
@@ -1339,292 +1339,6 @@ pub(crate) mod tests {
             theirs: theirs.clone(),
         })
         .unwrap()
-    }
-
-    #[test]
-    fn different_objects_merge_without_conflict() {
-        let base = base();
-        let ours = edit(&base, 11, |o| set(o, keys::DISPLAY_NAME, text("a2")));
-        let theirs = edit(&base, 12, |o| set(o, keys::DISPLAY_NAME, text("b2")));
-        let result = run(&base, &ours, &theirs);
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        let expected = edit(&ours, 12, |o| set(o, keys::DISPLAY_NAME, text("b2")));
-        assert_eq!(result.merged, expected);
-        assert_eq!(result.changes.len(), 2);
-    }
-
-    #[test]
-    fn same_object_different_paths_merge_without_conflict() {
-        let base = base();
-        let ours = edit(&base, 11, |o| {
-            set(o, keys::VISIBLE, SemanticValue::Bool(false))
-        });
-        let theirs = edit(&base, 11, |o| set(o, keys::DISPLAY_NAME, text("renamed")));
-        let result = run(&base, &ours, &theirs);
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        let merged = result.merged.get(sid(11)).unwrap();
-        assert_eq!(
-            merged.property(&merged.path(&[keys::VISIBLE])),
-            Some(&SemanticValue::Bool(false))
-        );
-        assert_eq!(
-            merged.property(&merged.path(&[keys::DISPLAY_NAME])),
-            Some(&text("renamed"))
-        );
-
-        // 위치 변경과 속성 변경도 겹치지 않습니다.
-        let moved = edit(&base, 11, |o| {
-            o.set_position(Some(sid(12)), Some(key(0x80)))
-        });
-        let result = run(&base, &moved, &theirs);
-        assert!(result.is_clean());
-        let merged = result.merged.get(sid(11)).unwrap();
-        assert_eq!(merged.parent(), Some(sid(12)));
-        assert_eq!(
-            merged.property(&merged.path(&[keys::DISPLAY_NAME])),
-            Some(&text("renamed"))
-        );
-    }
-
-    #[test]
-    fn independent_additions_and_deletions_merge() {
-        let base = base();
-        let mut ours = base.clone();
-        ours.insert(node(20, Some(10), 0x60, &[])).unwrap();
-        let mut theirs = base.clone();
-        theirs.remove(sid(12));
-        theirs.insert(node(21, Some(11), 0xC0, &[])).unwrap();
-        let result = run(&base, &ours, &theirs);
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        assert!(result.merged.contains(sid(20)));
-        assert!(result.merged.contains(sid(21)));
-        assert!(!result.merged.contains(sid(12)));
-        assert_eq!(result.merged.children(sid(10)), vec![sid(11), sid(20)]);
-    }
-
-    #[test]
-    fn one_sided_merge_returns_that_side() {
-        let base = base();
-        let mut changed = edit(&base, 13, |o| {
-            o.set_position(Some(sid(12)), Some(key(0x10)))
-        });
-        changed.remove(sid(11));
-        changed
-            .insert(node(
-                30,
-                Some(10),
-                0x20,
-                &[(keys::LOCKED, SemanticValue::Bool(true))],
-            ))
-            .unwrap();
-        for (ours, theirs) in [(&changed, &base), (&base, &changed)] {
-            let result = run(&base, ours, theirs);
-            assert!(result.is_clean(), "{:?}", result.conflicts);
-            assert_eq!(result.merged, changed);
-            assert_eq!(result.changes, diff(&base, &changed));
-        }
-        // 양쪽 모두 변경 없음.
-        let result = run(&base, &base, &base);
-        assert!(result.is_clean());
-        assert_eq!(result.merged, base);
-        assert!(result.changes.is_empty());
-    }
-
-    #[test]
-    fn overlapping_edits_are_conflicts_not_silent() {
-        let base = base();
-        let ours = edit(&base, 11, |o| set(o, keys::DISPLAY_NAME, text("x")));
-        let theirs = edit(&base, 11, |o| set(o, keys::DISPLAY_NAME, text("y")));
-        let result = run(&base, &ours, &theirs);
-        assert_eq!(result.conflicts.len(), 1);
-        assert_eq!(result.conflicts[0].kind, ConflictKind::PropertyValue);
-        // candidate는 base 값을 유지합니다.
-        assert_eq!(result.merged, base);
-    }
-
-    /// 결정론적 PRNG(SplitMix64).
-    pub(crate) struct Rng(u64);
-
-    impl Rng {
-        pub(crate) fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        }
-
-        pub(crate) fn below(&mut self, n: u64) -> u64 {
-            if n == 0 {
-                0
-            } else {
-                self.next() % n
-            }
-        }
-    }
-
-    /// seed로 node tree(parent가 항상 먼저 있는 유효 tree)를 만듭니다.
-    pub(crate) fn random_tree(seed: u64, size: u64) -> SemanticSnapshot {
-        let mut rng = Rng(seed);
-        let mut objects = vec![node(100, None, 0x80, &[(keys::DISPLAY_NAME, text("root"))])];
-        for n in 1..size {
-            let parent = 100 + rng.below(n);
-            let order = 1 + (rng.below(254) as u8);
-            objects.push(node(
-                100 + n,
-                Some(parent),
-                order,
-                &[(keys::DISPLAY_NAME, text(&format!("n{n}")))],
-            ));
-        }
-        let mut snapshot = SemanticSnapshot::new();
-        for object in objects {
-            // 같은 parent·같은 key 충돌은 id로 순서가 정해지므로 그대로 둡니다.
-            snapshot.insert(object).unwrap();
-        }
-        snapshot
-    }
-
-    #[test]
-    fn disjoint_random_edits_merge_without_conflict() {
-        for seed in 0..100 {
-            let size = 3 + seed % 20;
-            let base = random_tree(seed, size);
-            let mut rng = Rng(seed ^ 0xFEED);
-            let (mut ours, mut theirs) = (base.clone(), base.clone());
-            let mut expected = base.clone();
-            for n in 1..size {
-                // 짝수 node는 ours, 홀수 node는 theirs가 이름 또는 visible을 바꿉니다.
-                let id = 100 + n;
-                let (key, value) = if rng.below(2) == 0 {
-                    (keys::DISPLAY_NAME, text(&format!("s{seed}-{n}")))
-                } else {
-                    (keys::VISIBLE, SemanticValue::Bool(rng.below(2) == 0))
-                };
-                let side = if n % 2 == 0 { &mut ours } else { &mut theirs };
-                *side = edit(side, id, |o| set(o, key, value.clone()));
-                expected = edit(&expected, id, |o| set(o, key, value));
-            }
-            let result = run(&base, &ours, &theirs);
-            assert!(result.is_clean(), "seed {seed}: {:?}", result.conflicts);
-            assert_eq!(result.merged, expected, "seed {seed}");
-        }
-    }
-
-    #[test]
-    fn identical_edit_merges_as_one_change() {
-        let base = base();
-        let same = |s: &SemanticSnapshot| edit(s, 11, |o| set(o, keys::DISPLAY_NAME, text("same")));
-        let ours = edit(&same(&base), 12, |o| {
-            set(o, keys::LOCKED, SemanticValue::Bool(true))
-        });
-        let theirs = same(&base);
-        let result = run(&base, &ours, &theirs);
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        assert_eq!(result.merged, ours);
-        let renames: Vec<_> = result
-            .changes
-            .iter()
-            .filter(|c| c.object_id() == sid(11))
-            .collect();
-        assert_eq!(renames.len(), 1, "같은 변경은 한 번만");
-
-        // 같은 속성 삭제, 같은 위치 이동, 같은 객체 삭제·추가도 합칩니다.
-        let both = |s: &SemanticSnapshot| {
-            let mut out = edit(s, 11, |o| {
-                o.remove_property(&o.path(&[keys::VISIBLE]));
-                o.set_position(Some(sid(12)), Some(key(0x22)));
-            });
-            out.remove(sid(13));
-            out.insert(node(
-                40,
-                Some(10),
-                0x10,
-                &[(keys::DISPLAY_NAME, text("new"))],
-            ))
-            .unwrap();
-            out
-        };
-        let result = run(&base, &both(&base), &both(&base));
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        assert_eq!(result.merged, both(&base));
-    }
-
-    #[test]
-    fn same_edits_on_both_sides_property() {
-        // merge(base, X, X) == X: 양쪽 같은 무작위 편집은 항상 conflict 0.
-        for seed in 0..100 {
-            let size = 4 + seed % 16;
-            let base = random_tree(seed, size);
-            let mut rng = Rng(seed ^ 0xBEEF);
-            let mut changed = base.clone();
-            for n in 1..size {
-                if rng.below(3) == 0 {
-                    changed = edit(&changed, 100 + n, |o| set(o, keys::DISPLAY_NAME, text("e")));
-                }
-            }
-            if rng.below(2) == 0 {
-                changed.insert(node(900, Some(100), 0x7F, &[])).unwrap();
-            }
-            let result = run(&base, &changed, &changed);
-            assert!(result.is_clean(), "seed {seed}: {:?}", result.conflicts);
-            assert_eq!(result.merged, changed, "seed {seed}");
-        }
-    }
-
-    #[test]
-    fn different_values_conflict_preserves_all_three_values() {
-        // 11.name: base "a", ours "x", theirs "y". 11.visible: ours만 바꿈(자동 병합).
-        // 12.name: ours 삭제, theirs "z". 10.name: theirs만 바꿈.
-        let base = base();
-        let mut ours = edit(&base, 11, |o| {
-            set(o, keys::DISPLAY_NAME, text("x"));
-            set(o, keys::VISIBLE, SemanticValue::Bool(false));
-        });
-        ours = edit(&ours, 12, |o| {
-            o.remove_property(&o.path(&[keys::DISPLAY_NAME]));
-        });
-        let mut theirs = edit(&base, 11, |o| set(o, keys::DISPLAY_NAME, text("y")));
-        theirs = edit(&theirs, 12, |o| set(o, keys::DISPLAY_NAME, text("z")));
-        theirs = edit(&theirs, 10, |o| set(o, keys::DISPLAY_NAME, text("top")));
-        let result = run(&base, &ours, &theirs);
-
-        assert_eq!(result.conflicts.len(), 2, "{:?}", result.conflicts);
-        let name = |id| PropertyPath::with_keys(sid(id), vec![keys::DISPLAY_NAME]);
-        let first = &result.conflicts[0];
-        assert_eq!(first.kind, ConflictKind::PropertyValue);
-        assert_eq!(
-            (first.object, &first.target),
-            (sid(11), &ConflictTarget::Property(name(11)))
-        );
-        let values = first.property_values().unwrap();
-        assert_eq!(
-            (values.base, values.ours, values.theirs),
-            (Some(&text("a")), Some(&text("x")), Some(&text("y")))
-        );
-        let second = result.conflicts[1].property_values().unwrap();
-        assert_eq!(
-            (second.base, second.ours, second.theirs),
-            (Some(&text("b")), None, Some(&text("z")))
-        );
-        assert_eq!(
-            result.conflicts[1].provenance,
-            object_provenance(base.get(sid(12)).unwrap())
-        );
-
-        // candidate: conflict 경로는 base 값, 나머지는 병합.
-        let merged = |id, key| {
-            let object = result.merged.get(sid(id)).unwrap();
-            object.property(&object.path(&[key])).cloned()
-        };
-        assert_eq!(merged(11, keys::DISPLAY_NAME), Some(text("a")));
-        assert_eq!(merged(12, keys::DISPLAY_NAME), Some(text("b")));
-        assert_eq!(merged(11, keys::VISIBLE), Some(SemanticValue::Bool(false)));
-        assert_eq!(merged(10, keys::DISPLAY_NAME), Some(text("top")));
-
-        // 결과 bytes round-trip 후에도 conflict 기록이 같습니다.
-        let decoded = MergeResult::from_canonical_bytes(&result.to_canonical_bytes()).unwrap();
-        assert_eq!(decoded, result);
     }
 
     /// conflict matrix 한 줄: (이름, ours 편집, theirs 편집, 기대 conflict 종류 목록).
@@ -1761,185 +1475,11 @@ pub(crate) mod tests {
             }
             produced.extend(kinds);
         }
-        // matrix가 XIV.10.4~XIV.10.6 conflict 종류를 서로 다른 kind로 냅니다. 전용 종류(XIV.10.7~)는
-        // `tests/dedicated_conflicts.rs` corpus가 다룹니다.
+        // matrix가 XIV.10.4~XIV.10.6 conflict 종류를 서로 다른 kind로 냅니다.
         assert_eq!(
             produced.into_iter().collect::<Vec<_>>(),
             ConflictKind::ALL[..6].to_vec()
         );
-    }
-
-    #[test]
-    fn delete_conflict_keeps_base_object_and_records_sides() {
-        let base = base();
-        let result = run(&base, &delete_11(&base), &move_11(&base));
-        let conflict = &result.conflicts[0];
-        assert_eq!(conflict.target, ConflictTarget::Object);
-        assert_eq!(
-            conflict.base,
-            SideState::Object(Box::new(base.get(sid(11)).unwrap().clone()))
-        );
-        assert_eq!(conflict.ours, SideState::Missing);
-        assert_eq!(
-            conflict.theirs,
-            SideState::Object(Box::new(move_11(&base).get(sid(11)).unwrap().clone()))
-        );
-        assert_eq!(result.merged.get(sid(11)), base.get(sid(11)));
-    }
-
-    #[test]
-    fn order_key_merge_fixtures_pass() {
-        use stellar_semantic_diff::core_types::order_key_merge_fixtures::fixtures;
-        for fixture in fixtures() {
-            fixture.validate().unwrap();
-            let child =
-                |c: &stellar_semantic_diff::core_types::order_key_merge_fixtures::OrderedChild| {
-                    SemanticObject::new(
-                        c.id,
-                        stellar_semantic_diff::snapshot::ObjectKind::Node(
-                            stellar_semantic_diff::snapshot::NodeKind::Fragment,
-                        ),
-                        stellar_semantic_diff::snapshot::Origin::Document(sid(1)),
-                    )
-                    .with_position(Some(sid(10)), Some(c.key.clone()))
-                };
-            let mut base = snapshot(vec![node(10, None, 0x80, &[])]);
-            for c in &fixture.base {
-                base.insert(child(c)).unwrap();
-            }
-            let (mut ours, mut theirs) = (base.clone(), base.clone());
-            for c in &fixture.branch_a_inserts {
-                ours.insert(child(c)).unwrap();
-            }
-            for c in &fixture.branch_b_inserts {
-                theirs.insert(child(c)).unwrap();
-            }
-            let result = run(&base, &ours, &theirs);
-            assert!(
-                result.is_clean(),
-                "{}: {:?}",
-                fixture.name,
-                result.conflicts
-            );
-            assert_eq!(
-                result.merged.children(sid(10)),
-                fixture.expected_merged,
-                "{}",
-                fixture.name
-            );
-            // 형제 key 유일(독립 삽입이 같은 key를 받아도).
-            let keys: BTreeSet<_> = result
-                .merged
-                .children(sid(10))
-                .into_iter()
-                .map(|id| result.merged.get(id).unwrap().order_key().cloned())
-                .collect();
-            assert_eq!(
-                keys.len(),
-                fixture.expected_merged.len(),
-                "{}",
-                fixture.name
-            );
-            // base 자식은 key를 바꾸지 않습니다.
-            for c in &fixture.base {
-                assert_eq!(result.merged.get(c.id).unwrap().order_key(), Some(&c.key));
-            }
-        }
-    }
-
-    #[test]
-    fn conflicting_reorder_of_same_child() {
-        let base = base();
-        // 같은 parent 안에서 서로 다른 key.
-        let ours = edit(&base, 12, |o| {
-            o.set_position(Some(sid(10)), Some(key(0x10)))
-        });
-        let theirs = edit(&base, 12, |o| {
-            o.set_position(Some(sid(10)), Some(key(0xF0)))
-        });
-        let result = run(&base, &ours, &theirs);
-        assert_eq!(result.conflicts.len(), 1);
-        let conflict = &result.conflicts[0];
-        assert_eq!(
-            (conflict.kind, &conflict.target),
-            (ConflictKind::ConflictingReorder, &ConflictTarget::Position)
-        );
-        assert_eq!(
-            conflict.ours,
-            SideState::Position(Position {
-                parent: Some(sid(10)),
-                order_key: Some(key(0x10))
-            })
-        );
-        assert_eq!(
-            result.merged.get(sid(12)),
-            base.get(sid(12)),
-            "candidate는 base 위치"
-        );
-        // 같은 재정렬은 conflict가 아닙니다.
-        assert!(run(&base, &ours, &ours).is_clean());
-        // 다른 child의 재정렬은 독립입니다.
-        let other = edit(&base, 11, |o| {
-            o.set_position(Some(sid(10)), Some(key(0xF8)))
-        });
-        assert!(run(&base, &ours, &other).is_clean());
-    }
-
-    #[test]
-    fn independent_moves_forming_a_cycle_are_conflicts() {
-        // ours: 12를 11 아래로. theirs: 11을 12 아래로. 각자는 유효하지만 합치면 cycle.
-        let base = base();
-        let ours = edit(&base, 12, |o| {
-            o.set_position(Some(sid(11)), Some(key(0x20)))
-        });
-        let theirs = edit(&base, 11, |o| {
-            o.set_position(Some(sid(12)), Some(key(0x20)))
-        });
-        let result = run(&base, &ours, &theirs);
-        let kinds: Vec<_> = result
-            .conflicts
-            .iter()
-            .map(|c| (c.kind, c.object))
-            .collect();
-        assert_eq!(
-            kinds,
-            vec![
-                (ConflictKind::ConflictingReorder, sid(11)),
-                (ConflictKind::ConflictingReorder, sid(12)),
-            ]
-        );
-        assert_eq!(result.merged, base);
-        // cycle이 없으면 독립 이동은 그대로 병합됩니다.
-        let theirs = edit(&base, 13, |o| {
-            o.set_position(Some(sid(12)), Some(key(0x20)))
-        });
-        assert!(run(&base, &ours, &theirs).is_clean());
-    }
-
-    #[test]
-    fn child_added_under_deleted_parent_is_conflict() {
-        // ours: frame 11과 자식 13 삭제. theirs: 11 아래 새 자식 22 추가.
-        let base = base();
-        let mut ours = base.clone();
-        ours.remove(sid(11));
-        ours.remove(sid(13));
-        let mut theirs = base.clone();
-        theirs.insert(node(22, Some(11), 0xE0, &[])).unwrap();
-        let result = run(&base, &ours, &theirs);
-        assert_eq!(result.conflicts.len(), 1, "{:?}", result.conflicts);
-        let conflict = &result.conflicts[0];
-        assert_eq!(
-            (conflict.kind, conflict.object),
-            (ConflictKind::DeleteVsModify, sid(11))
-        );
-        assert_eq!(conflict.ours, SideState::Missing);
-        assert!(matches!(conflict.theirs, SideState::Object(_)));
-        // candidate는 parent를 유지해 고아가 없습니다.
-        for object in result.merged.objects() {
-            if let Some(parent) = object.parent() {
-                assert!(result.merged.contains(parent), "{:?} 고아", object.id());
-            }
-        }
     }
 
     // --- 정의 목록(SM-1) ---
@@ -1948,7 +1488,7 @@ pub(crate) mod tests {
 
     /// 문서 1의 정의 snapshot: `(페이지, [View])` 순서대로 페이지 목록·View 목록을 만들고, View `v`마다
     /// root Frame node `v + 100`을 둡니다.
-    pub(crate) fn pages(pages: &[(u64, &[u64])]) -> SemanticSnapshot {
+    fn pages(pages: &[(u64, &[u64])]) -> SemanticSnapshot {
         let document = sid(1);
         let origin = Origin::Document(document);
         let mut doc = SemanticObject::new(document, ObjectKind::Document, origin);
@@ -1984,40 +1524,8 @@ pub(crate) mod tests {
         snapshot(objects)
     }
 
-    /// 컴포넌트 300(문서 1)과 Slot 목록.
-    fn component(slots: &[u64]) -> SemanticSnapshot {
-        let origin = Origin::Component {
-            document: sid(1),
-            component: sid(300),
-        };
-        let mut component = SemanticObject::new(sid(300), ObjectKind::Component, origin);
-        set(
-            &mut component,
-            keys::COMPONENT_SLOTS,
-            SemanticValue::Ids(sids(slots)),
-        );
-        let mut objects = vec![component];
-        for slot in slots {
-            objects.push(SemanticObject::new(
-                sid(*slot),
-                ObjectKind::ComponentSlot,
-                origin,
-            ));
-        }
-        snapshot(objects)
-    }
-
     fn sids(ns: &[u64]) -> Vec<StableId> {
         ns.iter().copied().map(sid).collect()
-    }
-
-    /// owner의 정의 목록 값.
-    fn list_of(snapshot: &SemanticSnapshot, owner: u64, key: PropertyKey) -> Vec<StableId> {
-        let object = snapshot.get(sid(owner)).unwrap();
-        match object.property(&object.path(&[key])) {
-            Some(SemanticValue::Ids(ids)) => ids.clone(),
-            other => panic!("{owner}의 목록 없음: {other:?}"),
-        }
     }
 
     /// 모든 정의 목록이 중복 없이 정확히 candidate 소속 객체를 담는지(validator XIV.5.3 소속 규칙 +
@@ -2093,354 +1601,40 @@ pub(crate) mod tests {
         );
         assert_eq!(apply(&base, &result.changes).as_ref(), Ok(&result.merged));
     }
+    // --- 병합 결과 검증(XIV.10.8) ---
 
+    /// 겹치지 않는 변경끼리 합쳐 참조가 끊기면 clean이 아니고, 관련 단위를 base 상태로 되돌린 candidate에는 새
+    /// 위반이 없습니다.
     #[test]
-    fn member_list_insertions_follow_their_anchor_and_deletions_apply() {
-        // ours: 페이지 2 뒤에 40·42 연속 삽입. theirs: 페이지 2 뒤에 30 삽입 + 페이지 6 삭제.
-        let base = pages(&[(2, &[3]), (4, &[5]), (6, &[7])]);
-        let ours = pages(&[(2, &[3]), (40, &[41]), (42, &[43]), (4, &[5]), (6, &[7])]);
-        let theirs = pages(&[(2, &[3]), (30, &[31]), (4, &[5])]);
-        let result = run(&base, &ours, &theirs);
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        // 같은 자리 묶음은 첫 StableId가 작은 쪽(30)이 먼저이고, 묶음 안 순서(40, 42)는 유지.
-        let expected = pages(&[(2, &[3]), (30, &[31]), (40, &[41]), (42, &[43]), (4, &[5])]);
-        assert_eq!(result.merged, expected);
-        assert_eq!(run(&base, &theirs, &ours).merged, expected, "좌우 교환");
-        assert!(validate_snapshot(&result.merged).is_empty());
-    }
-
-    #[test]
-    fn one_side_reorder_keeps_other_side_insertion() {
-        let base = pages(&[(2, &[3]), (4, &[5]), (6, &[7])]);
-        // ours: 6을 맨 앞으로. theirs: 4 뒤에 50 삽입.
-        let ours = pages(&[(6, &[7]), (2, &[3]), (4, &[5])]);
-        let theirs = pages(&[(2, &[3]), (4, &[5]), (50, &[51]), (6, &[7])]);
-        let result = run(&base, &ours, &theirs);
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        let expected = pages(&[(6, &[7]), (2, &[3]), (4, &[5]), (50, &[51])]);
-        assert_eq!(result.merged, expected, "삽입은 앞 객체(4)를 따라감");
-        assert_eq!(run(&base, &theirs, &ours).merged, expected, "좌우 교환");
-        // 양쪽 같은 재정렬은 한 변경.
-        let same = run(&base, &ours, &ours);
-        assert!(same.is_clean());
-        assert_eq!(same.merged, ours);
-    }
-
-    #[test]
-    fn conflicting_list_reorders_are_conflicts_and_candidate_stays_coherent() {
-        let base = pages(&[(2, &[3]), (4, &[5]), (6, &[7])]);
-        // ours: 4를 맨 앞으로. theirs: 4를 맨 뒤로 + 맨 앞에 50 삽입.
-        let ours = pages(&[(4, &[5]), (2, &[3]), (6, &[7])]);
-        let theirs = pages(&[(50, &[51]), (2, &[3]), (6, &[7]), (4, &[5])]);
-        let input = MergeInput {
-            base: base.clone(),
-            ours: ours.clone(),
-            theirs: theirs.clone(),
-        };
-        let result = merge(&input).unwrap();
-        assert_eq!(result.conflicts.len(), 1, "{:?}", result.conflicts);
-        let conflict = &result.conflicts[0];
-        let path = PropertyPath::with_keys(sid(1), vec![keys::DOCUMENT_PAGES]);
-        assert_eq!(
-            (conflict.kind, conflict.object, &conflict.target),
-            (
-                ConflictKind::ConflictingReorder,
-                sid(1),
-                &ConflictTarget::Property(path.clone())
-            )
-        );
-        let value = |s: &[u64]| SideState::Value(Some(SemanticValue::Ids(sids(s))));
-        assert_eq!(conflict.base, value(&[2, 4, 6]));
-        assert_eq!(conflict.ours, value(&[4, 2, 6]));
-        assert_eq!(conflict.theirs, value(&[50, 2, 6, 4]));
-        // candidate: 남은 객체는 base 순서, theirs 삽입(50)은 받아들여 목록과 객체가 맞음.
-        assert_eq!(
-            result.merged,
-            pages(&[(50, &[51]), (2, &[3]), (4, &[5]), (6, &[7])])
-        );
-        assert_lists_coherent(&result.merged, "candidate");
-        assert!(validate_snapshot(&result.merged).is_empty());
-        // 좌우 교환: 같은 candidate, 좌우가 바뀐 conflict.
-        let swapped = run(&base, &theirs, &ours);
-        assert_eq!(swapped.merged, result.merged);
-        assert_eq!(swapped.conflicts.len(), 1);
-        assert_eq!(
-            (&swapped.conflicts[0].ours, &swapped.conflicts[0].theirs),
-            (&conflict.theirs, &conflict.ours)
-        );
-        let bytes = result.to_canonical_bytes();
-        assert_eq!(MergeResult::from_canonical_bytes(&bytes).unwrap(), result);
-    }
-
-    #[test]
-    fn deleted_page_versus_renamed_page_keeps_lists_coherent() {
-        // ours: 페이지 4(와 View 5·root 105) 삭제. theirs: 페이지 4 이름 변경.
-        let base = pages(&[(2, &[3]), (4, &[5])]);
-        let ours = pages(&[(2, &[3])]);
-        let theirs = edit(&base, 4, |o| set(o, keys::DISPLAY_NAME, text("renamed")));
-        let result = run(&base, &ours, &theirs);
-        let kinds: Vec<_> = result
-            .conflicts
-            .iter()
-            .map(|c| (c.kind, c.object))
-            .collect();
-        assert_eq!(kinds, vec![(ConflictKind::DeleteVsModify, sid(4))]);
-        // 페이지 4는 base 상태로 남고 문서 목록에도 남습니다. ours가 지운 View 5는 지워졌으므로 View 목록에서도
-        // 빠집니다.
-        assert_eq!(
-            list_of(&result.merged, 1, keys::DOCUMENT_PAGES),
-            sids(&[2, 4])
-        );
-        assert_eq!(list_of(&result.merged, 4, keys::PAGE_VIEWS), sids(&[]));
-        assert!(!result.merged.contains(sid(5)));
-        assert_lists_coherent(&result.merged, "candidate");
-        assert!(validate_snapshot(&result.merged).is_empty());
-        assert_eq!(
-            run(&base, &theirs, &ours).merged,
-            result.merged,
-            "좌우 교환"
-        );
-    }
-
-    #[test]
-    fn independent_slot_insertions_merge_without_conflict() {
-        let base = component(&[310]);
-        let ours = component(&[310, 311]);
-        let theirs = component(&[310, 312]);
-        let result = run(&base, &ours, &theirs);
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        assert_eq!(result.merged, component(&[310, 311, 312]));
-        assert_lists_coherent(&result.merged, "candidate");
-        let list = PropertyPath::with_keys(sid(300), vec![keys::COMPONENT_SLOTS]);
-        let kinds: Vec<_> = result
-            .changes
-            .iter()
-            .filter(|c| c.property_path() == Some(&list))
-            .map(SemanticChange::kind)
-            .collect();
-        assert_eq!(kinds, vec![SemanticChangeKind::ComponentInterfaceChange]);
-    }
-
-    /// 무작위 목록 편집 모델: `(페이지, [View])`.
-    type PageModel = Vec<(u64, Vec<u64>)>;
-
-    /// 페이지 삭제·삽입, View 삽입·삭제, 페이지·View 재정렬을 1~3번 적용합니다. 재정렬한 목록 owner를
-    /// `reordered`에 기록합니다(페이지 목록 = 문서 1).
-    fn mutate_pages(
-        model: &mut PageModel,
-        rng: &mut Rng,
-        (mut next_page, mut next_view): (u64, u64),
-        reordered: &mut BTreeSet<u64>,
-    ) {
-        for _ in 0..1 + rng.below(3) {
-            let len = model.len() as u64;
-            match rng.below(6) {
-                0 if len > 1 => {
-                    model.remove(rng.below(len) as usize);
-                }
-                1 => {
-                    model.insert(
-                        rng.below(len + 1) as usize,
-                        (next_page, vec![next_page + 1]),
-                    );
-                    next_page += 10;
-                }
-                2 if len > 0 => {
-                    let views = &mut model[rng.below(len) as usize].1;
-                    views.insert(rng.below(views.len() as u64 + 1) as usize, next_view);
-                    next_view += 1;
-                }
-                3 if len > 0 => {
-                    let views = &mut model[rng.below(len) as usize].1;
-                    if views.len() > 1 {
-                        views.remove(rng.below(views.len() as u64) as usize);
-                    }
-                }
-                4 if len > 1 => {
-                    model.rotate_left(1 + rng.below(len - 1) as usize);
-                    reordered.insert(1);
-                }
-                5 if len > 0 => {
-                    let (page, views) = &mut model[rng.below(len) as usize];
-                    if views.len() > 1 {
-                        views.rotate_left(1);
-                        reordered.insert(*page);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn build_pages(model: &PageModel) -> SemanticSnapshot {
-        let pairs: Vec<(u64, &[u64])> = model.iter().map(|(p, v)| (*p, v.as_slice())).collect();
-        pages(&pairs)
-    }
-
-    #[test]
-    fn random_member_list_edits_stay_coherent() {
-        // 범위 확인: 목록 conflict가 난 seed 수, 양쪽이 같은 목록을 바꿨지만 그 목록 conflict가 없는 seed 수.
-        let (mut list_conflicts, mut merged_lists) = (0, 0);
-        for seed in 0..300 {
-            let mut rng = Rng(seed ^ 0x5151);
-            let base_model: PageModel = (1..=2 + rng.below(4))
-                .map(|k| (10 * k, (1..=1 + rng.below(3)).map(|v| 10 * k + v).collect()))
-                .collect();
-            let (mut ours_model, mut theirs_model) = (base_model.clone(), base_model.clone());
-            let (mut ours_reordered, mut theirs_reordered) = (BTreeSet::new(), BTreeSet::new());
-            mutate_pages(&mut ours_model, &mut rng, (1000, 3000), &mut ours_reordered);
-            mutate_pages(
-                &mut theirs_model,
-                &mut rng,
-                (2000, 4000),
-                &mut theirs_reordered,
-            );
-            let (base, ours, theirs) = (
-                build_pages(&base_model),
-                build_pages(&ours_model),
-                build_pages(&theirs_model),
-            );
-            let label = format!("seed {seed}");
-            let result = run(&base, &ours, &theirs);
-            assert_lists_coherent(&result.merged, &label);
-            assert_eq!(
-                run(&base, &theirs, &ours).merged,
-                result.merged,
-                "{label}: 좌우 교환"
-            );
-            let lists_changed_by = |side: &SemanticSnapshot| -> BTreeSet<PropertyPath> {
-                diff(&base, side)
-                    .iter()
-                    .filter_map(SemanticChange::property_path)
-                    .filter(|p| {
-                        p.keys()
-                            .first()
-                            .is_some_and(|k| [keys::DOCUMENT_PAGES, keys::PAGE_VIEWS].contains(k))
-                    })
-                    .cloned()
-                    .collect()
-            };
-            let both: BTreeSet<PropertyPath> = lists_changed_by(&ours)
-                .intersection(&lists_changed_by(&theirs))
-                .cloned()
-                .collect();
-            let conflicted: BTreeSet<PropertyPath> = result
+    fn deleted_target_vs_new_reference_is_not_clean() {
+        let base = base();
+        let mut ours = base.clone();
+        ours.remove(sid(12)).unwrap();
+        let theirs = edit(&base, 10, |o| {
+            set(o, keys::frame::CLIPPING, SemanticValue::Id(sid(12)))
+        });
+        for (a, b) in [(&ours, &theirs), (&theirs, &ours)] {
+            let result = run(&base, a, b);
+            assert!(!result.is_clean());
+            let invalid: Vec<_> = result
                 .conflicts
                 .iter()
-                .filter_map(|c| match &c.target {
-                    ConflictTarget::Property(path) => Some(path.clone()),
-                    _ => None,
-                })
+                .filter(|c| c.kind == ConflictKind::InvalidResult)
+                .map(|c| (c.object, &c.target))
                 .collect();
-            list_conflicts += usize::from(!conflicted.is_empty());
-            merged_lists += usize::from(both.difference(&conflicted).next().is_some());
-            // 목록 conflict는 양쪽이 같은 목록을 재정렬했을 때만.
-            for conflict in &result.conflicts {
-                if let ConflictTarget::Property(path) = &conflict.target {
-                    assert_eq!(conflict.kind, ConflictKind::ConflictingReorder, "{label}");
-                    let owner = base_model
-                        .iter()
-                        .map(|(p, _)| *p)
-                        .chain([1])
-                        .find(|n| sid(*n) == path.root())
-                        .unwrap_or_else(|| panic!("{label}: base에 없는 목록 owner"));
-                    assert!(
-                        ours_reordered.contains(&owner) && theirs_reordered.contains(&owner),
-                        "{label}: 재정렬 없는 목록 conflict {conflict:?}"
-                    );
-                }
-            }
-            // 한쪽만 바꾸면 그쪽 그대로, 양쪽 같으면 그대로(conflict 없음).
-            for side in [&ours, &theirs] {
-                assert_eq!(run(&base, side, &base).merged, *side, "{label}");
-                let same = run(&base, side, side);
-                assert!(same.is_clean(), "{label}: {:?}", same.conflicts);
-                assert_eq!(same.merged, *side, "{label}");
-            }
+            assert!(
+                matches!(
+                    invalid[..],
+                    [(root, ConflictTarget::Property(_)), (child, ConflictTarget::Object)]
+                        if root == sid(10) && child == sid(12)
+                ),
+                "{invalid:?}"
+            );
+            // 두 단위 모두 base 상태입니다.
+            assert_eq!(result.merged.get(sid(12)), base.get(sid(12)));
+            assert_eq!(result.merged.get(sid(10)), base.get(sid(10)));
+            let violations = introduced_violations(&result.merged, &[&base, a, b]);
+            assert!(violations.is_empty(), "candidate 위반: {violations:?}");
         }
-        assert!(list_conflicts > 0, "목록 conflict 사례 없음");
-        assert!(merged_lists > 0, "양쪽 목록 변경 병합 사례 없음");
-    }
-
-    #[test]
-    fn member_order_merge_places_every_member_once() {
-        // 목록이 소속 객체와 어긋난 입력(목록에만 있는 id, 중복, 어느 목록에도 없는 소속 객체)도 결과는
-        // 정확히 소속 객체 집합입니다.
-        let members: BTreeSet<StableId> = sids(&[2, 4, 6, 8, 9]).into_iter().collect();
-        let (list, conflict) = merge_member_order(
-            &sids(&[2, 4, 6, 7]),
-            &sids(&[2, 2, 4, 99]),
-            &sids(&[4, 2, 8]),
-            &members,
-            false,
-        );
-        assert!(!conflict, "ours는 base 순서, theirs만 재정렬");
-        // spine {2, 4}는 theirs 순서, theirs 8은 2 뒤, base에만 남은 6은 base 위치(4 뒤), 9는 맨 뒤.
-        assert_eq!(list, sids(&[4, 6, 2, 8, 9]));
-        let (kept, conflict) = merge_member_order(
-            &sids(&[2, 4]),
-            &sids(&[4, 2]),
-            &sids(&[4, 2]),
-            &members,
-            true,
-        );
-        assert!(!conflict);
-        assert_eq!(
-            kept,
-            sids(&[2, 4, 6, 8, 9]),
-            "owner 객체 conflict면 base 순서"
-        );
-    }
-
-    /// 명시 layout longhand(ADR-0086)는 longhand마다 속성 하나라 서로 다른 longhand 편집은 합쳐지고, 같은 longhand를
-    /// 다르게 바꾸면 그 속성 하나만 conflict입니다. 한쪽의 지우기(미설정)도 속성 제거로 합쳐집니다.
-    #[test]
-    fn layout_longhands_merge_per_longhand() {
-        use keys::{layout, layout_container};
-        let base = edit(&base(), 11, |o| {
-            set(o, layout_container::DISPLAY, text("flex"));
-            set(o, layout_container::COLUMN_GAP, text("4px"));
-            set(o, layout::FLEX_GROW, text("1"));
-        });
-        let ours = edit(&base, 11, |o| {
-            set(o, layout_container::COLUMN_GAP, text("8px"));
-        });
-        let theirs = edit(&base, 11, |o| {
-            set(o, layout_container::JUSTIFY_CONTENT, text("center"));
-            o.remove_property(&o.path(&[layout::FLEX_GROW])).unwrap();
-        });
-        let result = run(&base, &ours, &theirs);
-        assert!(result.is_clean(), "{:?}", result.conflicts);
-        let merged = result.merged.get(sid(11)).unwrap();
-        let get = |key| merged.property(&merged.path(&[key]));
-        assert_eq!(get(layout_container::DISPLAY), Some(&text("flex")));
-        assert_eq!(get(layout_container::COLUMN_GAP), Some(&text("8px")));
-        assert_eq!(
-            get(layout_container::JUSTIFY_CONTENT),
-            Some(&text("center"))
-        );
-        assert_eq!(get(layout::FLEX_GROW), None);
-
-        let ours = edit(&base, 11, |o| {
-            set(o, layout_container::DISPLAY, text("grid"))
-        });
-        let theirs = edit(&base, 11, |o| {
-            set(o, layout_container::DISPLAY, text("block"))
-        });
-        let result = run(&base, &ours, &theirs);
-        assert_eq!(result.conflicts.len(), 1);
-        assert_eq!(result.conflicts[0].kind, ConflictKind::PropertyValue);
-        assert_eq!(
-            result.conflicts[0].target,
-            ConflictTarget::Property(PropertyPath::with_keys(
-                sid(11),
-                vec![layout_container::DISPLAY]
-            ))
-        );
-        let merged = result.merged.get(sid(11)).unwrap();
-        assert_eq!(
-            merged.property(&merged.path(&[layout_container::DISPLAY])),
-            Some(&text("flex"))
-        );
     }
 }

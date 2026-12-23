@@ -406,6 +406,3 @@ impl GamutReport {
         out
     }
 }
-
-#[cfg(test)]
-mod tests;

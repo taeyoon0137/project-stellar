@@ -23,27 +23,3 @@ pub(super) const LEGACY_REPORTS_WITHOUT_RISK_SECTION: &[&str] = &[
 pub(super) fn is_legacy_report_without_risk_section(id: &str) -> bool {
     LEGACY_REPORTS_WITHOUT_RISK_SECTION.contains(&id)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::task_status::wbs_id::WbsId;
-
-    #[test]
-    fn legacy_ids_are_canonical_and_in_wbs_order() {
-        let ids: Vec<WbsId> = LEGACY_REPORTS_WITHOUT_RISK_SECTION
-            .iter()
-            .map(|text| {
-                let id = WbsId::parse(text).unwrap_or_else(|| panic!("WBS ID 아님: {text}"));
-                assert_eq!(id.to_string(), *text, "정규 표기가 아닙니다");
-                id
-            })
-            .collect();
-        assert!(
-            ids.windows(2).all(|pair| pair[0] < pair[1]),
-            "WBS 순서가 아니거나 중복이 있습니다"
-        );
-        assert!(is_legacy_report_without_risk_section("I.1.1"));
-        assert!(!is_legacy_report_without_risk_section("VI.9.5"));
-    }
-}

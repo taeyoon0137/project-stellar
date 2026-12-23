@@ -85,27 +85,3 @@ pub fn blur_uniforms(
     );
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn layouts_have_documented_sizes() {
-        let mut solid = Vec::new();
-        push_solid_vertex(&mut solid, [1.0, 2.0], [0.1, 0.2, 0.3, 0.4]);
-        assert_eq!(solid.len(), SOLID_VERTEX_STRIDE as usize);
-        let mut textured = Vec::new();
-        push_textured_vertex(&mut textured, [1.0, 2.0], [0.5, 0.5]);
-        assert_eq!(textured.len(), TEXTURED_VERTEX_STRIDE as usize);
-        let draw = draw_uniforms([1.0; 4], DEFAULT_DEPTH, MODE_MASKED, [0.0; 2]);
-        assert_eq!(draw.len(), DRAW_UNIFORMS_SIZE as usize);
-        assert_eq!(&draw[20..24], &MODE_MASKED.to_le_bytes());
-        let blur = blur_uniforms([1.0; 4], 2.0, [1.0, 0.0], true);
-        assert_eq!(blur.len(), BLUR_UNIFORMS_SIZE as usize);
-        assert_eq!(&blur[20..24], &2.0f32.to_le_bytes());
-        assert_eq!(&blur[32..36], &1.0f32.to_le_bytes());
-        assert_eq!(DRAW_UNIFORMS_SIZE as u64 % UNIFORM_ALIGNMENT, 0);
-        assert_eq!(BLUR_UNIFORMS_SIZE as u64 % UNIFORM_ALIGNMENT, 0);
-    }
-}

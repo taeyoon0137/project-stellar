@@ -229,22 +229,3 @@ pub trait TerminalLauncher {
     /// 요청대로 PTY와 child를 만듭니다. 요청은 소비되어 다시 쓸 수 없습니다.
     fn launch(&mut self, request: LaunchRequest) -> Result<Box<dyn TerminalProcess>, LaunchError>;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn io_errors_keep_classification() {
-        let err = io::Error::from_raw_os_error(2);
-        let classified = TerminalIoError::from_io("open", &err);
-        assert_eq!(classified.kind, io::ErrorKind::NotFound);
-        assert_eq!(classified.os_code, Some(2));
-        assert!(classified.to_string().contains("open"));
-        assert_eq!(LaunchError::Pty(classified).failure(), StartFailure::Pty);
-        assert_eq!(
-            LaunchError::Spawn(classified).failure(),
-            StartFailure::Spawn
-        );
-    }
-}

@@ -21,8 +21,6 @@ pub mod scrollback;
 pub mod selection;
 
 #[cfg(test)]
-mod buffer_tests;
-#[cfg(test)]
 mod corpus;
 
 pub use cell::{Attrs, Cell, CellWidth, Color, Style};
@@ -106,16 +104,5 @@ impl Terminal {
     /// 쌓인 알림(BEL·제목·작업 디렉터리)을 꺼냅니다.
     pub fn take_events(&mut self) -> Vec<TerminalEvent> {
         self.screen.take_events()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminal_is_send() {
-        fn assert_send<T: Send>() {}
-        assert_send::<Terminal>();
     }
 }

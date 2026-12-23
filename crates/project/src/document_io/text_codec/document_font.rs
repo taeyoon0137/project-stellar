@@ -301,24 +301,6 @@ pub(crate) fn parse_paragraph(value: &YamlValue) -> Result<ParagraphStyle, TextS
     Ok(style)
 }
 
-// 읽기 전용 v2 fixture를 만드는 테스트에서만 씁니다(ADR-0077 결정 2).
-#[cfg_attr(not(test), allow(dead_code))]
-fn run(style: &TextStyle) -> Result<YamlValue, TextSourceError> {
-    if !style.features().is_empty() || !style.variations().is_empty() {
-        return Err(unsupported("OpenType feature·variation"));
-    }
-    Ok(mapping([
-        ("color", color_line(style.fill)),
-        ("font-feature-settings", scalar("normal")),
-        ("font-variation-settings", scalar("normal")),
-        (
-            "letter-spacing",
-            optional(style.letter_spacing, |v| scalar(letter_spacing(v))),
-        ),
-        ("typography", optional(style.typography, scalar)),
-    ]))
-}
-
 fn parse_run(value: &YamlValue) -> Result<TextStyle, TextSourceError> {
     fields(
         value,
@@ -345,45 +327,6 @@ fn parse_run(value: &YamlValue) -> Result<TextStyle, TextSourceError> {
         parse_letter_spacing(text(v)?)
     })?;
     Ok(style)
-}
-
-/// 표 전체를 다시 읽어 비교하므로 이 블록으로 표현할 수 없는 항목은 저장 전에 거부됩니다.
-// 읽기 전용 v2 fixture를 만드는 테스트에서만 씁니다(ADR-0077 결정 2).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn encode(styles: &DocumentTextStyles) -> Result<YamlValue, TextSourceError> {
-    if styles.is_empty() {
-        return Ok(scalar("none"));
-    }
-    if !styles.fonts.is_empty() {
-        return Err(unsupported(
-            "등록 글꼴의 asset record는 텍스트 asset catalog에 둡니다(ADR-0061 결정 6)",
-        ));
-    }
-    let id = styles
-        .default_typography
-        .ok_or_else(|| unsupported("기본 typography가 없는 표"))?;
-    let (Some(resource), 1) = (styles.typography.get(&id), styles.typography.len()) else {
-        return Err(unsupported("기본 typography 외의 resource"));
-    };
-    let (Some(paragraph_style), 1) = (styles.paragraphs.get(&0), styles.paragraphs.len()) else {
-        return Err(unsupported("문단 style 0 외의 항목"));
-    };
-    let (Some(run_style), 1) = (styles.runs.get(&0), styles.runs.len()) else {
-        return Err(unsupported("문자 style 0 외의 항목"));
-    };
-    let record = resource
-        .record()
-        .map_err(|_| unsupported("해석할 수 없는 typography"))?;
-    let value = mapping([
-        ("color", color_line(styles.default_fill)),
-        ("paragraph", paragraph(paragraph_style)),
-        ("run", run(run_style)?),
-        ("typography", typography(id, &record)?),
-    ]);
-    if &decode(&value)? != styles {
-        return Err(unsupported("한 줄 표현으로 정확히 복원할 수 없는 값"));
-    }
-    Ok(value)
 }
 
 pub(super) fn decode(value: &YamlValue) -> Result<DocumentTextStyles, TextSourceError> {

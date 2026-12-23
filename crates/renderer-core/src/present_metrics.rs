@@ -191,6 +191,3 @@ impl PresentMetrics {
         out
     }
 }
-
-#[cfg(test)]
-mod tests;

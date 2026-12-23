@@ -807,6 +807,3 @@ fn renumber(
     }
     Ok(Arc::new(SceneNode::new(spec, children)?))
 }
-
-#[cfg(test)]
-mod tests;

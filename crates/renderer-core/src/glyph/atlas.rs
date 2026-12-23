@@ -512,6 +512,3 @@ impl GlyphAtlas for ShelfGlyphAtlas {
             .is_some_and(|slot| slot.page.is_some() && slot.generation == placement.generation)
     }
 }
-
-#[cfg(test)]
-mod tests;

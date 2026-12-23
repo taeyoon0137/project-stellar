@@ -105,31 +105,3 @@ pub struct SensitiveDiagnostic {
     /// 민감 detail.
     pub detail: Sensitive,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn telemetry_event_is_non_sensitive() {
-        let event = TelemetryEvent {
-            name: "save",
-            code: 1,
-        };
-        assert_eq!(event.name, "save");
-        assert_eq!(event.code, 1);
-    }
-
-    #[test]
-    fn sensitive_diagnostic_separates_detail() {
-        let d = SensitiveDiagnostic {
-            event: TelemetryEvent {
-                name: "open",
-                code: 2,
-            },
-            detail: Sensitive::new("프로젝트 텍스트"),
-        };
-        assert_eq!(d.event.code, 2);
-        assert_eq!(d.detail.reveal(), "프로젝트 텍스트");
-    }
-}

@@ -4,7 +4,7 @@
 
 이 문서는 headless 명령 `stellar`(package `stellar-cli`, `tools/stellar-cli`)의 현재 동작과 계획을
 설명합니다. 기존 `inspect` 실행 예시는 [커밋 `993d7d0`](https://github.com/taeyoon0137/project-stellar/commit/993d7d0603b6ce857fec9d0032295dfe247bf95a "inspect 예시의 기준 커밋") 기준이며, 현재 명령 목록과
-고정 Frame HTML+CSS 경로는 코드·CLI 통합 테스트 기준입니다. 계획은
+고정 Frame HTML+CSS 경로는 코드 기준입니다. 계획은
 [ADR-0005 도구 계층](../adr/ADR-0005-agent-tool-layers.md "CLI와 MCP, 내장 에이전트의 역할")과 [구현 계획서 Phase XXIV](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xxiv-로드맵--headless-cli와-git-driver "앱 없는 CLI와 Git 드라이버의 구현 작업")에서 옮긴 내용입니다.
 두 부분을 섞지 않았습니다. 문서와 코드가 다르면 코드가 기준입니다.
 
@@ -54,8 +54,8 @@ cargo run -q -p stellar-cli -- --help
   workspace manifest를 지정하거나, 빌드된 `target/debug/stellar`를 직접 실행합니다.
 - macOS 셸에 [명령 설치 로직](../../apps/macos/Stellar/StellarCommandInstaller.swift "macOS가 명령을 설치하는 코드")이 있습니다. 아래 예시는 `stellar`가 PATH에 있다고 가정합니다. [배포와 설치](#배포와-설치 "macOS 번들 배포와 명령 설치 계획")를 참고하세요.
 - 인자는 UTF-8이어야 합니다. UTF-8이 아닌 인자는 panic 없이 사용법 오류(64)로 끝납니다.
-- 테스트(`tests/headless_help.rs`)는 환경 변수를 모두 지우고(HOME, PATH, DISPLAY, TMPDIR 없음) 빈
-  작업 디렉터리와 닫힌 stdin으로 도움말이 성공하는지 확인합니다.
+- 도움말은 환경 변수를 모두 지우고(HOME, PATH, DISPLAY, TMPDIR 없음) 빈 작업 디렉터리와 닫힌 stdin으로 실행해도
+  성공합니다.
 
 ## 명령
 
@@ -214,8 +214,8 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 
 ### `help`
 
-- 도움말 텍스트를 stdout에 쓰고 0으로 끝납니다. 내용은 `tools/stellar-cli/tests/fixtures/help.txt`
-  snapshot과 같아야 합니다.
+- 도움말 텍스트를 stdout에 쓰고 0으로 끝납니다. 내용이 바뀌면 `tools/stellar-cli/tests/fixtures/help.txt`도
+  같게 고칩니다. `cargo xtask validate-crate-graph`가 이 파일에서 명령 목록을 읽습니다.
 - 도움말에는 명령 목록, stdout·stderr 역할, 종료 코드 표가 들어 있습니다.
 - 인자를 붙이면(`stellar help extra`) 사용법 오류(64)입니다.
 - stdout 쓰기에 실패하면 74(`ioerr`)로 끝납니다.
@@ -416,7 +416,8 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
   `export-styles`와 같은 실행 경로이고 옛 이름도 그대로 동작합니다.
 - PNG·SVG 준비(앱과 같은 scene 변환, 입력 고정, 사전 진단)는 `stellar_ops::export_view::prepare_view` 하나입니다.
   PNG는 CPU target으로 그리고, SVG는 export crate의 SVG writer로 씁니다. 저장은 둘 다 같은 디렉터리 temp → rename
-  atomic 쓰기입니다. 같은 저장 generation과 옵션이면 같은 bytes입니다(golden 시험).
+  atomic 쓰기입니다. 같은 저장 generation과 옵션이면 같은 bytes입니다. `tools/stellar-cli/src/render/tests.rs`의
+  `render_writes_the_golden_svg_and_png`가 두 형식을 golden 파일과 비교합니다.
 - 빠진 node(headless Text layout 없음 등)는 `--omit-skipped`, 확인할 사전 진단은 `--accept-issues` 없이 실패합니다.
   오류 code는 형식 접두어만 다릅니다(`png-skipped-nodes`, `svg-skipped-nodes` 등).
 - headless 도구에는 래스터 경계 rasterizer가 없습니다. shadow·blur·Normal이 아닌 blend가 있는 View는 PNG가
@@ -483,7 +484,7 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
 
 0은 성공, 1은 도메인 실패이고, 64 이상은 BSD `sysexits.h` 값을 그대로 씁니다
 (`tools/stellar-cli/src/exit.rs`). 외부 스크립트와 CI가 의존하는 공개 계약이므로 값을 바꾸거나 다른
-뜻으로 재사용하지 않습니다. `exit_codes_are_golden` 테스트가 값과 이름을 고정합니다.
+뜻으로 재사용하지 않습니다.
 
 | 코드 | `exit_name` | 도움말 설명 | 현재 명령에서 나오는 경우 |
 |---|---|---|---|
@@ -527,9 +528,6 @@ io 오류 종류는 `ExitStatus::from_io_kind`가 다음처럼 분류합니다.
 | `stellar.yaml`이 1 MiB를 넘음 | 65 | `manifest-syntax` | `input-too-large` |
 | YAML 문법 오류·제한 위반 | 65 | `manifest-syntax` | loader 오류 종류(예: `anchor`) |
 | 스키마 오류 | 65 | `manifest-schema` | `schema` |
-
-`tools/stellar-cli/tests/fixtures/results/`에 이 표의 주요 경우에 대한 golden 출력이 있고,
-`tests/output_fixtures.rs`가 stdout을 byte 단위로 비교합니다.
 
 ## 실행 예시
 
@@ -804,14 +802,14 @@ missing-manifest
   (`stellar-mcp`)는 L1 library를 in-process로 호출하고, 아래 계층은 위 계층을 알지 못합니다.
 - `stellar`는 실행 중 앱의 얇은 클라이언트가 아닙니다. 파일이 원본이고 CI와 merge driver가 앱 없이
   돌아야 하므로, 실행 중 앱은 프로젝트 파일을 쓰는 여러 writer 중 하나입니다.
-- [XXIV.4.7 의존성 검사](../task-reports/XXIV.4.7.md "명령과 전이 의존성의 범위 확인")는 `stellar`에 AI·MCP·모델·에이전트 명령과 해당 crate로의 직접·전이 의존이 없음을 검사하는
-  inventory test를 추가합니다.
+- [XXIV.4.7 의존성 검사](../task-reports/XXIV.4.7.md "명령과 전이 의존성의 범위 확인")는 `stellar`에 AI·MCP·모델·에이전트 명령과 해당 crate로의 직접·전이 의존이 없음을 확인하는
+  inventory 검사를 `cargo xtask validate-crate-graph`에 추가합니다.
 
 ### 명령 로드맵과 범위
 
 | 명령 | 계획 내용 | WBS |
 |---|---|---|
-| `validate`, `semantic-diff`, `semantic-merge`, `migrate` | fixture corpus를 통과하는 기존 계획 명령 | [XXIV.1.3 검증과 병합](../task-reports/XXIV.1.3.md "검증·비교·병합·이전 명령 구현") |
+| `validate`, `semantic-diff`, `semantic-merge`, `migrate` | 기존 계획 명령 | [XXIV.1.3 검증과 병합](../task-reports/XXIV.1.3.md "검증·비교·병합·이전 명령 구현") |
 | `render`/`export` | 구현됨: [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령 "지원하는 내보내기 명령과 제한"). 래스터 경계 rasterizer·headless Text layout은 아직 없음 | [XXIV.1.4 렌더와 내보내기](../task-reports/XXIV.1.4.md "렌더링과 파일 내보내기 명령 구현") |
 | `inspect` 확장, `query` | 프로젝트 구조, 문서 트리(cursor 분할), 노드 속성, 토큰, 컴포넌트를 revision과 함께 JSON으로 출력. 기존 `inspect` 결과 필드는 호환을 유지하고 파일을 쓰지 않음 | [XXIV.4.3 프로젝트 조회](../task-reports/XXIV.4.3.md "프로젝트 구조와 노드 속성 조회") |
 | `apply` | 파일이나 표준 입력으로 CommandTransaction JSON과 base revision을 받아 closed enum으로 검증하고 세대 전환 저장으로 원자적으로 기록. generation metadata에 writer 종류 headless CLI를 남김. `--dry-run`은 semantic diff만 출력 | [XXIV.4.4 변경 적용](../task-reports/XXIV.4.4.md "편집 요청 검증, 저장과 미리보기") |
@@ -826,8 +824,8 @@ missing-manifest
   고정 Frame HTML+CSS 투영은 ops에서 codegen·accessibility·target-profile을 재사용합니다([ADR-0049 코드 생성](../adr/ADR-0049-codegen-crate.md#decision "단방향 코드 생성과 공통 중간 표현")).
   local-ipc·agent-protocol·mcp-core·agent-host·ffi로의 금지 경계는 유지합니다.
 - [ADR-0020 외부 의존성 승인](../adr/ADR-0020-agent-tool-dependencies.md "JSON 입출력에 승인된 패키지")은 `stellar` JSON 입출력에 쓸 `serde`·`serde_json`을 승인했고, 도입 예정 행에 [XXIV.4.3 프로젝트 조회](../task-reports/XXIV.4.3.md "프로젝트 구조와 노드 속성 조회")와
-  [XXIV.4.4 변경 적용](../task-reports/XXIV.4.4.md "편집 요청 검증, 저장과 미리보기")이 있습니다. 현재 JSON은 외부 crate 없는 자체 모듈(`src/json.rs`)이며, `stellar-mcp`의 같은
-  모듈과 본문이 일치하는지 `json_copy_sync` 테스트가 검사합니다.
+  [XXIV.4.4 변경 적용](../task-reports/XXIV.4.4.md "편집 요청 검증, 저장과 미리보기")이 있습니다. 현재 JSON은 외부 crate 없는 자체 모듈(`src/json.rs`)입니다. 이 파일이나
+  `crates/mcp-core/src/json.rs`를 고칠 때는 두 본문을 같게 유지합니다.
 
 ### 쓰기와 실행 중 앱과의 공존
 
@@ -884,7 +882,7 @@ macOS 앱의 [첫 출시 조건](../roadmap/acceptance.ko.md#policy "앱에서 �
 - `tools/stellar-cli/src/exit.rs`: 종료 코드
 - `tools/stellar-cli/src/json.rs`: 엄격한 JSON reader·writer
 - `tools/stellar-cli/schema/cli-result.v1.schema.json`: envelope JSON Schema
-- `tools/stellar-cli/tests/`: 도움말 snapshot, golden 결과 fixture, JSON 사본 일치 검사
+- `tools/stellar-cli/tests/`: 편집 결과, Git 작업, 내보내기 테스트와 fixture
 - [ADR-0005: 3계층 에이전트 도구 구조](../adr/ADR-0005-agent-tool-layers.md "CLI, MCP, 내장 에이전트의 역할과 의존 방향")
 - [ADR-0020: 에이전트 도구 계층 외부 의존성 승인](../adr/ADR-0020-agent-tool-dependencies.md "에이전트 도구 계층에서 허용한 외부 패키지")
 - [구현 계획서 Phase XXIV](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xxiv-로드맵--headless-cli와-git-driver "앱 없는 CLI와 Git 드라이버의 구현 작업")

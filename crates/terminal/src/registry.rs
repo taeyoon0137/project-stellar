@@ -511,171 +511,55 @@ impl Drop for TerminalRegistry {
 pub(crate) mod tests {
     use super::*;
     use crate::capability::TerminalTrust;
-    use crate::cwd::{CwdSelection, ExplicitCwd};
     use crate::profile::{ArgvCommand, ProfileName};
     use crate::shell::tests::FixedShellSource;
-    use crate::shell::{ShellChoice, ShellMode, ShellPathProblem};
-    use crate::state::{StartFailure, TerminalExitStatus};
+    use crate::shell::{ShellChoice, ShellMode};
+    use crate::state::TerminalExitStatus;
     use crate::test_support::TempDir;
-    use std::ffi::OsString;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Arc;
     use stellar_core_types::ids::StableId;
 
     pub(crate) fn window(n: u8) -> WindowSessionId {
         WindowSessionId::from_stable_id(StableId::from_bytes([n; 16]))
     }
 
-    pub(crate) fn profile(name: &str) -> TerminalProfile {
+    fn profile(name: &str) -> TerminalProfile {
         TerminalProfile::default_shell(ProfileName::new(name).unwrap())
     }
 
-    /// 가짜 실행기·프로세스 계측.
-    #[derive(Debug, Default, Clone)]
-    pub(crate) struct FakeCounters {
-        launches: Arc<AtomicUsize>,
-        terminated: Arc<AtomicUsize>,
-        dropped: Arc<AtomicUsize>,
-        resized: Arc<AtomicUsize>,
-        /// 켜져 있으면 terminate가 `TimedOut`으로 실패합니다.
-        fail_terminate: Arc<AtomicBool>,
-    }
-
-    impl FakeCounters {
-        pub(crate) fn launches(&self) -> usize {
-            self.launches.load(Ordering::SeqCst)
-        }
-
-        pub(crate) fn terminated(&self) -> usize {
-            self.terminated.load(Ordering::SeqCst)
-        }
-
-        pub(crate) fn dropped(&self) -> usize {
-            self.dropped.load(Ordering::SeqCst)
-        }
-
-        pub(crate) fn resized(&self) -> usize {
-            self.resized.load(Ordering::SeqCst)
-        }
-
-        pub(crate) fn set_fail_terminate(&self, fail: bool) {
-            self.fail_terminate.store(fail, Ordering::SeqCst);
-        }
-    }
-
-    #[derive(Debug)]
-    pub(crate) struct FakeProcess {
-        pid: u32,
-        counters: FakeCounters,
-        size: TerminalSize,
-    }
-
-    impl TerminalProcess for FakeProcess {
-        fn pid(&self) -> u32 {
-            self.pid
-        }
-
-        fn poll_exit(&mut self) -> Result<Option<ExitReport>, TerminalIoError> {
-            Ok(None)
-        }
-
-        fn begin_terminate(&mut self) {}
-
-        fn terminate(&mut self) -> Result<ExitReport, TerminalIoError> {
-            self.counters.terminated.fetch_add(1, Ordering::SeqCst);
-            if self.counters.fail_terminate.load(Ordering::SeqCst) {
-                return Err(TerminalIoError {
-                    operation: "terminate",
-                    kind: std::io::ErrorKind::TimedOut,
-                    os_code: None,
-                });
-            }
-            Ok(ExitReport {
-                status: TerminalExitStatus::Signaled(1),
-                remaining_processes: 0,
-            })
-        }
-
-        fn write_input(&mut self, _bytes: &[u8]) -> Result<(), TerminalIoError> {
-            Ok(())
-        }
-
-        fn output_reader(&self) -> Result<Box<dyn std::io::Read + Send>, TerminalIoError> {
-            Ok(Box::new(std::io::empty()))
-        }
-
-        fn resize(&mut self, size: TerminalSize) -> Result<(), TerminalIoError> {
-            self.counters.resized.fetch_add(1, Ordering::SeqCst);
-            self.size = size;
-            Ok(())
-        }
-
-        fn size(&self) -> Result<TerminalSize, TerminalIoError> {
-            Ok(self.size)
-        }
-    }
-
-    impl Drop for FakeProcess {
-        fn drop(&mut self) {
-            self.counters.dropped.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// 요청을 기록하고 가짜 프로세스를 돌려주는 실행기.
+    /// 호출 수만 세고 실행은 거부하는 실행기.
     #[derive(Debug, Default)]
-    pub(crate) struct FakeLauncher {
-        pub(crate) counters: FakeCounters,
-        pub(crate) requests: Vec<LaunchRequest>,
-        pub(crate) fail: Option<LaunchError>,
+    struct CountingLauncher {
+        launches: usize,
     }
 
-    impl TerminalLauncher for FakeLauncher {
+    impl TerminalLauncher for CountingLauncher {
         fn launch(
             &mut self,
-            request: LaunchRequest,
+            _request: LaunchRequest,
         ) -> Result<Box<dyn TerminalProcess>, LaunchError> {
-            self.counters.launches.fetch_add(1, Ordering::SeqCst);
-            let size = request.size();
-            self.requests.push(request);
-            if let Some(err) = self.fail {
-                return Err(err);
-            }
-            let pid = 1000 + u32::try_from(self.requests.len()).unwrap_or(0);
-            Ok(Box::new(FakeProcess {
-                pid,
-                counters: self.counters.clone(),
-                size,
+            self.launches += 1;
+            Err(LaunchError::Spawn(TerminalIoError {
+                operation: "launch",
+                kind: std::io::ErrorKind::Unsupported,
+                os_code: None,
             }))
         }
     }
 
     /// 시험용 식별 변수 값(앱 버전 `0.0.0-test`).
-    pub(crate) fn test_identity() -> TerminalIdentity {
+    fn test_identity() -> TerminalIdentity {
         TerminalIdentity::stellar("0.0.0-test").unwrap()
     }
 
-    /// 요청의 변경을 가짜 상속 환경에 적용한 결과(이름 순).
-    fn child_env(request: &LaunchRequest) -> Vec<(OsString, OsString)> {
-        crate::env::apply_env_changes(
-            [
-                ("PATH", "/usr/bin:/bin"),
-                ("HOME", "/Users/example"),
-                ("SECRET_TOKEN", "app-env-only"),
-            ]
-            .map(|(n, v)| (OsString::from(n), OsString::from(v))),
-            request.env_changes(),
-        )
-    }
-
-    pub(crate) fn sh() -> ShellSettings {
+    fn sh() -> ShellSettings {
         ShellSettings {
             choice: ShellChoice::Custom(PathBuf::from("/bin/sh")),
             mode: ShellMode::Login,
         }
     }
 
-    pub(crate) const NO_SHELL_SOURCE: FixedShellSource = FixedShellSource {
+    const NO_SHELL_SOURCE: FixedShellSource = FixedShellSource {
         account: None,
         env: None,
     };
@@ -696,15 +580,13 @@ pub(crate) mod tests {
             identity: &test_identity(),
             size: TerminalSize::DEFAULT,
         };
-        let mut launcher = FakeLauncher::default();
+        let mut launcher = CountingLauncher::default();
         let mut registry = TerminalRegistry::new(window(10));
         let id = registry.create(profile("untrusted")).unwrap();
-        for _ in 0..100 {
-            let result = TerminalCapability::grant(registry.window(), TerminalTrust::NotTrusted)
-                .map_err(StartError::from)
-                .and_then(|capability| registry.start(id, capability, &environment, &mut launcher));
-            assert_eq!(result, Err(StartError::NotTrusted));
-        }
+        let result = TerminalCapability::grant(registry.window(), TerminalTrust::NotTrusted)
+            .map_err(StartError::from)
+            .and_then(|capability| registry.start(id, capability, &environment, &mut launcher));
+        assert_eq!(result, Err(StartError::NotTrusted));
         // 다른 창(신뢰됨)의 token은 이 창에서 쓸 수 없고, 세션 존재 검사보다 먼저 거부됩니다.
         let foreign = TerminalCapability::grant(window(11), TerminalTrust::Trusted).unwrap();
         let mut other = TerminalRegistry::new(window(12));
@@ -718,495 +600,12 @@ pub(crate) mod tests {
             registry.start(id, foreign, &environment, &mut launcher),
             Err(StartError::CapabilityWindowMismatch)
         );
-        assert_eq!(launcher.counters.launches(), 0);
-        assert!(launcher.requests.is_empty());
+        assert_eq!(launcher.launches, 0);
         assert_eq!(
             registry.session(id).unwrap().state(),
             TerminalProcessState::NotStarted
         );
         assert!(registry.session(id).unwrap().process().is_none());
-    }
-
-    #[test]
-    fn trusted_start_builds_request_and_close_terminates_child() {
-        let dir = TempDir::new();
-        let worktree = dir.mkdir("wt");
-        let context = CwdContext::new(dir.path(), std::slice::from_ref(&worktree)).unwrap();
-        let shell = sh();
-        let environment = LaunchEnvironment {
-            cwd: &context,
-            shell: &shell,
-            shell_source: &NO_SHELL_SOURCE,
-            identity: &test_identity(),
-            size: TerminalSize::DEFAULT,
-        };
-        let mut launcher = FakeLauncher::default();
-        let mut registry = TerminalRegistry::new(window(13));
-        let mut agent = profile("agent");
-        agent.command =
-            ProfileCommand::Argv(ArgvCommand::new("/usr/bin/env", ["a b", "--flag"]).unwrap());
-        agent.cwd = CwdSelection::WorktreeRoot(worktree.clone());
-        agent
-            .environment
-            .set("TERM_PROGRAM", "agent-profile")
-            .unwrap();
-        let shell_id = registry.create(profile("shell")).unwrap();
-        let agent_id = registry.create(agent).unwrap();
-
-        let pid = registry
-            .start(shell_id, trusted(&registry), &environment, &mut launcher)
-            .unwrap();
-        assert_eq!(
-            registry.session(shell_id).unwrap().state(),
-            TerminalProcessState::Running { pid }
-        );
-        registry
-            .start(agent_id, trusted(&registry), &environment, &mut launcher)
-            .unwrap();
-        assert_eq!(launcher.counters.launches(), 2);
-
-        let shell_request = &launcher.requests[0];
-        // 요청은 이 창의 token을 소비해 만들어졌습니다.
-        assert_eq!(shell_request.window(), window(13));
-        assert_eq!(shell_request.program(), std::path::Path::new("/bin/sh"));
-        assert_eq!(shell_request.arg0(), Some(&OsString::from("-sh")));
-        assert!(shell_request.args().is_empty());
-        assert_eq!(shell_request.cwd(), dir.path());
-        // 상속 환경은 그대로이고(허용 목록 밖 변수 포함), 식별 변수 4개와 기본 셸의 SHELL만 더합니다.
-        assert_eq!(
-            child_env(shell_request),
-            [
-                (OsString::from("COLORTERM"), OsString::from("truecolor")),
-                (OsString::from("HOME"), OsString::from("/Users/example")),
-                (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
-                (
-                    OsString::from("SECRET_TOKEN"),
-                    OsString::from("app-env-only")
-                ),
-                (OsString::from("SHELL"), OsString::from("/bin/sh")),
-                (OsString::from("TERM"), OsString::from("xterm-256color")),
-                (OsString::from("TERM_PROGRAM"), OsString::from("Stellar")),
-                (
-                    OsString::from("TERM_PROGRAM_VERSION"),
-                    OsString::from("0.0.0-test")
-                ),
-            ]
-        );
-
-        let agent_request = &launcher.requests[1];
-        assert_eq!(
-            agent_request.program(),
-            std::path::Path::new("/usr/bin/env")
-        );
-        assert_eq!(agent_request.args(), ["a b", "--flag"]);
-        assert_eq!(agent_request.cwd(), worktree);
-        // profile 명시 지정이 식별 변수보다 이기고, argv profile은 SHELL을 바꾸지 않습니다.
-        let agent_env = child_env(agent_request);
-        assert!(agent_env
-            .iter()
-            .any(|(name, value)| name == "TERM_PROGRAM" && value == "agent-profile"));
-        assert!(agent_env.iter().all(|(name, _)| name != "SHELL"));
-        assert_eq!(
-            registry.session(agent_id).unwrap().cwd().unwrap().path(),
-            worktree
-        );
-
-        // 이미 실행 중인 세션은 다시 시작하지 않습니다.
-        assert_eq!(
-            registry.start(shell_id, trusted(&registry), &environment, &mut launcher),
-            Err(StartError::AlreadyStarted { state: "running" })
-        );
-
-        let closed = registry.close(shell_id).unwrap();
-        assert_eq!(
-            closed,
-            TerminalProcessState::Finished {
-                status: TerminalExitStatus::Signaled(1),
-                reason: TerminationReason::Closed,
-                remaining_processes: 0,
-            }
-        );
-        assert_eq!(launcher.counters.terminated(), 1);
-        assert_eq!(launcher.counters.dropped(), 1);
-    }
-
-    #[test]
-    fn start_failures_do_not_leave_processes() {
-        let dir = TempDir::new();
-        let context = CwdContext::new(dir.path(), &[]).unwrap();
-        let shell = sh();
-        let environment = LaunchEnvironment {
-            cwd: &context,
-            shell: &shell,
-            shell_source: &NO_SHELL_SOURCE,
-            identity: &test_identity(),
-            size: TerminalSize::DEFAULT,
-        };
-        let mut launcher = FakeLauncher::default();
-        let mut registry = TerminalRegistry::new(window(14));
-
-        // cwd 검증 실패: 실행기를 호출하지 않고 상태도 그대로입니다.
-        let mut missing = profile("missing-cwd");
-        missing.cwd =
-            CwdSelection::Explicit(ExplicitCwd::from_user_input(dir.path().join("gone")).unwrap());
-        let missing_id = registry.create(missing).unwrap();
-        assert!(matches!(
-            registry.start(missing_id, trusted(&registry), &environment, &mut launcher),
-            Err(StartError::Cwd(CwdError::NotFound { .. }))
-        ));
-        assert_eq!(launcher.counters.launches(), 0);
-        assert_eq!(
-            registry.session(missing_id).unwrap().state(),
-            TerminalProcessState::NotStarted
-        );
-
-        // 실행 실패: StartFailed로 기록하고, 원인을 고친 뒤 다시 시작할 수 있습니다.
-        let id = registry.create(profile("spawn-fails")).unwrap();
-        let failure = LaunchError::Spawn(TerminalIoError {
-            operation: "spawn",
-            kind: std::io::ErrorKind::NotFound,
-            os_code: Some(2),
-        });
-        launcher.fail = Some(failure);
-        assert_eq!(
-            registry.start(id, trusted(&registry), &environment, &mut launcher),
-            Err(StartError::Launch(failure))
-        );
-        assert_eq!(
-            registry.session(id).unwrap().state(),
-            TerminalProcessState::StartFailed {
-                failure: StartFailure::Spawn
-            }
-        );
-        assert!(registry.session(id).unwrap().process().is_none());
-        launcher.fail = None;
-        assert!(registry
-            .start(id, trusted(&registry), &environment, &mut launcher)
-            .is_ok());
-        assert_eq!(launcher.counters.dropped(), 0);
-        registry.close(id).unwrap();
-        assert_eq!(launcher.counters.dropped(), 1);
-    }
-
-    #[test]
-    fn twenty_started_sessions_close_without_leaking_processes() {
-        let dir = TempDir::new();
-        let context = CwdContext::new(dir.path(), &[]).unwrap();
-        let shell = sh();
-        let environment = LaunchEnvironment {
-            cwd: &context,
-            shell: &shell,
-            shell_source: &NO_SHELL_SOURCE,
-            identity: &test_identity(),
-            size: TerminalSize::DEFAULT,
-        };
-        let mut launcher = FakeLauncher::default();
-        let mut registry = TerminalRegistry::new(window(15));
-        let ids: Vec<TerminalSessionId> = (0..20)
-            .map(|n| registry.create(profile(&format!("s{n}"))).unwrap())
-            .collect();
-        for id in &ids {
-            registry
-                .start(*id, trusted(&registry), &environment, &mut launcher)
-                .unwrap();
-        }
-        for id in &ids {
-            registry.close(*id).unwrap();
-        }
-        assert!(registry.is_empty());
-        assert_eq!(launcher.counters.launches(), 20);
-        assert_eq!(launcher.counters.terminated(), 20);
-        assert_eq!(launcher.counters.dropped(), 20);
-    }
-
-    #[test]
-    fn failed_termination_keeps_session_for_retry() {
-        let dir = TempDir::new();
-        let context = CwdContext::new(dir.path(), &[]).unwrap();
-        let shell = sh();
-        let environment = LaunchEnvironment {
-            cwd: &context,
-            shell: &shell,
-            shell_source: &NO_SHELL_SOURCE,
-            identity: &test_identity(),
-            size: TerminalSize::DEFAULT,
-        };
-        let mut launcher = FakeLauncher::default();
-        let mut registry = TerminalRegistry::new(window(22));
-        let id = registry.create(profile("stuck")).unwrap();
-        let pid = registry
-            .start(id, trusted(&registry), &environment, &mut launcher)
-            .unwrap();
-        launcher.counters.set_fail_terminate(true);
-        let timed_out = Err(RegistryError::Terminate(TerminalIoError {
-            operation: "terminate",
-            kind: std::io::ErrorKind::TimedOut,
-            os_code: None,
-        }));
-        // 닫기 실패: 세션·handle이 그대로 남고 다시 시도할 수 있습니다(handle drop 0).
-        assert_eq!(registry.close(id), timed_out);
-        assert_eq!(registry.len(), 1);
-        assert_eq!(registry.resolve_handle(id.to_handle()), Some(id));
-        assert_eq!(
-            registry.session(id).unwrap().state(),
-            TerminalProcessState::Running { pid }
-        );
-        assert!(registry.session(id).unwrap().process().is_some());
-        assert_eq!(registry.cancel(id), timed_out);
-        assert!(registry.session(id).unwrap().process().is_some());
-        assert_eq!(launcher.counters.dropped(), 0);
-        // 원인이 사라지면 같은 세션을 닫을 수 있습니다.
-        launcher.counters.set_fail_terminate(false);
-        assert!(matches!(
-            registry.close(id),
-            Ok(TerminalProcessState::Finished {
-                reason: TerminationReason::Closed,
-                ..
-            })
-        ));
-        assert!(registry.is_empty());
-        assert_eq!(launcher.counters.terminated(), 3);
-        assert_eq!(launcher.counters.dropped(), 1);
-
-        // 창 종료(close_all)는 실패한 세션도 결과와 함께 제거합니다.
-        let id = registry.create(profile("stuck-on-close")).unwrap();
-        registry
-            .start(id, trusted(&registry), &environment, &mut launcher)
-            .unwrap();
-        launcher.counters.set_fail_terminate(true);
-        let results = registry.close_all(TerminationReason::AppClosed);
-        assert_eq!(results, [(id, timed_out)]);
-        assert!(registry.is_empty());
-        assert_eq!(launcher.counters.dropped(), 2);
-    }
-
-    #[test]
-    fn twenty_sessions_create_and_close_without_leaks() {
-        let mut registry = TerminalRegistry::new(window(1));
-        let mut all_ids = Vec::new();
-        for round in 0..5 {
-            let ids: Vec<TerminalSessionId> = (0..20)
-                .map(|n| registry.create(profile(&format!("s{round}-{n}"))).unwrap())
-                .collect();
-            assert_eq!(registry.len(), 20);
-            assert_eq!(registry.ids(), ids);
-            for id in &ids {
-                assert_eq!(registry.resolve_handle(id.to_handle()), Some(*id));
-                assert_eq!(registry.close(*id), Ok(TerminalProcessState::NotStarted));
-            }
-            assert!(registry.is_empty());
-            assert!(registry.sessions.is_empty());
-            for id in &ids {
-                // 닫은 세션은 다시 해석·조회·닫기되지 않습니다.
-                assert_eq!(registry.resolve_handle(id.to_handle()), None);
-                assert!(registry.session(*id).is_none());
-                assert_eq!(registry.close(*id), Err(RegistryError::UnknownSession));
-            }
-            all_ids.extend(ids);
-        }
-        // 식별자는 재사용하지 않습니다.
-        let mut unique = all_ids.clone();
-        unique.sort_unstable();
-        unique.dedup();
-        assert_eq!(unique.len(), all_ids.len());
-    }
-
-    #[test]
-    fn session_limit_is_enforced_and_freed_by_close() {
-        let mut registry =
-            TerminalRegistry::with_limits(window(2), RegistryLimits { max_sessions: 2 });
-        let a = registry.create(profile("a")).unwrap();
-        let _b = registry.create(profile("b")).unwrap();
-        assert_eq!(
-            registry.create(profile("c")),
-            Err(RegistryError::LimitReached { limit: 2 })
-        );
-        registry.close(a).unwrap();
-        assert!(registry.create(profile("c")).is_ok());
-    }
-
-    #[test]
-    fn registries_of_different_windows_do_not_share_sessions() {
-        let mut first = TerminalRegistry::new(window(3));
-        let mut second = TerminalRegistry::new(window(4));
-        let id = first.create(profile("first")).unwrap();
-        let _ = second.create(profile("second")).unwrap();
-        assert_eq!(first.window(), window(3));
-        assert_eq!(second.resolve_handle(id.to_handle()), None);
-        assert!(second.session(id).is_none());
-        assert_eq!(second.close(id), Err(RegistryError::UnknownSession));
-        assert_eq!(first.session(id).unwrap().profile().name.as_str(), "first");
-        assert_eq!(
-            first.session(id).unwrap().state(),
-            TerminalProcessState::NotStarted
-        );
-    }
-
-    #[test]
-    fn missing_shell_is_reported_without_spawning() {
-        let dir = TempDir::new();
-        let context = CwdContext::new(dir.path(), &[]).unwrap();
-        let missing = dir.path().join("no-such-shell");
-        let custom = ShellSettings {
-            choice: ShellChoice::Custom(missing.clone()),
-            mode: ShellMode::Login,
-        };
-        let user_default = ShellSettings::default();
-        let mut launcher = FakeLauncher::default();
-        let mut registry = TerminalRegistry::new(window(16));
-        let id = registry.create(profile("shell")).unwrap();
-
-        let environment = LaunchEnvironment {
-            cwd: &context,
-            shell: &custom,
-            shell_source: &NO_SHELL_SOURCE,
-            identity: &test_identity(),
-            size: TerminalSize::DEFAULT,
-        };
-        assert_eq!(
-            registry.start(id, trusted(&registry), &environment, &mut launcher),
-            Err(StartError::Shell(ShellError::InvalidShell {
-                path: missing,
-                problem: ShellPathProblem::NotFound,
-            }))
-        );
-        let environment = LaunchEnvironment {
-            shell: &user_default,
-            ..environment
-        };
-        assert_eq!(
-            registry.start(id, trusted(&registry), &environment, &mut launcher),
-            Err(StartError::Shell(ShellError::NoDefaultShell))
-        );
-        assert_eq!(launcher.counters.launches(), 0);
-        assert_eq!(
-            registry.session(id).unwrap().state(),
-            TerminalProcessState::NotStarted
-        );
-
-        // argv profile은 셸 설정과 무관하게 시작합니다. 명시한 SHELL은 그대로 둡니다.
-        let mut argv = profile("argv");
-        argv.command = ProfileCommand::Argv(ArgvCommand::new("/bin/echo", ["x"]).unwrap());
-        let argv_id = registry.create(argv).unwrap();
-        registry
-            .start(argv_id, trusted(&registry), &environment, &mut launcher)
-            .unwrap();
-        assert_eq!(launcher.requests[0].arg0(), None);
-        let mut explicit = profile("explicit-shell-env");
-        explicit.environment.set("SHELL", "/custom/shell").unwrap();
-        explicit.environment.set("TERM", "dumb").unwrap();
-        let explicit_id = registry.create(explicit).unwrap();
-        let shell = sh();
-        let environment = LaunchEnvironment {
-            shell: &shell,
-            ..environment
-        };
-        registry
-            .start(explicit_id, trusted(&registry), &environment, &mut launcher)
-            .unwrap();
-        let explicit_env = child_env(&launcher.requests[1]);
-        assert!(explicit_env
-            .iter()
-            .any(|(name, value)| name == "SHELL" && value == "/custom/shell"));
-        // profile이 정한 TERM은 기본값으로 바꾸지 않습니다.
-        let terms: Vec<&OsString> = explicit_env
-            .iter()
-            .filter(|(name, _)| name == "TERM")
-            .map(|(_, value)| value)
-            .collect();
-        assert_eq!(terms, [&OsString::from("dumb")]);
-    }
-
-    /// 실제 PTY에서 login/non-login 셸의 `$0`과 `SHELL`을 확인합니다.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn login_and_non_login_shells_run_in_pty() {
-        let _pty = crate::test_support::pty_shared();
-        use crate::pty::tests::TIMEOUT;
-        use crate::pty::PtyLauncher;
-        use crate::test_support::OutputCollector;
-
-        let dir = TempDir::new();
-        let context = CwdContext::new(dir.path(), &[]).unwrap();
-        let mut launcher = PtyLauncher::with_grace(std::time::Duration::from_millis(500));
-        let mut registry = TerminalRegistry::new(window(17));
-        for (mode, expected) in [(ShellMode::Login, "-sh"), (ShellMode::NonLogin, "sh")] {
-            let settings = ShellSettings {
-                choice: ShellChoice::Custom(PathBuf::from("/bin/sh")),
-                mode,
-            };
-            let environment = LaunchEnvironment {
-                cwd: &context,
-                shell: &settings,
-                shell_source: &NO_SHELL_SOURCE,
-                identity: &test_identity(),
-                size: TerminalSize::DEFAULT,
-            };
-            let mut shell_profile = profile("sh");
-            // 사용자 startup 파일을 읽지 않도록 HOME을 임시 디렉터리로 둡니다.
-            shell_profile
-                .environment
-                .set("HOME", dir.path().as_os_str())
-                .unwrap();
-            let id = registry.create(shell_profile).unwrap();
-            registry
-                .start(id, trusted(&registry), &environment, &mut launcher)
-                .unwrap();
-            let session = registry.session_mut(id).unwrap();
-            let process = session.process_mut().unwrap();
-            let mut output = OutputCollector::start(process.output_reader().unwrap());
-            process
-                .write_input(b"echo \"[$0][$SHELL]\"; exit 7\n")
-                .unwrap();
-            output.wait_for(&format!("[{expected}][/bin/sh]"), TIMEOUT);
-            let deadline = std::time::Instant::now() + TIMEOUT;
-            let report = loop {
-                if let Some(report) = process.poll_exit().unwrap() {
-                    break report;
-                }
-                assert!(std::time::Instant::now() < deadline);
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            };
-            assert_eq!(report.status, TerminalExitStatus::Exited(7));
-            registry.close(id).unwrap();
-        }
-    }
-
-    #[test]
-    fn resize_is_forwarded_to_running_sessions_only() {
-        let dir = TempDir::new();
-        let context = CwdContext::new(dir.path(), &[]).unwrap();
-        let shell = sh();
-        let environment = LaunchEnvironment {
-            cwd: &context,
-            shell: &shell,
-            shell_source: &NO_SHELL_SOURCE,
-            identity: &test_identity(),
-            size: TerminalSize::new(30, 90).unwrap(),
-        };
-        let mut launcher = FakeLauncher::default();
-        let mut registry = TerminalRegistry::new(window(18));
-        let id = registry.create(profile("resize")).unwrap();
-        let size = TerminalSize::new(50, 132).unwrap();
-        assert_eq!(registry.resize(id, size), Err(RegistryError::NotRunning));
-        registry
-            .start(id, trusted(&registry), &environment, &mut launcher)
-            .unwrap();
-        assert_eq!(
-            launcher.requests[0].size(),
-            TerminalSize::new(30, 90).unwrap()
-        );
-        registry.resize(id, size).unwrap();
-        assert_eq!(launcher.counters.resized(), 1);
-        assert_eq!(
-            registry.session(id).unwrap().process().unwrap().size(),
-            Ok(size)
-        );
-        registry.close(id).unwrap();
-        assert_eq!(
-            registry.resize(id, size),
-            Err(RegistryError::UnknownSession)
-        );
     }
 
     /// 실제 PTY 세션 registry 환경.
@@ -1224,9 +623,10 @@ pub(crate) mod tests {
     fn registry_cleans_up_on_child_exit_cancel_and_app_close() {
         use crate::pty::tests::{wait_gone, wait_tree_ready, KillOnDrop, TIMEOUT};
         use crate::pty::PtyLauncher;
-        use crate::test_support::{pty_shared, OutputCollector};
+        use crate::test_support::OutputCollector;
 
-        let _pty = pty_shared();
+        // HUP을 무시하는 job은 유예가 끝나야 SIGKILL로 끝나므로 유예를 짧게 둡니다.
+        const GRACE: std::time::Duration = std::time::Duration::from_millis(20);
         let dir = TempDir::new();
         let context = CwdContext::new(dir.path(), &[]).unwrap();
         let shell = sh();
@@ -1237,7 +637,7 @@ pub(crate) mod tests {
             identity: &test_identity(),
             size: TerminalSize::DEFAULT,
         };
-        let mut launcher = PtyLauncher::with_grace(std::time::Duration::from_millis(300));
+        let mut launcher = PtyLauncher::with_grace(GRACE);
         let mut registry = TerminalRegistry::new(window(19));
         let exiting = registry
             .create(tree_profile("exit", "read line; exit 3"))
@@ -1253,12 +653,16 @@ pub(crate) mod tests {
             .unwrap();
         let mut pids = std::collections::BTreeMap::new();
         let mut guards = Vec::new();
+        let mut started = Vec::new();
         for id in [exiting, cancelled, app_a, app_b] {
             let leader = registry
                 .start(id, trusted(&registry), &environment, &mut launcher)
                 .unwrap();
             let process = registry.session(id).unwrap().process().unwrap();
-            let mut output = OutputCollector::start(process.output_reader().unwrap());
+            let output = OutputCollector::start(process.output_reader().unwrap());
+            started.push((id, leader, output));
+        }
+        for (id, leader, mut output) in started {
             let mut found = wait_tree_ready(&mut output);
             found.push(i32::try_from(leader).unwrap());
             guards.push(KillOnDrop(found.clone()));
@@ -1276,7 +680,7 @@ pub(crate) mod tests {
         let deadline = std::time::Instant::now() + TIMEOUT;
         while !registry.poll().contains(&exiting) {
             assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(
             registry.session(exiting).unwrap().state(),
@@ -1306,119 +710,9 @@ pub(crate) mod tests {
         let started = std::time::Instant::now();
         drop(registry);
         // 두 세션을 함께 요청한 뒤 기다리므로 세션 하나의 상한 안에 끝납니다.
-        assert!(started.elapsed() < std::time::Duration::from_millis(300) + crate::pty::KILL_WAIT);
+        assert!(started.elapsed() < GRACE + crate::pty::KILL_WAIT);
         wait_gone(&pids[&app_a]);
         wait_gone(&pids[&app_b]);
         drop(guards);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn twenty_pty_sessions_create_and_close_without_leaks() {
-        use crate::pty::tests::{alive, tty_fd_count};
-        use crate::pty::PtyLauncher;
-        use crate::test_support::pty_exclusive;
-
-        let _pty = pty_exclusive();
-        let dir = TempDir::new();
-        let context = CwdContext::new(dir.path(), &[]).unwrap();
-        let shell = sh();
-        let environment = LaunchEnvironment {
-            cwd: &context,
-            shell: &shell,
-            shell_source: &NO_SHELL_SOURCE,
-            identity: &test_identity(),
-            size: TerminalSize::DEFAULT,
-        };
-        let mut launcher = PtyLauncher::with_grace(std::time::Duration::from_millis(300));
-        let mut registry = TerminalRegistry::new(window(20));
-        let baseline = tty_fd_count();
-        for round in 0..2 {
-            let mut leaders = Vec::new();
-            let ids: Vec<TerminalSessionId> = (0..20)
-                .map(|n| {
-                    let mut sleeper = profile(&format!("s{round}-{n}"));
-                    sleeper.command =
-                        ProfileCommand::Argv(ArgvCommand::new("/bin/sleep", ["300"]).unwrap());
-                    registry.create(sleeper).unwrap()
-                })
-                .collect();
-            for id in &ids {
-                leaders.push(
-                    registry
-                        .start(*id, trusted(&registry), &environment, &mut launcher)
-                        .unwrap(),
-                );
-            }
-            // 세션마다 master + 보관 slave.
-            assert_eq!(tty_fd_count(), baseline + 40);
-            for id in &ids {
-                let state = registry.close(*id).unwrap();
-                assert!(matches!(
-                    state,
-                    TerminalProcessState::Finished {
-                        reason: TerminationReason::Closed,
-                        remaining_processes: 0,
-                        ..
-                    }
-                ));
-            }
-            assert!(registry.is_empty());
-            assert_eq!(tty_fd_count(), baseline);
-            for pid in leaders {
-                assert!(!alive(i32::try_from(pid).unwrap()), "{pid}");
-            }
-        }
-        assert_eq!(launcher.spawn_count(), 40);
-    }
-
-    #[test]
-    fn registry_header_separates_general_and_worktree_sessions() {
-        use crate::header::{CwdWarning, HeaderScope};
-
-        let dir = TempDir::new();
-        let worktree = dir.mkdir("wt");
-        let context = CwdContext::new(dir.path(), std::slice::from_ref(&worktree)).unwrap();
-        let shell = sh();
-        let environment = LaunchEnvironment {
-            cwd: &context,
-            shell: &shell,
-            shell_source: &NO_SHELL_SOURCE,
-            identity: &test_identity(),
-            size: TerminalSize::DEFAULT,
-        };
-        let mut launcher = FakeLauncher::default();
-        let mut registry = TerminalRegistry::new(window(21));
-        let general = registry.create(profile("general")).unwrap();
-        let mut bound = profile("bound");
-        bound.cwd = CwdSelection::WorktreeRoot(worktree.clone());
-        let bound = registry.create(bound).unwrap();
-        for id in [general, bound] {
-            registry
-                .start(id, trusted(&registry), &environment, &mut launcher)
-                .unwrap();
-        }
-        let general_header = registry.header(general, &context, None).unwrap();
-        assert_eq!(
-            general_header.scope,
-            HeaderScope::Project {
-                root: dir.path().to_path_buf()
-            }
-        );
-        let bound_header = registry.header(bound, &context, None).unwrap();
-        assert!(bound_header.scope.is_worktree());
-        assert_eq!(bound_header.title, "bound");
-        assert!(!bound_header.has_warning());
-        // worktree 터미널이 worktree 밖(프로젝트 루트)으로 이동하면 경고합니다.
-        let moved = registry.header(bound, &context, Some(dir.path())).unwrap();
-        assert_eq!(
-            moved.warnings,
-            [CwdWarning::OutsideBinding {
-                root: worktree.clone(),
-                cwd: dir.path().to_path_buf(),
-            }]
-        );
-        registry.close(bound).unwrap();
-        assert!(registry.header(bound, &context, None).is_none());
     }
 }

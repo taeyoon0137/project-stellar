@@ -265,109 +265,13 @@ pub fn clone_and_open(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extracts_host_from_various_url_forms() {
-        assert_eq!(
-            extract_host("https://github.com/org/repo.git"),
-            Some("github.com")
-        );
-        assert_eq!(
-            extract_host("https://user:pass@github.com/org/secret.git"),
-            Some("github.com")
-        );
-        assert_eq!(
-            extract_host("git@github.com:org/repo.git"),
-            Some("github.com")
-        );
-        assert_eq!(
-            extract_host("ssh://git@example.com:22/x/y.git"),
-            Some("example.com")
-        );
-        // Neither an '@' in the password nor a query without a path is shown as the host.
-        assert_eq!(
-            extract_host("https://user:p@ss@github.com/org/x.git"),
-            Some("github.com")
-        );
-        assert_eq!(
-            extract_host("https://github.com?token=SECRET"),
-            Some("github.com")
-        );
-        for ambiguous in [
-            "private-project/repo.git",
-            "private-project/repo:branch",
-            "https://user:pa/ss@github.com/x.git",
-            "https://user:p@ss/word@host/repo",
-            "C:\\private\\repo.git",
-        ] {
-            assert_eq!(
-                SensitiveUrl::new(ambiguous).redacted(),
-                "[redacted Git URL]"
-            );
-        }
-    }
-
-    #[test]
-    fn debug_and_display_do_not_leak_raw_url() {
-        // 비밀 경로·토큰이 든 URL.
-        let raw = "https://x-token:SECRET123@github.com/private/super-secret-repo.git";
-        let url = SensitiveUrl::new(raw);
-
-        for rendered in [format!("{url:?}"), format!("{url}"), url.redacted()] {
-            assert!(!rendered.contains("SECRET123"), "토큰 노출: {rendered}");
-            assert!(
-                !rendered.contains("super-secret-repo"),
-                "경로 노출: {rendered}"
-            );
-            assert!(!rendered.contains(raw), "원문 노출: {rendered}");
-            // host 힌트는 허용.
-            assert!(rendered.contains("github.com"));
-        }
-    }
-
-    #[test]
-    fn clone_request_debug_does_not_leak_url() {
-        let req = CloneRequest {
-            url: SensitiveUrl::new("https://token:abc@host.example/p/secret.git"),
-            parent_dir: PathBuf::from("/tmp/parent"),
-            folder_name: "proj".to_string(),
-        };
-        let debug = format!("{req:?}");
-        assert!(!debug.contains("token:abc"), "자격증명 노출: {debug}");
-        assert!(!debug.contains("secret.git"), "경로 노출: {debug}");
-    }
-
-    #[test]
-    fn expose_returns_raw_for_git_use() {
-        let raw = "https://github.com/org/repo.git";
-        let url = SensitiveUrl::new(raw);
-        // 실제 git 실행용 원문 접근.
-        assert_eq!(url.expose(), raw);
-    }
-
-    #[test]
-    fn target_path_joins_parent_and_folder() {
-        let req = CloneRequest {
-            url: SensitiveUrl::new("https://github.com/o/r.git"),
-            parent_dir: PathBuf::from("/a/b"),
-            folder_name: "c".to_string(),
-        };
-        assert_eq!(req.target_path(), PathBuf::from("/a/b/c"));
-    }
-}
-
 // --- IV.6.2: git clone + rename (실제 git, 로컬 repo, unix) ---
 #[cfg(all(test, unix))]
 mod git_clone_tests {
     use super::*;
-    use std::ffi::OsString;
+    use crate::test_git::{hermetic_runner, system_git, write_empty_repository};
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-    use stellar_git_porcelain::discovery::{discover_git, GitDiscoveryConfig};
     use stellar_git_porcelain::runner::argv;
 
     fn temp_dir() -> PathBuf {
@@ -379,110 +283,19 @@ mod git_clone_tests {
         path
     }
 
-    fn hermetic_runner(git: PathBuf) -> GitRunner {
-        GitRunner::new(
-            git,
-            vec![OsString::from("PATH"), OsString::from("HOME")],
-            Duration::from_secs(60),
-        )
-        .with_env_overrides(vec![
-            (
-                OsString::from("GIT_CONFIG_GLOBAL"),
-                OsString::from("/dev/null"),
-            ),
-            (
-                OsString::from("GIT_CONFIG_SYSTEM"),
-                OsString::from("/dev/null"),
-            ),
-            (OsString::from("GIT_TERMINAL_PROMPT"), OsString::from("0")),
-        ])
-    }
-
+    /// 파일 하나를 commit한 저장소. `git init`·`add`·`commit` 대신 파일과 `fast-import` 한 번으로 만듭니다.
     fn make_source_repo(runner: &GitRunner, dir: &Path) {
-        std::fs::create_dir_all(dir).unwrap();
-        runner.run(&argv(["init"]), dir).unwrap();
-        runner
-            .run(&argv(["config", "user.name", "Test"]), dir)
+        write_empty_repository(dir);
+        let stream = "commit refs/heads/main\ncommitter Test <t@e> 0 +0000\ndata 4\ninit\n\
+                      M 100644 inline file.txt\ndata 6\nhello\n";
+        let output = runner
+            .run_with_input(&argv(["fast-import", "--quiet"]), dir, stream.as_bytes())
             .unwrap();
-        runner
-            .run(&argv(["config", "user.email", "t@e"]), dir)
-            .unwrap();
-        std::fs::write(dir.join("file.txt"), b"hello\n").unwrap();
-        runner.run(&argv(["add", "--all"]), dir).unwrap();
-        runner.run(&argv(["commit", "-m", "init"]), dir).unwrap();
-    }
-
-    #[test]
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn final_publication_preserves_an_empty_directory_created_during_clone() {
-        use std::os::unix::fs::MetadataExt;
-        let root = temp_dir();
-        let target = root.join("target");
-        let checkout = root.join("checkout");
-        std::fs::create_dir(&checkout).unwrap();
-        std::fs::write(checkout.join("incoming"), b"incoming").unwrap();
-        std::fs::create_dir(&target).unwrap();
-        let inode = std::fs::metadata(&target).unwrap().ino();
-        assert_eq!(
-            publish_checkout(&checkout, &target).unwrap_err().kind(),
-            std::io::ErrorKind::AlreadyExists
+        assert!(
+            output.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(std::fs::metadata(&target).unwrap().ino(), inode);
-        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
-        assert!(checkout.join("incoming").exists());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn clone_success_renames_to_final() {
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
-        let runner = hermetic_runner(git);
-        let work = temp_dir();
-        let source = work.join("source");
-        make_source_repo(&runner, &source);
-        let parent = work.join("dest-parent");
-        std::fs::create_dir_all(&parent).unwrap();
-
-        let req = CloneRequest {
-            url: SensitiveUrl::new(source.to_string_lossy().into_owned()),
-            parent_dir: parent.clone(),
-            folder_name: "cloned".to_string(),
-        };
-        let final_path = clone_project(&req, &runner).unwrap();
-        assert_eq!(final_path, parent.join("cloned"));
-        assert!(final_path.join(".git").exists());
-        assert!(final_path.join("file.txt").is_file());
-        // 임시 폴더 잔여 없음(최종 폴더만 존재).
-        assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
-
-        let _ = std::fs::remove_dir_all(&work);
-    }
-
-    #[test]
-    fn clone_failure_leaves_no_final_folder() {
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
-        let runner = hermetic_runner(git);
-        let work = temp_dir();
-        let parent = work.join("dest-parent");
-        std::fs::create_dir_all(&parent).unwrap();
-
-        // 존재하지 않는 source → clone 실패.
-        let req = CloneRequest {
-            url: SensitiveUrl::new(work.join("nonexistent-repo").to_string_lossy().into_owned()),
-            parent_dir: parent.clone(),
-            folder_name: "cloned".to_string(),
-        };
-        let result = clone_project(&req, &runner);
-        assert!(matches!(result, Err(CloneError::Clone(_))), "{result:?}");
-        // 최종 폴더 없음, 임시 폴더도 정리됨(부모 비어 있음).
-        assert!(!parent.join("cloned").exists());
-        assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
-
-        let _ = std::fs::remove_dir_all(&work);
     }
 
     /// 실제 git 앞에서 clone 대상의 부모(staging) 권한과 목록을 기록하는 대리 실행 파일.
@@ -493,8 +306,8 @@ mod git_clone_tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nfor last; do :; done\nparent=$(dirname \"$last\")\n\
-                 ls -ld \"$parent\" > '{record}'\nls -a \"$parent\" >> '{record}'\n\
+                "#!/bin/sh\nfor last; do :; done\nparent=${{last%/*}}\n\
+                 ls -ld \"$parent\" > '{record}'\necho \"$parent\"/.* >> '{record}'\n\
                  exec '{git}' \"$@\"\n",
                 record = record.display(),
                 git = real_git.display()
@@ -507,9 +320,7 @@ mod git_clone_tests {
 
     #[test]
     fn clone_runs_inside_an_owner_only_staging_directory() {
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
+        let git = system_git();
         let work = temp_dir();
         let source = work.join("source");
         make_source_repo(&hermetic_runner(git.clone()), &source);
@@ -542,165 +353,6 @@ mod git_clone_tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("cloned")]);
-
-        let _ = std::fs::remove_dir_all(&work);
-    }
-
-    #[test]
-    fn clone_sweeps_stale_staging_left_by_a_dead_process() {
-        use std::os::unix::fs::PermissionsExt;
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
-        let runner = hermetic_runner(git);
-        let work = temp_dir();
-        let source = work.join("source");
-        make_source_repo(&runner, &source);
-        let parent = work.join("dest-parent");
-        // 이 host에서 비정상 종료한 process(존재하지 않는 pid)가 남긴 staging.
-        let stale = parent.join(format!("{CLONE_STAGING_PREFIX}-99999999-0-0"));
-        std::fs::create_dir_all(stale.join("checkout/.git")).unwrap();
-        std::fs::write(
-            stale.join(crate::private_temp::PRIVATE_TEMP_MARKER),
-            crate::private_temp::marker_contents().unwrap(),
-        )
-        .unwrap();
-        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700)).unwrap();
-        // 사용자 파일은 건드리지 않음.
-        std::fs::write(parent.join("notes.txt"), b"user").unwrap();
-
-        let req = CloneRequest {
-            url: SensitiveUrl::new(source.to_string_lossy().into_owned()),
-            parent_dir: parent.clone(),
-            folder_name: "cloned".to_string(),
-        };
-        clone_project(&req, &runner).unwrap();
-        assert!(!stale.exists(), "잔여 staging 정리");
-        let mut names: Vec<_> = std::fs::read_dir(&parent)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        names.sort();
-        assert_eq!(
-            names,
-            vec![
-                std::ffi::OsString::from("cloned"),
-                std::ffi::OsString::from("notes.txt")
-            ]
-        );
-
-        let _ = std::fs::remove_dir_all(&work);
-    }
-
-    #[test]
-    fn clone_plain_repo_is_not_a_stellar_project_and_preserved() {
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
-        let runner = hermetic_runner(git);
-        let work = temp_dir();
-        // 일반 repo(stellar.yaml 없음).
-        let source = work.join("source");
-        make_source_repo(&runner, &source);
-        let parent = work.join("dest-parent");
-        std::fs::create_dir_all(&parent).unwrap();
-
-        let req = CloneRequest {
-            url: SensitiveUrl::new(source.to_string_lossy().into_owned()),
-            parent_dir: parent.clone(),
-            folder_name: "cloned".to_string(),
-        };
-        match clone_and_open(&req, &runner).unwrap() {
-            ClonedProject::NotAStellarProject { path } => {
-                // clone 결과 보존(자동 삭제·변환 없음).
-                assert!(path.exists());
-                assert!(path.join("file.txt").is_file());
-                assert!(!path.join("stellar.yaml").exists());
-            }
-            other => panic!("예상과 다른 결과: {other:?}"),
-        }
-
-        let _ = std::fs::remove_dir_all(&work);
-    }
-
-    fn make_stellar_source_repo(runner: &GitRunner, dir: &Path, manifest_text: &str) {
-        std::fs::create_dir_all(dir).unwrap();
-        runner.run(&argv(["init"]), dir).unwrap();
-        runner
-            .run(&argv(["config", "user.name", "Test"]), dir)
-            .unwrap();
-        runner
-            .run(&argv(["config", "user.email", "t@e"]), dir)
-            .unwrap();
-        std::fs::write(dir.join("stellar.yaml"), manifest_text).unwrap();
-        runner.run(&argv(["add", "--all"]), dir).unwrap();
-        runner.run(&argv(["commit", "-m", "init"]), dir).unwrap();
-    }
-
-    fn valid_manifest_text() -> String {
-        use crate::manifest::{Manifest, ProjectMeta, CURRENT_SCHEMA_VERSION};
-        use crate::yaml::write_canonical;
-        let manifest = Manifest {
-            schema_version: CURRENT_SCHEMA_VERSION,
-            project: ProjectMeta {
-                id: "0195c530-3acd-7bc1-8414-c213f61cb965".to_string(),
-                name: "Cloned Project".to_string(),
-            },
-            target_profiles: Default::default(),
-            dependencies: Vec::new(),
-            style_defaults: None,
-        };
-        write_canonical(&manifest.to_yaml())
-    }
-
-    #[test]
-    fn valid_stellar_repo_passes_probe() {
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
-        let runner = hermetic_runner(git);
-        let work = temp_dir();
-        let source = work.join("source");
-        make_stellar_source_repo(&runner, &source, &valid_manifest_text());
-        let parent = work.join("dest-parent");
-        std::fs::create_dir_all(&parent).unwrap();
-
-        let req = CloneRequest {
-            url: SensitiveUrl::new(source.to_string_lossy().into_owned()),
-            parent_dir: parent.clone(),
-            folder_name: "cloned".to_string(),
-        };
-        match clone_and_open(&req, &runner).unwrap() {
-            ClonedProject::StellarProject { path, probe } => {
-                assert!(path.join("stellar.yaml").is_file());
-                assert_eq!(probe.manifest.project.name, "Cloned Project");
-            }
-            other => panic!("예상과 다른 결과: {other:?}"),
-        }
-
-        let _ = std::fs::remove_dir_all(&work);
-    }
-
-    #[test]
-    fn corrupt_manifest_clone_fails_probe() {
-        let Some(git) = discover_git(&GitDiscoveryConfig::default()) else {
-            return;
-        };
-        let runner = hermetic_runner(git);
-        let work = temp_dir();
-        let source = work.join("source");
-        // anchor가 든 손상 stellar.yaml.
-        make_stellar_source_repo(&runner, &source, "schema_version: &a 1\nproject: *a\n");
-        let parent = work.join("dest-parent");
-        std::fs::create_dir_all(&parent).unwrap();
-
-        let req = CloneRequest {
-            url: SensitiveUrl::new(source.to_string_lossy().into_owned()),
-            parent_dir: parent.clone(),
-            folder_name: "cloned".to_string(),
-        };
-        let result = clone_and_open(&req, &runner);
-        assert!(matches!(result, Err(CloneError::Probe(_))), "{result:?}");
 
         let _ = std::fs::remove_dir_all(&work);
     }

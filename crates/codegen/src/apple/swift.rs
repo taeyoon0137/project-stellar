@@ -115,19 +115,3 @@ pub fn number(value: f32) -> String {
 pub fn identifiers<'a>(names: impl IntoIterator<Item = &'a str>, fallback: &str) -> Vec<String> {
     unique_identifiers(names, fallback, RESERVED)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn literals_escape_quotes_backslashes_and_controls() {
-        assert_eq!(string_literal("a\"b\\c"), "\"a\\\"b\\\\c\"");
-        assert_eq!(string_literal("줄\n바꿈\u{1}"), "\"줄\\n바꿈\\u{1}\"");
-        assert_eq!(number(0.5), "0.5");
-        assert_eq!(
-            identifiers(["default", "a b"], "state"),
-            vec!["default_2", "a_b"]
-        );
-    }
-}

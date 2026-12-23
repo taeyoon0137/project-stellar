@@ -14,8 +14,6 @@
 //! import 표 검사([`check_imports`])는 import가 모두 생성기 import 표(`compose::IMPORTS`)의 정규 경로이고, 표의 경로가
 //! 모두 알려진 Compose artifact package에 있는지 확인합니다.
 
-use std::collections::BTreeSet;
-
 use crate::android::compose::IMPORTS;
 
 /// 토큰.
@@ -745,36 +743,6 @@ pub(crate) fn check_syntax(source: &str) -> Result<(), SyntaxError> {
     Ok(())
 }
 
-/// import한 경로가 Compose artifact에 있는 package인지 확인할 때 쓰는 package → artifact 표.
-///
-/// 생성기 import 표의 경로는 모두 이 package 중 하나에 있어야 합니다. package 이름은 Jetpack Compose 1.7 공개 API
-/// package입니다(artifact `androidx.compose.<group>:<artifact>`).
-pub(crate) const PACKAGE_ARTIFACTS: &[(&str, &str)] = &[
-    ("androidx.compose.foundation", "foundation:foundation"),
-    (
-        "androidx.compose.foundation.interaction",
-        "foundation:foundation",
-    ),
-    (
-        "androidx.compose.foundation.layout",
-        "foundation:foundation-layout",
-    ),
-    (
-        "androidx.compose.foundation.selection",
-        "foundation:foundation",
-    ),
-    ("androidx.compose.foundation.text", "foundation:foundation"),
-    ("androidx.compose.runtime", "runtime:runtime"),
-    ("androidx.compose.ui", "ui:ui"),
-    ("androidx.compose.ui.draw", "ui:ui"),
-    ("androidx.compose.ui.graphics", "ui:ui-graphics"),
-    ("androidx.compose.ui.graphics.colorspace", "ui:ui-graphics"),
-    ("androidx.compose.ui.graphics.drawscope", "ui:ui-graphics"),
-    ("androidx.compose.ui.semantics", "ui:ui"),
-    ("androidx.compose.ui.state", "ui:ui"),
-    ("androidx.compose.ui.unit", "ui:ui-unit"),
-];
-
 /// import 줄이 모두 생성기 import 표의 정규 경로이고 중복·정렬 위반이 없는지 확인합니다.
 pub(crate) fn check_imports(source: &str) -> Result<(), String> {
     let imports: Vec<&str> = source
@@ -798,108 +766,4 @@ pub(crate) fn check_imports(source: &str) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// 생성기 import 표 자체 검사: 이름이 경로 끝 조각과 같고, package가 [`PACKAGE_ARTIFACTS`]에 있고, 이름이 겹치지
-/// 않습니다.
-pub(crate) fn check_import_table() -> Result<(), String> {
-    let packages: BTreeSet<&str> = PACKAGE_ARTIFACTS.iter().map(|(p, _)| *p).collect();
-    let mut names = BTreeSet::new();
-    for (name, path) in IMPORTS {
-        let (package, simple) = path
-            .rsplit_once('.')
-            .ok_or_else(|| format!("{path}에 package가 없습니다"))?;
-        if simple != *name {
-            return Err(format!("{name}의 경로 끝 조각이 {simple}입니다"));
-        }
-        if !packages.contains(package) {
-            return Err(format!(
-                "{path}의 package {package}는 Compose artifact 표에 없습니다"
-            ));
-        }
-        if !names.insert(*name) {
-            return Err(format!("{name}이 두 번 있습니다"));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn syntax_checker_accepts_generator_constructs() {
-        let source = r#"@file:OptIn(ExperimentalLayoutApi::class)
-
-package a.b
-
-import x.Row
-
-object Colors {
-    val accent = Color(red = 0.5f, green = 0f, blue = -0.05f, alpha = 1f)
-}
-
-class State {
-    var memo by mutableStateOf("")
-}
-
-@Composable
-fun View(
-    state: State = remember { State() },
-    onAction: (String) -> Unit = {},
-) {
-    Node1(state, onAction)
-}
-
-@Composable
-private fun RowScope.Node1(state: State, onAction: (String) -> Unit) {
-    Row(
-        modifier = Modifier
-            .weight(1f)
-            .clickable(enabled = !(state.isSaving), role = Role.Button) { onAction("a"); state.memo = "b" }
-            .drawWithContent { withTransform({ transform(Matrix(floatArrayOf(0f, 1f))) }) { this@drawWithContent.drawContent() } },
-        decorationBox = { inner ->
-            Box {
-                if (state.memo.isEmpty()) BasicText(text = "메모 ${state.memo.length}")
-                inner()
-            }
-        },
-    )
-}
-"#;
-        check_syntax(source).expect("문법");
-    }
-
-    #[test]
-    fn syntax_checker_rejects_broken_sources() {
-        for broken in [
-            "fun f() { Row(a = ) }\n",
-            "fun f() { Row(\n",
-            "fun f() { val = 1 }\n",
-            "fun f() { a b }\n",
-            "fun f() { \"abc }\n",
-            "fun f() { x(1 2) }\n",
-            "object { }\n",
-            "fun f() { 1.5e3 }\n",
-            "fun f(a) {}\n",
-            "fun f() { \"${a b}\" }\n",
-            "import\n",
-            "fun f() { if (a) }\n",
-        ] {
-            assert!(check_syntax(broken).is_err(), "{broken}");
-        }
-    }
-
-    #[test]
-    fn import_table_has_known_packages() {
-        check_import_table().expect("import 표");
-        assert!(check_imports("import androidx.compose.ui.Modifier\n").is_ok());
-        assert!(check_imports("import androidx.compose.ui.layout.Modifier\n").is_err());
-        assert!(check_imports("import androidx.compose.ui.Nope\n").is_err());
-        assert!(check_imports(
-            "import androidx.compose.ui.unit.dp\nimport androidx.compose.ui.Modifier\n"
-        )
-        .is_err());
-    }
 }

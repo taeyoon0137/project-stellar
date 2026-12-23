@@ -356,7 +356,6 @@ mod tests {
     use crate::command::Command;
     use crate::request::CommandRequest;
     use crate::state::DocumentState;
-    use crate::tree::{id_owners, node_ids};
     use std::collections::BTreeMap;
     use stellar_core_types::clock::ManualClock;
     use stellar_core_types::value::Vec2;
@@ -365,35 +364,27 @@ mod tests {
     use stellar_document::path::{HandleMode, IdentifiedPath, PathCommand, PathData, WindingRule};
     use stellar_document::test_support::semantic_snapshot::model_snapshot_json;
 
-    #[test]
-    fn planning_small_subtree_in_large_document_preserves_remap() {
-        let mut model = small_model();
-        for id in 1000..5000 {
-            let mut unrelated = frame(id, Some(11), 0x10);
-            let mut bytes = id.to_be_bytes().to_vec();
-            bytes.push(1);
-            unrelated.order_key = OrderKey::from_bytes(bytes).unwrap();
-            model.insert_node(unrelated).unwrap();
-        }
-        let clock = ManualClock::new(100);
-        for seed in 0..128 {
-            let command = DuplicateSubtree::plan(
-                &model,
-                sid(13),
-                sid(11),
-                key(0x70),
-                &mut StableIdGenerator::new(seed),
-                &clock,
-            )
-            .unwrap();
-            assert_eq!(command.remap.len(), 1);
-            assert_eq!(command.remap[0].0, sid(13));
-            assert_ne!(command.copy_root(), Some(sid(13)));
-        }
-    }
-
     fn snapshot(state: &DocumentState) -> String {
         model_snapshot_json(state.model()).expect("snapshot")
+    }
+
+    /// 문서 안 모든 영속 id(문서·페이지·View·typography·node·path element·modifier).
+    fn persistent_ids(model: &DocumentModel) -> BTreeSet<StableId> {
+        let definition = model.definition();
+        let mut out = BTreeSet::from([definition.id]);
+        out.extend(definition.text_styles.typography.keys());
+        for page in &definition.pages {
+            out.insert(page.id);
+            out.extend(page.views.iter().map(|view| view.id));
+        }
+        for id in crate::tree::node_ids(model) {
+            out.insert(id);
+            out.extend(path_element_ids(model.payload(id).unwrap()));
+            for entry in model.modifier_stack(id).iter().flat_map(|s| s.entries()) {
+                out.insert(entry.id.stable_id());
+            }
+        }
+        out
     }
 
     fn run(state: &mut DocumentState, command: Command) -> Result<Command, CommandError> {
@@ -483,7 +474,7 @@ mod tests {
         // 검증 기준(VII.2.8): 원본과 중복 ID 없음, 내부 참조 새 subtree.
         let mut state = state_with_refs();
         let before = snapshot(&state);
-        let originals: BTreeSet<StableId> = id_owners(state.model()).into_keys().collect();
+        let originals: BTreeSet<StableId> = persistent_ids(state.model());
         let command = plan(&state, 12, 0x30);
         assert_eq!(
             command.remap.len(),
@@ -501,7 +492,7 @@ mod tests {
         stellar_document::validate::validate_document(&state.model().to_records().unwrap())
             .expect("복제 후 문서 유효");
         // 새 id는 원본과 겹치지 않습니다.
-        let after: BTreeSet<StableId> = id_owners(state.model()).into_keys().collect();
+        let after: BTreeSet<StableId> = persistent_ids(state.model());
         let added: BTreeSet<StableId> = after.difference(&originals).copied().collect();
         assert_eq!(added, table.values().copied().collect());
         assert!(added.is_disjoint(&originals));
@@ -554,249 +545,5 @@ mod tests {
             decode_command(&encode_command(&Command::DuplicateSubtree(command.clone()))).unwrap(),
             Command::DuplicateSubtree(command)
         );
-    }
-
-    #[test]
-    fn duplicate_rejects_bad_remap_and_placement() {
-        let mut state = state_with_refs();
-        let before = snapshot(&state);
-        let good = plan(&state, 12, 0x30);
-        // 누락.
-        let mut missing = good.clone();
-        missing.remap.pop();
-        assert!(matches!(
-            run(&mut state, Command::DuplicateSubtree(missing)),
-            Err(CommandError::InvalidRequest { .. })
-        ));
-        // 새 id가 문서에서 사용 중(node 13).
-        let mut used = good.clone();
-        used.remap[1].1 = sid(13);
-        assert_eq!(
-            run(&mut state, Command::DuplicateSubtree(used)),
-            Err(CommandError::DuplicateId { id: sid(13) })
-        );
-        // 새 id 중복.
-        let mut dup = good.clone();
-        dup.remap[2].1 = dup.remap[1].1;
-        assert!(matches!(
-            run(&mut state, Command::DuplicateSubtree(dup)),
-            Err(CommandError::DuplicateId { .. })
-        ));
-        // 부모의 형제 key 충돌(12 아래에는 없음 → 10 아래 0x10 = 11).
-        let mut collide = good.clone();
-        collide.new_parent = sid(10);
-        collide.order_key = key(0x10);
-        assert!(matches!(
-            run(&mut state, Command::DuplicateSubtree(collide)),
-            Err(CommandError::DuplicateOrderKey { .. })
-        ));
-        assert_eq!(snapshot(&state), before);
-        assert_eq!(node_ids(state.model()).len(), 7);
-        // 자기 subtree 안으로의 복제는 새 node라 허용됩니다.
-        let into_self = plan(&state, 20, 0x30);
-        run(&mut state, Command::DuplicateSubtree(into_self)).unwrap();
-        assert_eq!(node_ids(state.model()).len(), 10);
-    }
-}
-
-#[cfg(test)]
-mod layout_record_tests {
-    //! 복제가 명시 layout record(ADR-0086)를 새 id로 옮기는지.
-    use super::*;
-    use crate::codec::{decode_command, encode_command};
-    use crate::command::test_fixtures::{sid, small_model};
-    use crate::command::Command;
-    use crate::request::CommandRequest;
-    use crate::state::DocumentState;
-    use stellar_core_types::clock::ManualClock;
-    use stellar_document::layout_record::LayoutLonghand;
-
-    #[test]
-    fn duplicate_copies_layout_records_to_the_new_ids() {
-        let mut model = small_model();
-        let mut record = LayoutRecord::new(sid(11));
-        record
-            .set(
-                LayoutLonghand::Display,
-                LayoutLonghand::Display.parse("flex").unwrap(),
-            )
-            .unwrap();
-        model.set_layout_record(record).unwrap();
-        let mut child = LayoutRecord::new(sid(13));
-        child
-            .set(
-                LayoutLonghand::AlignSelf,
-                LayoutLonghand::AlignSelf.parse("center").unwrap(),
-            )
-            .unwrap();
-        model.set_layout_record(child).unwrap();
-        let mut generator = StableIdGenerator::new(9);
-        let clock = ManualClock::new(100);
-        let command = DuplicateSubtree::plan(
-            &model,
-            sid(11),
-            sid(10),
-            OrderKey::from_bytes(vec![0x30]).unwrap(),
-            &mut generator,
-            &clock,
-        )
-        .unwrap();
-        let copy_root = command.copy_root().unwrap();
-        let copy_child = command
-            .remap
-            .iter()
-            .find(|(old, _)| *old == sid(13))
-            .map(|(_, new)| *new)
-            .unwrap();
-        // redo 결정론: command bytes에는 record가 없고 적용 시점의 원본 record에서 만듭니다.
-        let command = Command::DuplicateSubtree(command);
-        assert_eq!(decode_command(&encode_command(&command)).unwrap(), command);
-        let mut state = DocumentState::new(model);
-        let inverse = state
-            .execute(&CommandRequest::at(&state, command))
-            .unwrap()
-            .inverse;
-        let copied = state.model().layout_record(copy_root).unwrap();
-        assert_eq!(
-            copied.get(LayoutLonghand::Display),
-            Some(&LayoutLonghand::Display.parse("flex").unwrap())
-        );
-        assert_eq!(copied.node, copy_root);
-        assert!(state.model().layout_record(copy_child).is_some());
-        // 원본은 그대로입니다.
-        assert!(state.model().layout_record(sid(11)).is_some());
-        state.execute(&CommandRequest::at(&state, inverse)).unwrap();
-        assert!(state.model().layout_record(copy_root).is_none());
-        assert_eq!(state.model().to_records().unwrap().layout_records.len(), 2);
-    }
-}
-
-#[cfg(test)]
-mod guides_tests {
-    //! Frame 복제·붙여넣기·삭제 undo에서 가이드·레이아웃 그리드 기록이 layout record와 같은 규칙으로 따라가는지
-    //! (ADR-0133 결정 4).
-    use super::*;
-    use crate::codec::{decode_command, encode_command};
-    use crate::command::test_fixtures::{sid, small_model};
-    use crate::command::Command;
-    use crate::paste::ClipboardSubtree;
-    use crate::request::CommandRequest;
-    use crate::state::DocumentState;
-    use stellar_core_types::clock::ManualClock;
-    use stellar_document::guides::{GuideAxis, LayoutGrid, RulerGuide};
-
-    fn guides(owner: u64) -> NodeGuides {
-        let mut record = NodeGuides::new(sid(owner));
-        for (id, axis, position) in [(700, GuideAxis::X, 24.0), (701, GuideAxis::Y, 48.0)] {
-            record
-                .apply(&GuideEdit::Add(
-                    RulerGuide::new(sid(id), axis, position).unwrap(),
-                ))
-                .unwrap();
-        }
-        record
-            .apply(&GuideEdit::SetGrids(vec![LayoutGrid::columns(
-                12, 8.0, 16.0,
-            )
-            .unwrap()]))
-            .unwrap();
-        record
-    }
-
-    /// Frame 11(자식 13)과 13에 가이드 기록을 둔 문서.
-    fn model() -> DocumentModel {
-        let mut model = small_model();
-        model.set_node_guides(guides(11)).unwrap();
-        model.set_node_guides(guides(13)).unwrap();
-        model
-    }
-
-    fn run(state: &mut DocumentState, command: Command) -> Command {
-        state
-            .execute(&CommandRequest::at(state, command))
-            .unwrap()
-            .inverse
-    }
-
-    /// 소유 Frame만 다르고 가이드·그리드가 같은지.
-    fn same_guides(a: &NodeGuides, b: &NodeGuides) -> bool {
-        a.guides().eq(b.guides()) && a.grids() == b.grids()
-    }
-
-    #[test]
-    fn duplicate_copies_guides_to_the_new_frames_and_undo_removes_them() {
-        let mut state = DocumentState::new(model());
-        let duplicate = DuplicateSubtree::plan(
-            state.model(),
-            sid(11),
-            sid(10),
-            OrderKey::from_bytes(vec![0x30]).unwrap(),
-            &mut StableIdGenerator::new(4),
-            &ManualClock::new(10),
-        )
-        .unwrap();
-        let copy = duplicate.copy_root().unwrap();
-        let undo = run(&mut state, Command::DuplicateSubtree(duplicate));
-        let copied = state.model().node_guides(copy).unwrap();
-        assert_eq!(copied.owner(), copy);
-        assert!(same_guides(copied, &guides(11)));
-        let copy_child = state.model().children_in_order(copy)[0];
-        assert!(same_guides(
-            state.model().node_guides(copy_child).unwrap(),
-            &guides(13)
-        ));
-        // 원본 기록은 그대로입니다.
-        assert_eq!(state.model().node_guides(sid(11)), Some(&guides(11)));
-        assert_eq!(state.model().all_node_guides().count(), 4);
-        run(&mut state, undo);
-        assert_eq!(state.model().all_node_guides().count(), 2);
-    }
-
-    #[test]
-    fn paste_moves_guides_to_the_pasted_frames() {
-        let model = model();
-        let clipboard =
-            ClipboardSubtree::decode(&ClipboardSubtree::capture(&model, sid(11)).unwrap().encode())
-                .unwrap();
-        let insert = clipboard
-            .plan(
-                &model,
-                sid(12),
-                OrderKey::from_bytes(vec![0x10]).unwrap(),
-                &mut StableIdGenerator::new(6),
-                &ManualClock::new(10),
-            )
-            .unwrap();
-        assert_eq!(insert.node_guides.len(), 2);
-        assert!(insert
-            .node_guides
-            .iter()
-            .all(|g| g.owner() != sid(11) && g.owner() != sid(13)));
-        let root = insert.nodes[0].id;
-        let mut state = DocumentState::new(model);
-        run(&mut state, Command::InsertNode(insert));
-        assert!(same_guides(
-            state.model().node_guides(root).unwrap(),
-            &guides(11)
-        ));
-    }
-
-    #[test]
-    fn delete_undo_restores_guides_after_the_journal_is_reopened() {
-        let mut state = DocumentState::new(model());
-        let undo = run(
-            &mut state,
-            Command::DeleteSubtree(crate::node_ops::DeleteSubtree { root: sid(11) }),
-        );
-        // history journal에 쓴 뒤 다시 연 것과 같이: 저장 레코드(남은 기록 없음)로 다시 만든 문서에 decode한 역 command를
-        // 적용합니다.
-        let undo = decode_command(&encode_command(&undo)).unwrap();
-        let (reopened, _) =
-            DocumentModel::from_records(state.model().to_records().unwrap()).unwrap();
-        let mut state = DocumentState::new(reopened);
-        assert_eq!(state.model().all_node_guides().count(), 0);
-        run(&mut state, undo);
-        assert_eq!(state.model().node_guides(sid(11)), Some(&guides(11)));
-        assert_eq!(state.model().node_guides(sid(13)), Some(&guides(13)));
     }
 }

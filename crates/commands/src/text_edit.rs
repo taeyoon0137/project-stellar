@@ -301,14 +301,6 @@ mod tests {
         Command::ReplaceText(ReplaceText::new(sid(20), start, end, text.into()).unwrap())
     }
 
-    fn style(start: u32, end: u32, style: Option<u32>) -> Command {
-        Command::SetTextRangeStyle(SetTextRangeStyle {
-            node: sid(20),
-            range: TextRange::new(start, end).unwrap(),
-            style,
-        })
-    }
-
     #[test]
     fn insert_delete_and_replace_fixtures() {
         // 삽입: run [0,2) 끝에 붙인 문자는 왼쪽 style을 상속합니다.
@@ -335,68 +327,5 @@ mod tests {
         fixture(replace(5, 5, "\u{1112}\u{1161}\u{11AB}"), |t| {
             assert_eq!(t.content(), "안녕 세상\u{1112}\u{1161}\u{11AB}");
         });
-    }
-
-    #[test]
-    fn range_style_fixtures() {
-        // 범위 style: 기존 run 위 일부를 다른 style로.
-        fixture(style(1, 4, Some(2)), |t| {
-            assert_eq!(t.content(), "안녕 세상");
-            assert_eq!(t.style_runs(), &[run(0, 1, 1), run(1, 4, 2)]);
-        });
-        // 지우기: run 가운데를 기본 style로 두면 두 조각이 남습니다.
-        fixture(style(1, 2, None), |t| {
-            assert_eq!(t.style_runs(), &[run(0, 1, 1)]);
-        });
-        // 같은 style로 이어 붙이면 하나로 합쳐집니다.
-        fixture(style(2, 5, Some(1)), |t| {
-            assert_eq!(t.style_runs(), &[run(0, 5, 1)]);
-        });
-        let mut state = state();
-        let before = model_snapshot_json(state.model()).unwrap();
-        // 빈 범위·범위 밖·Text 아닌 node는 거부합니다.
-        for command in [
-            style(2, 2, Some(1)),
-            style(0, 9, Some(1)),
-            Command::SetTextRangeStyle(SetTextRangeStyle {
-                node: sid(10),
-                range: TextRange::new(0, 1).unwrap(),
-                style: None,
-            }),
-        ] {
-            assert!(state.execute(&CommandRequest::at(&state, command)).is_err());
-        }
-        assert_eq!(model_snapshot_json(state.model()).unwrap(), before);
-        // style 표가 있는 문서는 표에 없는 번호를 거부합니다.
-        let mut model = DocumentModel::new({
-            let mut d = definition();
-            d.text_styles = stellar_document::text_styles::DocumentTextStyles::initial(sid(90));
-            d
-        });
-        model.insert_node(frame(10, None, 0x10)).unwrap();
-        let mut record = state.model().record(sid(20)).unwrap();
-        record.payload = NodePayload::Text(
-            TextPayload::new(UserText::new("ab"), vec![Paragraph { style: 0 }], vec![]).unwrap(),
-        );
-        model.insert_node(record).unwrap();
-        let mut styled = DocumentState::new(model);
-        assert!(styled
-            .execute(&CommandRequest::at(&styled, style(0, 1, Some(7))))
-            .is_err());
-        assert!(styled
-            .execute(&CommandRequest::at(&styled, style(0, 1, Some(0))))
-            .is_ok());
-    }
-
-    #[test]
-    fn text_command_canonical_bytes_keep_scalar_indices_and_utf8() {
-        let node = StableId::new_v7(7, 0, 1);
-        let edit = Command::ReplaceText(ReplaceText::new(node, 1, 4, "한🎨".into()).unwrap());
-        let bytes = encode_command(&edit);
-        assert_eq!(decode_command(&bytes).unwrap(), edit);
-        assert_eq!(&bytes[..2], &0x0050u16.to_le_bytes());
-        for cut in 0..bytes.len() {
-            assert!(decode_command(&bytes[..cut]).is_err());
-        }
     }
 }

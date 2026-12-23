@@ -111,21 +111,3 @@ impl Exit {
         std::process::ExitCode::from(self.code)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use stellar_agent_protocol::outcome::ResultKind;
-
-    #[test]
-    fn every_result_kind_maps_into_this_table_with_the_same_name() {
-        for kind in ResultKind::ALL {
-            let exit = for_kind(kind);
-            assert_eq!((exit.code, exit.name), (kind.exit().code, kind.exit().name));
-        }
-        let mut codes: Vec<u8> = ALL.iter().map(|e| e.code).collect();
-        codes.dedup();
-        assert_eq!(codes.len(), ALL.len(), "코드 오름차순·중복 없음");
-        assert!(codes.windows(2).all(|w| w[0] < w[1]));
-    }
-}

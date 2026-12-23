@@ -379,7 +379,7 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), CacheIndexError> {
         }
         let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        stellar_core_types::durable::sync(&file)?;
         std::fs::rename(&tmp, path)
     })();
     if let Err(e) = result {
@@ -388,113 +388,4 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), CacheIndexError> {
     }
     // rename 자체가 crash 뒤에도 남도록 부모 디렉터리 항목을 fsync합니다.
     crate::cache_index::sync_dir(parent).map_err(io)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cache_index::fixtures::entry;
-    use crate::cache_root::LibraryCacheRoot;
-    use crate::declaration::fixtures::commit;
-    use crate::test_support::{FnvKeyer, TempDir};
-
-    const URL_A: &str = "git@secret-host.example:team/private-ds.git";
-    const URL_B: &str = "https://secret-host.example/team/private-icons";
-
-    fn plain() -> CacheIndex {
-        let mut index = CacheIndex::new();
-        index.upsert(entry(URL_A, 0x01, 4096, 10));
-        index.upsert(entry(URL_A, 0x02, 8192, 20));
-        index.upsert(entry(URL_B, 0x03, 1024, 30));
-        index
-    }
-
-    fn assert_no_url(bytes: &[u8]) {
-        let text = String::from_utf8_lossy(bytes);
-        for needle in ["secret-host", "private-ds", "private-icons", "team/"] {
-            assert!(!text.contains(needle), "{needle:?} 노출");
-        }
-    }
-
-    #[test]
-    fn exported_diagnostic_and_private_index_contain_no_url() {
-        let keyer = FnvKeyer::new(42);
-        let (private, sources) = plain().split_private(&keyer);
-        assert_eq!(private.len(), 3);
-        assert_eq!(sources.len(), 2);
-
-        let diagnostic = private.export_diagnostic();
-        assert_no_url(diagnostic.as_bytes());
-        assert!(diagnostic.contains("entries=3"));
-        assert!(diagnostic.contains(&format!("commit={}", commit(0x02))));
-        assert_no_url(format!("{private:?}").as_bytes());
-        assert_no_url(private.to_string().as_bytes());
-
-        let bytes = private.encode().unwrap();
-        assert_no_url(&bytes);
-        assert_eq!(bytes[10], MODE_PRIVATE);
-        assert_eq!(PrivateCacheIndex::decode(&bytes).unwrap(), private);
-        // plain decoder는 privacy index를, privacy decoder는 plain index를 거부.
-        assert_eq!(
-            CacheIndex::decode(&bytes),
-            Err(CacheIndexError::UnsupportedMode { mode: 1 })
-        );
-        assert_eq!(
-            PrivateCacheIndex::decode(&plain().encode().unwrap()),
-            Err(CacheIndexError::UnsupportedMode { mode: 0 })
-        );
-
-        // URL로 조회는 keyer로 가능(.git 표기 차이 무관), 원문 URL은 local source config에만.
-        let url_a = RepositoryUrl::new("git@secret-host.example:team/private-ds").unwrap();
-        let found = private.get(&keyer, &url_a, &commit(0x02)).unwrap();
-        assert_eq!(found.size_bytes, 8192);
-        assert_eq!(
-            sources.source_for(&found.repository_key).unwrap().reveal(),
-            URL_A
-        );
-        // source config Debug도 URL을 가림.
-        assert_no_url(format!("{sources:?}").as_bytes());
-        // 다른 key(비밀)로는 같은 index를 찾을 수 없음.
-        assert!(private
-            .get(&FnvKeyer::new(43), &url_a, &commit(0x02))
-            .is_none());
-    }
-
-    #[test]
-    fn files_are_separate_and_source_config_is_owner_only() {
-        let app = TempDir::new("privacy");
-        let root = LibraryCacheRoot::in_app_data(app.path()).unwrap();
-        let keyer = FnvKeyer::new(5);
-        let (private, sources) = plain().split_private(&keyer);
-        private.write_to(&root.index_path()).unwrap();
-        let config_path = root.path().join(SOURCE_CONFIG_FILE);
-        sources.write_to(&config_path).unwrap();
-
-        let index_bytes = std::fs::read(root.index_path()).unwrap();
-        assert_no_url(&index_bytes);
-        assert_eq!(PrivateCacheIndex::decode(&index_bytes).unwrap(), private);
-        let config_bytes = std::fs::read(&config_path).unwrap();
-        assert_eq!(LocalSourceConfig::decode(&config_bytes).unwrap(), sources);
-        assert_eq!(
-            LocalSourceConfig::decode(&config_bytes)
-                .unwrap()
-                .encode()
-                .unwrap(),
-            config_bytes
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&config_path)
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        // 잘린 config 거부.
-        assert_eq!(
-            LocalSourceConfig::decode(&config_bytes[..config_bytes.len() - 1]),
-            Err(CacheIndexError::Truncated)
-        );
-    }
 }

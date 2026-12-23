@@ -650,7 +650,7 @@ impl IoLoop {
 mod tests {
     use super::*;
     use crate::code_identity::CodeRule;
-    use crate::handshake::{connect, read_line, Message, PROTOCOL_TAG};
+    use crate::handshake::Message;
     use crate::test_support::TempDir;
     use std::io::{Read, Write};
 
@@ -666,102 +666,20 @@ mod tests {
         AppListener::spawn(endpoint, policy).unwrap()
     }
 
-    fn test_io_loop(
-        endpoint: AppEndpoint,
-        policy: PeerPolicy,
-        wake_rx: UnixStream,
-        handshake_timeout: Duration,
-    ) -> (IoLoop, Receiver<ListenerEvent>) {
-        let (tx, events) = mpsc::channel();
-        let io_loop = IoLoop {
-            endpoint,
-            policy,
-            wake_rx,
-            bindings: None,
-            handshake_timeout,
-            tx,
-            thread: std::thread::current().id(),
-            ledger: NonceLedger::new(),
-            pending: Vec::new(),
-            accept_after: None,
-        };
-        (io_loop, events)
+    /// listener를 끝내고, 이미 받은 것 말고는 앱에 전달된 이벤트가 없었는지 확인합니다. drop이 I/O 스레드를 기다리므로
+    /// 그 뒤에 더 올 이벤트는 없습니다.
+    fn assert_no_more_events(mut app: AppListener, context: &str) {
+        let events = std::mem::replace(&mut app.events, mpsc::channel().1);
+        drop(app);
+        match events.try_recv() {
+            Err(mpsc::TryRecvError::Disconnected) => {}
+            other => panic!("{context}: {other:?}"),
+        }
     }
 
-    #[test]
-    fn bind_creates_private_registry_and_cleans_up() {
-        use std::os::unix::fs::MetadataExt;
-        let tmp = TempDir::new();
-        let registry = Registry::at(tmp.path.join("r"), os::current_uid());
-        let endpoint = AppEndpoint::bind(&registry, id(2)).unwrap();
-        let meta = std::fs::metadata(registry.dir()).unwrap();
-        assert_eq!(meta.mode() & 0o7777, 0o700);
-        let path = endpoint.endpoint().socket_path.clone();
-        assert!(std::fs::symlink_metadata(&path)
-            .unwrap()
-            .file_type()
-            .is_socket());
-        assert_eq!(
-            AppEndpoint::bind(&registry, id(2)).unwrap_err(),
-            ListenError::InUse
-        );
-        drop(endpoint);
-        assert!(
-            std::fs::symlink_metadata(&path).is_err(),
-            "drop 시 socket 삭제"
-        );
-        // 잔재(listener 없는 socket 파일)는 지우고 다시 엽니다.
-        let stale = UnixListener::bind(&path).unwrap();
-        drop(stale);
-        assert!(AppEndpoint::bind(&registry, id(2)).is_ok());
-    }
-
-    #[test]
-    fn insecure_registry_is_not_used() {
-        let tmp = TempDir::new();
-        let dir = tmp.path.join("open");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let registry = Registry::at(&dir, os::current_uid());
-        assert!(matches!(
-            AppEndpoint::bind(&registry, id(3)),
-            Err(ListenError::Registry(RegistryError::Insecure { .. }))
-        ));
-    }
-
-    #[test]
-    fn authenticated_bridge_completes_handshake_on_io_thread() {
-        let _turn = crate::test_support::code_check_turn();
-        let tmp = TempDir::new();
-        let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
-        let endpoint = Endpoint {
-            instance: id(1),
-            socket_path: app.socket_path().to_path_buf(),
-        };
-        let session = connect(
-            &endpoint,
-            &PeerPolicy::for_current_process().unwrap(),
-            &mut NonceLedger::new(),
-        )
-        .unwrap();
-        let event = app.events().recv_timeout(WAIT).unwrap();
-        assert_eq!(event.thread(), app.io_thread());
-        assert_ne!(
-            event.thread(),
-            std::thread::current().id(),
-            "호출 스레드 밖"
-        );
-        let ListenerEvent::Connected { connection, .. } = event else {
-            panic!("{event:?}")
-        };
-        assert_eq!(connection.client_nonce(), session.client_nonce());
-        assert_eq!(connection.session_nonce(), session.session_nonce());
-        assert_eq!(connection.peer().euid, os::current_uid());
-    }
-
+    /// 코드 서명 거부는 실제 macOS 서명 검사 한 번으로 확인합니다(사용자 불일치는 그 앞에서 끝남).
     #[test]
     fn fixture_auth_failure_exchanges_no_data() {
-        let _turn = crate::test_support::code_check_turn();
         for (policy, expected) in [
             (
                 PeerPolicy::new(
@@ -780,7 +698,8 @@ mod tests {
             let tmp = TempDir::new();
             let app = listener(&tmp, policy);
             let mut client = UnixStream::connect(app.socket_path()).unwrap();
-            client.set_read_timeout(Some(WAIT)).unwrap();
+            // 앱이 벌써 닫았으면 macOS는 EINVAL을 냅니다. 그때는 아래 읽기가 기다리지 않습니다.
+            let _ = client.set_read_timeout(Some(WAIT));
             // 상대가 먼저 보내도 앱은 인증 전에 읽지 않고, 아무것도 쓰지 않고 닫습니다.
             let _ = client.write_all(
                 Message::Hello {
@@ -812,59 +731,19 @@ mod tests {
                 ) => {}
                 (_, other) => panic!("{expected}: {other:?}"),
             }
-            assert!(
-                app.events()
-                    .recv_timeout(Duration::from_millis(100))
-                    .is_err(),
-                "{expected}: 연결 전달 0"
-            );
+            assert_no_more_events(app, expected);
         }
     }
 
-    #[test]
-    fn reused_client_nonce_is_rejected_after_authentication() {
-        let _turn = crate::test_support::code_check_turn();
-        let tmp = TempDir::new();
-        let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
-        let hello = Message::Hello {
-            client: Nonce::from_bytes([9; 16]),
-        };
-        let mut replies = Vec::new();
-        for _ in 0..2 {
-            let mut stream = UnixStream::connect(app.socket_path()).unwrap();
-            set_timeouts(&stream, WAIT).unwrap();
-            write_message(&mut stream, &hello).unwrap();
-            replies.push(Message::decode(&read_line(&mut stream).unwrap()).unwrap());
-        }
-        assert!(matches!(replies[0], Message::Welcome { .. }));
-        assert_eq!(
-            replies[1],
-            Message::Reject {
-                reason: "nonce-reused".into()
-            }
-        );
-        assert!(matches!(
-            app.events().recv_timeout(WAIT).unwrap(),
-            ListenerEvent::Connected { .. }
-        ));
-        assert!(matches!(
-            app.events().recv_timeout(WAIT).unwrap(),
-            ListenerEvent::HandshakeFailed {
-                error: HandshakeError::NonceReused,
-                ..
-            }
-        ));
+    /// 결합 규칙만 보는 시험의 기준: 사용자 검사는 실제이고 코드 서명은 통과로 둡니다.
+    fn trusted_policy() -> PeerPolicy {
+        PeerPolicy::new(os::current_uid(), CodeRule::Trusted).unwrap()
     }
 
     fn bound_listener(tmp: &TempDir, bindings: Arc<SessionBindings>) -> AppListener {
         let registry = Registry::at(tmp.path.join("r"), os::current_uid());
         let endpoint = AppEndpoint::bind(&registry, id(1)).unwrap();
-        AppListener::spawn_with_bindings(
-            endpoint,
-            PeerPolicy::for_current_process().unwrap(),
-            bindings,
-        )
-        .unwrap()
+        AppListener::spawn_with_bindings(endpoint, trusted_policy(), bindings).unwrap()
     }
 
     fn endpoint_of(app: &AppListener) -> Endpoint {
@@ -876,7 +755,6 @@ mod tests {
 
     #[test]
     fn bound_bridge_is_tied_to_the_issuing_session_only() {
-        let _turn = crate::test_support::code_check_turn();
         // 검증 기준(XIX.1.8): 결합은 token을 만든 세션 하나에만 묶이고, 결합만으로 얻는 권한은 0입니다.
         use crate::binding::{BindingSession, BindingToken};
         use crate::handshake::connect_bound;
@@ -886,7 +764,7 @@ mod tests {
         let a = bindings.issue(BindingSession(10)).unwrap();
         let _b = bindings.issue(BindingSession(20)).unwrap();
         let app = bound_listener(&tmp, Arc::clone(&bindings));
-        let policy = PeerPolicy::for_current_process().unwrap();
+        let policy = trusted_policy();
 
         connect_bound(
             &endpoint_of(&app),
@@ -942,303 +820,6 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        assert!(
-            app.events()
-                .recv_timeout(Duration::from_millis(100))
-                .is_err(),
-            "거부된 결합은 연결 전달 0"
-        );
-    }
-
-    #[test]
-    fn listener_without_bindings_rejects_any_binding() {
-        let _turn = crate::test_support::code_check_turn();
-        use crate::binding::BindingToken;
-        use crate::handshake::connect_bound;
-        let tmp = TempDir::new();
-        let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
-        let token = BindingToken::from_bytes([5; 32]);
-        let error = connect_bound(
-            &endpoint_of(&app),
-            &PeerPolicy::for_current_process().unwrap(),
-            &mut NonceLedger::new(),
-            Some(&token),
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            HandshakeError::Rejected {
-                reason: "binding-rejected".into()
-            }
-        );
-        assert!(matches!(
-            app.events().recv_timeout(WAIT).unwrap(),
-            ListenerEvent::HandshakeFailed {
-                error: HandshakeError::BindingRejected(BindingError::Unsupported),
-                ..
-            }
-        ));
-    }
-
-    /// drop은 깨우기 연결에 의존하지 않습니다: socket 파일이 지워지거나 다른 listener로 바뀌어도
-    /// I/O 스레드가 끝나고 drop이 돌아옵니다(IPC-02).
-    #[test]
-    fn drop_finishes_when_socket_file_was_removed_or_replaced() {
-        let _turn = crate::test_support::code_check_turn();
-        for replace in [false, true] {
-            let tmp = TempDir::new();
-            let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
-            let path = app.socket_path().to_path_buf();
-            std::fs::remove_file(&path).unwrap();
-            let other = replace.then(|| {
-                let other = UnixListener::bind(&path).unwrap();
-                other.set_nonblocking(true).unwrap();
-                other
-            });
-            let (done_tx, done_rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                drop(app);
-                let _ = done_tx.send(());
-            });
-            assert!(
-                done_rx.recv_timeout(WAIT).is_ok(),
-                "replace={replace}: drop이 {WAIT:?} 안에 끝나야 함"
-            );
-            if let Some(other) = other {
-                assert_eq!(
-                    other.accept().map(|_| ()).unwrap_err().kind(),
-                    io::ErrorKind::WouldBlock,
-                    "다른 listener에 깨우기 연결을 보내지 않음"
-                );
-                assert!(
-                    std::fs::symlink_metadata(&path).is_ok(),
-                    "다른 listener의 socket 파일은 지우지 않음"
-                );
-            }
-        }
-    }
-
-    /// 인증을 통과한 상대가 HELLO를 1 byte씩 늦게 보내도 다른 bridge의 handshake가 막히지
-    /// 않습니다(IPC-03).
-    ///
-    /// I/O loop를 step 단위로 직접 돌리고, 각 step 전에 준비된 fd를 확인합니다. 벽시계 시간을 재지 않고 step에는
-    /// accept 전 시각을 넘기므로 코드 서명 검사(시스템 Security 서비스 왕복)가 부하로 느려져도 판정이 바뀌지
-    /// 않습니다(이전에는 step에 현재 시각을 넘겨, 두 번째 연결의 검사가 기한보다 오래 걸리면 느린 상대가 만료됐습니다).
-    /// 막히는 구현이라면 느린 상대가 먼저 accept됐으므로 그 HELLO가 끝나거나 기한이 지나기 전에는 bridge가
-    /// WELCOME을 받지 못합니다. 여기서는 느린 상대가 아직 줄을 끝내지 않은 같은 step에서 bridge가 연결됩니다.
-    #[test]
-    fn slow_authenticated_peer_does_not_block_other_handshakes() {
-        let _turn = crate::test_support::code_check_turn();
-        let tmp = TempDir::new();
-        let policy = PeerPolicy::for_current_process().unwrap();
-        let registry = Registry::at(tmp.path.join("r"), os::current_uid());
-        let endpoint = AppEndpoint::bind(&registry, id(1)).unwrap();
-        endpoint.listener.set_nonblocking(true).unwrap();
-        let socket_path = endpoint.endpoint().socket_path.clone();
-        // 느린 상대가 backlog에서 먼저 accept되도록 먼저 연결합니다.
-        let mut slow = UnixStream::connect(&socket_path).unwrap();
-        let mut bridge = UnixStream::connect(&socket_path).unwrap();
-        authenticate(&bridge, &policy).unwrap();
-        set_timeouts(&bridge, DEFAULT_TIMEOUT).unwrap();
-        let (_waker, wake_rx) = UnixStream::pair().unwrap();
-        let (mut io_loop, events) = test_io_loop(endpoint, policy, wake_rx, DEFAULT_TIMEOUT);
-        // step에는 accept 전 시각을 넘깁니다. 두 연결의 기한은 각자 인증을 마친 시각 + timeout이라 이 시각보다 늦으므로,
-        // 코드 서명 검사가 얼마나 걸려도 기한 처리가 판정에 끼어들지 않습니다.
-        let start = Instant::now();
-        let readable = |fd| os::poll_readable(&[fd], Some(Duration::ZERO)).unwrap()[0];
-
-        // 두 연결 모두 실제 인증을 거쳐 HELLO를 기다리는 목록에 들어갑니다.
-        let tag = PROTOCOL_TAG.as_bytes();
-        slow.write_all(&tag[..1]).unwrap();
-        assert!(readable(io_loop.endpoint.listener.as_raw_fd()));
-        assert!(io_loop.accept_ready().is_ok());
-        assert_eq!(io_loop.pending.len(), 2);
-        let slow_fd = io_loop.pending[0].stream.as_raw_fd();
-        let bridge_fd = io_loop.pending[1].stream.as_raw_fd();
-
-        // 느린 상대의 부분 줄과 bridge의 완전한 HELLO가 같은 step에 준비됩니다.
-        let client = Nonce::from_bytes([31; 16]);
-        write_message(&mut bridge, &Message::Hello { client }).unwrap();
-        assert!(readable(slow_fd) && readable(bridge_fd));
-        assert!(io_loop.step(start).is_ok());
-        assert_eq!(io_loop.pending.len(), 1, "느린 상대만 남음");
-        assert_eq!(io_loop.pending[0].stream.as_raw_fd(), slow_fd);
-        assert_eq!(io_loop.pending[0].line, &tag[..1]);
-        let Message::Welcome { client: echoed, .. } =
-            Message::decode(&read_line(&mut bridge).unwrap()).unwrap()
-        else {
-            panic!("bridge는 느린 상대를 기다리지 않고 WELCOME을 받음")
-        };
-        assert_eq!(echoed, client);
-        let ListenerEvent::Connected { connection, .. } = events.try_recv().unwrap() else {
-            panic!("정상 연결이 먼저 전달됨")
-        };
-        assert_eq!(connection.client_nonce(), client);
-
-        // 느린 상대가 1 byte 더 보내도 줄이 끝나지 않았으므로 이벤트 없이 계속 기다립니다.
-        slow.write_all(&tag[1..2]).unwrap();
-        assert!(readable(slow_fd));
-        assert!(io_loop.step(start).is_ok());
-        assert_eq!(io_loop.pending.len(), 1);
-        assert_eq!(io_loop.pending[0].line, &tag[..2]);
-        assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    }
-
-    /// HELLO 한 줄 전체에 기한이 있습니다: timeout보다 짧은 간격으로 1 byte씩 보내도 기한이 지나면
-    /// [`HandshakeError::TimedOut`]으로 닫습니다(IPC-03).
-    #[test]
-    fn trickling_hello_times_out_as_a_whole() {
-        let _turn = crate::test_support::code_check_turn();
-        let tmp = TempDir::new();
-        let registry = Registry::at(tmp.path.join("r"), os::current_uid());
-        let endpoint = AppEndpoint::bind(&registry, id(1)).unwrap();
-        endpoint.listener.set_nonblocking(true).unwrap();
-        let mut client = UnixStream::connect(&endpoint.endpoint().socket_path).unwrap();
-        let (waker, wake_rx) = UnixStream::pair().unwrap();
-        let timeout = Duration::from_millis(400);
-        let (mut io_loop, events) = test_io_loop(
-            endpoint,
-            PeerPolicy::for_current_process().unwrap(),
-            wake_rx,
-            timeout,
-        );
-        let before_accept = Instant::now();
-        assert!(io_loop.accept_ready().is_ok());
-        let deadline = io_loop.pending[0].deadline;
-        let start = deadline - timeout;
-        assert!((before_accept..=Instant::now()).contains(&start));
-
-        // 각 poll 전에 실제 socket에 1 byte를 준비하고, poll 시각만 제어합니다.
-        let partial = &PROTOCOL_TAG.as_bytes()[..3];
-        let mut now = start;
-        for byte in partial {
-            now += Duration::from_millis(100);
-            client.write_all(&[*byte]).unwrap();
-            assert!(io_loop.step(now).is_ok());
-            assert_eq!(io_loop.pending[0].deadline, deadline);
-        }
-        assert_eq!(io_loop.pending[0].line, partial);
-        assert!(io_loop.expire(deadline - Duration::from_nanos(1)).is_ok());
-        assert_eq!(io_loop.pending.len(), 1);
-        assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
-
-        // 만료 처리 뒤 대기할 fd가 없으므로 waker EOF로 그 poll을 즉시 마칩니다.
-        drop(waker);
-        assert!(io_loop.step(deadline).is_err());
-        assert!(io_loop.pending.is_empty());
-        assert!(matches!(
-            events.try_recv().unwrap(),
-            ListenerEvent::HandshakeFailed { error: HandshakeError::TimedOut, thread }
-                if thread == io_loop.thread
-        ));
-        client.set_nonblocking(true).unwrap();
-        assert_eq!(client.read(&mut [0u8]).unwrap(), 0, "응답 없이 EOF");
-    }
-
-    /// 진행 중 handshake가 [`MAX_PENDING_HANDSHAKES`]개면 새 연결은 그중 하나가 끝날 때까지 kernel
-    /// backlog에서 기다리고, 자리가 나면 처리됩니다.
-    #[test]
-    fn pending_handshakes_are_capped_and_resume_when_one_finishes() {
-        let _turn = crate::test_support::code_check_turn();
-        let tmp = TempDir::new();
-        let policy = PeerPolicy::for_current_process().unwrap();
-        let registry = Registry::at(tmp.path.join("r"), os::current_uid());
-        let endpoint = AppEndpoint::bind(&registry, id(1)).unwrap();
-        endpoint.listener.set_nonblocking(true).unwrap();
-        let mut bridge = UnixStream::connect(&endpoint.endpoint().socket_path).unwrap();
-        authenticate(&bridge, &policy).unwrap();
-        set_timeouts(&bridge, DEFAULT_TIMEOUT).unwrap();
-        let client = Nonce::from_bytes([23; 16]);
-        write_message(&mut bridge, &Message::Hello { client }).unwrap();
-        // 한 슬롯이 났을 때 accept_ready가 bridge 하나만 받고 다시 멈추는지도 확인합니다.
-        let _queued = UnixStream::connect(&endpoint.endpoint().socket_path).unwrap();
-
-        // 같은 프로세스의 실제 인증 결과로 pending을 준비합니다. 준비 중 16번의 코드 서명 검사와
-        // bridge 응답 기한을 경쟁시키지 않고, backlog의 bridge는 accept 경로에서 실제 인증합니다.
-        let peer = {
-            let (stream, _other) = UnixStream::pair().unwrap();
-            authenticate(&stream, &policy).unwrap()
-        };
-        let (_waker, wake_rx) = UnixStream::pair().unwrap();
-        let (mut io_loop, events) = test_io_loop(endpoint, policy, wake_rx, DEFAULT_TIMEOUT);
-        // step에는 pending을 만들기 전 시각을 넘깁니다. 모든 기한이 이 시각 + timeout보다 늦으므로 backlog 연결의 코드
-        // 서명 검사가 얼마나 걸려도 pending이 만료되지 않고, pending이 비지 않으니 poll도 그 기한 안에 끝납니다.
-        let start = Instant::now();
-        let mut silent = Vec::new();
-        for _ in 0..MAX_PENDING_HANDSHAKES {
-            let (stream, other) = UnixStream::pair().unwrap();
-            assert!(io_loop.begin_handshake(stream, peer).is_ok());
-            silent.push(other);
-        }
-        let readable = |fd| os::poll_readable(&[fd], Some(Duration::ZERO)).unwrap()[0];
-        let listener_fd = io_loop.endpoint.listener.as_raw_fd();
-
-        // 각 step 전에 준비된 fd를 확인해 poll이 외부 스레드나 고정 sleep에 의존하지 않게 합니다.
-        // partial HELLO는 pending을 유지하면서 가득 찬 loop를 한 번 깨웁니다.
-        silent[0].write_all(b"S").unwrap();
-        assert!(readable(io_loop.pending[0].stream.as_raw_fd()));
-        assert!(readable(listener_fd));
-        assert!(io_loop.step(start).is_ok());
-        assert_eq!(io_loop.pending.len(), MAX_PENDING_HANDSHAKES);
-        assert_eq!(io_loop.pending[0].line, b"S");
-        assert!(
-            readable(listener_fd),
-            "자리가 없으면 새 연결은 backlog에 남음"
-        );
-        assert!(!readable(bridge.as_raw_fd()));
-        assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
-
-        // HELLO를 보내지 않은 pending 하나의 EOF만 처리하면 슬롯 하나가 납니다.
-        let closing_fd = io_loop.pending.last().unwrap().stream.as_raw_fd();
-        drop(silent.pop());
-        assert!(readable(closing_fd));
-        assert!(io_loop.step(start).is_ok());
-        assert_eq!(io_loop.pending.len(), MAX_PENDING_HANDSHAKES - 1);
-        assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
-
-        // 다음 step은 backlog 연결을 실제 인증하고, 그다음 step은 이미 도착한 HELLO에 답합니다.
-        assert!(readable(listener_fd));
-        assert!(io_loop.step(start).is_ok());
-        assert_eq!(io_loop.pending.len(), MAX_PENDING_HANDSHAKES);
-        assert!(readable(listener_fd), "두 번째 연결은 backlog에 남음");
-        assert!(readable(io_loop.pending.last().unwrap().stream.as_raw_fd()));
-        assert!(io_loop.step(start).is_ok());
-        assert_eq!(io_loop.pending.len(), MAX_PENDING_HANDSHAKES - 1);
-        assert!(
-            readable(listener_fd),
-            "가득 찬 상태로 시작한 step은 accept하지 않음"
-        );
-        assert!(readable(bridge.as_raw_fd()));
-        let Message::Welcome {
-            client: echoed,
-            session,
-        } = Message::decode(&read_line(&mut bridge).unwrap()).unwrap()
-        else {
-            panic!("자리가 나면 WELCOME 응답")
-        };
-        let ListenerEvent::Connected {
-            connection,
-            thread: processed,
-        } = events.try_recv().unwrap()
-        else {
-            panic!("정상 연결 전달")
-        };
-        assert_eq!(echoed, client);
-        assert_ne!(session, client);
-        assert_eq!(connection.client_nonce(), client);
-        assert_eq!(connection.session_nonce(), session);
-        assert_eq!(connection.peer(), peer);
-        assert_eq!(processed, io_loop.thread);
-    }
-
-    #[test]
-    fn probe_connections_are_ignored() {
-        let _turn = crate::test_support::code_check_turn();
-        let tmp = TempDir::new();
-        let app = listener(&tmp, PeerPolicy::for_current_process().unwrap());
-        drop(UnixStream::connect(app.socket_path()).unwrap());
-        if let Ok(event) = app.events().recv_timeout(Duration::from_millis(300)) {
-            panic!("탐색 연결은 이벤트 없음: {event:?}");
-        }
+        assert_no_more_events(app, "거부된 결합은 연결 전달 0");
     }
 }

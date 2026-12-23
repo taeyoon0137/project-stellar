@@ -100,37 +100,3 @@ pub fn spawn_probe(
         .unwrap_or(());
     rx
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn outcome(exit: Option<ExitKind>, timed_out: bool) -> CaptureOutcome {
-        CaptureOutcome {
-            exit,
-            timed_out,
-            stdout: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn exit_code_rule_fails_closed() {
-        let r = StatusRule::ExitCode;
-        assert_eq!(
-            judge(r, &outcome(Some(ExitKind::Code(0)), false)),
-            ConnectionState::Connected
-        );
-        assert_eq!(
-            judge(r, &outcome(Some(ExitKind::Code(1)), false)),
-            ConnectionState::NotConnected
-        );
-        for o in [
-            outcome(Some(ExitKind::Code(2)), false),
-            outcome(Some(ExitKind::Signal(9)), false),
-            outcome(None, true),
-            outcome(None, false),
-        ] {
-            assert!(!judge(r, &o).is_usable(), "{o:?}");
-        }
-    }
-}

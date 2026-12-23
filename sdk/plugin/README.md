@@ -137,5 +137,5 @@ The linter prints one JSON object per line. It exits with code 1 for findings or
 
 ## Verification
 
-- `node sdk/plugin/tests/wasm-runtime.mjs sdk/plugin/examples/compute.wasm` exercises the loader and memory growth fixture and runs the benchmark. The Rust test in `crates/plugin-host/tests/sdk_wasm.rs` runs this command and checks the budgets of 250 ns per JS-to-WASM call and 5 ms per batch of 100,000 values.
+- `node sdk/plugin/tests/wasm-runtime.mjs sdk/plugin/examples/compute.wasm` exercises the loader and memory growth fixture and runs the benchmark. Compare the measurements on the final `RESULT` line with the budgets of 250 ns per JS-to-WASM call and 5 ms per batch of 100,000 values. No automated test makes this comparison.
 - `deno check sdk/plugin/tests/typecheck.ts` checks the types of the declarations and usage examples.

@@ -191,31 +191,3 @@ impl Identifiers {
         chosen
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strings_are_json_escaped_and_safe_in_inline_script() {
-        assert_eq!(
-            js_string("a\"b\\c\n</script>\u{2028}\u{1}"),
-            "\"a\\\"b\\\\c\\n<\\/script>\\u2028\\u0001\""
-        );
-    }
-
-    #[test]
-    fn identifiers_are_ascii_unique_and_avoid_reserved_words() {
-        let id =
-            |n: u8| StableId::from_bytes([0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, n]);
-        let mut ids = Identifiers::new();
-        assert_eq!(ids.assign("is saving", id(1)), "is_saving");
-        assert_eq!(ids.assign("class", id(2)), "_class");
-        assert_eq!(ids.assign("1st", id(3)), "_1st");
-        assert_eq!(ids.assign("메모", id(4)), "__");
-        assert_eq!(
-            ids.assign("is-saving", id(5)),
-            "is_saving_00000000000070008000000000000005"
-        );
-    }
-}

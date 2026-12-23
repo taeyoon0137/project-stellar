@@ -14,8 +14,5 @@ stellar-agent-protocol = { path = "../agent-protocol" }
 [features]
 test-support = ["stellar-ops/test-support"]
 
-[dev-dependencies]
-stellar-ops = { path = "../ops", features = ["test-support"] }
-
 [lints]
 workspace = true

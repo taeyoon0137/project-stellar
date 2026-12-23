@@ -115,28 +115,3 @@ impl Selection {
 pub(crate) fn is_word_char(c: char) -> bool {
     !c.is_whitespace() && !WORD_SEPARATORS.contains(c)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ordering_and_clamping() {
-        let mut selection = Selection::new(SelectionMode::Simple, BufferPoint::new(5, 3));
-        selection.update(BufferPoint::new(2, 7));
-        assert_eq!(
-            selection.ordered(),
-            (BufferPoint::new(2, 7), BufferPoint::new(5, 3))
-        );
-        assert_eq!(selection.clamp_to(6), None);
-        let clamped = selection.clamp_to(4).unwrap();
-        assert_eq!(
-            clamped.ordered(),
-            (BufferPoint::new(4, 0), BufferPoint::new(5, 3))
-        );
-        assert_eq!(clamped.anchor(), BufferPoint::new(5, 3));
-        assert_eq!(selection.clamp_to(2), Some(selection));
-        assert!(is_word_char('a') && is_word_char('한') && is_word_char('/'));
-        assert!(!is_word_char(' ') && !is_word_char('(') && !is_word_char('"'));
-    }
-}

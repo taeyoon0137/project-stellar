@@ -250,26 +250,3 @@ fn color(color: Color) -> String {
         num(color.b())
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colors_preserve_space_extended_channels_and_non_byte_alpha() {
-        let c = |space, r, g, b, a| Color::new(space, r, g, b, a).unwrap();
-        assert_eq!(color(c(ColorSpace::Srgb, 1.0, 0.0, 0.0, 1.0)), "#ff0000");
-        assert_eq!(
-            color(c(ColorSpace::Srgb, 1.0, 0.0, 0.0, 128.0 / 255.0)),
-            "#ff000080"
-        );
-        assert_eq!(
-            color(c(ColorSpace::Srgb, 0.1, 0.2, 0.3, 0.5)),
-            "color(srgb 0.1 0.2 0.3 / 0.5)"
-        );
-        assert_eq!(
-            color(c(ColorSpace::DisplayP3, 1.2, -0.1, 0.3, 0.25)),
-            "color(display-p3 1.2 -0.1 0.3 / 0.25)"
-        );
-    }
-}

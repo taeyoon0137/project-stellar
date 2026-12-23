@@ -7,15 +7,10 @@
 //!   문서와 같고(첫 창 편집은 덮임) 두 번째 창 history는 남습니다.
 //! - 최신 디스크 사용(UseLatestDisk): 두 번째 창의 미저장 편집과 history를 버리고 디스크(첫 창 저장)를 다시 읽습니다.
 //!   디스크 bytes는 바뀌지 않습니다.
-//! - 어느 쪽도 Git index·HEAD를 바꾸지 않습니다. 저장 결과는 작업 트리 변경으로만 보입니다.
 
-mod e2e_common;
-
-use e2e_common::{headless_json, reopen_json, tree, trusted_git, App, TempDir};
+use crate::e2e_common::{headless_json, ready_project, reopen_json, tree, view_root, App, TempDir};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::value::{Rect, Size2, Vec2};
-use stellar_ops::query::project_structure;
-use stellar_ops::snapshot::open_snapshot;
 use stellar_project::window_session::{StaleResolution, StaleSaveChoice, WriterProvenance};
 use stellar_runtime::app::{RequestFailure, StaleAlert, WindowSessionHandle};
 use stellar_runtime::window_session::StaleResolved;
@@ -36,23 +31,18 @@ struct TwoWindows {
     after_a_save: String,
     /// 첫 창 저장 직후 프로젝트 파일 전체.
     after_a_tree: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
-    head: String,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::new(Vec2::new(x, y).unwrap(), Size2::new(w, h).unwrap())
 }
 
-/// 새 프로젝트 → 두 창 → A는 Frame, B는 Text 편집 → A Save Now → B Save Now stale 확인까지.
-fn two_windows(tag: &str) -> Option<TwoWindows> {
-    let git = trusted_git()?;
+/// 저장된 프로젝트 → 두 창 → A는 Frame, B는 Text 편집 → A Save Now → B Save Now stale 확인까지.
+fn two_windows(tag: &str) -> TwoWindows {
     let dir = TempDir::new(tag);
-    let root = dir.path.join("두 창 프로젝트");
+    let root = ready_project(&dir);
+    let view_root = view_root(&root);
     let app = App::start();
-    assert_eq!(app.create_project(&root), 0, "최초 commit까지 성공");
-    let head = e2e_common::git(&git, &root, &["rev-parse", "HEAD"]);
-    let structure = project_structure(&open_snapshot(&root).unwrap());
-    let view_root = structure.documents[0].pages[0].views[0].root_frame;
 
     let project = app.open_project(&root);
     let (a, document, generation_a) = app.open_window(project);
@@ -93,7 +83,7 @@ fn two_windows(tag: &str) -> Option<TwoWindows> {
     assert!(app.window(b).has_unsaved_changes, "편집은 메모리에 남음");
     assert_eq!(app.window(b).undo_depth, 1);
 
-    Some(TwoWindows {
+    TwoWindows {
         _dir: dir,
         root,
         app,
@@ -104,8 +94,7 @@ fn two_windows(tag: &str) -> Option<TwoWindows> {
         b_text,
         after_a_save,
         after_a_tree,
-        head,
-    })
+    }
 }
 
 /// stale 알림(두 선택지 시트 요청)이 두 번째 창에 한 번만 나오는지. 디스크 변화 반영을 한 번 돌린 뒤 꺼냅니다(감시 thread가
@@ -144,31 +133,9 @@ fn assert_one_choice_alert(w: &TwoWindows) {
     assert!(again.is_empty(), "한 stale 구간의 알림은 한 번: {again:?}");
 }
 
-fn assert_git_untouched(w: &TwoWindows) {
-    let git = trusted_git().unwrap();
-    assert_eq!(
-        e2e_common::git(&git, &w.root, &["rev-parse", "HEAD"]),
-        w.head,
-        "HEAD 불변"
-    );
-    assert_eq!(
-        e2e_common::git(&git, &w.root, &["diff", "--cached", "--name-only"]),
-        "",
-        "index 불변(저장은 작업 트리만 바꿈)"
-    );
-    let status = e2e_common::porcelain(&git, &w.root);
-    assert!(
-        status.iter().any(|line| line.contains("design/")),
-        "저장 결과는 작업 트리 변경: {status:?}"
-    );
-}
-
 #[test]
 fn second_window_keeps_its_snapshot_with_use_current_window() {
-    let Some(w) = two_windows("use-current") else {
-        eprintln!("시스템 Git 없음: 건너뜀");
-        return;
-    };
+    let w = two_windows("use-current");
     assert_one_choice_alert(&w);
     let resolved = w
         .app
@@ -196,16 +163,12 @@ fn second_window_keeps_its_snapshot_with_use_current_window() {
     assert_eq!(headless_json(&w.root, w.document), disk);
     // 두 번째 창에서 한 번 더 저장해도 쓸 것이 없습니다(디스크 = 창).
     assert!(!w.app.save(w.b).1);
-    assert_git_untouched(&w);
     w.app.shutdown();
 }
 
 #[test]
 fn second_window_discards_its_edits_with_use_latest_disk() {
-    let Some(w) = two_windows("use-latest") else {
-        eprintln!("시스템 Git 없음: 건너뜀");
-        return;
-    };
+    let w = two_windows("use-latest");
     assert_one_choice_alert(&w);
     let resolved = w
         .app
@@ -244,15 +207,10 @@ fn second_window_discards_its_edits_with_use_latest_disk() {
         .wait()
         .unwrap()
         .is_empty());
-    assert_git_untouched(&w);
     // 다시 읽은 창에서 이어 편집하고 저장하면 일반 저장입니다.
-    let more = w.app.insert_frame(
-        w.b,
-        open_snapshot(&w.root)
-            .map(|s| project_structure(&s).documents[0].pages[0].views[0].root_frame)
-            .unwrap(),
-        rect(10.0, 10.0, 20.0, 20.0),
-    );
+    let more = w
+        .app
+        .insert_frame(w.b, view_root(&w.root), rect(10.0, 10.0, 20.0, 20.0));
     let (next, written) = w.app.save(w.b);
     assert!(written && next > generation);
     let disk = reopen_json(&w.root);

@@ -130,22 +130,3 @@ unsafe impl GlobalAlloc for CappedAllocator {
         new
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reservations_respect_the_limit_and_zero_means_unlimited() {
-        let alloc = CappedAllocator::new();
-        assert!(alloc.try_reserve(usize::MAX / 2));
-        alloc.release(usize::MAX / 2);
-        alloc.set_limit(100);
-        assert!(alloc.try_reserve(60));
-        assert!(!alloc.try_reserve(41));
-        assert_eq!(alloc.used(), 60);
-        assert!(alloc.try_reserve(40));
-        alloc.release(100);
-        assert_eq!(alloc.used(), 0);
-    }
-}

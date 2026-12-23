@@ -239,7 +239,3 @@ impl EditViewVariants {
         Ok(EditViewVariants { view, command })
     }
 }
-
-#[cfg(test)]
-#[path = "guides_tests.rs"]
-mod tests;

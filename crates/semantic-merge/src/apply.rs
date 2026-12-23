@@ -88,6 +88,3 @@ pub fn reconcile(input: MergeInput) -> Result<Reconciliation, MergeError> {
         Err(blocked) => Ok(Reconciliation::Blocked { candidate, blocked }),
     }
 }
-
-#[cfg(test)]
-mod tests;

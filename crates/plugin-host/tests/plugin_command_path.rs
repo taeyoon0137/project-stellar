@@ -1,63 +1,19 @@
 //! 플러그인 command가 일반 편집 경로를 쓰는지 (XXI.4.6).
 //!
 //! 같은 내용의 프로젝트 둘에 같은 transaction을 하나는 `command.apply`(플러그인), 하나는 `stellar apply`가 부르는
-//! `ops::apply::apply`로 적용합니다. 결과 revision, semantic diff, Git 작업 트리의 semantic 변경이 같아야 합니다.
+//! `ops::apply::apply`로 적용합니다. 결과 revision과 semantic diff, 다시 연 프로젝트의 내용이 같아야 합니다.
 
-mod support;
-
-use std::path::Path;
-use std::process::Command;
-
+use crate::support::{json, Fixture};
 use stellar_ops::apply::{apply, ApplyMode, ApplyRequest, CommandInput};
 use stellar_ops::lock::LockPolicy;
 use stellar_ops::revision::ProjectRevision;
-use stellar_plugin_host::json::{write, JsonValue};
+use stellar_plugin_host::json::JsonValue;
 use stellar_plugin_host::permission::Permission;
-use support::{json, Fixture};
-
-fn git(root: &Path, args: &[&str]) -> bool {
-    Command::new("git")
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(root)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-fn committed_fixture(label: &str) -> Option<Fixture> {
-    let fx = Fixture::new(label, 4);
-    (fx.git_init()
-        && git(&fx.project, &["add", "-A"])
-        && git(&fx.project, &["commit", "-q", "-m", "base"]))
-    .then_some(fx)
-}
-
-fn semantic_changes(status: &JsonValue) -> String {
-    let changes = status
-        .get("semantic")
-        .and_then(|s| s.get("changes"))
-        .cloned()
-        .unwrap_or(JsonValue::Null);
-    write(&changes)
-}
 
 #[test]
 fn plugin_apply_matches_cli_apply_path() {
-    let (Some(plugin_fx), Some(cli_fx)) = (
-        committed_fixture("plugin-path-a"),
-        committed_fixture("plugin-path-b"),
-    ) else {
-        eprintln!("시스템 Git이 없어 건너뜁니다");
-        return;
-    };
+    let plugin_fx = Fixture::new("plugin-path-a", 3);
+    let cli_fx = Fixture::new("plugin-path-b", 3);
     let dispatcher = plugin_fx.dispatcher(&Permission::ALL);
     let snapshot = dispatcher
         .call("document.read_snapshot", &json("{}"))
@@ -142,17 +98,26 @@ fn plugin_apply_matches_cli_apply_path() {
         .collect();
     let cli_kinds: Vec<&str> = outcome.diff.entries.iter().map(|e| e.kind).collect();
     assert_eq!(plugin_kinds, cli_kinds);
-    assert!(!cli_kinds.is_empty());
+    assert_eq!(cli_kinds.len(), 2, "{cli_kinds:?}");
 
-    // Git 작업 트리에서 보는 semantic 변경도 같습니다.
-    let plugin_status = dispatcher.call("git.status", &json("{}")).unwrap();
-    let cli_status = cli_fx
-        .dispatcher(&[Permission::GitRead])
-        .call("git.status", &json("{}"))
-        .unwrap();
+    // 저장한 프로젝트를 다시 열어 읽은 node도 같고, 두 command가 반영되어 있습니다.
+    let read = |fx: &Fixture| {
+        fx.dispatcher(&[Permission::DocumentRead])
+            .call(
+                "query.node",
+                &json(&format!(r#"{{"document":"{document}","node":"{node}"}}"#)),
+            )
+            .unwrap()
+    };
+    let saved = read(&plugin_fx);
+    assert_eq!(saved, read(&cli_fx));
     assert_eq!(
-        semantic_changes(&plugin_status),
-        semantic_changes(&cli_status)
+        saved.get("visible"),
+        Some(&JsonValue::Bool(false)),
+        "{saved:?}"
     );
-    assert_ne!(semantic_changes(&plugin_status), "[]");
+    assert_eq!(
+        saved.get("display_name").and_then(JsonValue::as_str),
+        Some("plugin")
+    );
 }

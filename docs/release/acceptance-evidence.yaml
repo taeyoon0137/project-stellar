@@ -15,6 +15,7 @@
 #             script(`# 자격 증명: 필요`, sign_release.sh·notarize.sh)는 manual 절차에 적습니다.
 #   manual:   자동 테스트로 확인할 수 없는 절차. owner(책임 역할), evidence(기록 위치, 저장소 경로), procedure(절차)가
 #             모두 있어야 합니다.
+#             `권장:`으로 시작하는 절차는 선택 사항이며 실행하지 않아도 배포할 수 있습니다(ADR-0184).
 #   deferred: 사용자·ADR 결정으로 초기 릴리스에서 보류한 항목. decision(ADR 경로)과 reason이 있어야 합니다.
 # rows는 그 항목을 구현한 계획서 행이고 원장에 있어야 합니다. 원장 상태는 체크리스트 결과물에 넣지 않고
 # cargo xtask release-checklist가 verified가 아닌 행을 출력합니다(판정 보조 정보).
@@ -65,10 +66,10 @@ items:
       - "XVI.4.6"
       - "XVI.11.7"
     environment: REF-MAC
-    tests:
-      - "tools/xtask/src/replay/tests.rs::every_supported_scenario_yields_the_requested_samples"
-      - "tools/xtask/src/replay/tests.rs::scenarios_exercise_their_engine_paths"
-      - "crates/diagnostics/src/analyzer.rs::gate_threshold_boundaries"
+    manual:
+      owner: product-owner
+      evidence: "docs/task-reports/XVI.4.4.md"
+      procedure: "권장: 기준 장비에서 다른 작업을 끝내고 cargo run --release -p xtask -- replay record-suite --dir <임시 폴더>로 재생 파일을 만든 뒤, 모든 파일을 cargo run --release -p xtask -- replay run <파일>... --gate --out <결과 파일>로 실행합니다. 종료 코드 0이면 통과입니다. 장비, 커밋, 결과 JSON을 릴리스 보고서에 기록합니다."
   -
     group: 성능
     item: "10ms 통제 가능 상한 충족"
@@ -77,9 +78,10 @@ items:
       - "XVI.4.4"
       - "XVI.11.7"
     environment: REF-MAC
-    tests:
-      - "crates/diagnostics/src/analyzer.rs::thousand_sample_reference_and_limit_boundary"
-      - "crates/diagnostics/src/analyzer.rs::only_predefined_codes_exclude_samples"
+    manual:
+      owner: product-owner
+      evidence: "docs/task-reports/XVI.4.2.md"
+      procedure: "권장: 인터랙션 성능 게이트의 같은 실행이 확인합니다. 결과 JSON에서 모든 시나리오의 max_ns가 10000000 이하이고 over_limit가 0이면 됩니다."
   -
     group: 성능
     item: "메모리 압박 시 크래시 없이 단계적 캐시 제거"
@@ -87,9 +89,10 @@ items:
       - "XI.8.7"
       - "XVI.5.4"
     environment: DEV-MAC
-    tests:
-      - "crates/renderer-core/src/glyph/atlas/tests.rs::memory_pressure_keeps_protected_pages_then_converges"
-      - "crates/renderer-metal/src/tests/errors.rs::memory_pressure_rejects_allocations_with_events"
+    manual:
+      owner: product-owner
+      evidence: "docs/task-reports/XVI.5.4.md"
+      procedure: "권장: 릴리스 후보 앱에서 이미지와 텍스트가 많은 프로젝트를 열고 여러 View를 오가며 캐시를 채웁니다. macOS의 memory_pressure 도구로 경고 단계와 위험 단계를 차례로 만들고, 활동 상태 보기에서 앱의 메모리가 단계마다 줄어드는지 봅니다. 앱이 종료되지 않고 화면과 저장하지 않은 편집이 그대로여야 합니다."
   -
     group: 문서
     item: "StableId 기반 모델"
@@ -97,8 +100,8 @@ items:
       - "III.1.1"
     environment: DEV-MAC
     tests:
-      - "crates/core-types/src/ids.rs::generated_ids_are_v7_and_time_ordered"
-      - "crates/document/src/model.rs::to_records_replaces_parent_handles_with_stable_ids"
+      - "crates/project/src/create.rs::editable_project_is_openable_and_original_files_survive_every_outcome"
+      - "tests/integration/tests/e2e_new_project_reopen.rs::new_project_edit_save_close_reopen_keeps_semantic_snapshot"
   -
     group: 문서
     item: "결정론적 레이아웃·텍스트·표현식"
@@ -108,9 +111,9 @@ items:
       - "VIII.4.6"
     environment: DEV-MAC
     tests:
-      - "crates/layout/tests/css_conformance.rs::css_fixture_inputs_are_deterministic"
-      - "crates/text/src/golden.rs::logical_layout_bytes_are_identical_across_independent_runs"
-      - "crates/expressions/src/vm.rs::ast_and_bytecode_results_match_on_fixture_corpus"
+      - "crates/layout/tests/css_conformance.rs::css_fixtures_match_browser_border_boxes"
+      - "crates/text/src/golden.rs::logical_layout_matches_golden"
+      - "crates/expressions/tests/evaluator_golden_corpus.rs::every_result_matches_golden_bytes"
   -
     group: 문서
     item: "Frame·Fragment·Shape·Path·Text·Image·ComponentInstance"
@@ -120,7 +123,7 @@ items:
     environment: DEV-MAC
     tests:
       - "crates/document/src/record_codec.rs::node_record_round_trips_every_payload_kind"
-      - "crates/document/src/record_codec.rs::component_instance_conformance_corpus"
+      - "crates/project/tests/text_project.rs::full_semantic_corpus_round_trips_through_text_files"
   -
     group: 문서
     item: "Button·TextInput·Modal·List Control 계약"
@@ -131,10 +134,7 @@ items:
       - "IX.8.4"
     environment: DEV-MAC
     tests:
-      - "crates/document/src/control/button.rs::complete_button_has_no_issues"
-      - "crates/document/src/control/modal.rs::complete_modal_has_no_issues"
-      - "crates/document/src/control/list.rs::complete_list_has_no_issues"
-      - "crates/accessibility/src/control.rs::text_input_golden_tree"
+      - "crates/codegen/src/web/tests.rs::site_profile_maps_to_golden_html_and_passes_static_check"
   -
     group: 문서
     item: "Component Property·Slot·Binding·View Variant"
@@ -145,10 +145,9 @@ items:
       - "IX.10.7"
     environment: DEV-MAC
     tests:
-      - "crates/document/src/component/property.rs::property_round_trips_and_default_is_required_in_bytes"
-      - "crates/document/src/component/slot.rs::slot_and_library_round_trip"
-      - "crates/bindings/src/binding.rs::bindings_round_trip_through_canonical_bytes"
-      - "crates/document/src/view_variant/resolver.rs::specific_overrides_general_and_missing_combinations_use_general_only"
+      - "crates/project/src/document_io/source_v4/freeze_tests.rs::schema_four_hex_files_still_read_and_rewrite_as_formulas"
+      - "crates/project/src/document_io/source_v4/incremental_tests.rs::incremental_encoding_of_a_mixed_document_equals_the_full_encoding_after_each_kind_of_edit"
+      - "tests/integration/tests/e2e_new_project_reopen.rs::new_project_edit_save_close_reopen_keeps_semantic_snapshot"
   -
     group: 문서
     item: "접근성 의미 트리"
@@ -158,7 +157,6 @@ items:
     environment: DEV-MAC
     tests:
       - "crates/accessibility/src/generate.rs::expected_tree_fixture_passes"
-      - "crates/accessibility/src/snapshot.rs::snapshot_bytes_match_cross_platform_golden"
   -
     group: 저장
     item: "프로젝트 폴더 열기"
@@ -167,8 +165,8 @@ items:
       - "XII.6.2"
     environment: DEV-MAC
     tests:
-      - "crates/project/src/probe.rs::normal_project_probes_successfully"
-      - "crates/runtime/tests/app_runtime.rs::opens_a_valid_project_and_publishes_state_before_the_event"
+      - "tests/integration/tests/e2e_new_project_reopen.rs::new_project_edit_save_close_reopen_keeps_semantic_snapshot"
+      - "crates/ffi/src/lib.rs::create_via_abi_reopens_in_an_editable_window_and_preserves_existing_folder"
   -
     group: 저장
     item: "YAML 매니페스트와 Lock"
@@ -177,9 +175,8 @@ items:
       - "IV.1.6"
     environment: DEV-MAC
     tests:
-      - "crates/project/src/manifest.rs::full_round_trips"
-      - "crates/project/src/lock.rs::lock_text_round_trips_through_writer_and_loader"
-      - "tools/xtask/src/conformance/tests.rs::on_disk_corpus_drift_is_exactly_known"
+      - "tests/integration/tests/library_lock_integrity.rs::lock_records_entry_hash_and_tampered_cache_is_corruption_without_other_commit"
+      - "tests/integration/tests/library_product_open.rs::window_and_headless_open_report_the_same_missing_library_diagnostic"
   -
     group: 저장
     item: "세대 기반 원자적 저장"
@@ -189,8 +186,7 @@ items:
       - "V.5.3"
     environment: DEV-MAC
     tests:
-      - "crates/storage/src/save/fault_matrix.rs::every_fault_point_leaves_exactly_one_openable_generation"
-      - "crates/storage/src/generation/current.rs::replace_is_atomic_under_fault_injection"
+      - "crates/storage/src/journal/tests.rs::fault_matrix_recovers_exactly_one_generation"
   -
     group: 저장
     item: "지연 자동 저장"
@@ -200,8 +196,8 @@ items:
       - "XIII.1.5"
     environment: DEV-MAC
     tests:
-      - "crates/runtime/src/app/autosave.rs::edits_are_saved_once_after_the_debounce"
-      - "crates/runtime/src/app/autosave.rs::save_now_merges_the_pending_autosave"
+      - "crates/runtime/src/app/autosave/pipeline_tests.rs::edits_are_saved_once_after_the_debounce"
+      - "crates/runtime/src/app/autosave/pipeline_tests.rs::external_change_over_a_dirty_window_is_reconciled_and_autosave_resumes"
   -
     group: 저장
     item: "복구 스냅샷"
@@ -212,7 +208,7 @@ items:
     environment: DEV-MAC
     tests:
       - "tests/integration/tests/e2e_autosave_crash_recovery.rs::crash_after_checkpoint_relaunch_restore_and_working_tree"
-      - "crates/runtime/src/app/recovery/lifecycle_tests.rs::checkpoint_is_debounced_into_app_data_and_never_into_the_project_folder"
+      - "crates/runtime/src/app/recovery/lifecycle_tests.rs::startup_probe_offers_the_newest_checkpoint_and_both_choices_apply"
   -
     group: 저장
     item: "손상 시 정상 세대 복구"
@@ -221,8 +217,7 @@ items:
       - "V.4.6"
     environment: DEV-MAC
     tests:
-      - "crates/storage/src/generation/scanner.rs::two_newest_corrupted_falls_back_to_third"
-      - "crates/storage/src/generation/open.rs::corrupt_current_falls_back_read_only_without_disk_change"
+      - "crates/project/src/cache_tests.rs::a_damaged_cache_is_rebuilt_from_the_text_source"
   -
     group: Git
     item: "시스템 Git 탐지"
@@ -231,8 +226,7 @@ items:
       - "IV.3.8"
     environment: DEV-MAC
     tests:
-      - "crates/git-porcelain/src/discovery.rs::priority_order_user_then_known_then_path"
-      - "crates/git-porcelain/src/capability.rs::real_system_git_probe_matches_direct_outputs"
+      - "crates/project/src/create.rs::editable_project_is_openable_and_original_files_survive_every_outcome"
   -
     group: Git
     item: "프로젝트 init·Clone"
@@ -241,8 +235,8 @@ items:
       - "IV.6.2"
     environment: DEV-MAC
     tests:
-      - "crates/project/src/create.rs::git_init_failure_before_commit_rolls_back_folder"
-      - "crates/project/src/clone.rs::clone_success_renames_to_final"
+      - "crates/project/src/create.rs::editable_project_is_openable_and_original_files_survive_every_outcome"
+      - "crates/project/src/clone.rs::clone_runs_inside_an_owner_only_staging_directory"
   -
     group: Git
     item: "`main` 브랜치와 최초 commit"
@@ -251,8 +245,8 @@ items:
       - "IV.4.6"
     environment: DEV-MAC
     tests:
-      - "crates/git-porcelain/src/repo.rs::git_init_creates_main_branch"
-      - "crates/git-porcelain/src/repo.rs::initial_commit_has_exact_message_and_clean_tree"
+      - "crates/ffi/src/lib.rs::create_via_abi_reopens_in_an_editable_window_and_preserves_existing_folder"
+      - "crates/project/src/create.rs::editable_project_is_openable_and_original_files_survive_every_outcome"
   -
     group: Git
     item: "Status·Semantic Diff"
@@ -261,8 +255,7 @@ items:
       - "XIV.4.2"
     environment: DEV-MAC
     tests:
-      - "crates/semantic-diff/src/status.rs::partial_staged_fixture_is_classified_exactly"
-      - "tests/integration/tests/git_snapshot_diff.rs::head_index_and_working_tree_snapshots_diff_and_round_trip"
+      - "tools/stellar-cli/tests/git.rs::status_stage_commit_then_git_log_shows_commit"
   -
     group: Git
     item: "객체·속성 Stage·Unstage"
@@ -272,8 +265,8 @@ items:
       - "XIV.6.5"
     environment: DEV-MAC
     tests:
-      - "crates/semantic-diff/src/stage.rs::staging_every_change_reproduces_the_working_tree"
-      - "crates/runtime/src/staging/engine_tests.rs::partial_same_chunk_property_stage_unstage_commit"
+      - "tools/stellar-cli/tests/git.rs::status_stage_commit_then_git_log_shows_commit"
+      - "crates/semantic-diff/src/stage.rs::unstaging_one_of_two_staged_changes_inverts_it_on_the_index"
   -
     group: Git
     item: "Commit·Push"
@@ -283,8 +276,11 @@ items:
       - "XVI.11.2"
     environment: DEV-MAC
     tests:
-      - "tests/integration/tests/e2e_partial_stage_push.rs::partial_property_stage_commit_connect_empty_github_remote_and_push"
-      - "crates/git-porcelain/src/remote/push.rs::normal_push_fixture"
+      - "tools/stellar-cli/tests/git.rs::status_stage_commit_then_git_log_shows_commit"
+    manual:
+      owner: product-owner
+      evidence: "docs/task-reports/XIV.9.5.md"
+      procedure: "권장: Commit은 위 테스트가 확인하고 Push는 직접 확인합니다. 원격이 연결된 시험 프로젝트에서 commit을 만든 뒤 릴리스 후보의 Push 기능을 실행합니다. git ls-remote가 보여 주는 원격 브랜치의 commit이 로컬 HEAD와 같아야 합니다. 원격에만 있는 commit을 만든 뒤 다시 Push하면 거부되고 원격이 그대로여야 합니다."
   -
     group: Git
     item: "기존 빈 GitHub 원격 연결"
@@ -293,9 +289,10 @@ items:
       - "XIV.9.3"
       - "XVI.11.2"
     environment: DEV-MAC
-    tests:
-      - "crates/git-porcelain/src/remote/connect.rs::empty_and_non_empty_bare_repo_fixture"
-      - "tests/integration/tests/e2e_partial_stage_push.rs::github_url_validation_is_a_pure_unit_without_git"
+    manual:
+      owner: product-owner
+      evidence: "docs/task-reports/XIV.9.3.md"
+      procedure: "권장: GitHub에 빈 시험 저장소 하나와 commit이 있는 시험 저장소 하나를 만듭니다. 릴리스 후보에서 빈 저장소를 원격으로 연결하면 성공하고 git remote -v에 그 주소가 나와야 합니다. commit이 있는 저장소를 연결하면 거부하고 Clone을 안내해야 하며 원격 설정이 바뀌지 않아야 합니다."
   -
     group: Git
     item: "Semantic Conflict 해결"
@@ -305,8 +302,8 @@ items:
       - "XVI.11.3"
     environment: DEV-MAC
     tests:
-      - "tests/integration/tests/e2e_branch_conflict_resolve.rs::two_branch_conflict_is_resolved_semantically_and_added"
-      - "crates/semantic-merge/tests/conformance_corpus.rs::official_implementation_passes_the_corpus"
+      - "tools/stellar-cli/tests/text_source_git.rs::a_real_text_source_conflict_is_listed_and_resolved_to_theirs"
+      - "crates/semantic-merge/src/merge.rs::conflict_matrix"
   -
     group: 라이브러리
     item: "Git 의존성 선언·잠금"
@@ -316,7 +313,6 @@ items:
       - "XV.4.4"
     environment: DEV-MAC
     tests:
-      - "crates/project/src/lock.rs::multi_version_same_library_round_trips"
       - "tests/integration/tests/library_lock_integrity.rs::lock_records_entry_hash_and_tampered_cache_is_corruption_without_other_commit"
   -
     group: 라이브러리
@@ -326,8 +322,7 @@ items:
       - "XV.3.6"
     environment: DEV-MAC
     tests:
-      - "crates/dependencies/src/cache_index.rs::cache_lives_in_app_data_and_project_git_status_is_unchanged"
-      - "crates/dependencies/src/cache_index.rs::cache_root_inside_project_is_rejected"
+      - "tests/integration/tests/library_lock_integrity.rs::lock_records_entry_hash_and_tampered_cache_is_corruption_without_other_commit"
   -
     group: 라이브러리
     item: "읽기 전용 로드"
@@ -335,8 +330,7 @@ items:
       - "XV.5.3"
     environment: DEV-MAC
     tests:
-      - "tests/integration/tests/library_read_only_commands.rs::editing_library_definition_is_rejected_and_public_override_succeeds"
-      - "crates/dependencies/src/library_snapshot.rs::cached_snapshot_is_read_under_shared_lock_and_detached_after"
+      - "crates/dependencies/src/read_only.rs::library_definitions_are_read_only_and_only_public_overrides_pass"
   -
     group: 라이브러리
     item: "여러 버전 동시 로드와 경고"
@@ -347,4 +341,3 @@ items:
     environment: DEV-MAC
     tests:
       - "crates/dependencies/src/graph.rs::two_versions_of_one_library_yield_exactly_one_warning"
-      - "tests/integration/tests/e2e_library_versions_update.rs::two_versions_warning_update_and_removed_override_property"

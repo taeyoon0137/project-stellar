@@ -287,14 +287,6 @@ impl IncrementalLayout {
         Ok((session, stats))
     }
 
-    /// 테스트 전용: node의 이전 배치를 잊게 해 증분 불변식 위반(X.7.6 fallback)을 재현합니다.
-    #[cfg(test)]
-    fn forget_layout(&mut self, id: StableId) {
-        if let Some(&index) = self.tree.index.get(&id) {
-            self.finals[index] = None;
-        }
-    }
-
     /// 세션 누적 metric(X.7.6).
     pub const fn metrics(&self) -> LayoutMetrics {
         self.metrics

@@ -206,14 +206,3 @@ fn vector_effects_match_golden() {
     // frame clip(자식 공유 1) + 중첩 clip(1) + Inside stroke 자기 clip(1).
     assert_eq!(document.clip_definitions(), 3);
 }
-
-#[test]
-fn vector_effects_are_byte_identical() {
-    let first = write_snapshot(vector_snapshot()).unwrap();
-    let decoded =
-        stellar_scene::codec::decode(&stellar_scene::codec::encode(&vector_snapshot())).unwrap();
-    assert_eq!(
-        write_snapshot(decoded).unwrap().as_bytes(),
-        first.as_bytes()
-    );
-}

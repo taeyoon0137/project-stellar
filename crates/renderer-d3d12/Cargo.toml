@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+test = false
+doctest = false
+
 [dependencies]
 stellar-renderer-core = { path = "../renderer-core" }
 

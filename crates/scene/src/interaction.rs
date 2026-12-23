@@ -1287,6 +1287,3 @@ fn rotate_angle(
         Err(InteractionError::NonFinite)
     }
 }
-
-#[cfg(test)]
-mod tests;

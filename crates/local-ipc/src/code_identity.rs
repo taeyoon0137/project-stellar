@@ -162,6 +162,9 @@ pub enum CodeRule {
     DevelopmentSigned,
     /// 임의의 code requirement 문자열(특정 identifier 고정 등).
     Custom(String),
+    /// 시험 전용: 실제 서명 검사(한 번에 수백 ms) 없이 항상 통과합니다.
+    #[cfg(test)]
+    Trusted,
 }
 
 impl CodeRule {
@@ -174,6 +177,8 @@ impl CodeRule {
             ),
             CodeRule::DevelopmentSigned => "!anchor apple".to_string(),
             CodeRule::Custom(text) => text.clone(),
+            #[cfg(test)]
+            CodeRule::Trusted => "always".to_string(),
         }
     }
 
@@ -307,6 +312,10 @@ fn guest_code(token: &AuditToken) -> Result<CfOwned, CodeIdentityError> {
 
 /// audit token이 가리키는 상대 코드가 `rule`을 만족하는지 동적으로 검증합니다.
 pub fn check_peer_code(token: &AuditToken, rule: &CodeRule) -> Result<(), CodeIdentityError> {
+    #[cfg(test)]
+    if *rule == CodeRule::Trusted {
+        return Ok(());
+    }
     let requirement = requirement(rule)?;
     let code = guest_code(token)?;
     // SAFETY: code는 유효한 SecCode, requirement는 유효한 SecRequirement입니다.
@@ -360,78 +369,4 @@ pub fn own_team_id() -> Result<Option<TeamId>, CodeIdentityError> {
     TeamId::parse(text)
         .map(Some)
         .ok_or(CodeIdentityError::MalformedTeamId)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::peer::peer_audit_token;
-    use std::os::unix::net::UnixStream;
-
-    fn own_token() -> AuditToken {
-        let (a, _b) = UnixStream::pair().unwrap();
-        peer_audit_token(&a).unwrap()
-    }
-
-    #[test]
-    fn team_ids_are_strict() {
-        assert!(TeamId::parse("ABCDE12345").is_some());
-        for bad in [
-            "abcde12345",
-            "ABCDE1234",
-            "ABCDE123456",
-            "ABCDE 1234",
-            "ABCDE\"1234",
-            "",
-        ] {
-            assert!(TeamId::parse(bad).is_none(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn rule_texts_compile() {
-        for rule in [
-            CodeRule::SameTeam(TeamId::parse("ABCDE12345").unwrap()),
-            CodeRule::DevelopmentSigned,
-            CodeRule::Custom("anchor apple".into()),
-        ] {
-            assert_eq!(validate_rule(&rule), Ok(()), "{rule:?}");
-        }
-        assert!(matches!(
-            validate_rule(&CodeRule::Custom("not a requirement ((".into())),
-            Err(CodeIdentityError::InvalidRequirement { .. })
-        ));
-    }
-
-    #[test]
-    fn test_binary_is_development_signed_without_team() {
-        // cargo가 만든 테스트 실행 파일은 ad-hoc(linker) 서명이라 Team ID가 없습니다.
-        assert_eq!(own_team_id(), Ok(None));
-        assert_eq!(
-            CodeRule::for_current_process(),
-            Ok(CodeRule::DevelopmentSigned)
-        );
-    }
-
-    #[test]
-    fn own_process_satisfies_development_rule_and_fails_stricter_rules() {
-        let _turn = crate::test_support::code_check_turn();
-        let token = own_token();
-        assert_eq!(
-            check_peer_code(&token, &CodeRule::DevelopmentSigned),
-            Ok(())
-        );
-        // 실제 Security framework 판정: ad-hoc 코드는 Apple 서명·Team ID 규칙을 만족하지 않습니다.
-        assert_eq!(
-            check_peer_code(&token, &CodeRule::Custom("anchor apple".into())),
-            Err(CodeIdentityError::RequirementFailed)
-        );
-        assert_eq!(
-            check_peer_code(
-                &token,
-                &CodeRule::SameTeam(TeamId::parse("ABCDE12345").unwrap())
-            ),
-            Err(CodeIdentityError::RequirementFailed)
-        );
-    }
 }

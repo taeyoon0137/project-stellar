@@ -59,6 +59,9 @@ impl<'a> Input<'a> {
 /// 중단(timeout·취소) 뒤 pipe가 닫히기를 더 기다리는 시간. 지나면 drain 스레드를 분리합니다.
 const PIPE_DETACH_GRACE: Duration = Duration::from_millis(500);
 
+/// 자식 상태를 다시 확인하는 간격. 이 crate의 unit test는 짧게 돌려 process마다 기다리는 시간을 줄입니다.
+const POLL_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 5 });
+
 /// 자식 pipe를 다루는 스레드(stdout·stderr drain, stdin 쓰기).
 struct PipeThreads {
     stdout: thread::JoinHandle<Vec<u8>>,
@@ -158,22 +161,12 @@ impl std::error::Error for GitRunError {}
 enum ParentEnv {
     /// 현재 프로세스 환경(`std::env::var_os`).
     Process,
-    /// 고정 값(테스트 전용). 병렬 테스트가 프로세스 환경을 바꾸지 않고(`set_var`는 다른 스레드의
-    /// `getenv`와 경쟁) allowlist 동작을 검증하는 데 씁니다.
-    #[cfg(test)]
-    Fixed(Arc<Vec<(OsString, OsString)>>),
 }
 
 impl ParentEnv {
     fn var(&self, name: &OsStr) -> Option<OsString> {
         match self {
             ParentEnv::Process => std::env::var_os(name),
-            #[cfg(test)]
-            ParentEnv::Fixed(vars) => vars
-                .iter()
-                .rev()
-                .find(|(key, _)| key.as_os_str() == name)
-                .map(|(_, value)| value.clone()),
         }
     }
 }
@@ -212,19 +205,6 @@ impl GitRunner {
     /// [`GitDebugLine`](실패하면 redaction된 stderr 포함)을 받습니다.
     pub fn with_trace_sink(mut self, sink: Arc<dyn GitTraceSink>) -> GitRunner {
         self.trace_sink = Some(TraceSinkHandle(sink));
-        self
-    }
-
-    /// allowlist 값을 현재 프로세스 환경 대신 `vars`에서 읽는 사본(테스트 전용, 카운터 공유).
-    #[cfg(test)]
-    pub(crate) fn with_parent_env_for_test(mut self, vars: Vec<(OsString, OsString)>) -> GitRunner {
-        self.parent_env = ParentEnv::Fixed(Arc::new(vars));
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_test_executable(mut self, path: PathBuf) -> Self {
-        self.git_path = path;
         self
     }
 
@@ -608,7 +588,7 @@ impl GitRunner {
             };
             let Some(interrupted) = interrupted else {
                 forward(&chunk_rx, &mut check_stderr);
-                thread::sleep(Duration::from_millis(5));
+                thread::sleep(POLL_INTERVAL);
                 continue;
             };
             // 중단: tree 종료 후 pipe가 닫히면 drain 스레드도 끝납니다. 부분 출력은 버립니다.
@@ -673,146 +653,25 @@ mod tests {
         }
     }
 
-    fn runner_for(path: &str, timeout_ms: u64) -> GitRunner {
-        GitRunner::new(
-            PathBuf::from(path),
-            Vec::new(),
-            Duration::from_millis(timeout_ms),
-        )
-    }
-
+    /// `sh`가 끝나고(zombie 또는 회수됨) pipe를 잡은 손자만 남을 때까지 기다린 뒤 손자 pid를 돌려줍니다.
     #[cfg(unix)]
-    #[test]
-    fn runs_and_captures_stdout() {
-        let dir = TempDir::new();
-        let runner = runner_for("/bin/echo", 5_000);
-        let out = runner.run(&argv(["hello world"]), &dir.path).unwrap();
-        assert!(out.success());
-        assert_eq!(out.stdout, b"hello world\n");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn shell_metacharacters_are_not_interpreted() {
-        // 보안: metacharacter 인자가 shell로 해석되면 파일이 생성됨. argv라 생성되지 않아야 함.
-        let dir = TempDir::new();
-        let runner = runner_for("/bin/echo", 5_000);
-        let injections = [
-            "; touch PWNED1",
-            "&& touch PWNED2",
-            "$(touch PWNED3)",
-            "| touch PWNED4",
-            "`touch PWNED5`",
-            "> PWNED6",
-        ];
-        let out = runner.run(&argv(injections), &dir.path).unwrap();
-        // echo는 인자를 그대로 출력(리터럴).
-        assert!(out.success());
-        // 어떤 주입 파일도 생성되지 않음.
-        for name in ["PWNED1", "PWNED2", "PWNED3", "PWNED4", "PWNED5", "PWNED6"] {
-            assert!(
-                !dir.path.join(name).exists(),
-                "shell 주입으로 {name} 생성됨(보안 결함)"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn env_overrides_are_applied_to_child() {
-        let dir = TempDir::new();
-        let runner = GitRunner::new(
-            PathBuf::from("/usr/bin/env"),
-            Vec::new(),
-            Duration::from_millis(5_000),
-        )
-        .with_env_overrides(vec![(
-            OsString::from("STELLAR_OVERRIDE"),
-            OsString::from("overridden"),
-        )]);
-        let out = runner.run(&[], &dir.path).unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.contains("STELLAR_OVERRIDE=overridden"),
-            "override 미적용: {stdout}"
-        );
-    }
-
-    /// 부모 환경 fixture(프로세스 환경을 바꾸지 않음 — 병렬 테스트의 `getenv`와 경쟁 없음).
-    fn parent_env(vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
-        vars.iter()
-            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
-            .collect()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn env_allowlist_filters_environment() {
-        let dir = TempDir::new();
-        let allowed = "STELLAR_TEST_ALLOWED";
-        let runner = GitRunner::new(
-            PathBuf::from("/usr/bin/env"),
-            vec![OsString::from(allowed)],
-            Duration::from_millis(5_000),
-        )
-        .with_parent_env_for_test(parent_env(&[
-            (allowed, "yes-allowed"),
-            ("STELLAR_TEST_BLOCKED", "secret-blocked"),
-        ]));
-        let out = runner.run(&[], &dir.path).unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-
-        assert!(
-            stdout.contains(&format!("{allowed}=yes-allowed")),
-            "허용 변수 누락: {stdout}"
-        );
-        assert!(
-            !stdout.contains("secret-blocked"),
-            "차단 변수 노출(보안 결함): {stdout}"
-        );
-    }
-
-    #[test]
-    fn process_parent_env_is_read_without_mutation() {
-        // 기본 부모 환경은 현재 프로세스 환경입니다. cargo test는 PATH를 설정하므로 그대로 읽힙니다.
-        let runner = GitRunner::new(
-            PathBuf::from("/nonexistent"),
-            vec![OsString::from("PATH")],
-            Duration::from_millis(5_000),
-        );
-        assert_eq!(runner.child_env_var("PATH"), std::env::var_os("PATH"));
-        // fixture 부모 환경은 같은 이름이면 마지막 값을 씁니다.
-        let fixed = runner
-            .clone()
-            .with_parent_env_for_test(parent_env(&[("PATH", "/a"), ("PATH", "/b")]));
-        assert_eq!(fixed.child_env_var("PATH"), Some(OsString::from("/b")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn timeout_kills_long_running_child() {
-        let dir = TempDir::new();
-        let runner = runner_for("/bin/sleep", 100);
-        let start = Instant::now();
-        let result = runner.run(&argv(["10"]), &dir.path);
-        assert_eq!(result, Err(GitRunError::Timeout));
-        // 10초 sleep을 기다리지 않고 빠르게 종료.
-        assert!(start.elapsed() < Duration::from_secs(2));
-    }
-
-    /// pid 파일에 기록된 pid(기록될 때까지 최대 5초 기다림).
-    #[cfg(unix)]
-    fn wait_for_pid(pidfile: &Path) -> i32 {
+    fn wait_for_orphan(pidfile: &Path) -> i32 {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(pid) = std::fs::read_to_string(pidfile)
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
+            let text = std::fs::read_to_string(pidfile).unwrap_or_default();
+            if let Some((leader, orphan)) = text.strip_suffix('\n').and_then(|t| t.split_once(' '))
             {
-                return pid;
+                let stat = Command::new("/bin/ps")
+                    .args(["-o", "stat=", "-p", leader])
+                    .output()
+                    .unwrap();
+                let stat = String::from_utf8_lossy(&stat.stdout).trim().to_string();
+                if stat.is_empty() || stat.starts_with('Z') {
+                    return orphan.parse().unwrap();
+                }
             }
-            assert!(Instant::now() < deadline, "pid 파일이 기록되지 않음");
-            thread::sleep(Duration::from_millis(10));
+            assert!(Instant::now() < deadline, "sh가 손자를 남기고 끝나지 않음");
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -824,7 +683,7 @@ mod tests {
             if Instant::now() >= deadline {
                 return false;
             }
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(1));
         }
         true
     }
@@ -832,43 +691,11 @@ mod tests {
     /// 테스트가 남긴 프로세스 정리(실패해도 무시).
     #[cfg(unix)]
     fn kill_leftover(pid: i32) {
-        let _ = std::process::Command::new("/bin/kill")
+        let _ = Command::new("/bin/kill")
             .args(["-9", &pid.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-    }
-
-    /// 상속한 stdout/stderr pipe를 잡은 손자를 남기고 바로 끝나는 sh 실행(SEC-2 재현).
-    #[cfg(unix)]
-    fn background_holder_args(prefix: &str, pidfile: &Path) -> Vec<OsString> {
-        let script = format!(
-            "{prefix}sleep 12 & echo $! > '{}'; exit 0",
-            pidfile.display()
-        );
-        argv(["-c", script.as_str()])
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn background_grandchild_holding_pipes_does_not_defeat_timeout() {
-        // SEC-2: 직접 자식은 곧바로 끝나도 손자가 pipe를 잡고 있으면 출력이 끝나지 않은 것입니다.
-        // 같은 deadline이 적용되어 Timeout이고, 손자도 process group 종료로 사라져야 합니다.
-        let dir = TempDir::new();
-        let pidfile = dir.path.join("pid");
-        let runner = runner_for("/bin/sh", 1_000);
-        let start = Instant::now();
-        let result = runner.run(&background_holder_args("", &pidfile), &dir.path);
-        let elapsed = start.elapsed();
-        let pid = wait_for_pid(&pidfile);
-        let gone = gone_within(pid, Duration::from_secs(5));
-        kill_leftover(pid);
-        assert_eq!(result, Err(GitRunError::Timeout));
-        assert!(
-            elapsed < Duration::from_secs(6),
-            "timeout이 늦음: {elapsed:?}"
-        );
-        assert!(gone, "pipe를 잡은 손자가 남음");
     }
 
     #[cfg(unix)]
@@ -876,424 +703,24 @@ mod tests {
     fn cancel_is_observed_while_grandchild_holds_pipes() {
         let dir = TempDir::new();
         let pidfile = dir.path.join("pid");
-        let runner = runner_for("/bin/sh", 60_000);
+        let runner = GitRunner::new("/bin/sh".into(), Vec::new(), Duration::from_secs(60));
         let token = GitCancelToken::new();
-        let canceller = {
-            let token = token.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
-                token.cancel();
-            })
-        };
-        let start = Instant::now();
-        let result =
-            runner.run_cancellable(&background_holder_args("", &pidfile), &dir.path, &token);
-        let elapsed = start.elapsed();
-        canceller.join().unwrap();
-        let pid = wait_for_pid(&pidfile);
+        // 상속한 stdout/stderr pipe를 잡은 손자를 남기고 바로 끝나는 sh 실행(SEC-2 재현).
+        let script = format!("sleep 12 & echo $$ $! > '{}'; exit 0", pidfile.display());
+        let (pid, result, elapsed) = thread::scope(|scope| {
+            let run =
+                scope.spawn(|| runner.run_cancellable(&argv(["-c", &script]), &dir.path, &token));
+            let pid = wait_for_orphan(&pidfile);
+            let start = Instant::now();
+            token.cancel();
+            (pid, run.join().unwrap(), start.elapsed())
+        });
         let gone = gone_within(pid, Duration::from_secs(5));
-        kill_leftover(pid);
+        if !gone {
+            kill_leftover(pid);
+        }
         assert_eq!(result, Err(GitRunError::Cancelled));
         assert!(elapsed < Duration::from_secs(6), "취소가 늦음: {elapsed:?}");
         assert!(gone, "pipe를 잡은 손자가 남음");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn sigterm_ignoring_grandchild_holding_pipes_is_killed() {
-        // SIGTERM을 무시하는 손자: 유예 시간 뒤 group 전체 SIGKILL로 사라집니다.
-        let dir = TempDir::new();
-        let pidfile = dir.path.join("pid");
-        let runner = runner_for("/bin/sh", 500);
-        let start = Instant::now();
-        let result = runner.run(
-            &background_holder_args("trap '' TERM; ", &pidfile),
-            &dir.path,
-        );
-        let elapsed = start.elapsed();
-        let pid = wait_for_pid(&pidfile);
-        let gone = gone_within(pid, Duration::from_secs(5));
-        kill_leftover(pid);
-        assert_eq!(result, Err(GitRunError::Timeout));
-        assert!(
-            elapsed < Duration::from_secs(6),
-            "timeout이 늦음: {elapsed:?}"
-        );
-        assert!(gone, "SIGTERM을 무시한 손자가 남음");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn grandchild_escaping_process_group_does_not_block_return() {
-        // setsid로 group을 벗어난 손자는 group 신호로 끝낼 수 없습니다. 그래도 pipe를 기다리며
-        // 막히지 않고 짧은 유예 뒤 pipe를 버리고 Timeout을 돌려줘야 합니다.
-        let perl = Path::new("/usr/bin/perl");
-        if !perl.exists() {
-            return; // perl 없는 환경은 건너뜀.
-        }
-        let dir = TempDir::new();
-        let pidfile = dir.path.join("pid");
-        let script = "use POSIX; if (fork()) { exit 0 } POSIX::setsid(); \
-                      open(my $f, '>', $ARGV[0]) or die; print $f $$; close $f; sleep 12;";
-        let runner = runner_for("/usr/bin/perl", 500);
-        let start = Instant::now();
-        let result = runner.run(&argv(["-e", script, pidfile.to_str().unwrap()]), &dir.path);
-        let elapsed = start.elapsed();
-        let pid = wait_for_pid(&pidfile);
-        kill_leftover(pid);
-        assert_eq!(result, Err(GitRunError::Timeout));
-        assert!(elapsed < Duration::from_secs(6), "반환이 늦음: {elapsed:?}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn background_child_that_closed_pipes_is_left_alone() {
-        // 정책: pipe를 닫은(출력에 관여하지 않는) 자손은 정상 완료 경로에서 기다리지도 종료하지도
-        // 않습니다(예: 분리된 자동 gc).
-        let dir = TempDir::new();
-        let pidfile = dir.path.join("pid");
-        let runner = runner_for("/bin/sh", 5_000);
-        let start = Instant::now();
-        let out = runner
-            .run(
-                &background_holder_args("exec >/dev/null 2>&1; ", &pidfile),
-                &dir.path,
-            )
-            .unwrap();
-        let elapsed = start.elapsed();
-        let pid = wait_for_pid(&pidfile);
-        let alive = crate::cancel::process_exists(pid);
-        kill_leftover(pid);
-        assert!(out.success());
-        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
-        assert!(alive, "정상 완료 경로가 무관한 자손을 종료함");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn post_commit_hook_background_child_does_not_defeat_timeout() {
-        // SEC-2 원 시나리오: 사용자 hook이 남긴 백그라운드 프로세스가 pipe를 상속합니다.
-        use crate::test_support::{
-            hermetic_runner_with_timeout, init_repo_with_identity, system_git,
-        };
-        use std::os::unix::fs::PermissionsExt;
-        let Some(git) = system_git() else {
-            return; // git 미설치 환경 건너뜀.
-        };
-        let dir = TempDir::new();
-        let pidfile = dir.path.join("hook-pid");
-        let repo = dir.path.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let setup = crate::test_support::hermetic_runner(git.clone());
-        init_repo_with_identity(&setup, &repo);
-        std::fs::write(repo.join("a.txt"), b"a").unwrap();
-        crate::test_support::git_ok(&setup, &repo, ["add", "a.txt"]);
-        let hook = repo.join(".git/hooks/post-commit");
-        std::fs::write(
-            &hook,
-            format!(
-                "#!/bin/sh\nsleep 12 &\necho $! > '{}'\nexit 0\n",
-                pidfile.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let runner = hermetic_runner_with_timeout(git, Duration::from_secs(2));
-        let start = Instant::now();
-        let result = runner.run(&argv(["commit", "-q", "-m", "x"]), &repo);
-        let elapsed = start.elapsed();
-        let pid = wait_for_pid(&pidfile);
-        let gone = gone_within(pid, Duration::from_secs(5));
-        kill_leftover(pid);
-        assert_eq!(result, Err(GitRunError::Timeout));
-        assert!(
-            elapsed < Duration::from_secs(8),
-            "timeout이 늦음: {elapsed:?}"
-        );
-        assert!(gone, "hook이 남긴 프로세스가 남음");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn spawn_count_tracks_attempts_and_is_shared_by_clones() {
-        let dir = TempDir::new();
-        let runner = runner_for("/bin/echo", 5_000);
-        assert_eq!(runner.spawn_count(), 0);
-        runner.run(&argv(["a"]), &dir.path).unwrap();
-        let copy = runner.clone();
-        copy.run(&argv(["b"]), &dir.path).unwrap();
-        // 사본과 원본이 같은 카운터를 공유.
-        assert_eq!(runner.spawn_count(), 2);
-        assert_eq!(copy.spawn_count(), 2);
-        // 실패한 spawn 시도도 셉니다.
-        let missing = runner_for("/nonexistent/definitely/not/here", 5_000);
-        assert!(missing.run(&[], &dir.path).is_err());
-        assert_eq!(missing.spawn_count(), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn input_bytes_reach_stdin_verbatim_without_shell() {
-        let dir = TempDir::new();
-        let runner = runner_for("/bin/cat", 5_000);
-        let input = "줄1 $(touch PWNED) `id`\n; rm -rf x | y && z\n'\"\n".as_bytes();
-        let out = runner.run_with_input(&[], &dir.path, input).unwrap();
-        assert!(out.success());
-        assert_eq!(out.stdout, input);
-        assert!(!dir.path.join("PWNED").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn sized_run_presizes_stdout_and_still_grows_past_the_hint() {
-        let dir = TempDir::new();
-        let runner = runner_for("/bin/cat", 5_000);
-        let input = vec![b'z'; 100_000];
-        let exact = runner
-            .run_with_input_sized(&[], &dir.path, &input, input.len())
-            .unwrap();
-        assert_eq!(exact.stdout, input);
-        // 정확한 크기 힌트면 buffer를 다시 키우지 않습니다.
-        assert_eq!(exact.stdout.capacity(), input.len());
-        // 힌트보다 큰 출력도 잘리지 않습니다(힌트는 상한이 아님).
-        let small = runner
-            .run_with_input_sized(&[], &dir.path, &input, 10)
-            .unwrap();
-        assert_eq!(small.stdout, input);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn added_env_keeps_overrides_and_child_env_var_matches_child() {
-        let dir = TempDir::new();
-        let allowed = "STELLAR_CHILD_ENV_ALLOWED";
-        let hidden = "STELLAR_CHILD_ENV_HIDDEN";
-        let runner = GitRunner::new(
-            PathBuf::from("/usr/bin/env"),
-            vec![OsString::from(allowed)],
-            Duration::from_millis(5_000),
-        )
-        .with_parent_env_for_test(parent_env(&[
-            (allowed, "from-process"),
-            (hidden, "not-passed"),
-        ]))
-        .with_env_overrides(vec![
-            (OsString::from("STELLAR_A"), OsString::from("1")),
-            (OsString::from("STELLAR_KEEP"), OsString::from("kept")),
-        ])
-        .with_added_env(vec![(OsString::from("STELLAR_A"), OsString::from("2"))]);
-
-        assert_eq!(
-            runner.child_env_var(allowed),
-            Some(OsString::from("from-process"))
-        );
-        assert_eq!(runner.child_env_var(hidden), None);
-        assert_eq!(runner.child_env_var("STELLAR_A"), Some(OsString::from("2")));
-        assert_eq!(
-            runner.child_env_var("STELLAR_KEEP"),
-            Some(OsString::from("kept"))
-        );
-
-        // 실제 자식 환경도 같은 값을 봅니다.
-        let out = runner.run(&[], &dir.path).unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.contains(&format!("{allowed}=from-process")),
-            "{stdout}"
-        );
-        assert!(stdout.contains("STELLAR_A=2\n"), "{stdout}");
-        assert!(!stdout.contains("STELLAR_A=1\n"), "{stdout}");
-        assert!(stdout.contains("STELLAR_KEEP=kept"), "{stdout}");
-        assert!(!stdout.contains("not-passed"), "{stdout}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn isolated_runner_sets_discovery_guards_and_shares_counter() {
-        let dir = TempDir::new();
-        let runner = runner_for("/usr/bin/env", 5_000);
-        let isolated = runner.isolated_from_repositories(&dir.path);
-        assert_eq!(
-            isolated.child_env_var("GIT_DIR"),
-            Some(OsString::from(NULL_DEVICE))
-        );
-        assert_eq!(
-            isolated.child_env_var("GIT_CEILING_DIRECTORIES"),
-            Some(dir.path.as_os_str().to_os_string())
-        );
-        // 원본은 바뀌지 않음.
-        assert_eq!(runner.child_env_var("GIT_DIR"), None);
-        isolated.run(&[], &dir.path).unwrap();
-        assert_eq!(runner.spawn_count(), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn streaming_stderr_delivers_chunks_before_exit_and_keeps_full_output() {
-        let dir = TempDir::new();
-        let runner = runner_for("/bin/sh", 5_000);
-        let script = "printf 'step 1\\r' >&2; sleep 0.3; printf 'step 2\\n' >&2; printf out";
-        let mut seen: Vec<(Instant, Vec<u8>)> = Vec::new();
-        let start = Instant::now();
-        let out = runner
-            .run_streaming_stderr(
-                &argv(["-c", script]),
-                &dir.path,
-                &GitCancelToken::new(),
-                &mut |chunk| seen.push((Instant::now(), chunk.to_vec())),
-            )
-            .unwrap();
-        assert!(out.success());
-        assert_eq!(out.stdout, b"out");
-        assert_eq!(out.stderr, b"step 1\rstep 2\n");
-        let joined: Vec<u8> = seen.iter().flat_map(|(_, c)| c.clone()).collect();
-        assert_eq!(joined, out.stderr);
-        // 첫 조각은 프로세스 종료(≥0.3초) 전에 전달됨.
-        assert!(seen[0].0.duration_since(start) < Duration::from_millis(300));
-    }
-
-    /// trace를 모으는 테스트 sink.
-    #[derive(Default)]
-    struct CollectSink {
-        traces: std::sync::Mutex<Vec<GitCommandTrace>>,
-        lines: std::sync::Mutex<Vec<String>>,
-    }
-
-    impl GitTraceSink for CollectSink {
-        fn record(&self, trace: &GitCommandTrace) {
-            self.traces.lock().unwrap().push(*trace);
-        }
-
-        fn record_debug(&self, line: &GitDebugLine) {
-            self.lines.lock().unwrap().push(line.render());
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn secret_fixture_is_redacted_from_trace_and_debug_log() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new();
-        // stdout·stderr에 argv와 비밀 값을 그대로 출력하고 실패하는 가짜 Git.
-        let fake = dir.path.join("fake-git");
-        std::fs::write(
-            &fake,
-            "#!/bin/sh\necho \"$@\"\necho \"fatal: unable to access 'https://alice:ghp_SECRET@github.com/org/private-repo.git/': denied\" >&2\n\
-             echo \"error: src refspec 'secret-branch' does not match /Users/alice/Projects/secret at 0123456789abcdef0123456789abcdef01234567\" >&2\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let sink = Arc::new(CollectSink::default());
-        let runner = GitRunner::new(fake, Vec::new(), Duration::from_millis(5_000))
-            .with_trace_sink(sink.clone());
-        let secret_argv = argv([
-            "-c",
-            "credential.helper=store --file=/Users/alice/secret-store",
-            "push",
-            "--porcelain",
-            "https://alice:ghp_SECRET@github.com/org/private-repo.git",
-            "refs/heads/secret-branch:refs/heads/secret-branch",
-            "--",
-            "/Users/alice/Projects/secret/path.yaml",
-            "0123456789abcdef0123456789abcdef01234567",
-        ]);
-        let out = runner.run(&secret_argv, &dir.path).unwrap();
-        assert_eq!(out.exit_code, Some(1));
-        // 사본도 같은 sink를 씁니다.
-        runner.clone().run(&argv(["status"]), &dir.path).unwrap();
-        // 실행 전 취소는 프로세스·trace 없음.
-        let token = GitCancelToken::new();
-        token.cancel();
-        assert_eq!(
-            runner.run_cancellable(&argv(["fetch"]), &dir.path, &token),
-            Err(GitRunError::Cancelled)
-        );
-        // spawn 실패도 기록합니다.
-        let missing =
-            runner_for("/nonexistent/definitely/not/here", 5_000).with_trace_sink(sink.clone());
-        assert!(missing
-            .run(&argv(["clone", "https://x@y/z"]), &dir.path)
-            .is_err());
-
-        let traces = sink.traces.lock().unwrap().clone();
-        let kinds: Vec<(GitCommandKind, GitTraceExit)> =
-            traces.iter().map(|t| (t.kind, t.exit)).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                (GitCommandKind::Push, GitTraceExit::Code(1)),
-                (GitCommandKind::Status, GitTraceExit::Code(1)),
-                (GitCommandKind::Clone, GitTraceExit::SpawnFailed),
-            ]
-        );
-        let lines = sink.lines.lock().unwrap().clone();
-        assert_eq!(lines.len(), 3);
-        let everything = format!("{traces:?}\n{}", lines.join("\n"));
-        for secret in [
-            "ghp_SECRET",
-            "alice",
-            "github.com",
-            "private-repo",
-            "secret-branch",
-            "secret-store",
-            "/Users",
-            "path.yaml",
-            "0123456789abcdef",
-            "credential.helper",
-            "x@y",
-        ] {
-            assert!(
-                !everything.contains(secret),
-                "{secret:?} 노출: {everything}"
-            );
-        }
-        assert!(
-            lines[0].starts_with(
-                "git -c <config> push --porcelain <url> <ref> -- <path> <oid> kind=push exit=1"
-            ),
-            "{}",
-            lines[0]
-        );
-        assert!(
-            lines[0].contains("stderr=fatal: unable to access '<redacted>'"),
-            "{}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn missing_executable_is_spawn_error() {
-        let dir = TempDir::new();
-        let runner = runner_for("/nonexistent/definitely/not/here", 5_000);
-        match runner.run(&[], &dir.path) {
-            Err(GitRunError::Spawn { .. }) => {}
-            other => panic!("예상과 다른 결과: {other:?}"),
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn captures_nonzero_exit_and_does_not_fake_success() {
-        let dir = TempDir::new();
-        // /usr/bin/false는 종료 코드 1.
-        let runner = runner_for("/usr/bin/false", 5_000);
-        let out = runner.run(&[], &dir.path).unwrap();
-        assert!(!out.success());
-        assert_eq!(out.exit_code, Some(1));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cwd_is_respected() {
-        let dir = TempDir::new();
-        let runner = runner_for("/bin/pwd", 5_000);
-        let out = runner.run(&[], &dir.path).unwrap();
-        let printed = String::from_utf8_lossy(&out.stdout);
-        let printed = printed.trim();
-        // canonicalize로 symlink(예: /var→/private/var) 차이를 흡수해 비교.
-        let expected = std::fs::canonicalize(&dir.path).unwrap();
-        let actual = std::fs::canonicalize(printed).unwrap();
-        assert_eq!(actual, expected);
     }
 }

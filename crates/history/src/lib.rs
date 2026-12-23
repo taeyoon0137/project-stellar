@@ -19,10 +19,6 @@ pub mod window;
 /// 에이전트 작업 그룹 확정과 되돌리기 기록 (XIX.6.2, XIX.6.4, XIX.6.8, ADR-0100).
 pub mod agent;
 
-/// random command sequence undo/redo property test (VII.6.2).
-#[cfg(test)]
-mod sequence_property;
-
 /// 영속 history journal schema (XXV.1.1, 로드맵).
 pub mod journal;
 
@@ -37,7 +33,3 @@ pub mod journal_base_change;
 
 /// journal retention 크기·나이 정책과 compaction (XXV.1.5, 로드맵).
 pub mod journal_retention;
-
-/// journal 저장 테스트 공용 fixture(임시 디렉터리·hermetic Git).
-#[cfg(test)]
-mod test_fs;

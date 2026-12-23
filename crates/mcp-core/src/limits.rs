@@ -56,34 +56,3 @@ impl RateLimiter {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn window_admits_up_to_the_limit_then_busy_until_the_oldest_expires() {
-        let start = Instant::now();
-        let mut limiter = RateLimiter::new(Duration::from_secs(1), 3);
-        for i in 0..3 {
-            assert!(limiter
-                .admit("tools/call", start + Duration::from_millis(i * 10))
-                .is_ok());
-        }
-        let retry = limiter
-            .admit("resources/read", start + Duration::from_millis(500))
-            .unwrap_err();
-        assert_eq!(retry, Duration::from_millis(500));
-        // ping·initialize는 세지 않습니다.
-        assert!(limiter
-            .admit("ping", start + Duration::from_millis(500))
-            .is_ok());
-        // 가장 오래된 요청이 창을 벗어나면 다시 받습니다.
-        assert!(limiter
-            .admit("tools/call", start + Duration::from_millis(1000))
-            .is_ok());
-        assert!(limiter
-            .admit("tools/call", start + Duration::from_millis(1001))
-            .is_err());
-    }
-}

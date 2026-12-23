@@ -718,6 +718,3 @@ pub fn present_classes(styles: &[ElementStyle]) -> Vec<NodeClass> {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod fixture;
-
-#[cfg(test)]
-mod tests;

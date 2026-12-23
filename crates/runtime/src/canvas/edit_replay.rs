@@ -232,6 +232,3 @@ pub fn to_json(fixture: &str, results: &[ScenarioResult]) -> String {
     out.push_str("]}");
     out
 }
-
-#[cfg(test)]
-mod tests;

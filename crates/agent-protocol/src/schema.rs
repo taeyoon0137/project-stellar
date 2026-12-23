@@ -8,17 +8,3 @@
 /// CommandTransaction 입력 schema 원문(`document.propose_commands`·`document.apply_commands`의 `inputSchema`).
 pub const COMMAND_TRANSACTION_SCHEMA: &str =
     include_str!("../../../schemas/command-transaction.schema.json");
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn included_schema_is_the_generated_transaction_object() {
-        assert!(COMMAND_TRANSACTION_SCHEMA
-            .contains("\"$id\": \"stellar://schemas/command-transaction\""));
-        assert!(COMMAND_TRANSACTION_SCHEMA.contains("cargo xtask generate-command-schema"));
-        assert!(COMMAND_TRANSACTION_SCHEMA.contains("\"oneOf\""));
-        assert!(COMMAND_TRANSACTION_SCHEMA.ends_with("}\n"));
-    }
-}

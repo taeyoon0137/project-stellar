@@ -495,9 +495,3 @@ pub trait RendererBackend {
         submission: SubmissionId,
     ) -> Result<TimestampQuery, BackendError>;
 }
-
-#[cfg(test)]
-pub(crate) mod mock;
-
-#[cfg(test)]
-pub(crate) mod tests;

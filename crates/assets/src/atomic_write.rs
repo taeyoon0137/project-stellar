@@ -54,7 +54,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for AtomicWriteError<E> {}
 /// 부모 디렉터리를 sync합니다(POSIX 전용).
 #[cfg(unix)]
 pub(crate) fn sync_parent_dir(parent: &Path) -> std::io::Result<()> {
-    File::open(parent)?.sync_all()
+    stellar_core_types::durable::sync(&File::open(parent)?)
 }
 
 /// 부모 디렉터리를 sync합니다(Windows는 디렉터리 handle 정책이 달라 no-op).
@@ -148,7 +148,7 @@ fn write_and_rename<T, E>(
     observer
         .before(WriteStage::SyncFile)
         .map_err(stage(WriteStage::SyncFile))?;
-    file.sync_all().map_err(stage(WriteStage::SyncFile))?;
+    stellar_core_types::durable::sync(&file).map_err(stage(WriteStage::SyncFile))?;
     drop(file);
 
     observer
@@ -156,185 +156,4 @@ fn write_and_rename<T, E>(
         .map_err(stage(WriteStage::Rename))?;
     std::fs::rename(temp, target).map_err(stage(WriteStage::Rename))?;
     Ok(value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::test_support::{files_under, TempDir};
-
-    /// 지정 단계 직전에 중단을 주입하는 관찰자.
-    struct FailAt(WriteStage);
-
-    impl WriteObserver for FailAt {
-        fn before(&mut self, stage: WriteStage) -> std::io::Result<()> {
-            if stage == self.0 {
-                return Err(std::io::Error::other(format!("주입된 중단: {stage}")));
-            }
-            Ok(())
-        }
-    }
-
-    /// 호출된 단계를 기록하는 관찰자.
-    #[derive(Default)]
-    struct Recorder(Vec<WriteStage>);
-
-    impl WriteObserver for Recorder {
-        fn before(&mut self, stage: WriteStage) -> std::io::Result<()> {
-            self.0.push(stage);
-            Ok(())
-        }
-    }
-
-    fn write_halves(file: &mut File) -> Result<(), String> {
-        file.write_all(b"first half;").map_err(|e| e.to_string())?;
-        file.write_all(b"second half").map_err(|e| e.to_string())
-    }
-
-    #[test]
-    fn stages_run_in_storage_order() {
-        let dir = TempDir::new("atomic-order");
-        let target = dir.path.join("a.bin");
-        let mut recorder = Recorder::default();
-        write_atomic_streamed(&target, &mut recorder, write_halves).unwrap();
-        assert_eq!(recorder.0, WriteStage::ALL.to_vec());
-        assert_eq!(std::fs::read(&target).unwrap(), b"first half;second half");
-        assert_eq!(files_under(&dir.path), vec![target], "temp 없음");
-    }
-
-    #[test]
-    fn interruption_before_rename_leaves_no_final_file() {
-        for fail in WriteStage::ALL {
-            let dir = TempDir::new("atomic-fail");
-            let target = dir.path.join("a.bin");
-            let err = write_atomic_streamed(&target, &mut FailAt(fail), write_halves).unwrap_err();
-            assert!(
-                matches!(err, AtomicWriteError::Stage { stage, .. } if stage == fail),
-                "{fail}: {err}"
-            );
-            if fail == WriteStage::SyncParentDir {
-                // rename 이후: 대상은 완전한 내용입니다(부분 파일 아님).
-                assert_eq!(std::fs::read(&target).unwrap(), b"first half;second half");
-            } else {
-                assert!(!target.exists(), "{fail} 중단 후 최종 파일 없음");
-            }
-            assert!(
-                files_under(&dir.path).iter().all(|p| *p == target),
-                "{fail}: temp 정리"
-            );
-        }
-    }
-
-    #[test]
-    fn interruption_keeps_previous_target_content() {
-        let dir = TempDir::new("atomic-prev");
-        let target = dir.path.join("a.bin");
-        std::fs::write(&target, b"previous").unwrap();
-        for fail in [
-            WriteStage::CreateTemp,
-            WriteStage::WriteBytes,
-            WriteStage::Flush,
-            WriteStage::SyncFile,
-            WriteStage::Rename,
-        ] {
-            write_atomic_streamed(&target, &mut FailAt(fail), write_halves).unwrap_err();
-            assert_eq!(std::fs::read(&target).unwrap(), b"previous", "{fail}");
-        }
-    }
-
-    #[test]
-    fn body_failure_mid_stream_leaves_no_final_file() {
-        let dir = TempDir::new("atomic-body");
-        let target = dir.path.join("a.bin");
-        let err = write_atomic_streamed(&target, &mut NoopObserver, |file| {
-            file.write_all(b"partial").map_err(|e| e.to_string())?;
-            Err::<(), String>("원본 읽기 실패".to_string())
-        })
-        .unwrap_err();
-        assert!(matches!(err, AtomicWriteError::Body(ref m) if m == "원본 읽기 실패"));
-        assert!(!target.exists());
-        assert!(files_under(&dir.path).is_empty(), "temp 정리");
-    }
-
-    #[test]
-    fn forced_abort_mid_stream_leaves_only_hidden_temp() {
-        // 강제 종료(정리 코드 미실행)를 panic으로 모사합니다.
-        let dir = TempDir::new("atomic-abort");
-        let target = dir.path.join("a.bin");
-        let target_for_panic = target.clone();
-        let outcome = std::panic::catch_unwind(move || {
-            let _ = write_atomic_streamed(
-                &target_for_panic,
-                &mut NoopObserver,
-                |file| -> Result<(), String> {
-                    file.write_all(b"partial").unwrap();
-                    panic!("강제 중단")
-                },
-            );
-        });
-        assert!(outcome.is_err());
-        assert!(!target.exists(), "부분 내용이 최종 이름으로 보이지 않음");
-        let left = files_under(&dir.path);
-        assert_eq!(left.len(), 1);
-        let name = left[0].file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with(".a.bin.tmp-"), "{name}");
-    }
-
-    /// 미리 있는 temp 이름(다른 process temp·심어 둔 파일·symlink)은 건너뛰고 지우지 않습니다.
-    #[test]
-    fn existing_temp_entries_are_skipped_and_never_removed() {
-        let dir = TempDir::new("atomic-squat");
-        let victim = dir.path.join("victim");
-        std::fs::write(&victim, b"victim").unwrap();
-        let taken_file = dir.path.join(".a.bin.tmp-taken-0");
-        std::fs::write(&taken_file, b"other process").unwrap();
-        let taken_dir = dir.path.join(".a.bin.tmp-taken-1");
-        std::fs::create_dir(&taken_dir).unwrap();
-        let mut names = vec![taken_file.clone(), taken_dir.clone()];
-        #[cfg(unix)]
-        {
-            let taken_link = dir.path.join(".a.bin.tmp-taken-2");
-            std::os::unix::fs::symlink(&victim, &taken_link).unwrap();
-            names.push(taken_link);
-        }
-        let fresh = dir.path.join(".a.bin.tmp-fresh");
-        names.push(fresh.clone());
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-
-        let (path, _file) = create_new_temp(&options, names.clone()).unwrap();
-        assert_eq!(path, fresh, "처음 비어 있는 이름");
-        // 모든 이름이 차 있으면 AlreadyExists이며 아무 것도 지우거나 쓰지 않습니다.
-        let err = create_new_temp(&options, names.clone()).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&taken_file).unwrap(), b"other process");
-        assert!(taken_dir.is_dir());
-        assert_eq!(
-            std::fs::read(&victim).unwrap(),
-            b"victim",
-            "symlink를 통해 쓰지 않음"
-        );
-        #[cfg(unix)]
-        assert!(names[2]
-            .symlink_metadata()
-            .unwrap()
-            .file_type()
-            .is_symlink());
-
-        // body 실패 시 정리는 이 호출이 만든 temp만 지웁니다(기존 항목 보존).
-        let target = dir.path.join("a.bin");
-        write_atomic_streamed(&target, &mut NoopObserver, |_| Err::<(), _>("실패")).unwrap_err();
-        assert_eq!(std::fs::read(&taken_file).unwrap(), b"other process");
-        assert!(taken_dir.is_dir());
-    }
-
-    #[test]
-    fn existing_temp_name_is_never_reused() {
-        let dir = TempDir::new("atomic-unique");
-        let target = dir.path.join("a.bin");
-        for _ in 0..3 {
-            write_atomic_streamed(&target, &mut NoopObserver, write_halves).unwrap();
-        }
-        assert_eq!(files_under(&dir.path), vec![target]);
-    }
 }

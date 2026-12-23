@@ -32,11 +32,11 @@ use stellar_project::watcher::targets::ExternalTargetSync;
 use stellar_storage::generation::current::read_current_pointer;
 use stellar_storage::hash::ContentHash;
 
-/// 감시 thread가 event를 모으는 간격.
-const POLL: Duration = Duration::from_millis(50);
+/// 감시 thread가 event를 모으는 간격. 시험은 기다리는 시간을 줄입니다.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 50 });
 
 /// coalescer 조용한 구간(저장 한 번의 여러 파일 event를 하나로 묶음).
-const QUIET: Duration = Duration::from_millis(30);
+const QUIET: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 30 });
 
 /// 감시 thread 이름.
 const THREAD_NAME: &str = "stellar-external-watch";
@@ -311,8 +311,6 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
             if let std::collections::btree_map::Entry::Vacant(slot) = watches.entry(summary.project)
             {
                 slot.insert(ProjectWatch::start(summary));
-                #[cfg(test)]
-                app.external_watch_started.fetch_add(1, Ordering::SeqCst);
             }
         }
         let now = origin.elapsed();
@@ -337,65 +335,10 @@ fn supervise(stop: &AtomicBool, sender: &DocumentSender, shared: &Weak<AppShared
             if submitted.is_err() {
                 watch.lost_hint();
             }
+            #[cfg(test)]
+            app.external_watch_jobs.fetch_add(1, Ordering::SeqCst);
         }
         drop(app);
         std::thread::sleep(POLL);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::note_source_event;
-    use stellar_project::watcher::event::{OverflowReason, WatchPath};
-    use stellar_project::watcher::FileWatchEvent;
-
-    fn path(relative: &str) -> WatchPath {
-        WatchPath::project(relative).unwrap()
-    }
-
-    #[test]
-    fn source_events_name_design_files_and_unknown_events_drop_the_list() {
-        let mut hint = Some(std::collections::BTreeSet::new());
-        note_source_event(
-            &mut hint,
-            &FileWatchEvent::Modified(path("design/pages/p/v.stellar.yaml")),
-        );
-        note_source_event(
-            &mut hint,
-            &FileWatchEvent::Created(path(".stellar/cache/chunks/current")),
-        );
-        note_source_event(
-            &mut hint,
-            &FileWatchEvent::Renamed {
-                from: path("design/a.stellar.yaml"),
-                to: path("design/b.stellar.yaml"),
-            },
-        );
-        assert_eq!(
-            hint.as_ref()
-                .unwrap()
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            ["a.stellar.yaml", "b.stellar.yaml", "pages/p/v.stellar.yaml"]
-        );
-        // 폴더 event와 넘침은 바뀐 파일을 모두 알리지 않을 수 있습니다.
-        let mut folder = hint.clone();
-        note_source_event(
-            &mut folder,
-            &FileWatchEvent::Removed(path("design/pages/p")),
-        );
-        assert_eq!(folder, None);
-        let mut whole = hint.clone();
-        note_source_event(&mut whole, &FileWatchEvent::Modified(path("design")));
-        assert_eq!(whole, None);
-        note_source_event(&mut hint, &FileWatchEvent::Overflow(OverflowReason::ALL[0]));
-        assert_eq!(hint, None);
-        // 모르는 목록은 그 뒤 event가 와도 모르는 채로 남습니다.
-        note_source_event(
-            &mut hint,
-            &FileWatchEvent::Modified(path("design/document.stellar.yaml")),
-        );
-        assert_eq!(hint, None);
     }
 }

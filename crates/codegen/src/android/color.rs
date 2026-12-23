@@ -106,38 +106,3 @@ pub(crate) fn colors_object(ir: &CodegenIr, prefix: &str, notes: &mut Vec<Androi
     out.push_str("}\n");
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn color(space: ColorSpace, r: f32, g: f32, b: f32, a: f32) -> Color {
-        Color::new(space, r, g, b, a).expect("색")
-    }
-
-    #[test]
-    fn color_spaces_map_to_compose_color_spaces() {
-        assert_eq!(
-            color_expression(&color(ColorSpace::Srgb, 1.0, 0.5, 0.0, 0.25)).0,
-            "Color(red = 1f, green = 0.5f, blue = 0f, alpha = 0.25f, colorSpace = ColorSpaces.Srgb)"
-        );
-        assert_eq!(
-            color_expression(&color(ColorSpace::DisplayP3, 0.2, 0.4, 0.6, 1.0)).0,
-            "Color(red = 0.2f, green = 0.4f, blue = 0.6f, alpha = 1f, colorSpace = ColorSpaces.DisplayP3)"
-        );
-        let wide = color_expression(&color(ColorSpace::Srgb, 1.1, 0.5, -0.05, 1.0));
-        assert_eq!(
-            wide,
-            (
-                "Color(red = 1.1f, green = 0.5f, blue = -0.05f, alpha = 1f, colorSpace = ColorSpaces.ExtendedSrgb)".to_string(),
-                vec![ColorNote::ExtendedRange]
-            )
-        );
-        let wide_p3 = color_expression(&color(ColorSpace::DisplayP3, 1.2, 0.0, 0.0, 1.0));
-        assert!(wide_p3.0.starts_with("Color(red = 1f,"));
-        assert_eq!(
-            wide_p3.1,
-            vec![ColorNote::ExtendedRange, ColorNote::Clamped]
-        );
-    }
-}

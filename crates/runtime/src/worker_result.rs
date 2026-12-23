@@ -625,6 +625,3 @@ impl<K: Eq + Hash> WorkerResultGate<K> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

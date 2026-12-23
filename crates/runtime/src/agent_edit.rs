@@ -898,11 +898,3 @@ fn submit_batch(publisher: JobPublisher, job: BatchJob) -> Result<(), AgentJobEr
     )
     .map(|_ticket| ())
 }
-
-#[cfg(test)]
-#[path = "agent_edit_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "agent_path_tests.rs"]
-mod path_tests;

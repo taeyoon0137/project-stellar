@@ -103,30 +103,3 @@ impl GitUiChoice {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_clean_and_saved_may_close_and_codes_are_frozen() {
-        assert!(FlushOutcome::Clean.may_close());
-        assert!(FlushOutcome::Saved { generation: 3 }.may_close());
-        let blocks = [
-            FlushBlock::TimedOut,
-            FlushBlock::Failed("디스크".into()),
-            FlushBlock::Stale(StaleResolution::Choose),
-            FlushBlock::GestureInProgress,
-        ];
-        let codes: Vec<_> = blocks.iter().map(FlushBlock::code).collect();
-        assert_eq!(
-            codes,
-            ["timed-out", "failed", "stale", "gesture-in-progress"]
-        );
-        for block in blocks {
-            assert!(!FlushOutcome::Blocked(block).may_close());
-        }
-        assert_eq!(GitUiChoice::SaveFirst.code(), "save-first");
-        assert_eq!(GitUiChoice::ContinueWithDisk.code(), "continue-with-disk");
-    }
-}

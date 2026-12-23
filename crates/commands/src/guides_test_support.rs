@@ -1,6 +1,4 @@
-#![cfg(any(test, feature = "test-support"))]
-//! **테스트 전용** 가이드·View 변수 편집 command 생성기(ADR-0126, VII.6.1). property test·fuzz가 [`crate::test_support`]를
-//! 거쳐 씁니다. 프로덕션 경로는 이 모듈을 호출하지 않습니다.
+//! **테스트 전용** 가이드·View 변수 편집 command 생성기(ADR-0126, VII.6.1). [`crate::test_support`]가 씁니다.
 
 use stellar_core_types::ids::StableId;
 use stellar_core_types::property::{PropertyKey, PropertyPath};

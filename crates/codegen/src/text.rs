@@ -61,31 +61,3 @@ pub(crate) fn allocate_identifier(
     used.insert(candidate.clone());
     candidate
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_use_shortest_decimal_without_exponent() {
-        assert_eq!(num(1.0), "1");
-        assert_eq!(num(0.5), "0.5");
-        assert_eq!(num(-0.0), "0");
-        assert_eq!(num(-1.25), "-1.25");
-        assert_eq!(num(0.1), "0.1");
-        assert_eq!(num(1e-7), "0.0000001");
-        assert_eq!(num(16.0), "16");
-    }
-
-    #[test]
-    fn identifiers_are_ascii_and_unique() {
-        assert_eq!(identifier("brand color", "token"), "brand_color");
-        assert_eq!(identifier("선택", "state"), "state");
-        assert_eq!(identifier("2x", "token"), "token_2x");
-        assert_eq!(identifier("--a--b--", "token"), "a_b");
-        assert_eq!(
-            unique_identifiers(["a", "a", "선택", "", "body"], "state", &["body"]),
-            vec!["a", "a_2", "state", "state_2", "body_2"]
-        );
-    }
-}

@@ -165,7 +165,6 @@ name = "stellar-agent-host"
 version = "0.0.0"
 dependencies = [
  "stellar-agent-protocol",
- "stellar-diagnostics",
  "stellar-local-ipc",
 ]
 
@@ -190,21 +189,15 @@ version = "0.0.0"
 dependencies = [
  "stellar-agent-host",
  "stellar-assets",
- "stellar-commands",
  "stellar-core-types",
- "stellar-diagnostics",
  "stellar-document",
  "stellar-expressions",
  "stellar-layout",
  "stellar-local-ipc",
- "stellar-ops",
  "stellar-project",
  "stellar-renderer-core",
- "stellar-renderer-metal",
- "stellar-runtime",
  "stellar-scene",
  "stellar-storage",
- "xtask",
 ]
 
 [[package]]
@@ -310,27 +303,16 @@ dependencies = [
 name = "stellar-integration-tests"
 version = "0.0.0"
 dependencies = [
- "stellar-bindings",
  "stellar-commands",
  "stellar-core-types",
  "stellar-dependencies",
- "stellar-diagnostics",
  "stellar-document",
- "stellar-export",
- "stellar-expressions",
  "stellar-git-porcelain",
- "stellar-history",
  "stellar-layout",
  "stellar-ops",
  "stellar-project",
- "stellar-prototype",
- "stellar-renderer-core",
  "stellar-runtime",
- "stellar-scene",
- "stellar-semantic-diff",
- "stellar-semantic-merge",
  "stellar-storage",
- "stellar-target-profile",
 ]
 
 [[package]]
@@ -366,7 +348,6 @@ dependencies = [
 name = "stellar-mcp"
 version = "0.0.0"
 dependencies = [
- "stellar-local-ipc",
  "stellar-mcp-core",
 ]
 
@@ -465,7 +446,6 @@ dependencies = [
 name = "stellar-renderer-metal"
 version = "0.0.0"
 dependencies = [
- "stellar-core-types",
  "stellar-export",
  "stellar-renderer-core",
  "stellar-scene",

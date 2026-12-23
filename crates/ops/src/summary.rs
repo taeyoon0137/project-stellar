@@ -154,39 +154,3 @@ pub fn summarize(
         redacted_values,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::diff::diff_records;
-    use crate::test_support::random_valid_document;
-
-    #[test]
-    fn text_values_are_redacted_by_default_and_kept_on_request() {
-        let model = random_valid_document(5);
-        let records = model.to_records().unwrap();
-        let mut changed = records.clone();
-        let node = changed.nodes.first_mut().unwrap();
-        node.display_name = "SECRET-NAME".into();
-        node.visible = !node.visible;
-        let report = diff_records(&[&records], &[&changed]).unwrap();
-        let revision = ProjectRevision::Unsaved;
-
-        let redacted = summarize(&report, revision, revision, Redaction::ProjectContent);
-        assert_eq!(redacted.entries.len(), 2);
-        assert_eq!(redacted.redacted_values, 2, "이전·이후 표시 이름");
-        let text = format!("{redacted:?}");
-        assert!(!text.contains("SECRET-NAME"), "{text}");
-        // bool 값은 남습니다.
-        assert!(redacted.entries.iter().any(|e| e
-            .new
-            .as_ref()
-            .and_then(|v| v.value.as_ref())
-            .is_some()));
-
-        let plain = summarize(&report, revision, revision, Redaction::None);
-        assert_eq!(plain.redacted_values, 0);
-        assert!(format!("{plain:?}").contains("SECRET-NAME"));
-        assert_eq!(plain.by_document.values().sum::<usize>(), 2);
-    }
-}

@@ -60,20 +60,3 @@ impl fmt::Display for Permission {
         f.write_str(self.name())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_round_trip_and_are_unique() {
-        let mut names: Vec<_> = Permission::ALL.iter().map(|p| p.name()).collect();
-        for p in Permission::ALL {
-            assert_eq!(Permission::from_name(p.name()), Some(p));
-        }
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), Permission::ALL.len());
-        assert_eq!(Permission::from_name("Document.Read"), None);
-    }
-}

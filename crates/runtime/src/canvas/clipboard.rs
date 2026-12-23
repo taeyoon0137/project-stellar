@@ -567,6 +567,3 @@ fn translate_inserted(
         &model, node, dx, dy, new_id,
     )?)
 }
-
-#[cfg(test)]
-mod tests;

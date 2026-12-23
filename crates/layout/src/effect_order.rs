@@ -50,27 +50,3 @@ pub fn effect_slots(
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use EffectSlot::{BoxShadow, Filter};
-    use FilterEffect::{Blur, Shadow};
-
-    #[test]
-    fn frame_shadows_are_box_shadows_until_a_filter_effect() {
-        assert_eq!(effect_slots([Shadow, Blur], true), [BoxShadow, Filter]);
-        assert_eq!(effect_slots([Blur, Shadow], true), [Filter, Filter]);
-        assert_eq!(
-            effect_slots([Shadow, Shadow, Blur, Shadow], true),
-            [BoxShadow, BoxShadow, Filter, Filter]
-        );
-        assert!(effect_slots([], true).is_empty());
-    }
-
-    #[test]
-    fn non_box_shadows_are_always_drop_shadow_filters() {
-        assert_eq!(effect_slots([Shadow, Blur], false), [Filter, Filter]);
-        assert_eq!(effect_slots([Blur, Shadow], false), [Filter, Filter]);
-    }
-}

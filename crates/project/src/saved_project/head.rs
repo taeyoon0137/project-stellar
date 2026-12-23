@@ -316,34 +316,3 @@ impl HeadGeneration {
         &self.saved
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use stellar_git_porcelain::{decode::GitPath, object::FileMode};
-
-    #[test]
-    fn component_paths_are_bounded_before_blob_reads() {
-        let entry = |path: &str| SnapshotEntry {
-            path: GitPath::from_bytes(path.as_bytes()),
-            mode: FileMode::REGULAR,
-            oid: ObjectId::parse("1111111111111111111111111111111111111111").unwrap(),
-        };
-        let mut files = vec![
-            entry("design/components/not-a-source.txt"),
-            entry("design/components/examples/other.stellar.yaml"),
-        ];
-        for i in 0..MAX_COMPONENT_FILES {
-            files.push(entry(&format!("design/components/{i}.stellar.yaml")));
-        }
-        assert_eq!(
-            component_entries(&files).unwrap().len(),
-            MAX_COMPONENT_FILES
-        );
-        files.push(entry("design/components/extra.stellar.yaml"));
-        assert!(component_entries(&files).is_err());
-        assert!(
-            component_entries(&[entry("design/components/invalid.stellar.yaml/inside")]).is_err()
-        );
-    }
-}

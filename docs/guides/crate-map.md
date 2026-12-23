@@ -63,13 +63,13 @@ markers `[test-support]` and `[document]` indicate that the dependency has this 
 | commands | `crates/commands` | document, core-types | core-types, document. dev — document`[test-support]` | None |
 | history | `crates/history` | commands, core-types | commands, core-types. dev — commands`[test-support]` | None |
 | bindings | `crates/bindings` | core-types, expressions | core-types, expressions | None |
-| prototype | `crates/prototype` | core-types, expressions, document, bindings | core-types, expressions, document, bindings. dev — document`[test-support]` | None |
-| integrity | `crates/integrity` | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile. dev — document`[test-support]`, commands`[test-support]` | None |
+| prototype | `crates/prototype` | core-types, expressions, document, bindings | core-types, expressions, document, bindings | None |
+| integrity | `crates/integrity` | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile | None |
 | layout | `crates/layout` | core-types | core-types | None |
 | text | `crates/text` | core-types | core-types | `harfrust =0.15.0`, `unicode-bidi =0.3.18`, `unicode-segmentation =1.13.3`, `unicode-linebreak =0.1.5` |
-| scene | `crates/scene` | core-types, document, commands, layout | core-types. optional — document, commands, layout. dev — document`[test-support]`, commands, layout | None |
+| scene | `crates/scene` | core-types, document, commands, layout | core-types. optional — document, commands, layout. dev — document, commands, layout | None |
 | renderer-core | `crates/renderer-core` | scene | scene | None |
-| renderer-metal | `crates/renderer-metal` | renderer-core, export, scene, core-types | renderer-core, export, scene. dev — core-types | None |
+| renderer-metal | `crates/renderer-metal` | renderer-core, export, scene, core-types | renderer-core, export, scene | None |
 | renderer-d3d12 | `crates/renderer-d3d12` | renderer-core | renderer-core | None |
 | export | `crates/export` | core-types, scene, renderer-core | core-types, scene, renderer-core | None |
 | codegen | `crates/codegen` | core-types, target-profile, accessibility, layout | core-types, target-profile, accessibility, layout | None |
@@ -77,27 +77,27 @@ markers `[test-support]` and `[document]` indicate that the dependency has this 
 | assets | `crates/assets` | storage, core-types | core-types, storage | None |
 | dependencies | `crates/dependencies` | core-types | core-types | None |
 | git-porcelain | `crates/git-porcelain` | core-types | core-types | None |
-| project | `crates/project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile. dev — document`[test-support]`, text`[test-support]` | `yaml-rust2 =0.11.0` |
-| semantic-diff | `crates/semantic-diff` | document, core-types | document, core-types. dev — document`[test-support]` | None |
+| project | `crates/project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile. dev — document`[test-support]` | `yaml-rust2 =0.11.0` |
+| semantic-diff | `crates/semantic-diff` | document, core-types | document, core-types | None |
 | semantic-merge | `crates/semantic-merge` | semantic-diff | semantic-diff | None |
-| runtime | `crates/runtime` | core-types, document, commands, history, project, storage, assets, renderer-core, scene, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc | core-types, document, commands, history, project, storage, assets, renderer-core, scene`[document]`, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc. dev — document`[test-support]`, text`[test-support]`, ops`[test-support]`, git-porcelain`[test-support]` | None |
+| runtime | `crates/runtime` | core-types, document, commands, history, project, storage, assets, renderer-core, scene, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc | core-types, document, commands, history, project, storage, assets, renderer-core, scene`[document]`, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc. dev — document`[test-support]` | None |
 | ffi | `crates/ffi` | core-types, runtime | core-types, runtime | None |
 | terminal | `crates/terminal` | core-types | core-types | None |
 | plugin-host | `crates/plugin-host` | ops, project, storage, git-porcelain | ops, project, storage, git-porcelain. dev — ops`[test-support]` | None |
-| parser-worker | `tools/stellar-parser-worker` | assets, text, export | assets, text, export. dev — text`[test-support]` | None |
+| parser-worker | `tools/stellar-parser-worker` | assets, text, export | assets, text, export | None |
 | local-ipc | `crates/local-ipc` | core-types | core-types | None |
 | agent-protocol | `crates/agent-protocol` | core-types | core-types | None |
-| agent-host | `crates/agent-host` | core-types, agent-protocol, local-ipc, diagnostics | agent-protocol, local-ipc. dev — diagnostics | None |
-| agent-edit | `crates/agent-edit` | ops, agent-protocol | ops, agent-protocol. dev — ops`[test-support]` | None |
-| ops | `crates/ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, diagnostics, git-porcelain, integrity, export, scene, assets, dependencies, parser-worker | project, document, commands, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene`[document]`, assets, dependencies, parser-worker. dev — document`[test-support]`, git-porcelain`[test-support]` | None |
+| agent-host | `crates/agent-host` | core-types, agent-protocol, local-ipc, diagnostics | agent-protocol, local-ipc | None |
+| agent-edit | `crates/agent-edit` | ops, agent-protocol | ops, agent-protocol | None |
+| ops | `crates/ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, diagnostics, git-porcelain, integrity, export, scene, assets, dependencies, parser-worker | project, document, commands, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene`[document]`, assets, dependencies, parser-worker. dev — document`[test-support]` | None |
 | cli | `tools/stellar-cli` | ops, diagnostics | ops, diagnostics. dev — ops`[test-support]` | None |
-| mcp-core | `crates/mcp-core` | ops, agent-protocol, local-ipc, diagnostics | ops, local-ipc, agent-protocol. dev — ops`[test-support]` | None |
-| mcp | `tools/stellar-mcp` | mcp-core, core-types, diagnostics, local-ipc | mcp-core. dev — mcp-core`[test-support]`, local-ipc | None |
+| mcp-core | `crates/mcp-core` | ops, agent-protocol, local-ipc, diagnostics | ops, local-ipc, agent-protocol | None |
+| mcp | `tools/stellar-mcp` | mcp-core, core-types, diagnostics, local-ipc | mcp-core. dev — mcp-core`[test-support]` | None |
 | target-profile | `crates/target-profile` | core-types | core-types | None |
 | accessibility | `crates/accessibility` | core-types | core-types | None |
 | `xtask` | `tools/xtask` | Outside policy | storage, core-types, bench-fixtures, commands, diagnostics, document, history, layout, renderer-core, runtime, git-porcelain, scene, project, ops | `yaml-rust2 =0.11.0` |
-| bench-fixtures | `benchmarks/fixtures` | Outside policy | core-types, document, expressions, storage, project, layout, assets, scene, renderer-core, agent-host, local-ipc. dev — `xtask`, ops`[test-support]`, diagnostics, runtime, commands, renderer-metal (macOS only) | None |
-| integration-tests | `tests/integration` | Outside policy | dev only — core-types, document`[test-support]`, commands`[test-support]`, history, storage, project, git-porcelain`[test-support]`, semantic-diff, semantic-merge, expressions`[test-support]`, renderer-core`[test-support]`, target-profile, bindings, prototype, layout, export, runtime, scene`[document]`, ops`[test-support]`, dependencies, diagnostics | None |
+| bench-fixtures | `benchmarks/fixtures` | Outside policy | core-types, document, expressions, storage, project, layout, assets, scene, renderer-core, agent-host, local-ipc | None |
+| integration-tests | `tests/integration` | Outside policy | dev only — core-types, document`[test-support]`, commands, storage, project, git-porcelain, layout, runtime, ops, dependencies | None |
 
 The `test-support` feature exposes test fixtures. The commands and ops crates forward the feature from
 document, and mcp-core and plugin-host forward it from ops. CLI and MCP integration tests enable it on dev dependencies.
@@ -139,8 +139,8 @@ uses a projection of blocks and edges (`graph_view`), socket types (`sockets`), 
 semantics (`eval`), the bytecode compiler (`bytecode`) and evaluator (`vm`), the AST evaluator (`ast_eval`),
 the function evaluator (`function_eval`) and the environment input key registry (`environment`).
 The `test_support` module builds only for unit tests or with the `test-support` feature, which is off by
-default. For comparison in integration tests, it re-exports Display P3 ↔ sRGB matrices maintained
-independently of renderer-core. The only allowed and actual direct dependency is core-types. [ADR-0026 · Bindings and environment keys](../adr/ADR-0026-binding-storage-and-environment-registry.md "Architecture decision — Bindings and environment keys")
+default. It re-exports the Display P3 ↔ sRGB matrices maintained independently of renderer-core. Keep both
+copies equal when you change either. The only allowed and actual direct dependency is core-types. [ADR-0026 · Bindings and environment keys](../adr/ADR-0026-binding-storage-and-environment-registry.md "Architecture decision — Bindings and environment keys")
 defines the environment input key registry and `os_version` encoding.
 
 ### stellar-document
@@ -296,8 +296,8 @@ and thread role markers (`thread_role`). The crate also tracks present queue dep
 frames for benchmarks (`present_metrics`) and handles surface output color space negotiation, gamut
 warnings and unsupported HDR status (`output_color`). The internal `digest` module computes a
 deterministic digest. The `test_support` module builds only for unit tests or with the opt-in
-`test-support` feature. For comparison in integration tests, it re-exports the Display P3 ↔ sRGB
-matrices maintained independently of expressions. The only allowed and actual direct dependency is
+`test-support` feature. It re-exports the Display P3 ↔ sRGB matrices maintained independently of
+expressions. Keep both copies equal when you change either. The only allowed and actual direct dependency is
 scene. The runtime crate binds these thread role markers to runtime threads ([ADR-0013 · Runtime threads](../adr/ADR-0013-app-runtime-crate.md "Architecture decision — Runtime threads")).
 
 ### stellar-renderer-metal
@@ -316,10 +316,9 @@ and the backend implementation (`backend`). The public `offscreen_target` module
 for PNG export. The public API also exposes `MetalBackend` (accepting the shell's
 CAMetalLayer through `with_layer` or drawing only to external textures through `headless`), `MemoryUsage`,
 `MetalEvent`, `ShaderError`, `LayerOptions`, `SurfaceStats`, `MetalFrameTrace`, timing constants and the
-backend identifier `BACKEND = "metal"`. Tests [XI.8.1 · Metal initialization](../task-reports/XI.8.1.md "Task report — Metal initialization")–[XI.8.7 · Metal error handling](../task-reports/XI.8.7.md "Task report — Metal error handling") run on a real Metal device. A missing device
-fails the tests unless `STELLAR_ALLOW_MISSING_METAL=1` explicitly allows skipping them. The permitted
+backend identifier `BACKEND = "metal"`. The implementation records are [XI.8.1 · Metal initialization](../task-reports/XI.8.1.md "Task report — Metal initialization")–[XI.8.7 · Metal error handling](../task-reports/XI.8.7.md "Task report — Metal error handling"). No automated test runs on a Metal device. The permitted
 direct dependencies are renderer-core, export, scene and core-types. The crate uses the first three as normal
-dependencies and core-types only in tests. There are no external dependencies. The target platform
+dependencies and lists core-types as a dev dependency. There are no external dependencies. The target platform
 is macOS under [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral").
 
 ### stellar-renderer-d3d12
@@ -424,8 +423,7 @@ and Git LFS detection (`lfs`). Roadmap features include advanced Git core APIs (
 Composer (`composer`).
 
 The `fixture` module provides a Git integration fixture harness behind the `test-support` feature.
-The `corpus` module, available only in Unix test builds, supplies a Git corpus with unusual paths,
-file modes, LFS pointers and corrupt projects. The only permitted and actual direct dependency is
+The only permitted and actual direct dependency is
 core-types. [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral") retains the Windows installation adapter as Windows-specific code.
 
 ### stellar-project
@@ -524,7 +522,7 @@ token that restricts launch to trusted projects (`capability`), launch requests 
 macOS-only POSIX PTY runner (`pty`).
 
 Session state, output and process state stay in memory and are excluded from saves and recovery snapshots.
-Tests enforce the absence of dependencies on storage, project, document and serialization crates. The
+`cargo xtask validate-crate-graph` rejects dependencies on storage, project, document and serialization crates. The
 only permitted and actual direct dependency is core-types. The key decision is [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates").
 
 ### stellar-plugin-host
@@ -619,8 +617,8 @@ pages, `export-web` exports fixed Frames in a specified View to HTML and CSS, an
 changes before applying them. Run `stellar --help` for the full command list and usage.
 
 The CLI writes its result envelope to stdout and human-readable diagnostics to stderr. The strict JSON
-implementations live in `tools/stellar-cli/src/json.rs` and `crates/mcp-core/src/json.rs`. The
-`json_copy_sync` test checks that their bodies are identical. The crate graph blocks dependencies from
+implementations live in `tools/stellar-cli/src/json.rs` and `crates/mcp-core/src/json.rs`. Keep
+their bodies identical when you change either. The crate graph blocks dependencies from
 L1 to L2 MCP and IPC ([ADR-0005 · Agent tool layers](../adr/ADR-0005-agent-tool-layers.md "Architecture decision — Agent tool layers")).
 
 ### stellar-mcp-core and stellar-mcp
@@ -636,7 +634,7 @@ prints headless client registration details for the project. The option
 `--headless --project <absolute-path>` restricts the session to a single trusted project root. In this
 mode, clients can list resources and templates and read the project structure and document tree.
 Document pagination uses a revision and cursor. The list of write tools is empty.
-`tools/stellar-mcp/tests/headless_read.rs` checks actual stdio requests and responses
+`tools/stellar-mcp/tests/headless_tools.rs` checks actual stdio requests and responses
 ([ADR-0005 · Agent tool layers](../adr/ADR-0005-agent-tool-layers.md "Architecture decision — Agent tool layers"), [XIX.9.3 · Headless reads](../task-reports/XIX.9.3.md "Task report — Headless reads")).
 
 ## Target Profiles and accessibility
@@ -662,7 +660,7 @@ validation (`validate`), upgrade planning (`upgrade`) and applying and undoing a
   (`docs/spec/stellar-format.md` [§14.5 · Project manifest](../spec/stellar-format.md#145-stellaryaml "File format — Project manifest"), [ADR-0159 · Target Profile format](../adr/ADR-0159-small-storage-fixes.md "Architecture decision — Target Profile format")).
 - The crate graph prevents `environment` from using expressions, so it keeps local copies of profile
   keys 1–3 from the [ADR-0026 · Bindings and environment keys](../adr/ADR-0026-binding-storage-and-environment-registry.md "Architecture decision — Bindings and environment keys") environment key registry and the numeric values of the `platform` enum.
-  The `constant_copies` integration test compares the two copies.
+  Keep the two copies equal when you change either.
 
 The only permitted and actual direct dependency is core-types.
 
@@ -697,7 +695,7 @@ dependency approvals (`dependencies`), commit subjects (`commit_message`), PR bo
 version checks (`versions`), FFI header generation (`ffi_header`), chunk size measurement (`chunk_bench`),
 the migration fixture runner (`migration_fixtures`), storage fixture validation (`storage_fixtures`),
 checks for ADR-protected paths and commit subjects against a base commit plus workspace fmt, clippy,
-tests and doctests (`check_core`), command schema generation (`command_schema`), input replay (`replay`),
+tests (`check_core`), command schema generation (`command_schema`), input replay (`replay`),
 file format conformance (`conformance`), release checks (`release_inventory`, `release_checklist`,
 `release_streaming`) and the source lexer they use (`rust_source`), command dispatch (`commands`), validation of the plan, task tracking
 and reports (`plan`, `task_status`, `task_report`, `sync`) and restricted YAML (`yaml`).
@@ -722,8 +720,7 @@ Modules cover large synthetic fixtures (`synthetic`), limit cases (`limits`), wo
 a StableId allocator (`ids`), generation errors (`error`), the payload factory and document finalization
 (`build`) and the generation CLI (`cli`). Run `cargo run -p stellar-bench-fixtures --release -- <fixture>`
 to print a JSON summary. Normal dependencies are core-types, document, expressions, storage, project,
-layout, assets, scene, renderer-core, agent-host and local-ipc. Benchmarks and tests also use xtask, ops
-(`test-support`), diagnostics, runtime and commands as dev dependencies, plus renderer-metal on macOS. The crate graph policy check excludes this crate. The key decision is [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates").
+layout, assets, scene, renderer-core, agent-host and local-ipc. The crate graph policy check excludes this crate. The key decision is [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates").
 
 ### stellar-integration-tests
 
@@ -731,23 +728,13 @@ layout, assets, scene, renderer-core, agent-host and local-ipc. Benchmarks and t
 development crate principles in [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates"). Product crates have no dependency on it. Tests live under
 the crate's `tests/` directory.
 
-- Scenarios cover projects, Git, external libraries, Component Context, prototypes, bindings and end-to-end
-  user flows. See the [test directory](../../tests/integration/tests/ "Integration test files and shared helpers") for the current files. Shared helpers live in `tests/common/`
-  and the `*_common/` directories. `tests/git_common/mod.rs` uses the git-porcelain fixture harness.
-- The `constant_copies` test checks that crates forbidden from depending on each other by the crate
-  graph agree on shared contract values they store separately. It compares target-profile's copy of
-  the environment key registry with the original in expressions, and the Display P3 ↔ sRGB matrices
-  in expressions and renderer-core.
-- One test reproducing a known defect carries `#[ignore]`. It is
-  `product_serializer_splits_views_over_approved_threshold` in `chunk_layout` (see remaining risks
-  in the [V.6.4 · Chunk split planning](../task-reports/V.6.4.md "Task report — Chunk split planning") report). After the [SM-1 · Page and View merge](../task-reports/XIV.10.6.md#sm-1-해소-2026-11-14 "Resolution — Page and View merge") fix, the regression test
-  `independent_page_and_view_insertions_merge_cleanly` in `git_semantic_merge` runs by default.
+- Scenarios cover creating and reopening projects, crash recovery, two windows on one project, Git trust,
+  external libraries and default styles in layout. See the [test directory](../../tests/integration/tests/ "Integration test files and shared helpers") for the current files. All scenarios run in one test program,
+  `tests/main.rs`, and shared helpers live in the `*_common/` directories.
 
 The `[dependencies]` table is empty. The `[dev-dependencies]` table lists core-types, document
-(`test-support`), commands (`test-support`), history, storage, project, git-porcelain (`test-support`),
-semantic-diff, semantic-merge, expressions (`test-support`), renderer-core (`test-support`),
-target-profile, bindings, prototype, layout, export, runtime, scene (`document`), ops (`test-support`),
-dependencies and diagnostics. The crate graph policy check excludes this crate.
+(`test-support`), commands, storage, project, git-porcelain, layout, runtime, ops and dependencies. The
+crate graph policy check excludes this crate.
 
 ## Related documents
 

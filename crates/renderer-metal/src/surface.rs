@@ -233,12 +233,6 @@ impl LayerSurface {
         Ok(LayerSurface { layer, options })
     }
 
-    /// `CAMetalLayer`.
-    #[cfg(test)]
-    pub(crate) fn layer(&self) -> &Id {
-        &self.layer
-    }
-
     /// device·pixel format·colorspace·drawable 크기를 설정합니다.
     pub(crate) fn configure(
         &self,
@@ -313,13 +307,6 @@ impl LayerSurface {
                 let _: () = self.layer.send(sel!("setDrawableSize:"), (size,));
             }
         });
-    }
-
-    /// layer의 현재 drawable 크기.
-    #[cfg(test)]
-    pub(crate) fn drawable_size(&self) -> CGSize {
-        // SAFETY: `-drawableSize`는 () -> CGSize입니다(16 byte, register 반환).
-        unsafe { self.layer.send(sel!("drawableSize"), ()) }
     }
 
     /// 다음 drawable. timeout·가려짐으로 얻지 못하면 `None`.

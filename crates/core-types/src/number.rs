@@ -27,31 +27,3 @@ pub fn format_number(value: f32) -> String {
     write_number(&mut out, value);
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn notation_is_shortest_round_trip_without_exponent() {
-        for (value, text) in [
-            (0.0f32, "0"),
-            (-0.0, "0"),
-            (1.0, "1"),
-            (-2.5, "-2.5"),
-            (0.1, "0.1"),
-            (1440.0, "1440"),
-            (1.0e-7, "0.0000001"),
-        ] {
-            assert_eq!(format_number(value), text, "{value:?}");
-        }
-        for value in [1.0f32 / 3.0, f32::MIN_POSITIVE, 123_456.79, f32::MAX] {
-            let text = format_number(value);
-            assert!(!text.contains(['e', 'E']), "{text}");
-            assert_eq!(text.parse::<f32>().unwrap(), value);
-        }
-        let mut out = String::from("x=");
-        write_number(&mut out, 12.25);
-        assert_eq!(out, "x=12.25");
-    }
-}

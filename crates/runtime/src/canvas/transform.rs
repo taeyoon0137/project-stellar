@@ -36,9 +36,6 @@ pub mod radius;
 pub mod resize;
 pub mod rotate;
 
-#[cfg(test)]
-pub(crate) mod fixtures;
-
 /// 변형 요청을 받을 수 없는 이유.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransformError {

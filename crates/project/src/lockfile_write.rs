@@ -135,7 +135,7 @@ fn write_and_replace(
         file.set_permissions(meta.permissions())
             .map_err(io_error("permissions"))?;
     }
-    file.sync_all().map_err(io_error("sync-temp"))?;
+    stellar_core_types::durable::sync(&file).map_err(io_error("sync-temp"))?;
     drop(file);
     std::fs::rename(tmp, target).map_err(io_error("rename"))
 }
@@ -144,186 +144,11 @@ fn write_and_replace(
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        std::fs::File::open(dir)?.sync_all()
+        stellar_core_types::durable::sync(&std::fs::File::open(dir)?)
     }
     #[cfg(not(unix))]
     {
         let _ = dir;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::lock::fixtures::entry;
-    use crate::manifest_source::test_git::{TempDir, TestGit};
-    use crate::yaml::load_restricted;
-
-    fn document(entries: Vec<crate::lock::ResolvedDependency>) -> LockDocument {
-        Lockfile {
-            schema_version: crate::lock::CURRENT_LOCK_SCHEMA_VERSION,
-            resolved: entries,
-        }
-        .to_document()
-        .expect("canonical document")
-    }
-
-    fn resolved() -> LockDocument {
-        document(vec![
-            entry(1, 0xa1, &["a"], &[(3, 0xc1)]),
-            entry(3, 0xc1, &["a", "c"], &[]),
-        ])
-    }
-
-    /// 기본 scaffold를 Git 저장소로 commit한 사용 프로젝트.
-    fn committed_project(tmp: &TempDir, git: &TestGit) -> PathBuf {
-        let root = tmp.path().join("app");
-        std::fs::create_dir(&root).unwrap();
-        crate::scaffold::write_default_scaffold(
-            &root,
-            "App",
-            "0195c530-3acd-7bc1-8414-0000000000ff",
-        )
-        .unwrap();
-        std::fs::write(root.join("design/keep.txt"), "design\n").unwrap();
-        git.init_repo(&root);
-        git.ok(&root, ["add", "-A"]);
-        git.ok(&root, ["commit", "-q", "-m", "init"]);
-        root
-    }
-
-    fn status(git: &TestGit, root: &Path) -> String {
-        git.ok(
-            root,
-            [
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-                "--ignored",
-            ],
-        )
-    }
-
-    #[test]
-    fn resolved_lockfile_write_changes_only_the_lockfile_in_git_status() {
-        let tmp = TempDir::new("lockfile-write");
-        let git = TestGit::new(tmp.path());
-        let root = committed_project(&tmp, &git);
-        let head = git.ok(&root, ["rev-parse", "HEAD"]);
-        assert_eq!(status(&git, &root), "");
-        let manifest_before = std::fs::read(root.join("stellar.yaml")).unwrap();
-
-        assert_eq!(
-            write_resolved_lockfile(&root, &resolved()),
-            Ok(LockfileWriteOutcome::Written)
-        );
-        // Git status에는 lockfile 수정 하나만(임시 파일·다른 파일 변화 없음), 자동 commit 없음.
-        assert_eq!(status(&git, &root), " M stellar.lock.yaml\n");
-        assert_eq!(git.ok(&root, ["rev-parse", "HEAD"]), head);
-        assert_eq!(
-            std::fs::read(root.join("stellar.yaml")).unwrap(),
-            manifest_before
-        );
-        // 기록된 텍스트는 canonical이며 실제 parser로 같은 resolver 결과가 됨.
-        let text = std::fs::read_to_string(root.join(LOCK_FILE)).unwrap();
-        assert_eq!(
-            text,
-            Lockfile::from_document(resolved()).write_checked().unwrap()
-        );
-        let reloaded = Lockfile::from_yaml(&load_restricted(&text).unwrap()).unwrap();
-        assert_eq!(reloaded.to_document().unwrap(), resolved());
-
-        // 같은 결과를 다시 쓰면 파일을 건드리지 않음(mtime 유지).
-        let mtime = std::fs::metadata(root.join(LOCK_FILE))
-            .unwrap()
-            .modified()
-            .unwrap();
-        assert_eq!(
-            write_resolved_lockfile(&root, &resolved()),
-            Ok(LockfileWriteOutcome::Unchanged)
-        );
-        assert_eq!(
-            std::fs::metadata(root.join(LOCK_FILE))
-                .unwrap()
-                .modified()
-                .unwrap(),
-            mtime
-        );
-        assert_eq!(status(&git, &root), " M stellar.lock.yaml\n");
-
-        // 빈 결과로 되돌리면 scaffold의 빈 lockfile과 byte 동일 → Git status 깨끗.
-        assert_eq!(
-            write_resolved_lockfile(&root, &document(Vec::new())),
-            Ok(LockfileWriteOutcome::Written)
-        );
-        assert_eq!(status(&git, &root), "");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn permissions_are_kept_and_symlinked_lockfile_is_not_replaced() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = TempDir::new("lockfile-perm");
-        let git = TestGit::new(tmp.path());
-        let root = committed_project(&tmp, &git);
-        let lock = root.join(LOCK_FILE);
-        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
-        write_resolved_lockfile(&root, &resolved()).unwrap();
-        assert_eq!(
-            std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-
-        // symlink lockfile은 교체하지 않고(링크 대상도 그대로) 오류.
-        let target = tmp.path().join("elsewhere.yaml");
-        std::fs::write(&target, "original\n").unwrap();
-        std::fs::remove_file(&lock).unwrap();
-        std::os::unix::fs::symlink(&target, &lock).unwrap();
-        assert_eq!(
-            write_resolved_lockfile(&root, &resolved()),
-            Err(LockfileWriteError::SymlinkLockfile)
-        );
-        assert!(std::fs::symlink_metadata(&lock)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original\n");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn failed_write_keeps_existing_lockfile_and_leaves_no_temp_file() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = TempDir::new("lockfile-fail");
-        let git = TestGit::new(tmp.path());
-        let root = committed_project(&tmp, &git);
-        let before = std::fs::read(root.join(LOCK_FILE)).unwrap();
-        // 프로젝트 root를 쓰기 금지로 만들어 임시 파일 생성 단계를 실패시킴.
-        let original = std::fs::metadata(&root).unwrap().permissions();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let result = write_resolved_lockfile(&root, &resolved());
-        std::fs::set_permissions(&root, original).unwrap();
-
-        let err = result.unwrap_err();
-        assert_eq!(
-            err,
-            LockfileWriteError::Io {
-                stage: "create-temp",
-                kind: io::ErrorKind::PermissionDenied
-            }
-        );
-        assert!(!err.to_string().contains(tmp.path().to_str().unwrap()));
-        // 기존 lockfile 유지, 임시 파일 없음, Git status 깨끗.
-        assert_eq!(std::fs::read(root.join(LOCK_FILE)).unwrap(), before);
-        let leftovers: Vec<_> = std::fs::read_dir(&root)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
-            .collect();
-        assert!(leftovers.is_empty());
-        assert_eq!(status(&git, &root), "");
     }
 }

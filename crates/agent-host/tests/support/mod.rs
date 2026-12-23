@@ -1,14 +1,10 @@
 //! 통합 테스트 공용 도구: 테스트 대역 설치, 대역 전용 profile, 대역 서명 확인 수단, 디렉터리 hash.
-#![allow(dead_code)]
-
-pub mod scan;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use stellar_agent_host::decoder::DecoderKind;
 use stellar_agent_host::output::SessionOutput;
@@ -21,12 +17,12 @@ use stellar_local_ipc::binding::BindingToken;
 use stellar_local_ipc::code_identity::CodeRule;
 
 /// 테스트 대역 실행 파일.
-pub const DOUBLE: &str = env!("CARGO_BIN_EXE_stellar-agent-host-test-cli");
+const DOUBLE: &str = env!("CARGO_BIN_EXE_stellar-agent-host-test-cli");
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 테스트별 임시 디렉터리(정규 경로). drop하면 지웁니다.
-pub struct TempDir(pub PathBuf);
+pub struct TempDir(PathBuf);
 
 impl TempDir {
     pub fn new(tag: &str) -> TempDir {
@@ -41,10 +37,6 @@ impl TempDir {
         TempDir(dir)
     }
 
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-
     pub fn join(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
@@ -56,58 +48,41 @@ impl Drop for TempDir {
     }
 }
 
-/// 대역을 `dir/bin/<name>`에 복사하고 scenario를 둡니다. 실행 파일 경로를 돌려줍니다.
-pub fn install_double(dir: &Path, name: &str, scenario: &str) -> PathBuf {
+/// 대역을 `dir/bin/<name>`에 두고 scenario를 둡니다. 실행 파일 경로를 돌려줍니다. macOS는 새 파일의 첫 실행 때 내용을
+/// 검사하므로 복사하지 않고 hard link로 둡니다(다른 volume이면 복사).
+fn install_double(dir: &Path, name: &str, scenario: &str) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let exe = bin.join(name);
-    std::fs::copy(DOUBLE, &exe).unwrap();
+    if std::fs::hard_link(DOUBLE, &exe).is_err() {
+        std::fs::copy(DOUBLE, &exe).unwrap();
+    }
     std::fs::write(bin.join(format!("{name}.scenario")), scenario).unwrap();
     exe
 }
 
 /// 대역 전용 profile fixture.
-pub fn double_profile(kind: &str) -> LaunchProfile {
-    let path = format!(
-        "{}/tests/fixtures/profiles/test-double-{kind}.json",
-        env!("CARGO_MANIFEST_DIR")
+fn double_profile() -> LaunchProfile {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/profiles/test-double-claude.json"
     );
     LaunchProfile::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// 대역 서명 확인 수단. 대역은 공급자 서명을 가질 수 없으므로 결과를 정해 두고 호출 수를 셉니다.
-pub struct FixtureVerifier {
-    pub result: Result<(), SignatureError>,
-    pub calls: AtomicUsize,
-}
-
-impl FixtureVerifier {
-    pub fn accepting() -> FixtureVerifier {
-        FixtureVerifier {
-            result: Ok(()),
-            calls: AtomicUsize::new(0),
-        }
-    }
-
-    pub fn rejecting(error: SignatureError) -> FixtureVerifier {
-        FixtureVerifier {
-            result: Err(error),
-            calls: AtomicUsize::new(0),
-        }
-    }
-}
+/// 항상 통과하는 대역 서명 확인 수단. 대역은 공급자 서명을 가질 수 없습니다.
+pub struct FixtureVerifier;
 
 impl CodeVerifier for FixtureVerifier {
     fn verify(&self, path: &Path, rule: &CodeRule) -> Result<(), SignatureError> {
         assert!(path.is_absolute());
         assert!(rule.requirement_text().contains("TESTDBL001"));
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.result
+        Ok(())
     }
 }
 
 /// 가짜 앱 환경: 허용 목록 이름 일부 + 목록 밖 비밀 변수.
-pub fn fake_app_env(home: &Path) -> Vec<(OsString, OsString)> {
+fn fake_app_env(home: &Path) -> Vec<(OsString, OsString)> {
     vec![
         ("HOME".into(), home.as_os_str().to_owned()),
         ("PATH".into(), "/usr/bin:/bin".into()),
@@ -139,7 +114,7 @@ pub fn run_preflight(
 
 /// 대역 세션 준비 결과.
 pub struct DoubleSession {
-    pub dir: TempDir,
+    _dir: TempDir,
     pub exe: PathBuf,
     pub home: PathBuf,
     pub project: PathBuf,
@@ -149,10 +124,9 @@ pub struct DoubleSession {
 }
 
 /// 표준 대역 배치: bin/, home/(사용자 CLI 설정 흉내), project/(working tree 흉내), scratch/.
-pub fn setup(tag: &str, kind: &str, scenario: &str) -> DoubleSession {
+pub fn setup(tag: &str, scenario: &str) -> DoubleSession {
     let dir = TempDir::new(tag);
-    let name = if kind == "claude" { "claude" } else { "codex" };
-    let exe = install_double(dir.path(), name, scenario);
+    let exe = install_double(&dir.0, "claude", scenario);
     let home = dir.join("home");
     let project = dir.join("project");
     let scratch = dir.join("scratch");
@@ -163,10 +137,10 @@ pub fn setup(tag: &str, kind: &str, scenario: &str) -> DoubleSession {
     std::fs::write(home.join("cli-config/settings.json"), "{\"user\":true}").unwrap();
     std::fs::create_dir_all(project.join("design")).unwrap();
     std::fs::write(project.join("design/page.txt"), "frame\n").unwrap();
-    let profile = double_profile(kind);
+    let profile = double_profile();
     let target = confirm_target(&exe, &profile.cli).unwrap();
     DoubleSession {
-        dir,
+        _dir: dir,
         exe,
         home,
         project,
@@ -217,19 +191,5 @@ pub fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-/// 조건이 참이 될 때까지 기다립니다.
-pub fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        if cond() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    cond()
-}
-
 /// 표준 성공 version/status 절.
 pub const OK_PROBES: &str = "[version]\nout 2.1.300 (Claude Code)\\n\n[status]\nexit 0\n";
-/// codex 성공 probe.
-pub const OK_PROBES_CODEX: &str = "[version]\nout codex-cli 0.98.0\\n\n[status]\nexit 0\n";

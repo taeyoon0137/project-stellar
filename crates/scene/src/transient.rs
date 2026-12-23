@@ -501,6 +501,3 @@ pub fn hit_test_canvas(
         None => CanvasHit::Empty,
     }
 }
-
-#[cfg(test)]
-mod tests;

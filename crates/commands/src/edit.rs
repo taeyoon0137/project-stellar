@@ -96,11 +96,6 @@ pub struct EditContext<'a> {
     model: &'a mut DocumentModel,
     changes: ChangeRecorder,
     journal: Vec<UndoOp>,
-    /// 테스트 fault injection: 이 수만큼 primitive가 성공한 뒤 다음 primitive가 실패합니다.
-    #[cfg(test)]
-    fail_after: Option<usize>,
-    #[cfg(test)]
-    primitive_count: usize,
 }
 
 impl<'a> EditContext<'a> {
@@ -110,10 +105,6 @@ impl<'a> EditContext<'a> {
             model,
             changes: ChangeRecorder::new(),
             journal: Vec::new(),
-            #[cfg(test)]
-            fail_after: None,
-            #[cfg(test)]
-            primitive_count: 0,
         }
     }
 
@@ -132,34 +123,8 @@ impl<'a> EditContext<'a> {
         self.journal.len()
     }
 
-    /// 테스트 전용: `count`개 primitive가 성공한 뒤 다음 primitive를 실패시킵니다.
-    #[cfg(test)]
-    pub(crate) fn inject_fault_after(&mut self, count: usize) {
-        self.fail_after = Some(count);
-    }
-
-    #[cfg(test)]
-    fn before_primitive(&mut self) -> Result<(), CommandError> {
-        if self.fail_after == Some(self.primitive_count) {
-            return Err(CommandError::Model(
-                stellar_document::model::ModelError::Inconsistent {
-                    id: StableId::NIL,
-                    reason: "primitive fault injection",
-                },
-            ));
-        }
-        self.primitive_count += 1;
-        Ok(())
-    }
-
-    #[cfg(not(test))]
-    fn before_primitive(&mut self) -> Result<(), CommandError> {
-        Ok(())
-    }
-
     /// node를 삽입합니다.
     pub fn insert_node(&mut self, record: NodeRecord) -> Result<(), CommandError> {
-        self.before_primitive()?;
         let id = record.id;
         self.model.insert_node(record)?;
         self.journal.push(UndoOp::Remove(id));
@@ -171,7 +136,6 @@ impl<'a> EditContext<'a> {
         &mut self,
         id: StableId,
     ) -> Result<(NodeRecord, Option<ModifierStack>), CommandError> {
-        self.before_primitive()?;
         let stack = self.model.modifier_stack(id).cloned();
         let record = self.model.remove_leaf(id)?;
         self.journal
@@ -185,7 +149,6 @@ impl<'a> EditContext<'a> {
         id: StableId,
         payload: NodePayload,
     ) -> Result<NodePayload, CommandError> {
-        self.before_primitive()?;
         let previous = self
             .model
             .payload(id)
@@ -199,7 +162,6 @@ impl<'a> EditContext<'a> {
 
     /// 표시 이름을 바꿉니다. 이전 이름을 반환합니다.
     pub fn set_display_name(&mut self, id: StableId, name: String) -> Result<String, CommandError> {
-        self.before_primitive()?;
         let previous = self
             .model
             .runtime_id(id)
@@ -216,7 +178,6 @@ impl<'a> EditContext<'a> {
         &mut self,
         stack: ModifierStack,
     ) -> Result<Option<ModifierStack>, CommandError> {
-        self.before_primitive()?;
         let owner = stack.node;
         let previous = self.model.modifier_stack(owner).cloned();
         self.model.set_modifier_stack(stack)?;
@@ -244,7 +205,6 @@ impl<'a> EditContext<'a> {
             || previous.kind() != record.kind();
         if !structural {
             if previous.visible != record.visible || previous.locked != record.locked {
-                self.before_primitive()?;
                 let (visible, locked) =
                     self.model
                         .replace_flags(id, record.visible, record.locked)?;
@@ -301,7 +261,6 @@ impl<'a> EditContext<'a> {
         node: StableId,
         order: OrderKey,
     ) -> Result<(), CommandError> {
-        self.before_primitive()?;
         let previous = self.model.replace_child_order(node, order)?;
         self.journal.push(UndoOp::ChildOrder(node, previous));
         Ok(())
@@ -312,7 +271,6 @@ impl<'a> EditContext<'a> {
         &mut self,
         definition: DocumentDefinition,
     ) -> Result<DocumentDefinition, CommandError> {
-        self.before_primitive()?;
         let previous = self.model.replace_definition(definition);
         self.journal
             .push(UndoOp::Definition(Box::new(previous.clone())));
@@ -324,7 +282,6 @@ impl<'a> EditContext<'a> {
         &mut self,
         record: LayoutRecord,
     ) -> Result<Option<LayoutRecord>, CommandError> {
-        self.before_primitive()?;
         let owner = record.node;
         let previous = self.model.set_layout_record(record)?;
         self.journal.push(UndoOp::Layout(owner, previous.clone()));
@@ -333,7 +290,6 @@ impl<'a> EditContext<'a> {
 
     /// 활성 기본값 세트 이름을 바꾸고 이전 이름을 반환합니다(ADR-0086).
     pub fn set_style_defaults(&mut self, name: String) -> Result<String, CommandError> {
-        self.before_primitive()?;
         let previous = self.model.set_style_defaults(name);
         self.journal.push(UndoOp::StyleDefaults(previous.clone()));
         Ok(previous)
@@ -344,7 +300,6 @@ impl<'a> EditContext<'a> {
         &mut self,
         context: stellar_document::context::set::ContextSet,
     ) -> Result<stellar_document::context::set::ContextSet, CommandError> {
-        self.before_primitive()?;
         let previous = self.model.replace_context(context);
         self.journal
             .push(UndoOp::Context(Box::new(previous.clone())));
@@ -356,7 +311,6 @@ impl<'a> EditContext<'a> {
         &mut self,
         record: stellar_document::guides::NodeGuides,
     ) -> Result<Option<stellar_document::guides::NodeGuides>, CommandError> {
-        self.before_primitive()?;
         let owner = record.owner();
         let previous = self.model.set_node_guides(record)?;
         self.journal.push(UndoOp::Guides(owner, previous.clone()));
@@ -368,7 +322,6 @@ impl<'a> EditContext<'a> {
         &mut self,
         record: stellar_document::binding_record::BindingRecord,
     ) -> Result<Option<stellar_document::binding_record::BindingRecord>, CommandError> {
-        self.before_primitive()?;
         let id = record.id;
         let previous = self.model.set_binding(record)?;
         self.journal
@@ -381,7 +334,6 @@ impl<'a> EditContext<'a> {
         &mut self,
         id: StableId,
     ) -> Result<Option<stellar_document::binding_record::BindingRecord>, CommandError> {
-        self.before_primitive()?;
         let previous = self.model.remove_binding(id);
         self.journal
             .push(UndoOp::Binding(id, previous.clone().map(Box::new)));
@@ -394,7 +346,6 @@ impl<'a> EditContext<'a> {
         model: stellar_document::view_variant::commands::ViewVariantModel,
     ) -> Result<Option<stellar_document::view_variant::commands::ViewVariantModel>, CommandError>
     {
-        self.before_primitive()?;
         let view = model.variables().view();
         let previous = self.model.set_view_variants(model)?;
         self.journal

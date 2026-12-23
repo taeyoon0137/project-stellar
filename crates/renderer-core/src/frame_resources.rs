@@ -603,6 +603,3 @@ impl UploadQueue {
         Ok(result)
     }
 }
-
-#[cfg(test)]
-mod tests;

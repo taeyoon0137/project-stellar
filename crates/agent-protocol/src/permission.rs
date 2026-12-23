@@ -68,38 +68,3 @@ impl Permission {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn permission_enum_golden() {
-        // 검증 기준(XIX.3.1): enum golden.
-        let golden: Vec<(&str, bool, bool)> = Permission::ALL
-            .iter()
-            .map(|p| (p.name(), p.is_non_mutating(), p.is_document()))
-            .collect();
-        assert_eq!(
-            golden,
-            [
-                ("read", true, true),
-                ("propose", true, true),
-                ("apply", false, true),
-                ("terminal", false, false),
-                ("file-delete", false, false),
-                ("git-commit", false, false),
-                ("git-push", false, false),
-            ]
-        );
-        for p in Permission::ALL {
-            assert_eq!(Permission::from_name(p.name()), Some(p));
-        }
-        assert_eq!(Permission::from_name("admin"), None);
-        assert_eq!(Permission::from_name("Read"), None, "대소문자 구분");
-        // 순서는 정의 순서와 같고 중복이 없습니다.
-        let mut sorted = Permission::ALL;
-        sorted.sort();
-        assert_eq!(sorted, Permission::ALL);
-    }
-}

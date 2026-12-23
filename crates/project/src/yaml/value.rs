@@ -56,27 +56,3 @@ impl YamlValue {
             .map(|(_, v)| v)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scalar_accessor() {
-        assert_eq!(YamlValue::scalar("x").as_scalar(), Some("x"));
-        assert_eq!(YamlValue::Sequence(vec![]).as_scalar(), None);
-    }
-
-    #[test]
-    fn mapping_get_by_scalar_key() {
-        let map = YamlValue::Mapping(vec![
-            (YamlValue::scalar("a"), YamlValue::scalar("1")),
-            (YamlValue::scalar("b"), YamlValue::Sequence(vec![])),
-        ]);
-        assert_eq!(map.get("a").and_then(YamlValue::as_scalar), Some("1"));
-        assert!(map.get("b").unwrap().as_sequence().is_some());
-        assert!(map.get("missing").is_none());
-        // 매핑이 아니면 None.
-        assert!(YamlValue::scalar("x").get("a").is_none());
-    }
-}

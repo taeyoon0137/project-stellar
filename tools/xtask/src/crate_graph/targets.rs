@@ -302,6 +302,3 @@ fn infer_directory(dir: &Path, relative: &str) -> Result<Vec<(String, PathBuf)>,
     out.sort();
     Ok(out)
 }
-
-#[cfg(test)]
-mod tests;

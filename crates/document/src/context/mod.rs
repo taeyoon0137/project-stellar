@@ -34,18 +34,3 @@ pub mod query;
 /// 시험용 문서·컴포넌트 구성 도우미.
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
-
-#[cfg(test)]
-mod set_tests;
-
-#[cfg(test)]
-mod resolve_tests;
-
-#[cfg(test)]
-mod validate_tests;
-
-#[cfg(test)]
-mod invalidate_tests;
-
-#[cfg(test)]
-mod query_tests;

@@ -674,6 +674,3 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

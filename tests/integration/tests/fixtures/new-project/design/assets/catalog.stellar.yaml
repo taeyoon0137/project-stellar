@@ -1,0 +1,35 @@
+format: stellar-asset-catalog
+schema_version: "4"
+images: []
+fonts: []
+text-styles:
+  -
+    document: "01a2a197-408c-7095-a71c-afa7b7a206c9"
+    color: inherit
+    default-typography: "01a2a197-408c-7b5f-82c5-94a097fa7557"
+    fonts: []
+    typography:
+      -
+        id: "01a2a197-408c-7b5f-82c5-94a097fa7557"
+        font-family: none
+        font-size: medium
+        font-stretch: "100%"
+        font-style: normal
+        font-weight: "400"
+        letter-spacing: normal
+        line-height: normal
+    paragraphs:
+      -
+        index: "0"
+        line-height: auto
+        text-align: start
+        typography: none
+        wrapping: wrap
+    runs:
+      -
+        index: "0"
+        color: inherit
+        font-feature-settings: normal
+        font-variation-settings: normal
+        letter-spacing: inherit
+        typography: none

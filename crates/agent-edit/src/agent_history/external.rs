@@ -320,7 +320,3 @@ pub fn respond_to_external(
         foreign_overlaps,
     })
 }
-
-#[cfg(test)]
-#[path = "external_tests.rs"]
-mod tests;

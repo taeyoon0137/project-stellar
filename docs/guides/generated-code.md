@@ -44,5 +44,5 @@ The same design and options produce identical bytes ([XXII.5.1 Deterministic out
 
 ## Verification references
 
-- `no_command_imports_generated_code_back` in `tools/stellar-cli/src/export/tests.rs` checks that the CLI has no import command and that `stellar apply` rejects a generated file without changing the document.
-- `every_generated_file_starts_with_the_one_way_notice` in `crates/ops/src/export_files/tests.rs` checks the notice for every output target.
+- `stellar --help` lists every command. None of them imports generated code.
+- `identifiers_are_escaped_and_selectors_point_at_ids` in `crates/ops/src/export_web/tests.rs` checks that every generated web file contains the notice.

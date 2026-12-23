@@ -54,8 +54,9 @@ use super::css::{self, invalid, unsupported};
 use super::project::{
     decode_library, get, header, header_version, join, line, parent_dir, parse_document_head,
     parse_page_head, parse_sub_head, parse_view_head, parse_view_ref, resolve_ref, sequence,
-    FileRoot, PlannedFile, ViewLayout, ViewPlan, DOCUMENT_PATH, EXT, FILE_MARGIN, FRAME_FORMAT,
-    PART_FORMAT, PART_TARGET_BYTES, REF, REF_BYTES, SPLIT_FILE_BYTES, SPLIT_FRAME_BYTES,
+    FileRoot, PlannedFile, SplitLimits, ViewLayout, ViewPlan, DOCUMENT_PATH, EXT, FILE_MARGIN,
+    FRAME_FORMAT, PART_FORMAT, PART_TARGET_BYTES, REF, REF_BYTES, SPLIT_FILE_BYTES,
+    SPLIT_FRAME_BYTES,
 };
 use super::slug::unique_slugs;
 use super::token::{self, TokenSetSource};
@@ -69,8 +70,8 @@ const LOSSY: &str = "다중 파일 원본으로 정확히 복원할 수 없는 �
 
 /// 인코더 판. 같은 입력의 인코딩 결과(파일 배치·이름·bytes)나 [`LayoutRecord`]의 뜻(분할 배치, node 크기 추정)이
 /// 바뀌는 변경은 이 값을 올립니다: 분할 규칙, node·파일 writer 출력, 파일 이름 규칙, 크기 추정 방식. 저장 기록은
-/// [`encoder_fingerprint`]가 같을 때만 증분 인코딩의 기준이 됩니다(ADR-0150 Compatibility). 출력이 바뀌면
-/// `incremental_tests::the_encoder_revision_names_its_output`이 실패해 올릴 때를 알려 줍니다.
+/// [`encoder_fingerprint`]가 같을 때만 증분 인코딩의 기준이 됩니다(ADR-0150 Compatibility). 이 값이 출력과 맞는지
+/// 확인하는 테스트는 없으므로 출력을 바꿀 때 함께 올립니다.
 ///
 /// - 1: 첫 판(ADR-0077 결정 1의 큰 Frame 우선 분할).
 /// - 2: View별 분할·64 KiB Frame·묶음 파일·StableId 접미사 이름(ADR-0147), node `bindings`(ADR-0162), View schema
@@ -573,6 +574,15 @@ pub fn encode_files(
     input: &ProjectInput<'_>,
     base: Option<&EncodeBase<'_>>,
 ) -> Result<EncodedFiles, TextSourceError> {
+    encode_files_with(input, base, SplitLimits::PRODUCT)
+}
+
+/// [`encode_files`]의 본체. 분할 크기만 받습니다.
+pub(super) fn encode_files_with(
+    input: &ProjectInput<'_>,
+    base: Option<&EncodeBase<'_>>,
+    limits: SplitLimits,
+) -> Result<EncodedFiles, TextSourceError> {
     let records = input.records;
     validate_document(records).map_err(invalid)?;
     let definition = &records.definition;
@@ -635,6 +645,7 @@ pub fn encode_files(
         guides: &index.guides,
         bindings: &index.bindings,
         sizes: BTreeMap::new(),
+        limits,
     };
     let mut items: BTreeMap<StableId, String> = BTreeMap::new();
     let mut sizes: BTreeMap<StableId, usize> = BTreeMap::new();

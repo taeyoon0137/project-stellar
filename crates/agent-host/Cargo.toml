@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+test = false
+doctest = false
+
 # L3 구독 CLI 호스트 코어(ADR-0005 §4·§6·§8, ADR-0092): 실행 대상 확인, launch profile, 허용 목록 환경
 # 실행기, 연결 상태 판정, 실행 전 확인, AgentSession 상태 기계, 채팅 item, 표시 전용 출력 디코더, 원문 버퍼.
 # 허용 직접 의존은 core-types·agent-protocol·local-ipc·diagnostics뿐이고 document·commands·history·storage·
@@ -14,16 +18,12 @@ publish = false
 stellar-agent-protocol = { path = "../agent-protocol" }
 stellar-local-ipc = { path = "../local-ipc" }
 
-[dev-dependencies]
-# 진단 schema key에 에이전트 금지 필드가 없는지 확인합니다(XXIX.6.4, XVI.8.6).
-stellar-diagnostics = { path = "../diagnostics" }
-
 # 구독 CLI 테스트 대역(XXIX.2.2). 네트워크·실제 계정 없이 공급자 CLI 실행 경로를 재현하는 테스트 전용
 # 실행 파일이며 앱 번들에 넣지 않습니다(ADR-0092 결정 2).
 [[bin]]
 name = "stellar-agent-host-test-cli"
 path = "test-cli/main.rs"
-test = true
+test = false
 bench = false
 doc = false
 

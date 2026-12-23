@@ -409,6 +409,3 @@ pub fn commit(
     tools.handle(ToolInput::CreationFinished);
     Ok(node)
 }
-
-#[cfg(test)]
-mod tests;

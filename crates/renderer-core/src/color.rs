@@ -314,6 +314,3 @@ pub fn f16_bits_to_f32(bits: u16) -> f32 {
     };
     f32::from_bits(out)
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

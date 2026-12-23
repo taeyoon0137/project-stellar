@@ -99,15 +99,6 @@ pub struct MetalBackend {
     memory: MemoryBudget,
     memory_budget_override: Option<u64>,
     lost: bool,
-    /// 테스트용: 다음 n번의 drawable 요청을 nil로 만듭니다(가려진 창·timeout 재현).
-    #[cfg(test)]
-    pub(crate) drawable_failures: u32,
-    /// 테스트용: GPU에서 끝난 다음 submission들을 이 `MTLCommandBufferError` 코드로 실패한 것으로 봅니다.
-    #[cfg(test)]
-    pub(crate) injected_gpu_errors: VecDeque<i64>,
-    /// 테스트용: 다음 init에서 GPU device를 찾지 못한 것으로 봅니다.
-    #[cfg(test)]
-    pub(crate) fail_device_creation: bool,
 }
 
 /// backend GPU 메모리 사용량.
@@ -165,12 +156,6 @@ impl MetalBackend {
             memory: MemoryBudget::new(0),
             memory_budget_override: None,
             lost: false,
-            #[cfg(test)]
-            drawable_failures: 0,
-            #[cfg(test)]
-            injected_gpu_errors: VecDeque::new(),
-            #[cfg(test)]
-            fail_device_creation: false,
         }
     }
 
@@ -520,15 +505,6 @@ impl MetalBackend {
         while let Some(front) = self.in_flight.front() {
             // SAFETY: `-status`는 () -> NSUInteger(MTLCommandBufferStatus)입니다.
             let status: NSUInteger = unsafe { front.command_buffer.send(sel!("status"), ()) };
-            #[cfg(test)]
-            if status == command_buffer_status::COMPLETED && front.id.is_some() {
-                if let Some(code) = self.injected_gpu_errors.pop_front() {
-                    let Some(done) = self.in_flight.pop_front() else {
-                        break;
-                    };
-                    return Err(self.command_buffer_failed(done, Some(code)));
-                }
-            }
             match status {
                 command_buffer_status::COMPLETED => {
                     if let Some(done) = self.in_flight.pop_front() {
@@ -563,82 +539,8 @@ impl MetalBackend {
         Ok(self.progress)
     }
 
-    /// 테스트용: 내장 shader 대신 `source`로 pipeline을 만듭니다(compile 실패 경로 재현).
-    #[cfg(test)]
-    pub(crate) fn use_shader_source(&mut self, source: &'static str) {
-        self.pipelines = PipelineCache::with_source(source);
-    }
-
-    /// 테스트용: 만든 pipeline state 수.
-    #[cfg(test)]
-    pub(crate) fn pipeline_count(&self) -> usize {
-        self.pipelines.len()
-    }
-
-    /// 테스트용: pipeline state 생성을 실제로 시도한 횟수(실패 포함).
-    #[cfg(test)]
-    pub(crate) fn pipeline_state_creations(&self) -> u64 {
-        self.pipelines.state_creations()
-    }
-
-    /// 테스트용: 연결된 layer.
-    #[cfg(test)]
-    pub(crate) fn layer_surface(&self) -> Option<&LayerSurface> {
-        self.surface.as_ref()
-    }
-
-    /// 테스트용: 열린 surface frame의 drawable texture를 shared buffer로 복사하는 blit을 같은 command
-    /// buffer에 붙입니다(render pass 뒤, present 전). layer가 `framebuffer_only = false`여야 합니다.
-    /// GPU 완료 후 [`crate::tests::buffer_bytes`]로 읽습니다.
-    #[cfg(test)]
-    pub(crate) fn capture_open_drawable(&mut self) -> Result<(Id, usize), BackendError> {
-        let device = self.device()?;
-        let open = self.open.as_ref().ok_or(invalid("열린 frame 없음"))?;
-        let drawable = open.drawable.as_ref().ok_or(invalid("drawable 없음"))?;
-        let bytes_per_pixel = bytes_per_pixel(self.surface_format).ok_or(invalid("format"))?;
-        let row = self.surface_size.width as usize * bytes_per_pixel as usize;
-        let length = row * self.surface_size.height as usize;
-        autoreleasepool(|| {
-            // SAFETY: read_texture_inner와 같은 selector 시그니처이고, 범위는 drawable 크기로 맞췄습니다.
-            unsafe {
-                let buffer = Id::from_owned(device.device().send(
-                    sel!("newBufferWithLength:options:"),
-                    (length as NSUInteger, resource_options::STORAGE_SHARED),
-                ))
-                .ok_or(invalid("buffer"))?;
-                let blit: RawId = open.command_buffer.send(sel!("blitCommandEncoder"), ());
-                let _: () = crate::objc::send(
-                    blit,
-                    sel!("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:"),
-                    (
-                        drawable.texture().as_raw(),
-                        0 as NSUInteger,
-                        0 as NSUInteger,
-                        MTLOrigin { x: 0, y: 0, z: 0 },
-                        MTLSize {
-                            width: self.surface_size.width as NSUInteger,
-                            height: self.surface_size.height as NSUInteger,
-                            depth: 1,
-                        },
-                        buffer.as_raw(),
-                        0 as NSUInteger,
-                        row as NSUInteger,
-                        length as NSUInteger,
-                    ),
-                );
-                let _: () = crate::objc::send(blit, sel!("endEncoding"), ());
-                Ok((buffer, length))
-            }
-        })
-    }
-
     /// 다음 drawable. nil이거나 크기가 backend 크기와 다르면(layer를 다시 맞춘 뒤) `None`.
     fn acquire_drawable(&mut self) -> Acquire {
-        #[cfg(test)]
-        if self.drawable_failures > 0 {
-            self.drawable_failures -= 1;
-            return Acquire::Timeout { waited_nanos: 0 };
-        }
         let Some(surface) = self.surface.as_ref() else {
             return Acquire::Timeout { waited_nanos: 0 };
         };
@@ -838,13 +740,9 @@ impl RendererBackend for MetalBackend {
                 self.buffers.invalidate_all()?;
             }
             self.initialized_once = true;
-            #[cfg(test)]
-            let forced_failure = std::mem::take(&mut self.fail_device_creation);
-            #[cfg(not(test))]
-            let forced_failure = false;
             let device = match MetalDevice::system_default() {
-                Ok(device) if !forced_failure => device,
-                Ok(_) | Err(_) => {
+                Ok(device) => device,
+                Err(_) => {
                     self.push_event(MetalEvent::DeviceError {
                         kind: BackendErrorKind::Unsupported,
                         submission: None,

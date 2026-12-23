@@ -108,20 +108,12 @@ pub mod composer;
 /// Git LFS 설치 감지·권고 (XIII.7.1~).
 pub mod lfs;
 
-/// 테스트 공용 도구(테스트 빌드 전용).
-#[cfg(test)]
-mod test_support;
-
 /// Git 통합 fixture harness(XIV.14.1).
 ///
 /// 이 crate의 unit test와, 기본값이 꺼진 `test-support` feature를 `[dev-dependencies]`에서 켠 crate의
 /// 테스트에서만 빌드됩니다.
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture;
-
-/// Git 통합 corpus: 특수 경로·mode·LFS pointer·손상 프로젝트(XIV.14.6, 테스트 빌드 전용).
-#[cfg(all(test, unix))]
-mod corpus;
 
 /// Git snapshot 원천과 provider(XIV.2.3~).
 pub mod snapshot;

@@ -286,6 +286,3 @@ pub mod session;
 
 /// 검증한 해결 결과의 WorkingTree 쓰기와 resolved 처리 (XIV.12.4~XIV.12.6, ADR-0081).
 pub mod apply;
-
-#[cfg(test)]
-mod tests;

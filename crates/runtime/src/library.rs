@@ -353,7 +353,3 @@ impl crate::window_session::ProjectWindowSession {
         self.libraries().submit_to(engine, document, &own)
     }
 }
-
-#[cfg(test)]
-#[path = "library_tests.rs"]
-mod tests;

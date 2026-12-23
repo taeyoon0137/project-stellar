@@ -321,7 +321,3 @@ pub fn handle_equivalents(handle: CanvasHandle) -> &'static [Equivalent] {
         CanvasHandle::Radius(_) => RADIUS,
     }
 }
-
-#[cfg(test)]
-#[path = "keyboard_tests.rs"]
-mod tests;

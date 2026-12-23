@@ -79,10 +79,12 @@ headless MCP 세션은 검증한 고정 HEAD의 의미 객체를 재사용합니
 
 ## 검증
 
-`cargo test -p stellar-cli --test component_source`는 기존 generation을 가진 프로젝트에서 위 두 파일을 생성·커밋하고, 각각의 브랜치에서 한 파일만 수정합니다. 일반 `git merge --no-ff` 후 새 clone에서 `check`가 양쪽 root 크기(240.5 × 64, 32 × 55), 전체 ID와 파일 hash를 재현하며 작업 트리는 깨끗합니다. 한 파일의 편집 전후에 다른 파일 bytes를 직접 비교하고, clone 뒤 기존 프로젝트 설정·generation의 hash가 모두 같은지 확인합니다. 같은 테스트가 component/root 교차 중복 ID, 오래된 hash, 미지원 중첩 Property·Slot·state·token·알 수 없는 Frame 필드와 잘못된 root 참조의 원본 보존, 이름 변경 후 참조를 확인합니다.
+다음 동작은 바뀌지 않아야 합니다.
 
-`git_and_semantic_merge_of_two_clones_separate_frame_width_and_height`는 같은 v3 Card의 폭을 90에서 144로, 높이를 60에서 96으로 두 clone에서 각각 바꿉니다. 기본 `git merge` 뒤 새 clone의 `stellar query . components`에서 같은 ID와 144 × 96 크기를 확인하고, 두 브랜치가 같은 폭을 144와 128로 바꾼 경우에는 해당 파일에 충돌이 남는지 확인합니다. `frame_corners_merge_by_line_in_git_and_by_property_in_semantic_merge`는 이웃하지 않은 두 모서리 변경이 일반 `git merge`로 합쳐지고, 이웃한 두 모서리 변경은 Git 충돌로 남으며 읽기 전용 `semantic-merge` 보고에서는 두 속성 변경으로 합쳐지고, 같은 모서리의 서로 다른 값은 그 속성만 충돌로 보고되는지 확인합니다. `semantic-merge`는 Git 충돌 파일을 고치지 않습니다.
+- 두 브랜치가 서로 다른 컴포넌트 파일을 수정하면 일반 `git merge` 뒤에도 두 변경과 전체 ID가 남습니다.
+- 두 브랜치가 같은 Frame의 폭과 높이를 각각 바꾸면 충돌 없이 병합됩니다. 같은 폭을 서로 다르게 바꾸면 해당 파일에 충돌이 남습니다.
+- 이웃하지 않은 두 모서리 변경은 `git merge`로 합쳐집니다. 이웃한 두 모서리 변경은 Git 충돌로 남지만 읽기 전용 `semantic-merge` 보고에서는 두 속성 변경으로 합쳐집니다. 같은 모서리의 서로 다른 값은 그 속성만 충돌로 보고합니다. `semantic-merge`는 Git 충돌 파일을 고치지 않습니다.
+- YAML로 쓰고 다시 읽은 라이브러리의 canonical binary bytes는 원래와 같습니다.
+- 컴포넌트 이름을 바꾸거나 중첩 Frame을 편집해도 다른 컴포넌트 파일의 bytes는 그대로이고, 거부한 편집은 어떤 파일도 바꾸지 않습니다.
 
-`cargo test -p stellar-project frame_and_component_library_bytes_survive_a_source_round_trip`는 회전·이동, Display P3 배경·테두리, 서로 다른 모서리 반경, 표시·잠금 값을 설정하고 YAML 왕복 전후 실제 라이브러리의 canonical binary bytes를 비교합니다.
-
-`nested_frames_survive_a_component_rename_and_fresh_clone`은 형제 두 개와 손자 하나를 CLI로 생성합니다. 루트 resize 시 바꾼 치수의 줄만 달라지는지, 두 번째 컴포넌트 파일의 bytes가 같은지 검사합니다. 이름 변경을 실제 Git rename commit으로 만들고 새 clone의 라이브러리 결과를 비교합니다. `nested_frame_errors_preserve_every_component_file`은 중복 ID·다른 파일의 부모·미지원 종류·오래된 hash 요청 전후 모든 원본 hash를 검사합니다. 도메인 검사에서는 재조립한 정의를 참조하는 두 개의 scene 인스턴스에서 동일한 자식 순서와 손자의 Frame payload를 각각 확인합니다.
+자동 테스트는 이 가운데 일부만 다룹니다. `tests/integration/tests/e2e_new_project_reopen.rs`는 컴포넌트를 만든 프로젝트를 저장하고 다시 열어 내용이 같은지 확인합니다. `crates/ops/src/component_source.rs`의 `project_symlink_reads_follow_one_trust_based_policy`는 심볼릭 링크를 읽는 규칙을 확인합니다. Git 병합과 이름 변경은 직접 확인합니다.

@@ -32,32 +32,3 @@ impl MonotonicClock for ManualClock {
         self.nanos
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn manual_clock_is_deterministic() {
-        let mut a = ManualClock::new(0);
-        let start = a.now_nanos();
-        a.advance(100);
-        let dur_a = a.now_nanos() - start;
-
-        let mut b = ManualClock::new(0);
-        let start_b = b.now_nanos();
-        b.advance(100);
-        let dur_b = b.now_nanos() - start_b;
-
-        assert_eq!(dur_a, dur_b);
-        assert_eq!(dur_a, 100);
-    }
-
-    #[test]
-    fn advance_is_monotonic() {
-        let mut clock = ManualClock::new(5);
-        clock.advance(3);
-        clock.advance(2);
-        assert_eq!(clock.now_nanos(), 10);
-    }
-}
