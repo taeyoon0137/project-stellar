@@ -154,3 +154,42 @@ fn startup_probe_offers_the_newest_checkpoint_and_both_choices_apply() {
     );
     app.shutdown().unwrap();
 }
+
+#[test]
+fn restore_refuses_and_keeps_the_copy_when_a_saved_screen_file_changed() {
+    // An outside edit leaves the cache generation alone. Restoring over it would later overwrite that edit.
+    let project = saved_project("checkpoint-outside-edit");
+    let store_dir = TempDir::new("checkpoint-outside-edit-store");
+    let store = RecoverySnapshotStore::new(store_dir.path());
+    let id = identity(project.path());
+    let lost = window(83);
+    crashed_checkpoint(
+        &store,
+        &id,
+        lost,
+        830,
+        "잃은 편집",
+        std::time::SystemTime::now(),
+    );
+
+    let app = app_with_store(&store_dir);
+    let owner = open_project(&app, project.path());
+    let (a, _, _) = open_window(&app, owner);
+    let probe = app.recovery_probe(a).unwrap().expect("복구본 제안");
+    let document = project.path().join("design/document.stellar.yaml");
+    let mut text = fs::read_to_string(&document).unwrap();
+    text.push_str("# outside edit\n");
+    fs::write(&document, &text).unwrap();
+
+    let request = app
+        .recover_checkpoint(a, probe.candidate, RecoveryAction::Restore)
+        .unwrap();
+    assert!(matches!(
+        next_event(&app),
+        RuntimeEvent::RequestFailed { request: got, .. } if got == request
+    ));
+    assert_eq!(frame_name(&app, a), ("n11".to_string(), false));
+    assert_eq!(fs::read_to_string(&document).unwrap(), text);
+    assert!(store.read_snapshot(&id, lost).unwrap().is_some());
+    app.shutdown().unwrap();
+}
