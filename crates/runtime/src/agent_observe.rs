@@ -302,6 +302,10 @@ fn respond(
         )
         .map(|decision| decision.ended)
     };
+    // This path ends sessions without `AgentWindow::end`, so an ended external connection leaves the list here.
+    let agent = &mut *window.agent;
+    let sessions = &agent.sessions;
+    agent.external.retain(|id, _| sessions.is_active(*id));
     match ended {
         Ok(ended) => {
             for report in &ended {

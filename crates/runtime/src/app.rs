@@ -127,6 +127,8 @@ use stellar_project::root::{classify_project_open, OpenError, RootError};
 use stellar_project::trust::TrustStatus;
 use stellar_project::trust_store::{os_user_data_base, FileTrustStore};
 
+/// The user's decisions about external agent connections (ADR-0224).
+pub mod agent_connections;
 pub(crate) mod canvas_gesture;
 mod components;
 mod create;
@@ -2278,6 +2280,9 @@ impl AppRuntime {
                 .filter(|w| lowered.contains(&w.project))
             {
                 window.canvas.clear_library();
+            }
+            if !trusted {
+                agent_connections::end_untrusted(sessions, &identity);
             }
             match checked {
                 Ok(_) => Ok(RuntimeEvent::ProjectTrust {

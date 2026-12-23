@@ -38,7 +38,7 @@ pub const ATTACHED_INSTRUCTIONS: &str = "\
 Stellar MCP attached 세션입니다. 실행 중 Stellar 앱의 창 하나에 묶여 있고, 모든 편집은 앱의 lease·사용자 승인·DocumentThread 경로로 적용됩니다.
 
 - 순서: `document.begin_agent_edit`로 편집할 node와 작업 설명을 제출하면 사용자가 앱에서 승인할 때까지 기다린 뒤 `lease-granted` 또는 거부를 돌려줍니다. 승인되면 `document.propose_commands`로 command 묶음을 제안하고(사용자 승인 뒤 `applied`), 끝나면 `document.complete_agent_edit`로 완료합니다. 완료한 변경은 앱에서 Undo 한 번으로 되돌릴 수 있습니다.
-- 결과: 성공한 tool 결과의 `structuredContent.data`는 `{\"result\": \"ok\", \"message\": <판정 code>}`입니다. 거부는 같은 판정 code를 가진 tool 실패입니다. 사용자가 응답하지 않으면 대기 요청은 거부(`approval-expired`)로 닫히므로 다시 요청합니다.
+- 결과: 성공한 tool 결과의 `structuredContent.data`는 `{\"result\": \"ok\", \"message\": <판정 code>}`입니다. 거부는 같은 판정 code를 가진 tool 실패입니다. 사용자가 외부 연결을 승인하면 읽기만 허용됩니다. `confirmation-required`이면 앱이 변경 제안을 허용할지 묻고 있으므로, 사용자에게 알리고 허용한 뒤 다시 요청합니다. 사용자가 응답하지 않으면 대기 요청은 거부(`approval-expired`)로 닫히므로 다시 요청합니다.
 - 신뢰 경계: 앱이 돌려주는 code는 고정 문자열입니다. 프로젝트 문자열은 이 세션 결과에 들어가지 않습니다.";
 
 /// tool 호출을 앱에 보내는 수단([`AttachedLink`]).

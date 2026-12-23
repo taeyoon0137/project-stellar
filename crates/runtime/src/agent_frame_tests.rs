@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use stellar_agent_edit::permission::Confirmation;
 use stellar_agent_edit::provenance::UserUiAction;
 
 use super::*;
@@ -24,6 +25,7 @@ fn app(tag: &str) -> App {
     let app = AppRuntime::start().unwrap();
     let owner = open_project(&app, project.path());
     let (window, _, _) = open_window(&app, owner);
+    app.trust_in(owner, locks.path());
     let dir = locks.path().to_path_buf();
     let mut ticket = app
         .with_agent_edit(window, move |agent| {
@@ -157,10 +159,12 @@ fn connection_monitor_hands_bridge_frames_to_the_front_end() {
     );
     job(&f, move |w| {
         let key = w.permission_key(session);
-        w.agent
-            .permissions_mut(UserUiAction::from_user_interface())
-            .respond_connection(&key, true)
-            .unwrap();
+        let store = w.agent.permissions_mut(UserUiAction::from_user_interface());
+        store.respond_connection(&key, true).unwrap();
+        let Ok(Confirmation::Pending(request)) = store.request(&key, Permission::Propose) else {
+            panic!("확인 요청");
+        };
+        store.respond(&key, request, true).unwrap();
     });
     write_frame(stream, &begin(2)).unwrap();
     assert_eq!(
