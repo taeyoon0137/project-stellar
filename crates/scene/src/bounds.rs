@@ -183,10 +183,10 @@ impl Aabb {
             (self.min_x, self.max_y),
             (self.max_x, self.max_y),
         ];
-        let mut points = Vec::with_capacity(4);
-        for (x, y) in corners {
-            let point = Vec2::new(x, y).ok()?;
-            points.push(transform.apply(point).ok()?);
+        // Scene updates and visibility call this for every node and clip, so it does not allocate.
+        let mut points = [Vec2::ZERO; 4];
+        for (point, (x, y)) in points.iter_mut().zip(corners) {
+            *point = transform.apply(Vec2::new(x, y).ok()?).ok()?;
         }
         Aabb::from_points(points)
     }

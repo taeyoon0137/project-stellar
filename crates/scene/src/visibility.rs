@@ -104,22 +104,9 @@ pub enum ClipBounds {
     Empty,
 }
 
-/// [`Aabb::transformed`]와 같은 계산(같은 꼭짓점 순서·변환·합집합)을 목록 할당 없이 합니다. 비유한이면 `None`.
-///
-/// 가시 후보 계산과 render graph clip 분석(renderer-core, clip world → device 변환)이 frame마다 clip 수만큼 부르므로
-/// 할당을 피합니다(ADR-0169).
+/// [`Aabb::transformed`]입니다. render graph clip 분석(renderer-core)도 같은 계산을 씁니다(ADR-0169).
 pub fn transformed_bounds(aabb: &Aabb, transform: &Transform2D) -> Option<Aabb> {
-    let corners = [
-        (aabb.min_x(), aabb.min_y()),
-        (aabb.max_x(), aabb.min_y()),
-        (aabb.min_x(), aabb.max_y()),
-        (aabb.max_x(), aabb.max_y()),
-    ];
-    let mut points = [Vec2::ZERO; 4];
-    for (point, (x, y)) in points.iter_mut().zip(corners) {
-        *point = transform.apply(Vec2::new(x, y).ok()?).ok()?;
-    }
-    Aabb::from_points(points)
+    aabb.transformed(transform)
 }
 
 /// clip 하나의 world AABB. 비유한이면 `None`.
