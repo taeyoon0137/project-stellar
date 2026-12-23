@@ -54,7 +54,7 @@
 | `stellar-terminal` | core-types |
 | `stellar-codegen` | core-types, target-profile, accessibility, layout |
 | `stellar-prototype` | core-types, expressions, document, bindings |
-| `stellar-ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, diagnostics, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene, assets, dependencies, parser-worker |
+| `stellar-ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, diagnostics, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene, assets, dependencies, parser-worker, prototype |
 | `stellar-integrity` | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile |
 | `stellar-cli` | ops, diagnostics |
 | `stellar-parser-worker` | assets, text, export |
@@ -154,6 +154,7 @@ graph TD
   ops --> assets
   ops --> parser_worker
   ops --> dependencies
+  ops --> prototype
   integrity --> core_types
   integrity --> document
   integrity --> commands
@@ -230,6 +231,12 @@ ADR-0005 §8 crate 배치 표의 "전이적으로도 도달 금지" 열입니다
   않으므로 순환이 없습니다. `project`는 `parser-worker`에 의존하지 않고 글꼴 검사 interface(`fonts::check`)만 둡니다.
 - `codegen`(ADR-0049)은 문서·binding 계층에 의존하지 않고 target-profile·accessibility·layout의 지역 모델로 만든
   IR만 읽습니다. 생성 코드를 되읽는 crate는 없습니다(단방향, 2026-11-14).
+- `ops`는 render·내보내기·조회의 노드 최종 값에 쓰는 scene Binding 평가(Context 경로 포함)를 프리뷰와 같은 함수
+  (`prototype::presentation::evaluate_scene_bindings`)로 하려고 `prototype`에 의존합니다(ADR-0163 결정 6). `prototype`은
+  `core-types`·`expressions`·`document`·`bindings`에만 의존하므로 순환이 없습니다. `ops`의 도달 집합에는 `prototype` 하나가
+  더해지고, `prototype`의 normal 의존에는 `ops`가 이미 닿으므로(`bindings`·`expressions`는 `integrity`를 거침) 그 밖은
+  늘지 않습니다. 최종 값 규칙 자체는 `document`(`component::final_values`)에, 값 쓰기는 `commands`
+  속성 registry에 있어 `scene`은 새 의존 없이 씁니다.
 - 셸 경계(`ffi`)는 문서·프로젝트 작업에 `runtime`을 통해서만 도달합니다(ADR-0013, 2026-11-14).
 - 앱이 소유하는 에이전트 편집 구현(권한 저장소, lease 요청 관리, 승인 전 미리보기·적용, 출처 색인, 세션 종료 절차, 되돌리기)은 `agent-edit`에 있고 `runtime`이 의존합니다. `runtime`은 `mcp-core`에 닿지 않으므로 이 module들은 `mcp-core`에서 옮겼습니다(ADR-0112, ADR-0093 결정 12, ADR-0100 결정 3, 2026-11-23).
 - `runtime`은 창 session의 viewport를 scene camera 입력(`stellar_scene::visibility::Viewport`)으로 만들고 selection overlay를 transient scene layer로 만들기 위해 `scene`에 직접 의존합니다(ADR-0028, 2026-11-14, 순환 없음).

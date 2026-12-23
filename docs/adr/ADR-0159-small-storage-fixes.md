@@ -206,3 +206,18 @@ Accepted (2026-12-01). 저장 결함 점검에서 확인된 작은 결함 다섯
   파일을 다시 commit합니다. 줄 끝이 바뀐 채 받은 사본(clone)에서는 원본 bytes가 없어 고칠 수 없습니다.
 - 이미 쌓인 참조 없는 record·파일은 `stellar assets gc`로 정리합니다(형식 변경 없음).
 - 옛 형식 Target Profile 항목은 그대로 읽고 씁니다. 현재 형식으로 바꿀 값을 알 수 없어 migration step을 두지 않습니다.
+
+## 개정(2026-12-01, ADR-0163): 결정 4의 내보내기 Target Profile 해석
+
+- 결정 4가 범위 밖으로 둔 "내보내기(`web_frame`, `export_view`)가 저장 profile을 해석하는 일"을 ADR-0163 결정 5가
+  정합니다.
+- 내보내기는 기본 profile(`default_target_profile`)을 내장 registry catalog로 해석하고, 그 profile 환경 값을 노드 최종
+  값(Binding 평가)의 환경 입력으로 씁니다. 그래서 현재 형식 profile이 있는 프로젝트는 더 이상 `unsupported-target-profile`
+  (web)이나 `RegistryUnavailable`(PNG·SVG 확인 필요)로 거부하지 않습니다.
+  - PNG·SVG의 profile key는 기본 profile id입니다.
+  - web은 정보 진단 `target-profile`을 냅니다.
+- 옛 형식 항목만 있는 프로젝트는 이 결정대로 기본 profile이 없으므로 지금처럼 `unsupported-target-profile`(web)·검사하지
+  못한 profile(PNG·SVG)입니다.
+- pin한 registry release를 모르는 기본 profile은 web `target-profile-registry-unavailable`, PNG·SVG 검사하지 못한
+  profile입니다.
+- profile을 만들고 바꾸는 명령은 여전히 이 결정 밖입니다(편집 명령 쪽 후속).

@@ -4,11 +4,26 @@
 //! 내보냅니다. 지원하지 않는 record 판정은 원본을 cache와 같은 방법으로 직렬화한 chunk 종류로 하고
 //! ([`ProjectSnapshot::read_chunk_kinds`]), cache generation의 schema 판정은 하지 않습니다(원본은 현재 schema로
 //! 해석됨). 그래서 같은 원본이면 cache가 있을 때와 결과가 같습니다(ADR-0152 개정).
+//!
+//! 노드 최종 값(ADR-0163): 프로젝트 기본 Target Profile 환경으로 평가한 Binding 값을 scene node에, 연결된 Property override를
+//! 인스턴스 정의 node에 얹어 냅니다([`crate::node_values`], render와 같은 규칙). 반영하지 못한 값(연결 없는 override, 규칙을
+//! 어긴 override, 평가가 실패한 Binding, layout 입력 값, 쓸 수 없는 값)은 그 이유 code의 오류 진단이고 HTML을 내지
+//! 않습니다(정의·저장 값으로 조용히 내지 않음). 기본 profile을 해석하지 못하면(옛 형식 항목만 있음, registry pin을 모름)
+//! 오류입니다.
 
 use std::collections::BTreeMap;
 
+use stellar_commands::change::node_keys;
+use stellar_commands::detach::RegistryValues;
 use stellar_document::component::definition::ComponentLibrary;
-use stellar_document::component::instance::{frame_instance_transform, placed_free_frame};
+use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
+use stellar_document::component::final_values::{
+    apply_expanded_values, apply_scene_values, instance_unapplied, PropertyLinks, SceneValueIndex,
+    UnappliedValue,
+};
+use stellar_document::component::instance::{frame_instance_transform, placed_frame};
+use stellar_document::record_codec::decode_payload;
+use stellar_target_profile::spec::TargetProfile;
 
 use stellar_accessibility::generate::generate;
 use stellar_accessibility::snapshot::AccessibilitySnapshot;
@@ -151,6 +166,23 @@ impl WebFrameHtml {
     fn failed(&self) -> bool {
         self.diagnostics.iter().any(|d| d.error)
     }
+
+    /// 반영하지 못한 최종 값을 그 이유 code의 오류로 냅니다(ADR-0163).
+    fn note_unapplied(&mut self, values: impl IntoIterator<Item = UnappliedValue>) {
+        for value in values {
+            let node = value.node;
+            self.note(true, value.reason.code(), node, &value);
+        }
+    }
+}
+
+/// 값 평가 환경을 정하는 Target Profile.
+#[derive(Debug, Clone)]
+pub(crate) enum ProfileChoice {
+    /// 프로젝트 기본 Target Profile(없으면 profile 없음).
+    Project,
+    /// 정해진 profile(native 대상의 내장 profile).
+    Fixed(TargetProfile),
 }
 
 /// 저장된 문서의 View 하나를 읽습니다. GUI의 미저장 편집·활성 Variant는 입력이 아닙니다.
@@ -162,12 +194,23 @@ pub fn export_web_frame(
     export_web_frame_node(snapshot, document, view, None)
 }
 
-/// 저장된 View 또는 그 안의 Frame 한 개를 HTML로 투영합니다.
+/// 저장된 View 또는 그 안의 Frame 한 개를 HTML로 투영합니다. 값은 프로젝트 기본 Target Profile 환경으로 평가합니다.
 pub fn export_web_frame_node(
     snapshot: &ProjectSnapshot,
     document: StableId,
     view: StableId,
     frame: Option<StableId>,
+) -> Result<WebFrameHtml, HtmlError> {
+    project_frame(snapshot, document, view, frame, ProfileChoice::Project)
+}
+
+/// [`export_web_frame_node`]에 값 평가 profile 선택을 더한 것(native 내보내기는 대상 profile을 씀).
+pub(crate) fn project_frame(
+    snapshot: &ProjectSnapshot,
+    document: StableId,
+    view: StableId,
+    frame: Option<StableId>,
+    choice: ProfileChoice,
 ) -> Result<WebFrameHtml, HtmlError> {
     // 원본에서 읽은 문서는 cache generation(없거나 원본보다 뒤처짐)의 schema·pointer를 보지 않습니다(모듈 문서).
     let generation = if snapshot.reads_from_text() {
@@ -240,14 +283,73 @@ pub fn export_web_frame_node(
     result.style_defaults = defaults.active.name().to_string();
     result.note(false, "fixed-free-frame-only", root,
         "저장된 고정 Free Frame·Fragment·Rectangle Shape를 출력합니다. root 캔버스 이동은 생략합니다. 이름에서 Text·control·의미를 추정하지 않으며 동작·반응형·Variant·Context·Motion·전체 코드 생성을 지원하지 않습니다.");
-    if !snapshot.manifest().target_profiles.is_empty() {
+    // 값 평가 환경(ADR-0163 결정 5): 기본 Target Profile을 내장 registry로 해석합니다.
+    let profile = match choice {
+        ProfileChoice::Fixed(profile) => Some(profile),
+        ProfileChoice::Project => match crate::node_values::project_profile(snapshot) {
+            Ok(Some(profile)) => {
+                result.note(
+                    false,
+                    "target-profile",
+                    root,
+                    format!(
+                        "기본 Target Profile {}의 환경으로 값을 평가합니다",
+                        profile.id.as_str()
+                    ),
+                );
+                Some(profile)
+            }
+            Ok(None) => None,
+            Err(issue) => {
+                let code = match issue {
+                    crate::node_values::ProfileIssue::LegacyOnly => "unsupported-target-profile",
+                    crate::node_values::ProfileIssue::RegistryUnavailable { .. } => {
+                        "target-profile-registry-unavailable"
+                    }
+                };
+                result.note(true, code, root, issue);
+                None
+            }
+        },
+    };
+    // Binding의 Context 읽기와 인스턴스 안 정의 node 연결에 컴포넌트 정의가 필요합니다. 둘 다 없으면 읽지 않습니다.
+    let needs_library = model.all_bindings().next().is_some()
+        || model.columns().iter_live().any(|handle| {
+            model
+                .stable_id(handle)
+                .and_then(|id| model.payload(id))
+                .is_some_and(|payload| matches!(payload, NodePayload::ComponentInstance(_)))
+        });
+    let value_library = needs_library
+        .then(|| crate::component_source::project_library(snapshot).ok())
+        .flatten()
+        .map(|(library, _)| library);
+    let values = match crate::node_values::view_values(
+        &model,
+        value_library.as_ref(),
+        selected.root_frame,
+        profile.as_ref(),
+    ) {
+        Ok(values) => values,
+        Err(message) => {
+            result.note(true, "binding-evaluation-failed", root, message);
+            return Ok(result);
+        }
+    };
+    for binding in &values.unreadable_bindings {
         result.note(
             true,
-            "unsupported-target-profile",
+            "binding-evaluation-failed",
             root,
-            "저장 profile을 해석할 수 없어 선택 View의 시각 결과를 확정할 수 없습니다",
+            format!("binding {binding}를 읽지 못했습니다"),
         );
     }
+    let scene_values = SceneValueIndex::build(
+        std::iter::empty(),
+        Some(&values.bindings),
+        std::iter::empty(),
+        Some(node_keys::VISIBLE),
+    );
     let kinds = match snapshot.read_chunk_kinds() {
         Ok(kinds) => kinds,
         Err(error) => {
@@ -327,16 +429,22 @@ pub fn export_web_frame_node(
                 .flatten()
                 .map(|(_, child)| *child)
                 .collect();
+            // 최종 값(ADR-0163): scene node(인스턴스 포함)의 Binding 값을 scene 변환·조회와 같은 함수로 얹습니다. 흐름
+            // 배치가 읽는 layout 입력은 반영하지 않습니다.
+            let mut record = record;
+            let applied = apply_scene_values(&mut record, scene_values.node(id), &RegistryValues);
+            result.note_unapplied(applied.unapplied);
             (record, children)
         };
         let instance = matches!(record.payload, NodePayload::ComponentInstance(_));
         if let NodePayload::ComponentInstance(ref payload) = record.payload {
-            if !payload.has_no_overrides() || !children.is_empty() {
+            // Slot override(빈 Slot 포함)와 인스턴스 소유 자식은 정의 tree만 펼치는 이 출력이 나타낼 수 없습니다.
+            if !children.is_empty() || payload.slot_overrides().next().is_some() {
                 result.note(
                     true,
                     "unsupported-component-instance",
                     id,
-                    "override나 인스턴스 소유 자식이 있습니다",
+                    "Slot override나 인스턴스 소유 자식(Slot content)이 있습니다",
                 );
                 continue;
             }
@@ -368,8 +476,11 @@ pub fn export_web_frame_node(
                 continue;
             };
             let definition = payload.component();
-            match components.expand(&record, definition, position, &model) {
-                Ok(projected) => (record, children) = projected,
+            match components.expand(&record, position, &model, &values.links) {
+                Ok((projected, unapplied)) => {
+                    result.note_unapplied(unapplied);
+                    (record, children) = projected;
+                }
                 Err(reason) => {
                     result.note(
                         true,
@@ -702,9 +813,12 @@ pub fn export_web_frame_node(
     Ok(result)
 }
 
+/// 펼친 인스턴스 root 레코드와 그 자식 key.
+pub(crate) type ProjectedInstance = (NodeRecord, Vec<StableId>);
+
 /// 가상 자식에만 내보내기 중 사용할 로컬 키를 부여합니다. HTML의 식별자는 실제 인스턴스·정의 node 쌍입니다.
 #[derive(Default)]
-struct ComponentFrames {
+pub(crate) struct ComponentFrames {
     library: Option<ComponentLibrary>,
     pending: BTreeMap<StableId, (NodeRecord, Vec<StableId>)>,
     sources: BTreeMap<StableId, (StableId, StableId)>,
@@ -712,18 +826,25 @@ struct ComponentFrames {
 }
 
 impl ComponentFrames {
-    fn expand(
+    /// 인스턴스의 정의 tree를 고정 Free Frame 레코드로 펼칩니다. 정의 node 값과 반영할 곳 없는 override는 scene 변환·조회와
+    /// 같은 함수([`apply_expanded_values`], [`instance_unapplied`])로 정하고(ADR-0163), 반영하지 못한 값을 함께 돌려줍니다.
+    pub(crate) fn expand(
         &mut self,
         instance: &NodeRecord,
-        component: crate::core_types::reference::ComponentRef,
         position: Transform2D,
         model: &stellar_document::model::DocumentModel,
-    ) -> Result<(NodeRecord, Vec<StableId>), &'static str> {
-        let entry = self
+        links: &PropertyLinks,
+    ) -> Result<(ProjectedInstance, Vec<UnappliedValue>), &'static str> {
+        let library = self
             .library
             .as_ref()
-            .and_then(|lib| lib.get(component))
             .ok_or("컴포넌트 원본을 찾을 수 없습니다")?;
+        let index = SceneIndex::from_model(model);
+        let expansion = InstanceExpansion::new(library, &index, instance.id)
+            .map_err(|_| "컴포넌트 원본을 찾을 수 없습니다")?;
+        let entry = expansion.entry();
+        let mut unapplied =
+            instance_unapplied(entry, instance.id, expansion.payload(), links, instance.id);
         let tree = entry.tree();
         // 작은 원본을 수많은 인스턴스가 공유해 HTML이 무제한으로 커지는 경우를 제한합니다.
         const MAX_INSTANCE_FRAMES: usize = 16_384;
@@ -751,7 +872,31 @@ impl ComponentFrames {
         }
         for node in tree.iter() {
             let is_root = node.id == root;
-            let frame = placed_free_frame(node, is_root.then_some(position))
+            // 정의 node 값에 연결된 override를 얹은 뒤 배치합니다(scene 변환과 같은 함수·규칙). 배치를 받는 정의 root의 layout
+            // 입력(크기)은 인스턴스 상자라 반영하지 않습니다.
+            let mut value = NodeRecord {
+                id: node.id,
+                parent: None,
+                order_key: node.order_key.clone(),
+                visible: node.visible,
+                locked: node.locked,
+                display_name: String::new(),
+                payload: decode_payload(node.kind, &node.payload)
+                    .map_err(|_| "고정 Free Frame을 배치할 수 없습니다")?,
+            };
+            let applied = apply_expanded_values(
+                &expansion,
+                &ExpandedNodeId::virtual_node(vec![instance.id], node.id),
+                &mut value,
+                links,
+                None,
+                &RegistryValues,
+            );
+            unapplied.extend(applied.unapplied);
+            let NodePayload::Frame(frame) = value.payload else {
+                return Err("고정 Free Frame을 배치할 수 없습니다");
+            };
+            let frame = placed_frame(frame, is_root.then_some(position))
                 .ok_or("고정 Free Frame을 배치할 수 없습니다")?;
             let id = ids[&node.id];
             let record = NodeRecord {
@@ -762,7 +907,7 @@ impl ComponentFrames {
                 } else {
                     node.order_key.clone()
                 },
-                visible: node.visible && (!is_root || instance.visible),
+                visible: value.visible && (!is_root || instance.visible),
                 locked: instance.locked,
                 display_name: String::new(),
                 payload: NodePayload::Frame(frame),
@@ -778,9 +923,11 @@ impl ComponentFrames {
                 ),
             );
         }
-        self.pending
+        let projected = self
+            .pending
             .remove(&instance.id)
-            .ok_or("정의 root를 찾을 수 없습니다")
+            .ok_or("정의 root를 찾을 수 없습니다")?;
+        Ok((projected, unapplied))
     }
 }
 

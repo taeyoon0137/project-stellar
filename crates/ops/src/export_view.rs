@@ -11,10 +11,17 @@
 //!   이미지 record를 입력으로 씁니다. 같은 원본이면 cache가 있을 때와 같은 결과입니다(ADR-0152 개정).
 //! - **scene 변환**: 앱과 같은 [`document_scene_source`]입니다(ADR-0116 결정 1). 변환이 넣지 못한 node([`SkipReason`],
 //!   예: headless Text layout 없음)는 기본 거부([`ViewExportError::SkippedNodes`])이고 `omit_skipped`로 확인합니다.
-//! - **사전 진단**: 확인이 필요한 진단(없는 이미지, 검사하지 못한 target profile)은 기본 거부
-//!   ([`ViewExportError::ConfirmationRequired`])이고 `accept_issues`로 확인합니다. headless scene은 target profile을
-//!   평가하지 않으므로 profile key는 [`BASE_PROFILE`]이며, `stellar.yaml`에 target profile이 있으면 검사하지 못한
-//!   profile로 진단합니다.
+//! - **노드 최종 값(ADR-0163)**: scene 변환에 프로젝트 기본 Target Profile 환경으로 평가한 Binding 결과와 정의 node 속성
+//!   연결을 넘깁니다([`crate::node_values`]). 반영하지 못한 값(연결 없는 인스턴스 override, 평가가 실패한 Binding, layout
+//!   입력 값 등)은 그 값 없이 그리고, 확인이 필요한 사전 진단([`ViewExportError::ConfirmationRequired`])으로 냅니다. 같은
+//!   이유 code를 캔버스(scene 기록)·web 내보내기·조회가 씁니다.
+//! - **사전 진단**: 확인이 필요한 진단(없는 이미지, 검사하지 못한 target profile, 반영하지 못한 값)은 기본 거부
+//!   ([`ViewExportError::ConfirmationRequired`])이고 `accept_issues`로 확인합니다. profile key는 기본 Target Profile id이고
+//!   (없으면 [`BASE_PROFILE`]), 기본 profile을 내장 registry catalog로 해석합니다. 해석했으면 검사한 profile이고(registry
+//!   pin을 앎), 옛 형식 항목만 있거나 pin을 모르면 검사하지 못한 profile로 진단합니다. CPU target·SVG writer가 그리는
+//!   요소는 내장 registry 1에서 모든 profile이 지원하므로 요소 capability 진단은 없습니다. 그리는 효과 가운데 registry 표가
+//!   profile마다 다르게 정한 drop shadow·layer blur는 그 profile 상태로 진단합니다(예: Android API 27의 layer blur는
+//!   Unsupported라 확인 필요, ADR-0163 결정 5).
 //! - **이미지**: generation의 asset metadata chunk(원본에서 읽은 snapshot은 원본 catalog의 record)와 asset content
 //!   store에서 PNG 내용을 읽습니다(symlink를 따르지 않는 저장소 읽기). PNG가 아닌 이미지는 CPU target·SVG writer 모두 해석하지 못하므로
 //!   [`ViewExportError::UnsupportedImage`]로 거부합니다.
@@ -52,7 +59,8 @@ use stellar_export::capture::{
 };
 use stellar_export::png::DecodeLimits;
 use stellar_export::preflight::{
-    ConfirmedExport, ExportPreflight, PreflightInput, PreflightRejection, TargetCapabilityReport,
+    CapabilityClass, CapabilityCode, CapabilitySubjectRef, ConfirmedExport, ExportPreflight,
+    PreflightInput, PreflightRejection, TargetCapabilityFinding, TargetCapabilityReport,
 };
 use stellar_export::request::{
     ExportBackground, ExportFormat, ExportRequest, ExportScale, ExportSource, OutputPath,
@@ -60,7 +68,9 @@ use stellar_export::request::{
 };
 use stellar_export::svg::NoRasterizer;
 use stellar_export::text::NoText;
-use stellar_scene::document::{document_scene_source, SceneSourceOptions, SkipReason};
+use stellar_scene::document::{
+    document_scene_source, unapplied_values, SceneSourceOptions, SkipReason,
+};
 use stellar_scene::handle::SnapshotHandle;
 use stellar_scene::incremental::IncrementalScene;
 use stellar_scene::SceneResourceRef;
@@ -75,7 +85,7 @@ use crate::core_types::ids::StableId;
 use crate::error::DocumentReadError;
 use crate::snapshot::ProjectSnapshot;
 
-/// headless scene의 target profile key. 변환은 target profile을 평가하지 않습니다.
+/// 프로젝트에 Target Profile이 없을 때의 profile key(profile 없음 = generic 환경).
 pub const BASE_PROFILE: &str = "base";
 
 /// asset metadata chunk 하나의 읽기 상한.
@@ -289,7 +299,7 @@ pub(crate) struct PreparedView {
     pub assets: Arc<GenerationAssets>,
     /// 빠진 node(확인함).
     pub skipped: Vec<SkippedNode>,
-    /// 확인한 사전 진단(표시 문장).
+    /// 확인한 사전 진단(표시 문장). 반영하지 못한 값이 앞에 옵니다.
     pub accepted: Vec<String>,
     /// 적용하지 않은 View Variant patch 수(저장 View는 Variant를 쓰지 않으므로 보통 0).
     pub unapplied_variant_patches: usize,
@@ -320,7 +330,14 @@ pub(crate) fn prepare_view(
     let output = OutputPath::new(&request.output).map_err(|error| {
         ViewExportError::InvalidRequest(format!("출력 경로가 잘못되었습니다: {error}"))
     })?;
-    let profile = TargetProfileKey::new(BASE_PROFILE).expect("고정 key");
+    // 기본 Target Profile(ADR-0163 결정 5): 해석했으면 그 id가 profile key이고 그 환경으로 값을 평가합니다.
+    let resolved = crate::node_values::project_profile(snapshot);
+    let profile = resolved
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .and_then(|profile| TargetProfileKey::new(profile.id.as_str()).ok())
+        .unwrap_or_else(|| TargetProfileKey::new(BASE_PROFILE).expect("고정 key"));
     let export_request = ExportRequest::new(
         ExportSource::view(request.view)
             .map_err(|error| ViewExportError::InvalidRequest(error.to_string()))?,
@@ -356,18 +373,25 @@ pub(crate) fn prepare_view(
     let library = crate::component_source::project_library(snapshot)
         .ok()
         .map(|(library, _)| library);
-    let built = document_scene_source(
+    let values = crate::node_values::view_values(
         &model,
+        library.as_ref(),
         root,
-        SceneSourceOptions {
-            library: library.as_ref(),
-            ..SceneSourceOptions::default()
-        },
+        resolved.as_ref().ok().and_then(Option::as_ref),
     )
-    .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
+    .map_err(ViewExportError::Rejected)?;
+    let options = || SceneSourceOptions {
+        library: library.as_ref(),
+        values: values.inputs(),
+        ..SceneSourceOptions::default()
+    };
+    let built = document_scene_source(&model, root, options())
+        .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
+    // 반영하지 못한 값만 있는 기록(그린 node)은 빠진 node가 아니라 확인이 필요한 진단입니다(ADR-0163).
     let skipped: Vec<SkippedNode> = built
         .skipped
         .iter()
+        .filter(|(_, reason)| !reason.drawn())
         .map(|(key, reason)| SkippedNode {
             node: key.id(),
             reason: *reason,
@@ -376,6 +400,20 @@ pub(crate) fn prepare_view(
     if !skipped.is_empty() && !request.omit_skipped {
         return Err(ViewExportError::SkippedNodes(skipped));
     }
+    let unapplied = if built.skipped.values().any(|reason| reason.drawn()) {
+        unapplied_values(&model, root, options())
+    } else {
+        Vec::new()
+    };
+    let mut value_issues: Vec<String> = unapplied
+        .iter()
+        .map(|value| format!("{}: {value}", value.reason.code()))
+        .collect();
+    value_issues.extend(values.unreadable_bindings.iter().map(|binding| {
+        format!(
+            "binding-evaluation-failed: binding {binding}를 읽지 못해 binding 없는 값으로 그립니다"
+        )
+    }));
     let unapplied_variant_patches = built.unapplied_variant_patches;
     let (scene, _) = IncrementalScene::build(
         built.source,
@@ -435,13 +473,19 @@ pub(crate) fn prepare_view(
             }
         }
     }
-    let capabilities = if snapshot.manifest().target_profiles.is_empty() {
-        TargetCapabilityReport::Validated {
+    // 해석한 기본 profile은 registry pin을 아는 검사한 profile입니다. 그리는 요소는 모든 profile이 지원하고, 그리는 효과
+    // (drop shadow·layer blur)는 registry 표의 그 profile 상태로 진단합니다(모듈 문서). profile이 없으면 generic 환경이라
+    // 진단이 없습니다. 옛 형식 항목만 있거나 pin을 모르면 검사하지 못한 profile입니다.
+    let capabilities = match &resolved {
+        Ok(None) => TargetCapabilityReport::Validated {
             profile,
             findings: Vec::new(),
-        }
-    } else {
-        TargetCapabilityReport::RegistryUnavailable { profile }
+        },
+        Ok(Some(target)) => match effect_findings(&capture, target) {
+            Some(findings) => TargetCapabilityReport::Validated { profile, findings },
+            None => TargetCapabilityReport::RegistryUnavailable { profile },
+        },
+        Err(_) => TargetCapabilityReport::RegistryUnavailable { profile },
     };
     let preflight = ExportPreflight::run(
         capture,
@@ -454,15 +498,14 @@ pub(crate) fn prepare_view(
         },
     )
     .map_err(|error| ViewExportError::Rejected(format!("{error:?}")))?;
-    let accepted: Vec<String> = preflight.issues().iter().map(ToString::to_string).collect();
-    let confirmation = if preflight.requires_confirmation() {
-        if !request.accept_issues {
-            return Err(ViewExportError::ConfirmationRequired(accepted));
-        }
-        Some(preflight.confirm())
-    } else {
-        None
-    };
+    let mut accepted = value_issues;
+    accepted.extend(preflight.issues().iter().map(ToString::to_string));
+    if (preflight.requires_confirmation() || !accepted.is_empty()) && !request.accept_issues {
+        return Err(ViewExportError::ConfirmationRequired(accepted));
+    }
+    let confirmation = preflight
+        .requires_confirmation()
+        .then(|| preflight.confirm());
     let export = preflight
         .proceed(confirmation.as_ref())
         .map_err(|rejection| ViewExportError::Rejected(rejection_text(&rejection)))?;
@@ -473,6 +516,57 @@ pub(crate) fn prepare_view(
         accepted,
         unapplied_variant_patches,
     })
+}
+
+/// 그리는 효과의 capability 진단(ADR-0163 결정 5). capture의 node마다 drop shadow·layer blur가 있으면 내장 registry 표에서
+/// `profile`의 상태를 읽습니다. Native는 진단이 없고, Approximated·Deprecated는 참고, Unsupported·미등록은 확인이 필요한
+/// 진단입니다(preflight 규칙). 순서는 (node, 속성 번호)입니다. pin한 표를 읽지 못하면 `None`(검사하지 못한 profile)입니다.
+fn effect_findings(
+    capture: &ExportCapture,
+    profile: &stellar_target_profile::spec::TargetProfile,
+) -> Option<Vec<TargetCapabilityFinding>> {
+    use stellar_target_profile::builtin::properties;
+    use stellar_target_profile::capability::{
+        CapabilityPropertyId, CapabilityStatus, CapabilitySubject,
+    };
+    let catalog = stellar_target_profile::builtin::catalog().ok()?;
+    let table = catalog.get(profile.registry_version)?.capabilities();
+    let code = |property: CapabilityPropertyId| match table
+        .status(profile, CapabilitySubject::Property(property))
+    {
+        Some(CapabilityStatus::Native) => None,
+        Some(CapabilityStatus::Approximated) => Some(CapabilityCode::Approximated),
+        Some(CapabilityStatus::Unsupported) => Some(CapabilityCode::Unsupported),
+        Some(CapabilityStatus::Deprecated) => Some(CapabilityCode::Deprecated),
+        None => Some(CapabilityCode::NotRegistered),
+    };
+    let mut findings: BTreeMap<(StableId, u32), TargetCapabilityFinding> = BTreeMap::new();
+    for root in capture.roots() {
+        let mut stack = vec![&**root.node()];
+        while let Some(node) = stack.pop() {
+            let paint = node.paint().get();
+            let shadow = (!paint.shadows.is_empty()).then_some(properties::DROP_SHADOW);
+            let blur = (paint.layer_blur.get() > 0.0).then_some(properties::LAYER_BLUR);
+            for property in shadow.into_iter().chain(blur) {
+                if let Some(code) = code(property) {
+                    findings.insert(
+                        (node.source(), property.0),
+                        TargetCapabilityFinding {
+                            node: node.source(),
+                            subject: CapabilitySubjectRef {
+                                class: CapabilityClass::Property,
+                                raw: property.0,
+                            },
+                            path: None,
+                            code,
+                        },
+                    );
+                }
+            }
+            stack.extend(node.children().map(|child| &**child));
+        }
+    }
+    Some(findings.into_values().collect())
 }
 
 fn rejection_text(rejection: &PreflightRejection) -> String {

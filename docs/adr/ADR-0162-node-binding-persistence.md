@@ -166,4 +166,15 @@ bindings:                                   # binding StableId 순
   결정 5와 같은 속성을 정의 node 객체에 두고, 컴포넌트 역투영과 컴포넌트 원본 merge driver가 그 속성에서 Binding을
   되살립니다. owner는 그 컴포넌트(`Component`)만 받고(정의 tree 안에서는 컴포넌트가 Property Drilling 경계), target root는 그
   정의 tree node입니다. Binding이 없는 컴포넌트·library의 bytes는 그대로입니다.
-- 정의 node Binding에서 `PropertyLink`(ADR-0133)를 만드는 일과 편집 command는 여전히 후속입니다.
+- 정의 node Binding에서 `PropertyLink`(ADR-0133)를 만드는 일은 ADR-0163이 내보내기·조회에 연결했습니다. 편집 command는 여전히
+  후속입니다.
+
+## 개정(2026-12-01, ADR-0163): 결정 7의 최종 값 계산
+
+- 결정 7이 후속으로 둔 "최종 값 계산(binding을 scene·내보내기에 반영)"을 ADR-0163이 정합니다. 저장된 scene node binding은
+  프로젝트 기본 Target Profile 환경으로 평가해 render(PNG·SVG)·web·native 내보내기·조회에 반영하고, 평가가 실패하면
+  binding 없는 값으로 그리고 `binding-evaluation-failed`로 알립니다(ADR-0163 결정 3·5).
+- 캔버스(runtime)는 아직 Binding 결과를 넘기지 않아 binding target에 `binding-not-evaluated` 기록만 남깁니다(ADR-0163 결정 4).
+  binding 편집 command·CLI·MCP 입력은 여전히 이 결정 밖입니다.
+- 컴포넌트 정의 tree node binding 가운데 연결(`PropertyLink`)이 아닌 식 binding은 아직 평가하지 않습니다. 인스턴스 안 그
+  정의 node는 정의 값으로 그리고 `binding-not-evaluated`로 알립니다(ADR-0163 결정 1).

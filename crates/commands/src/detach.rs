@@ -32,17 +32,18 @@ use stellar_core_types::property::PropertyKey;
 use stellar_core_types::typed_value::TypedValue;
 use stellar_core_types::value::Size2;
 use stellar_core_types::value::Transform2D;
-use stellar_document::component::definition::{ComponentLibrary, ComponentPropertyId};
+use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::component::detach::{detach_instance, DetachError};
 use stellar_document::component::expansion::ScenePayloads;
-use stellar_document::component::instance::{frame_instance_transform, OverrideKey, SlotOverride};
-use stellar_document::component::override_rules::check_override;
+use stellar_document::component::final_values::{linked_overrides, PropertyLinks, ValueRegistry};
+use stellar_document::component::instance::{frame_instance_transform, SlotOverride};
 use stellar_document::component::slot::SlotError;
 use stellar_document::guides::persist::check_records as check_guide_records;
 use stellar_document::guides::NodeGuides;
 use stellar_document::layout_record::{LayoutLonghand, LayoutRecord, LayoutValue};
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{ModifierKind, ModifierStack};
+use stellar_document::modifier_metadata::InvalidationClass;
 use stellar_document::node_columns::{NodeColumns, NodeFields};
 use stellar_document::payload_metadata::{text_keys, PayloadPropertyType};
 use stellar_document::record_codec::{
@@ -65,7 +66,8 @@ use crate::node_ops::{
     slot_content_owner,
 };
 use crate::property::{
-    payload_property_info, payload_value_kind, write_property, PropertyValue, PropertyValueType,
+    payload_property_info, payload_value_kind, read_property, write_property, PropertyValue,
+    PropertyValueType,
 };
 use crate::tree::{parent_of, ChildIndex};
 
@@ -721,18 +723,13 @@ pub fn plan_detach<C: MonotonicClock>(
     for id in detached.created() {
         insert.push(scene_record(&columns, &payloads, &handles, *id)?);
     }
-    // Property override 값을 연결된 복제 node 속성에 씁니다.
+    // Property override 값을 연결된 복제 node 속성에 씁니다. 어떤 override가 어느 정의 node 속성에 가는지는 최종 값 규칙
+    // 하나(`final_values::linked_overrides`)가 정하고, 쓰기는 속성 registry([`RegistryValues`])입니다(ADR-0163 결정 1·2).
     if let Some(entry) = library.get(instance_payload.component()) {
         let copies: HashMap<StableId, StableId> = detached.remap().iter().copied().collect();
-        for link in links {
+        let links = PropertyLinks::new(links.iter().copied());
+        for (link, value) in linked_overrides(entry, instance, &instance_payload, &links) {
             let Some(copy) = copies.get(&link.node).copied() else {
-                continue;
-            };
-            let key = OverrideKey::direct(link.property);
-            let Some(value) = instance_payload
-                .property_override(&key)
-                .filter(|value| check_override(entry, instance, &key, value).is_ok())
-            else {
                 continue;
             };
             let target = if copy == instance {
@@ -741,10 +738,12 @@ pub fn plan_detach<C: MonotonicClock>(
                 insert.iter_mut().find(|r| r.id == copy)
             };
             let target = target.ok_or(DetachPlanError::Payload { node: copy })?;
-            write_linked_value(target, link.key, value).ok_or(DetachPlanError::Link {
-                node: link.node,
-                key: link.key,
-            })?;
+            if !RegistryValues.write(target, link.key, &value) {
+                return Err(DetachPlanError::Link {
+                    node: link.node,
+                    key: link.key,
+                });
+            }
         }
     }
     let mut moves = Vec::with_capacity(detached.moved().len());
@@ -772,16 +771,64 @@ pub fn plan_detach<C: MonotonicClock>(
     })
 }
 
-/// 정의 node 속성과 공개 Property의 연결: 이 정의 node의 `key` 속성 값이 Property `property`를 그대로 씁니다(binding
-/// 저장소가 넘깁니다, VIII.6). 인스턴스 안 값 편집(runtime `canvas::instance`)과 Detach 계획이 같은 연결을 씁니다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PropertyLink {
-    /// 정의 node.
-    pub node: StableId,
-    /// 속성.
-    pub key: PropertyKey,
-    /// 연결된 Component Property.
-    pub property: ComponentPropertyId,
+/// 정의 node 속성과 공개 Property의 연결. 최종 값 규칙(`stellar_document::component::final_values`)으로 옮겼고 기존 경로로도
+/// 씁니다(ADR-0163 결정 1).
+pub use stellar_document::component::final_values::PropertyLink;
+
+/// 속성 registry로 최종 값을 쓰고 읽습니다(`SetProperty`와 같은 쓰기 경로, ADR-0163 결정 2). scene 변환·내보내기·Detach가
+/// 같은 구현을 씁니다.
+///
+/// - 쓰기: Component Property 값(`TypedValue`)을 registry 값으로 바꿔([`registry_value`]) 씁니다. Text 본문은 본문 교체로
+///   씁니다. 쓸 수 없으면 `false`이고 record는 그대로입니다. registry 쓰기(`write_property`)와 본문 교체는 새 값을 다
+///   검사한 뒤에만 대입하므로 record를 복제하지 않습니다(ADR-0163 교차 검토 보완).
+/// - layout 입력: registry가 정한 무효화 class에 layout이 있는 속성, 표시 여부, Text 본문입니다.
+/// - 읽기: registry 값을 같은 단위의 `TypedValue`로 바꿉니다(`px`는 길이, 각도는 `deg`, 개수는 수). 바꿀 수 없으면 `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RegistryValues;
+
+impl ValueRegistry for RegistryValues {
+    fn write(&self, record: &mut NodeRecord, key: PropertyKey, value: &TypedValue) -> bool {
+        write_linked_value(record, key, value).is_some()
+    }
+
+    fn layout_input(&self, payload: &NodePayload, key: PropertyKey) -> bool {
+        if key == text_keys::TEXT_CONTENT {
+            return true;
+        }
+        payload_property_info(payload, key)
+            .is_some_and(|info| info.invalidation.contains(InvalidationClass::Layout))
+    }
+
+    fn read(&self, record: &NodeRecord, key: PropertyKey) -> Option<TypedValue> {
+        if key == text_keys::TEXT_CONTENT {
+            let NodePayload::Text(text) = &record.payload else {
+                return None;
+            };
+            return Some(TypedValue::String(text.content().to_owned()));
+        }
+        typed_value(
+            read_property(record, key)?,
+            payload_value_kind(&record.payload, key),
+        )
+    }
+}
+
+/// registry 값을 `TypedValue`로 바꿉니다([`registry_value`]의 반대, 단위 유지).
+fn typed_value(value: PropertyValue, kind: Option<PayloadPropertyType>) -> Option<TypedValue> {
+    use stellar_core_types::value::{Angle, Length};
+    Some(match value {
+        PropertyValue::Bool(v) => TypedValue::Boolean(v),
+        PropertyValue::Text(v) => TypedValue::String(v),
+        PropertyValue::NonNegative(v) => TypedValue::Length(Length::new(v.get()).ok()?),
+        PropertyValue::Number(v) => match kind {
+            Some(PayloadPropertyType::Coordinate) => TypedValue::Length(Length::new(v.get()).ok()?),
+            Some(PayloadPropertyType::Angle) => TypedValue::Angle(Angle::new(v.get()).ok()?),
+            _ => TypedValue::Number(v),
+        },
+        PropertyValue::Color(c) | PropertyValue::OptionalColor(Some(c)) => TypedValue::Color(c),
+        PropertyValue::UnitInterval(v) => TypedValue::Number(v),
+        _ => return None,
+    })
 }
 
 /// Component Property 값(`TypedValue`)을 속성 registry 값으로 바꿉니다. 단위가 다른 값은 바꾸지 않습니다(CSS 값 그대로,

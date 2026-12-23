@@ -85,3 +85,6 @@ pub mod slot_commands;
 
 /// View Variant 희소 patch 묶음 (IX.7.3).
 pub mod variant_override;
+
+/// 노드 최종 값 규칙: 인스턴스 override·View Variant·Binding 값 층과 반영하지 못한 값 진단 (ADR-0163).
+pub mod final_values;

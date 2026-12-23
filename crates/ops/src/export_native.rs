@@ -1,6 +1,6 @@
 //! 저장 View → SwiftUI·AppKit·Compose 소스 (`stellar export swiftui|appkit|compose`, ADR-0107 결정 8).
 //!
-//! 구조·배치·layout 값은 Web 투영(`web_frame::export_web_frame_node`)이 정한 것을 그대로 씁니다. 그래서 받는 node
+//! 구조·배치·layout 값은 Web 투영(`web_frame::project_frame`, `export-web`과 같은 함수)이 정한 것을 그대로 씁니다. 그래서 받는 node
 //! 범위·실패 진단·배치 규칙(ADR-0089 결정 4)이 `export-web`과 같습니다. 투영 결과의 요소마다 활성 기본값 세트로 푼
 //! 40개 longhand 선언(`ResolvedLayout::declarations`)을 IR 입력으로 넘기고, 배치가 정한 값만 바꿉니다.
 //!
@@ -10,7 +10,9 @@
 //! - 숨김: `display: none`.
 //!
 //! Target Profile은 대상마다 내장 기본 profile(iOS·macOS 26.0, Android API 35·Compose UI 1.7.0)입니다. 저장 profile을
-//! 아직 IR registry pin과 잇지 못하기 때문입니다(ADR-0049). 파일을 쓰지 않습니다. 파일 집합·출력 디렉터리 쓰기는
+//! 아직 IR registry pin과 잇지 못하기 때문입니다(ADR-0049). 노드 최종 값(Binding 값·연결된 Property override, ADR-0163)도
+//! 이 대상 profile 환경으로 평가합니다(Web 투영에 profile을 넘김). 그래서 프로젝트에 저장 profile이 있어도 거부하지 않고,
+//! 대상 profile의 `platform` 등으로 값을 정합니다. 파일을 쓰지 않습니다. 파일 집합·출력 디렉터리 쓰기는
 //! [`crate::export_files`]가 [`NativeTarget::file_path`]로 합니다(ADR-0142 결정 3).
 
 use stellar_codegen::android::{compose_file_path, export_compose, ComposeOptions};
@@ -30,7 +32,7 @@ use crate::core_types::ids::StableId;
 use crate::export_css::Placement;
 use crate::revision::ProjectRevision;
 use crate::snapshot::ProjectSnapshot;
-use crate::web_frame::{export_web_frame_node, HtmlDiagnostic, HtmlError};
+use crate::web_frame::{project_frame, HtmlDiagnostic, HtmlError, ProfileChoice};
 
 /// 출력 대상.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,8 +141,14 @@ pub fn export_native(
     frame: Option<StableId>,
     target: NativeTarget,
 ) -> Result<NativeExport, HtmlError> {
-    let web = export_web_frame_node(snapshot, document, view, frame)?;
     let profile = target.profile();
+    let web = project_frame(
+        snapshot,
+        document,
+        view,
+        frame,
+        ProfileChoice::Fixed(profile.clone()),
+    )?;
     let mut result = NativeExport {
         revision: web.revision,
         document,

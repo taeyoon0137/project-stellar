@@ -254,3 +254,16 @@ patch뿐이고, 숨김은 scene builder scope로 자손에 전파되어 node 하
 결정 11의 "sample이 없으면 실패"는 엔진 경로가 이어진 시나리오(`no_samples`)에 그대로 적용합니다. 엔진 경로가 아직 이어지지
 않은 required 시나리오는 실패도 통과도 아닌 판정 보류(`not_connected`, `replay run --gate` 종료 코드 69)입니다
 ([ADR-0170](ADR-0170-replay-gate-verdict-cold-definition-and-contract-scenario.md) 결정 1). 이 점에서 결정 11을 좁힙니다.
+
+## 개정(2026-12-01, ADR-0163): 결정 5의 View Variant 속성 patch, 결정 7의 operand 값
+
+- 결정 5의 "표시 여부 patch만 적용하고 다른 property patch는 셈"을 ADR-0163 결정 4가 바꿉니다. 문서 계층에 노드 최종 값
+  규칙(`component::final_values`)과 속성 registry 쓰기(`RegistryValues`)가 생겨, 표시 여부 밖의 Variant 속성 patch도 같은
+  규칙으로 scene node 값에 얹습니다.
+- 표시 여부 patch는 지금처럼 layout과 함께 반영합니다. layout이 읽는 속성(크기 등)의 patch, 속성 하나가 아닌 경로, 구조·
+  slot patch는 지금처럼 셉니다(`unapplied_variant_patches`).
+- Variant 전환은 change set에 없으므로 `scene_edits`가 값 입력을 마지막 사본과 비교해 값 층이 바뀐 node만 다시 변환합니다
+  (ADR-0163 결정 4).
+- 결정 7의 operand geometry도 operand에 같은 값 층(Variant 속성 patch·Binding 값)을 얹은 값으로 만듭니다. operand는
+  source에 없으므로 반영하지 못한 operand 값은 host의 `UnappliedValue` 기록이고, operand 값 층이 바뀌면 host를 다시
+  변환합니다(ADR-0163 결정 4).

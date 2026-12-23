@@ -38,6 +38,9 @@ stellar-assets = { path = "../assets" }
 stellar-parser-worker = { path = "../../tools/stellar-parser-worker" }
 # 외부 library cache·lock 로드와 읽기 전용 사전 검사(`library`, ADR-0127): 제품 cache store·keyer를 엽니다.
 stellar-dependencies = { path = "../dependencies" }
+# 노드 최종 값의 scene Binding 평가(ADR-0163): 프리뷰와 같은 `presentation::evaluate_scene_bindings`(Context 경로 포함)를
+# render·내보내기·조회가 씁니다.
+stellar-prototype = { path = "../prototype" }
 
 [features]
 # 테스트 전용 fixture 생성기를 상위 도구(stellar-cli)의 테스트에 노출합니다. 기본값은 꺼져 있고

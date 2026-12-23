@@ -69,8 +69,17 @@ Transform을 순서대로 합성합니다. 자식은 정의의 상대 좌표와 
 인스턴스 root의 DOM id는 문서 인스턴스 ID입니다. 각 정의 자식은
 `s-<인스턴스 32자 hex>-s-<정의 node 32자 hex>`를 사용합니다. 저장된 ID는 바뀌지 않습니다.
 
-원본 참조 누락, override 또는 인스턴스 소유 자식, Frame 외 정의, 활성 Transform 외 인스턴스 modifier는
-오류입니다. 라이브러리 검증은 기존 프로젝트 안 경로·4,096개 파일·64 MiB 총량 제한을 사용합니다.
+원본 참조 누락, Slot override(빈 Slot 포함)나 인스턴스 소유 자식(Slot content), Frame 외 정의, 활성 Transform 외 인스턴스 modifier는
+오류입니다.
+
+인스턴스 Property override는 노드 최종 값 규칙(ADR-0163)으로 정의 node에 얹습니다. 정의 node 속성과 공개 Property의
+연결(owner가 컴포넌트이고 source가 Property 참조 하나인 binding, ADR-0162 결정 7)이 있고 override가 Property 규칙
+(선언·공개·타입·직접 접근)을 지키면, 그 값을 속성 registry(`SetProperty`와 같은 쓰기 경로)로 정의 node에 쓴 뒤
+배치합니다. 캔버스·`render`와 같은 함수·같은 쓰기 경로라 같은 값입니다. 배치를 받는 정의 root의 크기처럼 layout이
+읽는 속성은 인스턴스 상자라 아직 반영하지 않습니다. 반영하지 못한 override는 아래 표의 이유 code로 오류이고, 정의
+값으로 조용히 내지 않습니다. 연결 저장은 컴포넌트 원본 쪽 후속이라 지금 원본에는 연결이 없으므로, override가 있는
+인스턴스는 `unlinked-override`(규칙 위반이면 `invalid-override`)로 실패합니다. 정의 node의 연결이 아닌 binding(식
+binding)은 아직 평가하지 않으므로 그 정의 node를 펼친 인스턴스는 `binding-not-evaluated`로 실패합니다. 라이브러리 검증은 기존 프로젝트 안 경로·4,096개 파일·64 MiB 총량 제한을 사용합니다.
 캔버스처럼 배치된 각 Frame의 누적 affine은 역변환 가능해야 합니다.
 작은 정의의 반복 배치로 출력이 증폭되는 것을 막기 위해 한 View에서 펼친 컴포넌트 Frame 총합은
 16,384개까지 허용합니다. 일반 Frame 수에는 이 확장 제한을 적용하지 않습니다.
@@ -130,17 +139,38 @@ Rectangle은 node ID를 포함한 `browser-rectangle-curve` 경고를 반환합�
 | Text·Rectangle 이외 Shape·Path·Image | `unsupported-node` |
 | Frame modifier stack(비활성 항목도 포함), Rectangle의 미지원 활성 modifier·순서와 Stroke | `unsupported-modifier` |
 | 잘못된 컴포넌트 원본 집합 | `invalid-component-source` |
-| 미해결 정의, override·소유 자식, 배치할 수 없는 정의, 펼침 상한 초과 | `unsupported-component-instance` |
+| 미해결 정의, Slot override·인스턴스 소유 자식, 배치할 수 없는 정의, 펼침 상한 초과 | `unsupported-component-instance` |
+| 인스턴스 override를 받는 정의 node 속성 연결이 없음 | `unlinked-override` |
+| 인스턴스 override가 Property 규칙(선언·공개·타입·직접 접근)을 어김 | `invalid-override` |
+| 최종 값을 속성 registry가 쓰지 못함(속성 없음·타입·범위·값 없음) | `unwritable-value` |
+| 최종 값이 layout이 읽는 속성(정의 root 크기, scene node 크기 등) | `layout-input-value` |
+| Binding target이 속성 하나(key 하나, tail 없음)가 아님 | `unsupported-value-path` |
+| Binding 평가 실패(0으로 나누기, 읽지 못한 binding, 서로를 읽는 순환 등) | `binding-evaluation-failed` |
+| 인스턴스 정의 node의 연결이 아닌 binding을 아직 평가하지 않음 | `binding-not-evaluated` |
 | Path clipping | `unsupported-clip` |
 | 숫자·테두리·변환 범위 위반 | `unsupported-frame-value` |
-| 설정된 target profile(저장 profile ↔ capability pin 연결 없음) | `unsupported-target-profile` |
+| 현재 형식 profile 없이 옛 형식 target profile 항목만 있음(기본 profile 없음) | `unsupported-target-profile` |
+| 기본 target profile이 pin한 registry release를 모름 | `target-profile-registry-unavailable` |
 | document-manifest/view-tree 외 chunk | `unsupported-record` |
 | 캐시에서 읽을 때 문서 manifest schema 1·2, 그 밖의 chunk schema 1 외 포인터. 텍스트 원본에서 읽으면 검사하지 않음 | `unsupported-record-schema` |
 | 기존 접근성 mapper/정적 검사 오류 | `accessibility-mapping`, `html-accessibility-check` |
 
 해석하지 못하는 project chunk·profile은 선택 View에 대한 영향 범위를 판정할 수 없으므로 **선택 root ID**에
-진단하고 보수적으로 실패합니다. node 의미·control·binding·token·Variant·Context·Motion을 빈 가상 데이터로
-채우지 않습니다. 현재 지원하는 Frame/Fragment/Rectangle 저장 레코드에는 그런 의미가 연결되지 않아 범위 경고를 항상
+진단하고 보수적으로 실패합니다. node 의미·control·token·Variant·Context·Motion을 빈 가상 데이터로
+채우지 않습니다.
+
+**값 평가(ADR-0163).** 저장된 scene node Binding은 프로젝트 기본 Target Profile(`stellar.yaml`의
+`default_target_profile`, 내장 registry catalog로 해석)의 환경 값(`platform`·`os_version`·`api_level`)과 문서 Context로
+평가해 그 node 속성에 얹습니다. profile이 없으면 profile 없음 환경입니다. 기본 profile을 쓰면 선택 root에
+`target-profile` 정보 진단(오류 아님)을 냅니다. Binding이 읽는 다른 속성 값과 평가 실패 때의 대체 값은 문서 저장
+값이고, 실패한 Binding은 그 node의 `binding-evaluation-failed` 오류입니다. 서로를 읽는 순환에 있는 Binding도 그
+Binding만 실패이고 다른 Binding은 평가합니다(선택 root 오류가 아님). 토큰 registry는 아직 이 경로에 연결되지 않아
+토큰을 읽는 Binding은 평가 실패입니다. 흐름 배치가 읽는 속성(크기·표시 여부 등)의 Binding 값은 `layout-input-value`
+오류입니다. 인스턴스 node를 대상으로 한 Binding도 같은 규칙입니다. 인스턴스는 공통 필드(표시 여부·잠금·이름)만 속성이라
+그 밖의 값은 `unwritable-value` 오류입니다. 값 규칙은 캔버스·`render`·조회와 같은 함수입니다.
+native 내보내기(`stellar export swiftui|appkit|compose`)는 같은 투영에 대상의 내장 profile 환경을 넘깁니다.
+
+현재 지원하는 Frame/Fragment/Rectangle 저장 레코드에는 그런 의미가 연결되지 않아 범위 경고를 항상
 출력합니다. 경고 code는 `css-layout-html`로 출력하면 `css-layout-scope`, 그 밖에는 `fixed-free-frame-only`입니다. Text는 문자열만으로 글꼴·paragraph·run 스타일을 복구할 수 없어 거부합니다.
 저장된 layout longhand는 `css-layout-html`로 출력합니다. 반응형 layout·동작하는 control·Text UI는 후속 구현입니다.
 

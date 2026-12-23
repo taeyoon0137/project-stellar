@@ -23,12 +23,20 @@
 //!   Fragment(scene node 없음)이고 그 아래 정의 root의 가상 투영이 옵니다. 가상 node key는
 //!   `SceneKey::virtual_node(인스턴스 chain, 정의 node)`, scene `source`는 바깥 인스턴스입니다(hit test는 인스턴스를
 //!   고름). slot에 투영한 인스턴스 소유 node는 자기 StableId를 씁니다.
-//! - View Variant(IX.7.6)는 해석한 override 묶음(`VariantOverrideSet`)을 받아 적용합니다. 지금은 scene 입력에 바로 닿는
-//!   표시 여부(`node_keys::VISIBLE`) patch만 적용하고, 나머지 property·구조 patch는 문서 계층의 값 쓰기 함수가 생길
-//!   때까지 [`DocumentSceneSource::unapplied_variant_patches`]에 셉니다(ADR-0084 결정 5).
+//! - View Variant(IX.7.6)는 해석한 override 묶음(`VariantOverrideSet`)을 받아 적용합니다. 표시 여부(`node_keys::VISIBLE`)
+//!   patch는 layout과 함께 반영하고, 나머지 속성 patch는 노드 최종 값 규칙(`component::final_values`, ADR-0163)으로 node
+//!   값에 얹습니다. 구조·slot patch와 반영하지 못한 속성 patch는 [`DocumentSceneSource::unapplied_variant_patches`]에
+//!   셉니다(ADR-0084 결정 5, ADR-0163 결정 4).
+//! - 노드 최종 값(ADR-0163): scene node는 저장 값 → Variant 속성 patch → Binding 값([`SceneSourceOptions::values`])이고,
+//!   인스턴스 안 정의 node는 정의 값 → 연결된 Property override입니다. 쓰기는 commands 속성 registry
+//!   ([`RegistryValues`])입니다. layout이 읽는 속성(scene node, 인스턴스 정의 root의 크기 등)은 아직 layout 전에 반영하지
+//!   않습니다. 반영하지 못한 값이 있는 node는 그린 채 [`SkipReason::UnappliedValue`]로 기록하고, 자세한 목록은
+//!   [`unapplied_values`]가 같은 변환으로 냅니다. 값 층이 바뀐 node는 [`scene_edits`]가 다시 변환합니다.
 //! - Boolean modifier(XII.10.30)를 가진 Shape·Path는 결과 host입니다. host의 다른 modifier는 Boolean 항목을 뺀
 //!   stack으로 평가합니다. operand node는 source에 넣지 않고(결과에 흡수), host local 좌표로 옮긴 geometry를 문서
-//!   pre-order(OrderKey 순) 순서로 host에 둡니다. operand의 geometry 변경과 operand 조상의 변경은 host의 geometry
+//!   pre-order(OrderKey 순) 순서로 host에 둡니다. operand geometry는 scene node와 같은 값 층을 얹은 payload로 만들고,
+//!   operand의 반영하지 못한 값은 host의 [`SkipReason::UnappliedValue`] 기록입니다(ADR-0163 결정 4). operand 값 층이
+//!   바뀌면 [`scene_edits`]가 host를 다시 변환합니다. operand의 geometry 변경과 operand 조상의 변경은 host의 geometry
 //!   dirty가 됩니다([`SceneDependents`]). host가 skip되어 결과를 남기지 못하면 operand는 흡수된 채 그리지 않고
 //!   [`SkipReason::BooleanHostSkipped`]로 기록합니다(ADR-0084 결정 7).
 
@@ -45,22 +53,30 @@ use crate::source::{
 };
 use crate::stack::Paint;
 use stellar_commands::change::{node_keys, ChangeSet};
+use stellar_commands::detach::RegistryValues;
 use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
+use stellar_core_types::property::PropertyPath;
 use stellar_core_types::typed_value::TypedValue;
 use stellar_core_types::value::{Rect, Size2, Transform2D, Vec2};
+use stellar_document::binding_record::BindingOwner;
 use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::component::expansion::{
     ExpandedNodeId, InstanceExpansion, SceneIndex, MAX_INSTANCE_NODES,
 };
-use stellar_document::component::instance::{frame_instance_transform, placed_free_frame};
+use stellar_document::component::final_values::{
+    apply_expanded_values, apply_scene_values, changed_marks, expanded_record, has_expanded_values,
+    instance_unapplied, BindingValues, PropertyLinks, SceneValueIndex, UnappliedValue, ValueInputs,
+    ValueRegistry,
+};
+use stellar_document::component::instance::{frame_instance_transform, placed_frame};
 use stellar_document::component::variant_override::VariantOverrideSet;
 use stellar_document::frame::Clipping;
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{BooleanOp, ModifierKind, ModifierPayload, ModifierStack};
 use stellar_document::modifier_metadata::{InvalidationClass, InvalidationSet};
 use stellar_document::path::WindingRule;
-use stellar_document::records::NodePayload;
+use stellar_document::records::{NodePayload, NodeRecord};
 use stellar_document::shape::ShapeModifierStyle;
 use stellar_document::text::TextPayload;
 
@@ -97,6 +113,9 @@ pub enum SkipReason {
     /// Boolean operand인데 결과를 그리는 host가 scene에 없습니다(host가 skip됨). operand는 결과에 흡수되므로 단독으로
     /// 그리지 않습니다(ADR-0084 결정 7).
     BooleanHostSkipped,
+    /// node는 그렸지만 최종 값(인스턴스 override·Variant 속성 patch·Binding 값) 일부를 반영하지 못해 정의·저장 값으로
+    /// 그렸습니다(ADR-0163). 이 기록의 node는 source에 있습니다([`SkipReason::drawn`]).
+    UnappliedValue,
 }
 
 impl SkipReason {
@@ -111,7 +130,13 @@ impl SkipReason {
             SkipReason::Instance => "instance",
             SkipReason::InvalidValue => "invalid-value",
             SkipReason::BooleanHostSkipped => "boolean-host-skipped",
+            SkipReason::UnappliedValue => "unapplied-value",
         }
+    }
+
+    /// 이 기록의 node가 source에 있는지(반영하지 못한 값만 있는 기록).
+    pub const fn drawn(self) -> bool {
+        matches!(self, SkipReason::UnappliedValue)
     }
 }
 
@@ -131,6 +156,10 @@ pub struct SceneSourceOptions<'a> {
     pub variant: Option<&'a VariantOverrideSet>,
     /// layout의 Text 줄바꿈 측정 hook(X.10.4). 없으면 Text hook이 낸 줄바꿈 없는 크기로 잽니다(ADR-0125).
     pub text_measure: Option<&'a dyn TextLayoutHook>,
+    /// 노드 최종 값 입력(Binding 결과·정의 node 속성 연결, ADR-0163). 연결이 없으면 인스턴스 override는 반영할 곳이 없어
+    /// 진단입니다. Binding 결과가 없으면(`bindings: None`) 문서의 scene node binding target은 저장 값으로 그리고
+    /// 평가하지 않았다는 진단(`binding-not-evaluated`)을 남깁니다.
+    pub values: ValueInputs<'a>,
 }
 
 /// 변환 결과.
@@ -138,11 +167,11 @@ pub struct SceneSourceOptions<'a> {
 pub struct DocumentSceneSource {
     /// scene source tree.
     pub source: SceneSource,
-    /// 넣지 않은 node와 이유(StableId 순).
+    /// 넣지 않은 node와 이유(StableId 순). [`SkipReason::UnappliedValue`] 기록은 그렸지만 값 일부를 반영하지 못한 node입니다.
     pub skipped: BTreeMap<SceneKey, SkipReason>,
     /// Boolean operand → host 목록(host StableId 순, 중복 없음).
     pub operand_hosts: BTreeMap<StableId, Vec<StableId>>,
-    /// 적용하지 않은 View Variant patch 수.
+    /// 적용하지 않은 View Variant patch 수(구조·slot patch와 반영하지 못한 속성 patch, ADR-0163 결정 4).
     pub unapplied_variant_patches: usize,
     /// View root.
     root: StableId,
@@ -167,6 +196,8 @@ pub struct DocumentSceneSource {
     child_contexts: HashMap<StableId, ChildContext>,
     /// 마지막으로 반영한 View Variant 표시 patch.
     variant_visible: HashMap<StableId, bool>,
+    /// 마지막으로 반영한 최종 값 입력과 그 색인·지문·Variant 셈(ADR-0163 결정 4). 지문이 바뀐 node만 다시 변환합니다.
+    values: ValueState,
     /// View root subtree의 layout 결과(ADR-0125).
     layout: DocumentLayout,
     /// 마지막 [`scene_edits`]의 작업량.
@@ -310,6 +341,7 @@ impl DocumentSceneSource {
             &self.operand_hosts,
             &self.members,
             &visibility,
+            &self.values,
             HashMap::new(),
         );
         let mut preview = ScenePreview::new();
@@ -467,6 +499,12 @@ struct Converter<'a, 'o> {
     contexts: Vec<(StableId, Option<ChildContext>)>,
     /// 자기 입력을 평가한 문서 node 수.
     converted: u64,
+    /// scene node 최종 값 층(Variant 속성 patch·Binding 값)과 정의 node 속성 연결(ADR-0163).
+    values: &'o ValueState,
+    /// 변환 중인 scene node의 반영하지 못한 값(그 node를 source에 넣으면 기록).
+    pending: Vec<UnappliedValue>,
+    /// 반영하지 못한 값의 자세한 목록([`unapplied_values`]가 씀).
+    unapplied: Vec<UnappliedValue>,
 }
 
 /// 문서 View root subtree를 scene source로 바꿉니다.
@@ -500,6 +538,48 @@ pub fn document_scene_source<'a>(
     )
 }
 
+/// View root subtree를 변환할 때 반영하지 못한 최종 값의 자세한 목록(ADR-0163). [`document_scene_source`]와 같은 layout과
+/// node 변환을 한 번 더 하므로, 내보내기·조회처럼 한 번 만드는 경로가 씁니다. [`SkipReason::UnappliedValue`] 기록과 같은
+/// 변환에서 나온 값입니다. 순서는 변환 순서(문서 pre-order)이고 같은 값은 한 번입니다.
+pub fn unapplied_values<'a>(
+    model: &'a DocumentModel,
+    root: StableId,
+    mut options: SceneSourceOptions<'a>,
+) -> Vec<UnappliedValue> {
+    let (members, operand_hosts) = tree_index(model, root);
+    let visibility = variant_visibility(options.variant);
+    let operands: HashSet<StableId> = operand_hosts.keys().copied().collect();
+    let mut measured = HashMap::new();
+    let layout = {
+        let inputs = LayoutInputs {
+            visibility: &visibility,
+            operands: &operands,
+            library: options.library,
+            text_measure: options.text_measure,
+        };
+        let mut texts = |id| measure_text(model, &mut options, id, &mut measured);
+        DocumentLayout::build(model, root, &inputs, &mut texts)
+    };
+    let values = ValueState::new(model, &options);
+    let mut converter = Converter::new(
+        model,
+        &mut options,
+        &layout,
+        &operand_hosts,
+        &members,
+        &visibility,
+        &values,
+        measured,
+    );
+    let mut nodes = Vec::new();
+    converter.subtree(root, &mut nodes);
+    let mut seen = BTreeSet::new();
+    std::mem::take(&mut converter.unapplied)
+        .into_iter()
+        .filter(|value| seen.insert(value.clone()))
+        .collect()
+}
+
 /// 이미 계산한 layout 결과로 View root subtree 전체를 변환합니다([`document_scene_source`]의 변환 단계).
 fn convert_with_layout<'a>(
     model: &'a DocumentModel,
@@ -512,6 +592,7 @@ fn convert_with_layout<'a>(
 ) -> Result<DocumentSceneSource, SourceError> {
     #[cfg(debug_assertions)]
     let library = options.library.cloned();
+    let values = ValueState::new(model, &options);
     let mut converter = Converter::new(
         model,
         &mut options,
@@ -519,9 +600,9 @@ fn convert_with_layout<'a>(
         &operand_hosts,
         &members,
         &visibility,
+        &values,
         measured,
     );
-    let unapplied = converter.unapplied_variant_patches();
     let mut nodes = Vec::new();
     let roots: Vec<SceneKey> = converter.subtree(root, &mut nodes).into_iter().collect();
     let source = SceneSource::from_nodes(roots, nodes)?;
@@ -532,7 +613,7 @@ fn convert_with_layout<'a>(
         source,
         skipped: BTreeMap::new(),
         operand_hosts,
-        unapplied_variant_patches: unapplied,
+        unapplied_variant_patches: values.unapplied_variant_patches(),
         root,
         members,
         ancestor_hosts: HashMap::new(),
@@ -541,6 +622,7 @@ fn convert_with_layout<'a>(
         layout_free: HashSet::new(),
         child_contexts: HashMap::new(),
         variant_visible: visibility,
+        values,
         layout,
         last: SceneEditStats::default(),
         #[cfg(debug_assertions)]
@@ -652,6 +734,203 @@ fn variant_visibility(variant: Option<&VariantOverrideSet>) -> HashMap<StableId,
     visibility
 }
 
+/// 최종 값 입력의 사본과 그 결과(ADR-0163 결정 4).
+///
+/// [`scene_edits`]는 입력이 마지막과 같으면 색인·지문을 다시 만들지 않고, 문서가 바뀐 node의 Variant 셈만 다시 합니다.
+/// 그래서 값 층이 그대로인 편집에서 Variant patch·Binding 수에 비례하는 일은 입력 비교 한 번입니다(교차 검토 보완). 입력이
+/// 바뀌면(Variant 전환, 새 Binding 결과, 연결 변경) 처음부터 만들고 지문이 바뀐 node를 다시 변환합니다. Variant는 이 상태가
+/// 쓰는 속성 patch만 사본으로 둡니다(표시 여부 Boolean patch는 `variant_visible`이 맡음).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ValueState {
+    /// 표시 여부 Boolean patch 밖의 Variant 속성 patch 사본(경로 순이라 node별로 이어짐).
+    patches: Vec<(PropertyPath, TypedValue)>,
+    /// node → [`Self::patches`] 안 범위.
+    by_node: HashMap<StableId, std::ops::Range<usize>>,
+    /// Variant 구조·slot patch 수.
+    structural: usize,
+    /// Binding 결과 사본(`None`이면 호출자가 평가하지 않음).
+    bindings: Option<BindingValues>,
+    /// Binding 결과가 없을 때 문서의 scene node binding(id, target, binding id 순).
+    unevaluated: Vec<(StableId, PropertyPath)>,
+    /// 정의 node 속성 연결 사본(입력이 없으면 빈 모음).
+    links: PropertyLinks,
+    /// node별 값 층.
+    index: SceneValueIndex,
+    /// node별 값 층 지문.
+    marks: HashMap<StableId, u64>,
+    /// node별 얹지 못하는 Variant 속성 patch 수(0인 node는 넣지 않음)와 그 합.
+    unapplied: HashMap<StableId, usize>,
+    unapplied_total: usize,
+}
+
+/// 이 상태가 쓰는 Variant 속성 patch(표시 여부 Boolean patch 제외, 경로 순).
+fn value_patches(
+    variant: Option<&VariantOverrideSet>,
+) -> impl Iterator<Item = (&PropertyPath, &TypedValue)> + '_ {
+    variant
+        .into_iter()
+        .flat_map(VariantOverrideSet::property_patches)
+        .filter(|(path, value)| {
+            !(path.keys() == [node_keys::VISIBLE] && matches!(value, TypedValue::Boolean(_)))
+        })
+}
+
+/// Variant 구조·slot patch 수.
+fn structural_patches(variant: Option<&VariantOverrideSet>) -> usize {
+    variant.map_or(0, |variant| {
+        variant.structure_patches().count() + variant.slot_changes().count()
+    })
+}
+
+impl ValueState {
+    /// 입력으로 처음부터 만듭니다.
+    fn new(model: &DocumentModel, options: &SceneSourceOptions<'_>) -> ValueState {
+        let bindings = options.values.bindings;
+        let unevaluated: Vec<(StableId, PropertyPath)> = match bindings {
+            Some(_) => Vec::new(),
+            None => node_bindings(model)
+                .map(|(id, target)| (id, target.clone()))
+                .collect(),
+        };
+        // 표시 여부 patch는 layout과 함께 [`variant_visibility`]로 반영하므로 색인에 넣지 않습니다.
+        let index = SceneValueIndex::build(
+            value_patches(options.variant),
+            bindings,
+            unevaluated.iter().map(|(id, target)| (*id, target)),
+            Some(node_keys::VISIBLE),
+        );
+        let marks = index.marks();
+        let patches: Vec<(PropertyPath, TypedValue)> = value_patches(options.variant)
+            .map(|(path, value)| (path.clone(), value.clone()))
+            .collect();
+        let mut by_node: HashMap<StableId, std::ops::Range<usize>> = HashMap::new();
+        for (at, (path, _)) in patches.iter().enumerate() {
+            by_node
+                .entry(path.root())
+                .and_modify(|range| range.end = at + 1)
+                .or_insert(at..at + 1);
+        }
+        let mut state = ValueState {
+            patches,
+            by_node,
+            structural: structural_patches(options.variant),
+            bindings: bindings.cloned(),
+            unevaluated,
+            links: options.values.links.cloned().unwrap_or_default(),
+            index,
+            marks,
+            unapplied: HashMap::new(),
+            unapplied_total: 0,
+        };
+        let nodes: Vec<StableId> = state.by_node.keys().copied().collect();
+        for node in nodes {
+            state.recount(model, node);
+        }
+        state
+    }
+
+    /// 입력이 마지막과 같은지(값 비교, 복제 없음).
+    fn same_inputs(&self, model: &DocumentModel, options: &SceneSourceOptions<'_>) -> bool {
+        self.structural == structural_patches(options.variant)
+            && self
+                .patches
+                .iter()
+                .map(|(path, value)| (path, value))
+                .eq(value_patches(options.variant))
+            && self.bindings.as_ref() == options.values.bindings
+            && options
+                .values
+                .links
+                .map_or(self.links.is_empty(), |links| *links == self.links)
+            && (options.values.bindings.is_some()
+                || self
+                    .unevaluated
+                    .iter()
+                    .map(|(id, target)| (*id, target))
+                    .eq(node_bindings(model)))
+    }
+
+    /// node 하나의 Variant 셈을 문서 record로 다시 합니다.
+    fn recount(&mut self, model: &DocumentModel, node: StableId) {
+        let count = self.by_node.get(&node).map_or(0, |range| {
+            unapplied_count(model, node, &self.patches[range.clone()])
+        });
+        let old = if count == 0 {
+            self.unapplied.remove(&node)
+        } else {
+            self.unapplied.insert(node, count)
+        };
+        self.unapplied_total = self.unapplied_total - old.unwrap_or(0) + count;
+    }
+
+    /// 입력과 문서 변경(`touched`: 바뀌거나 삽입·삭제한 node)을 반영하고, 값 층이 바뀌어 다시 변환할 node를 돌려줍니다.
+    fn update(
+        &mut self,
+        model: &DocumentModel,
+        options: &SceneSourceOptions<'_>,
+        touched: impl IntoIterator<Item = StableId>,
+        members: &HashSet<StableId>,
+    ) -> Vec<StableId> {
+        if self.same_inputs(model, options) {
+            for node in touched {
+                if self.by_node.contains_key(&node) {
+                    self.recount(model, node);
+                }
+            }
+            return Vec::new();
+        }
+        let fresh = ValueState::new(model, options);
+        let mut changed = changed_marks(&self.marks, &fresh.marks);
+        if fresh.links != self.links {
+            // 연결은 인스턴스 안 정의 node 값을 바꾸므로 View의 인스턴스를 다시 변환합니다. 연결은 컴포넌트 정의와 함께
+            // 드물게 바뀝니다.
+            changed.extend(members.iter().copied().filter(|id| {
+                matches!(model.payload(*id), Some(NodePayload::ComponentInstance(_)))
+            }));
+        }
+        *self = fresh;
+        changed
+    }
+
+    /// 적용하지 않은 View Variant patch 수: 구조·slot patch와, 표시 여부 Boolean patch 밖의 속성 patch 가운데 node에 얹지
+    /// 못하는 것(ADR-0163 결정 4).
+    fn unapplied_variant_patches(&self) -> usize {
+        self.unapplied_total + self.structural
+    }
+}
+
+/// 문서의 scene node binding(owner가 node, binding id 순).
+fn node_bindings(model: &DocumentModel) -> impl Iterator<Item = (StableId, &PropertyPath)> + '_ {
+    model
+        .all_bindings()
+        .filter(|record| matches!(record.owner, BindingOwner::Node(_)))
+        .map(|record| (record.id, &record.target))
+}
+
+/// node 하나의 Variant 속성 patch 가운데 node 값에 얹지 못하는 수. scene 변환과 같은 규칙입니다(속성 하나 경로, layout
+/// 입력 아님, 속성 registry가 씀). record는 node마다 한 번 복제하고 그 사본에 차례로 씁니다(쓰기는 실패하면 record를
+/// 바꾸지 않음).
+fn unapplied_count(
+    model: &DocumentModel,
+    node: StableId,
+    patches: &[(PropertyPath, TypedValue)],
+) -> usize {
+    let mut record = model.record(node);
+    patches
+        .iter()
+        .filter(|(path, value)| {
+            let ([key], None) = (path.keys(), path.tail()) else {
+                return true;
+            };
+            let Some(record) = record.as_mut() else {
+                return true;
+            };
+            RegistryValues.layout_input(&record.payload, *key)
+                || !RegistryValues.write(record, *key, value)
+        })
+        .count()
+}
+
 /// layout 측정용 Text 크기: Text hook을 줄바꿈 없이 부르고 결과를 다시 쓰도록 남깁니다.
 fn measure_text(
     model: &DocumentModel,
@@ -675,6 +954,7 @@ fn measure_text(
 
 impl<'a, 'o> Converter<'a, 'o> {
     /// layout 결과와 색인으로 만듭니다.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         model: &'a DocumentModel,
         options: &'o mut SceneSourceOptions<'a>,
@@ -682,6 +962,7 @@ impl<'a, 'o> Converter<'a, 'o> {
         operand_hosts: &'o BTreeMap<StableId, Vec<StableId>>,
         members: &'o HashSet<StableId>,
         visibility: &'o HashMap<StableId, bool>,
+        values: &'o ValueState,
         measured: HashMap<StableId, TextInput>,
     ) -> Converter<'a, 'o> {
         Converter {
@@ -697,6 +978,9 @@ impl<'a, 'o> Converter<'a, 'o> {
             free: Vec::new(),
             contexts: Vec::new(),
             converted: 0,
+            values,
+            pending: Vec::new(),
+            unapplied: Vec::new(),
         }
     }
 
@@ -719,8 +1003,17 @@ impl<'a, 'o> Converter<'a, 'o> {
         placed
     }
 
-    fn unapplied_variant_patches(&self) -> usize {
-        unapplied_patches(self.options.variant)
+    /// scene node `id`(인스턴스 포함)의 값 층(Variant 속성 patch·Binding 값)을 얹은 record와 반영하지 못한 값. 값 층이
+    /// 없으면 `(None, [])`입니다. 규칙은 [`apply_scene_values`]입니다(layout 입력 속성은 얹지 않음, ADR-0163).
+    fn scene_values(&self, id: StableId) -> (Option<NodeRecord>, Vec<UnappliedValue>) {
+        let Some(values) = self.values.index.node(id) else {
+            return (None, Vec::new());
+        };
+        let Some(mut record) = self.model.record(id) else {
+            return (None, values.unapplied.clone());
+        };
+        let applied = apply_scene_values(&mut record, Some(values), &RegistryValues);
+        (Some(record), applied.unapplied)
     }
 
     fn skip(&mut self, key: SceneKey, reason: SkipReason, owner: StableId) {
@@ -750,8 +1043,13 @@ impl<'a, 'o> Converter<'a, 'o> {
     /// 이유를 기록합니다(Boolean operand는 기록하지 않음).
     fn node(&mut self, id: StableId) -> Option<Converted> {
         let result = self.node_inner(id);
+        // 반영하지 못한 값은 source에 넣은 node에만 기록합니다(인스턴스는 [`Self::instance`]가 override 진단과 함께 기록).
+        let pending = std::mem::take(&mut self.pending);
         if result.is_none() {
             self.free.push((id, false));
+        } else if !pending.is_empty() {
+            self.skip(SceneKey::node(id), SkipReason::UnappliedValue, id);
+            self.unapplied.extend(pending);
         }
         let context = match &result {
             Some(Converted::Container(_)) => child_context(self.model, id),
@@ -774,10 +1072,16 @@ impl<'a, 'o> Converter<'a, 'o> {
             .and_then(|r| model.columns().flags(r))?;
         let visible = self.visibility.get(&id).copied().unwrap_or(doc_visible);
         let stack = model.modifier_stack(id);
-        let Some(payload) = model.payload(id) else {
+        let Some(stored) = model.payload(id) else {
             self.skip(key, SkipReason::Payload, id);
             return None;
         };
+        // 최종 값(ADR-0163): Variant 속성 patch·Binding 값을 얹습니다. 인스턴스 record는 공통 필드만 속성이라 그 밖의 값은
+        // 진단입니다(override는 정의 node로 감). 진단은 node를 source에 넣을 때 기록합니다([`Self::node`]).
+        let (patched, pending) = self.scene_values(id);
+        self.pending = pending;
+        let locked = patched.as_ref().map_or(locked, |record| record.locked);
+        let payload = patched.as_ref().map_or(stored, |record| &record.payload);
         let kind = match payload {
             NodePayload::ComponentInstance(_) => {
                 // Layout 규칙 인스턴스는 layout 결과 위치와 크기로 정의 root를 그립니다(Frame과 같은 규칙, ADR-0134 결정 2).
@@ -988,7 +1292,16 @@ impl<'a, 'o> Converter<'a, 'o> {
         let to_host = host_world.and_then(|world| world.inverse());
         let mut out = Vec::new();
         for (_, operand) in ordered {
-            let Some((geometry, fill_rule, local)) = operand_geometry(model, operand) else {
+            // operand도 scene node라 같은 값 층(Variant 속성 patch·Binding 값)을 얹은 payload로 geometry를 만듭니다. operand는
+            // source에 없으므로 반영하지 못한 값은 결과를 그리는 host의 진단입니다(ADR-0163 결정 4).
+            let (patched, unapplied) = self.scene_values(operand);
+            let payload = match &patched {
+                Some(record) => Some(&record.payload),
+                None => model.payload(operand),
+            };
+            let Some((geometry, fill_rule, local)) =
+                payload.and_then(|payload| operand_geometry(model, operand, payload))
+            else {
                 self.skip(
                     SceneKey::node(operand),
                     SkipReason::UnsupportedModifiers,
@@ -1003,6 +1316,7 @@ impl<'a, 'o> Converter<'a, 'o> {
                 self.skip(SceneKey::node(operand), SkipReason::InvalidValue, host);
                 continue;
             };
+            self.pending.extend(unapplied);
             out.push(BooleanOperand {
                 geometry,
                 fill_rule,
@@ -1044,20 +1358,32 @@ impl<'a, 'o> Converter<'a, 'o> {
             }
         };
         // An override for an undeclared Slot has no place to go. Do not draw the default content instead.
-        if let Some(NodePayload::ComponentInstance(payload)) =
-            self.index.payload_value(id).as_deref()
+        if expansion
+            .payload()
+            .slot_overrides()
+            .any(|(slot, _)| expansion.entry().slot(slot).is_none())
         {
-            let entry = library.get(payload.component());
-            if payload
-                .slot_overrides()
-                .any(|(slot, _)| entry.and_then(|entry| entry.slot(slot)).is_none())
-            {
-                self.skip(key, SkipReason::Instance, id);
-                return None;
-            }
+            self.skipped.push((key, SkipReason::Instance, id));
+            return None;
+        }
+        // 인스턴스 자신의 값 층 진단과 반영할 곳이 없는 override(연결 없음·규칙 위반)는 인스턴스의 진단입니다(ADR-0163).
+        // 인스턴스는 그립니다. 문서 순서대로 가상 node 진단보다 먼저 둡니다.
+        let mut unapplied = std::mem::take(&mut self.pending);
+        unapplied.extend(instance_unapplied(
+            expansion.entry(),
+            id,
+            expansion.payload(),
+            &self.values.links,
+            id,
+        ));
+        if !unapplied.is_empty() {
+            // `self.skip`과 같은 기록(expansion이 색인을 빌리고 있어 field에 바로 넣음).
+            self.skipped.push((key, SkipReason::UnappliedValue, id));
+            self.unapplied.extend(unapplied);
         }
         let mut virtual_nodes = Vec::new();
         let mut skipped = Vec::new();
+        let mut unapplied = Vec::new();
         let root = expand_node(
             &expansion,
             &expansion.root(),
@@ -1068,11 +1394,17 @@ impl<'a, 'o> Converter<'a, 'o> {
             &mut Some(MAX_INSTANCE_NODES),
             &mut virtual_nodes,
             &mut skipped,
+            ExpandValues {
+                links: &self.values.links,
+                scene: Some(&self.values.index),
+                unapplied: &mut unapplied,
+            },
         );
         for (k, reason) in skipped {
             // 가상 key 기록은 바깥 인스턴스가 만든 기록입니다.
             self.skip(k, reason, id);
         }
+        self.unapplied.extend(unapplied);
         out.extend(virtual_nodes);
         let children = root.into_iter().collect();
         out.push((
@@ -1090,7 +1422,8 @@ impl<'a, 'o> Converter<'a, 'o> {
     }
 }
 
-/// expansion node 하나와 자식을 source node로 바꿉니다(IX.9 fixture처럼 문서 모델 없이 쓰는 경로 포함).
+/// expansion node 하나와 자식을 source node로 바꿉니다(IX.9 fixture처럼 문서 모델 없이 쓰는 경로 포함). 정의 node 속성
+/// 연결이 없으므로 override는 반영할 곳이 없는 진단입니다([`SkipReason::UnappliedValue`], ADR-0163).
 pub fn expand(
     expansion: &InstanceExpansion<'_>,
     id: &ExpandedNodeId,
@@ -1099,6 +1432,8 @@ pub fn expand(
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
 ) -> Option<SceneKey> {
+    let links = PropertyLinks::default();
+    let mut unapplied = Vec::new();
     let mut budget = Some(MAX_INSTANCE_NODES);
     expand_node(
         expansion,
@@ -1110,13 +1445,59 @@ pub fn expand(
         &mut budget,
         out,
         skipped,
+        ExpandValues {
+            links: &links,
+            scene: None,
+            unapplied: &mut unapplied,
+        },
     )
+}
+
+/// 인스턴스를 펼칠 때 얹는 최종 값 입력과 반영하지 못한 값 목록(ADR-0163).
+struct ExpandValues<'v> {
+    /// 정의 node 속성 연결.
+    links: &'v PropertyLinks,
+    /// 인스턴스 소유 scene node(slot content)의 값 층.
+    scene: Option<&'v SceneValueIndex>,
+    /// 반영하지 못한 값.
+    unapplied: &'v mut Vec<UnappliedValue>,
+}
+
+/// expansion node 하나의 최종 값을 얹은 (payload, 표시 여부, 잠금). 규칙은 [`apply_expanded_values`]입니다(web 투영·조회와
+/// 같은 함수, ADR-0163): 정의 node는 연결된 Property override, 소유 scene node는 scene 값 층이고, layout이 값을 읽는 자리의
+/// layout 입력 속성은 얹지 않습니다. 반영하지 못한 값이 있으면 `key`를 [`SkipReason::UnappliedValue`]로 기록합니다.
+fn expanded_values(
+    expansion: &InstanceExpansion<'_>,
+    id: &ExpandedNodeId,
+    node: &stellar_document::component::expansion::ExpandedNode<'_>,
+    payload: NodePayload,
+    key: SceneKey,
+    skipped: &mut Vec<(SceneKey, SkipReason)>,
+    values: &mut ExpandValues<'_>,
+) -> (NodePayload, bool, bool) {
+    if !has_expanded_values(id, node.kind(), values.links, values.scene) {
+        return (payload, node.visible(), node.locked());
+    }
+    let mut record = expanded_record(node, payload);
+    let applied = apply_expanded_values(
+        expansion,
+        id,
+        &mut record,
+        values.links,
+        values.scene,
+        &RegistryValues,
+    );
+    if !applied.unapplied.is_empty() {
+        skipped.push((key, SkipReason::UnappliedValue));
+        values.unapplied.extend(applied.unapplied);
+    }
+    (record.payload, record.visible, record.locked)
 }
 
 /// Maximum depth of an expanded subtree. Expansion and scene evaluation recurse once per level.
 const MAX_INSTANCE_DEPTH: usize = 256;
 
-/// [`expand`] with a replacement size for the definition root (`root_size`, from the instance layout). `depth` is 0 at the
+/// [`expand`] with a replacement size for the definition root (`root_size`, from the instance layout) and the final value inputs (`values`). `depth` is 0 at the
 /// instance root.
 ///
 /// `budget` is the number of nodes that may still be visited. Every visited node takes one on entry, including skipped
@@ -1133,6 +1514,7 @@ fn expand_node(
     budget: &mut Option<usize>,
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
+    mut values: ExpandValues<'_>,
 ) -> Option<SceneKey> {
     let left = (*budget)?;
     let key = match id {
@@ -1157,11 +1539,21 @@ fn expand_node(
         skipped.push((key, SkipReason::Payload));
         return None;
     };
-    let kind = match payload.as_ref() {
+    // 최종 값(ADR-0163): 연결된 override·소유 node 값 층을 얹습니다.
+    let (payload, visible, locked) = expanded_values(
+        expansion,
+        id,
+        &node,
+        payload.into_owned(),
+        key,
+        skipped,
+        &mut values,
+    );
+    let kind = match &payload {
         NodePayload::Frame(frame) => {
             // 정의 root는 정의의 캔버스 원점을 인스턴스 배치로 바꿉니다(캔버스 행과 같은 규칙).
             let frame = match node.definition_node() {
-                Some(definition) => match placed_free_frame(definition, placement) {
+                Some(_) => match placed_frame(frame.clone(), placement) {
                     Some(mut frame) => {
                         if let Some(size) = root_size {
                             frame.size = size;
@@ -1175,22 +1567,22 @@ fn expand_node(
                 },
                 None => frame.clone(),
             };
-            let Some(mut input) = frame_input(source, &frame, node.locked()) else {
+            let Some(mut input) = frame_input(source, &frame, locked) else {
                 skipped.push((key, SkipReason::InvalidValue));
                 return None;
             };
-            input.node.visible = node.visible();
+            input.node.visible = visible;
             SourceKind::Frame(input)
         }
         NodePayload::Fragment(_) => SourceKind::Fragment(FragmentInput {
             source,
-            visible: node.visible(),
-            locked: node.locked(),
+            visible,
+            locked,
         }),
-        NodePayload::Shape(shape) => match shape_source(source, shape, None, node.locked()) {
+        NodePayload::Shape(shape) => match shape_source(source, shape, None, locked) {
             Some(shape) => {
                 let mut input = shape.input;
-                input.node.visible = node.visible();
+                input.node.visible = visible;
                 out.push((key, SourceNode::leaf(SourceKind::Shape(input))));
                 return Some(key);
             }
@@ -1199,9 +1591,9 @@ fn expand_node(
                 return None;
             }
         },
-        NodePayload::Image(image) => match image_input(source, image, None, node.locked()) {
+        NodePayload::Image(image) => match image_input(source, image, None, locked) {
             Some(mut input) => {
-                input.node.visible = node.visible();
+                input.node.visible = visible;
                 out.push((key, SourceNode::leaf(SourceKind::Image(input))));
                 return Some(key);
             }
@@ -1217,7 +1609,7 @@ fn expand_node(
                 fill: None,
                 stroke: None,
             };
-            match path_input(source, path.data(), &style, node.visible(), node.locked()) {
+            match path_input(source, path.data(), &style, visible, locked) {
                 Some(input) => {
                     out.push((key, SourceNode::leaf(SourceKind::Path(input))));
                     return Some(key);
@@ -1234,8 +1626,8 @@ fn expand_node(
         }
         NodePayload::ComponentInstance(_) => SourceKind::Fragment(FragmentInput {
             source,
-            visible: node.visible(),
-            locked: node.locked(),
+            visible,
+            locked,
         }),
     };
     let Ok(children) = expansion.children(id) else {
@@ -1243,7 +1635,7 @@ fn expand_node(
         return None;
     };
     // The root of a nested definition does not use its canvas origin either. The nested instance node gives its place.
-    let nested = matches!(payload.as_ref(), NodePayload::ComponentInstance(_));
+    let nested = matches!(payload, NodePayload::ComponentInstance(_));
     let placement = nested.then(Transform2D::identity);
     let children = children
         .iter()
@@ -1258,6 +1650,11 @@ fn expand_node(
                 budget,
                 out,
                 skipped,
+                ExpandValues {
+                    links: values.links,
+                    scene: values.scene,
+                    unapplied: &mut *values.unapplied,
+                },
             )
         })
         .collect();
@@ -1345,14 +1742,16 @@ fn path_input(
     })
 }
 
-/// operand node의 local geometry·채우기 규칙·local transform. operand의 합성 효과는 결과에 흡수되며 쓰지 않습니다.
+/// operand node의 local geometry·채우기 규칙·local transform. `payload`는 값 층을 얹은 operand payload입니다(ADR-0163).
+/// operand의 합성 효과는 결과에 흡수되며 쓰지 않습니다.
 fn operand_geometry(
     model: &DocumentModel,
     id: StableId,
+    payload: &NodePayload,
 ) -> Option<(PathGeometry, FillRule, Transform2D)> {
     let content = effects::without_effects(id, model.modifier_stack(id));
     let stack = content.as_ref();
-    match model.payload(id)? {
+    match payload {
         NodePayload::Shape(shape) => {
             let source = shape_source(id, shape, stack, false)?;
             Some((
@@ -1649,6 +2048,14 @@ pub fn scene_edits<'a>(
             variant_changed.push(*id);
         }
     }
+    // 최종 값 층(Variant 속성 patch·Binding 값·연결)이 바뀐 node도 다시 변환합니다. 입력이 같으면 바뀐 문서 node의 Variant
+    // 셈만 다시 합니다(ADR-0163 결정 4).
+    let touched = changed.iter().chain(&inserted).chain(&removed).copied();
+    variant_changed.extend(
+        current
+            .values
+            .update(model, &options, touched, &current.members),
+    );
 
     // 4. layout 증분 갱신.
     let operands: HashSet<StableId> = current.operand_hosts.keys().copied().collect();
@@ -1666,7 +2073,7 @@ pub fn scene_edits<'a>(
         layout.update(model, changes, &inputs, &mut texts)
     };
     let full = layout.full_rebuilds() != rebuilds;
-    current.unapplied_variant_patches = unapplied_patches(options.variant);
+    current.unapplied_variant_patches = current.values.unapplied_variant_patches();
     current.variant_visible = visibility;
     if full {
         // 배치 입력 전체(기본값 세트 등)가 바뀌었을 수 있어 배치 규칙도 모두 다시 판정합니다.
@@ -1785,6 +2192,7 @@ pub fn scene_edits<'a>(
         &current.operand_hosts,
         &current.members,
         &current.variant_visible,
+        &current.values,
         measured,
     );
     // 새 source에서의 포함 여부(처리한 node만). 처리하지 않은 node는 이전 source와 같습니다.
@@ -2046,6 +2454,7 @@ fn rebuild_all<'a>(
         &current.operand_hosts,
         &current.members,
         &visibility,
+        &current.values,
         measured,
     );
     let mut nodes = Vec::new();
@@ -2283,19 +2692,6 @@ fn collect_gone(
     for child in &node.children {
         collect_gone(source, *child, kept, seen, out);
     }
-}
-
-/// 적용하지 않은 View Variant patch 수(표시 여부 patch 밖의 property·구조·slot patch).
-fn unapplied_patches(variant: Option<&VariantOverrideSet>) -> usize {
-    variant.map_or(0, |variant| {
-        let properties = variant
-            .property_patches()
-            .filter(|(path, value)| {
-                !(path.keys() == [node_keys::VISIBLE] && matches!(value, TypedValue::Boolean(_)))
-            })
-            .count();
-        properties + variant.structure_patches().count() + variant.slot_changes().count()
-    })
 }
 
 /// root까지의 (OrderKey, StableId) 경로(root 쪽부터). 사전식 순서가 문서 pre-order입니다.

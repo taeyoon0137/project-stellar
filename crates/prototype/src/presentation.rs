@@ -15,8 +15,11 @@
 //!   [`FixedEnvironment::context`]로 넘깁니다. 없으면 문서 Context에 Variant 값만 넣습니다(같은 문서 함수
 //!   `context::overrides::with_overrides`, profile override가 없는 경우의 같은 결과).
 //! - **scene 값**: View subtree의 scene node를 대상으로 하는 binding은 고정 환경·Context로 열 때 한 번 평가합니다(상태가
-//!   없으므로 tick마다 바뀌지 않음). binding이 없는 속성의 Variant patch 값도 scene 값입니다. binding이 있는 속성은
-//!   binding 결과가 이깁니다.
+//!   없으므로 tick마다 바뀌지 않음). Variant patch 값과 binding 결과는 노드 최종 값 규칙 하나
+//!   (`stellar_document::component::final_values::value_table`, ADR-0163)로 합칩니다: binding 결과가 Variant 값을 이기고,
+//!   binding 평가가 실패하면(0으로 나누기 등) binding 값이 없는 것으로 보고 Variant 값(없으면 문서 base 값)을 씁니다. 실패는
+//!   [`PresentationPreview::binding_failures`]로 남습니다. scene binding 평가는 내보내기·render와 같은 함수
+//!   [`evaluate_scene_bindings`]입니다.
 //! - 문서는 공유 참조로만 읽습니다. 프리뷰는 문서·저장 bytes를 바꾸지 않습니다(XXX.3.6).
 //!
 //! tick은 모든 세션이 함께 나아갑니다([`PresentationPreview::advance`]). 값 trace는 열 때의 scene 값 뒤에 tick마다 세션의
@@ -28,11 +31,17 @@ use std::fmt;
 use stellar_bindings::binding::{BindingSet, ValueBinding};
 use stellar_bindings::graph::DependencyNode;
 use stellar_bindings::registry::TokenRegistry;
-use stellar_bindings::scheduler::{BindingEvaluator, SchedulerError, StaticSources};
+use stellar_bindings::scheduler::{
+    BindingEvaluator, FailureFallback, SchedulerError, SourceInputs, StaticSources,
+};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::property::PropertyPath;
 use stellar_core_types::typed_value::TypedValue;
+use stellar_document::binding_record::BindingOwner;
 use stellar_document::component::definition::ComponentLibrary;
+use stellar_document::component::final_values::{
+    value_table, BaseValues, BindingOutcome, BindingValues,
+};
 use stellar_document::component::variant_override::StructurePatch;
 use stellar_document::context::overrides::{
     provision_of_path, variant_values, with_overrides, ContextOverrideError,
@@ -49,8 +58,9 @@ use stellar_document::view_variant::resolver::{
     resolve_variants, PatchKey, PatchValue, VariantResolution,
 };
 use stellar_document::view_variant::variable::ViewVariableSet;
+use stellar_expressions::ast::EnvironmentKey;
 use stellar_expressions::environment::{key_info, EvaluationEnvironment, ALL_KEYS};
-use stellar_expressions::types::TypeSpec;
+use stellar_expressions::types::{ExpressionType, TypeSpec};
 use stellar_expressions::vm::EvalLimits;
 
 use crate::clock::Tick;
@@ -113,7 +123,25 @@ pub enum PresentationError {
 
 impl fmt::Display for PresentationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            PresentationError::UnknownView { view } => write!(f, "문서에 없는 View입니다: {view}"),
+            PresentationError::Assignment(error) => {
+                write!(f, "assignment가 View 변수에 맞지 않습니다: {error}")
+            }
+            PresentationError::ContextOverride(error) => {
+                write!(f, "Variant 값을 Context에 넣지 못했습니다: {error}")
+            }
+            PresentationError::Context(error) => {
+                write!(f, "Context를 해석하지 못했습니다: {error}")
+            }
+            PresentationError::Scheduler(error) => {
+                write!(f, "scene binding을 평가하지 못했습니다: {error}")
+            }
+            PresentationError::Session { instance, error } => write!(
+                f,
+                "인스턴스 {instance}의 프리뷰 세션을 열지 못했습니다: {error:?}"
+            ),
+        }
     }
 }
 
@@ -147,6 +175,7 @@ pub struct PresentationPreview<'a> {
     environment: FixedEnvironment,
     sessions: BTreeMap<StableId, PreviewSession<'a>>,
     scene_values: BTreeMap<PropertyPath, Option<TypedValue>>,
+    bindings: BindingValues,
     tick: Tick,
     trace: Vec<u8>,
 }
@@ -305,7 +334,19 @@ impl<'a> PresentationPreview<'a> {
             sessions.insert(*node, session);
         }
 
-        let scene_values = scene_values(doc, &resolver, &fixed.environment, &visible, &resolution)?;
+        let bindings = evaluate_scene_bindings(
+            SceneBindingInputs {
+                model,
+                library: doc.library,
+                tokens: Some(doc.tokens),
+                bindings: doc.bindings,
+                context: resolver.context(),
+                environment: &fixed.environment,
+                base: None,
+            },
+            |node| visible.contains(&node),
+        );
+        let scene_values = scene_values(&bindings, &visible, &resolution);
         let mut trace = Vec::new();
         trace.extend_from_slice(&(scene_values.len() as u32).to_le_bytes());
         for (path, value) in &scene_values {
@@ -319,6 +360,7 @@ impl<'a> PresentationPreview<'a> {
             environment: fixed,
             sessions,
             scene_values,
+            bindings,
             tick: 0,
             trace,
         })
@@ -369,6 +411,11 @@ impl<'a> PresentationPreview<'a> {
         self.scene_values.get(path)
     }
 
+    /// 평가가 실패한 scene binding(target 순). 그 속성은 Variant 값이나 문서 base 값입니다(ADR-0163 결정 3).
+    pub fn binding_failures(&self) -> impl Iterator<Item = (&PropertyPath, &BindingOutcome)> + '_ {
+        self.bindings.failures()
+    }
+
     /// 한 tick 나아갑니다. 모든 세션이 같은 tick으로 나아가고, 입력은 그 인스턴스 세션에만 갑니다.
     pub fn advance(&mut self, inputs: Vec<PresentationInput>) -> PresentationTick {
         let mut by_instance: BTreeMap<StableId, Vec<TickInput>> = BTreeMap::new();
@@ -410,65 +457,488 @@ impl<'a> PresentationPreview<'a> {
     }
 }
 
-/// View subtree scene binding을 고정 환경·Context로 한 번 평가하고, binding이 없는 속성의 Variant patch 값을 더합니다.
-fn scene_values(
-    doc: PreviewDocument<'_>,
-    resolver: &ContextResolver<'_>,
-    environment: &EvaluationEnvironment,
-    visible: &BTreeSet<StableId>,
-    resolution: &VariantResolution,
-) -> Result<BTreeMap<PropertyPath, Option<TypedValue>>, PresentationError> {
+/// scene node 속성 Binding 평가 입력(ADR-0163). 프리뷰와 render·내보내기가 같은 입력 모양을 씁니다.
+pub struct SceneBindingInputs<'a> {
+    /// 문서.
+    pub model: &'a DocumentModel,
+    /// 컴포넌트 library(Context 해석).
+    pub library: &'a ComponentLibrary,
+    /// 토큰(없으면 빈 registry: 토큰을 읽는 binding은 평가 오류 규칙을 따름).
+    pub tokens: Option<&'a TokenRegistry>,
+    /// scene node binding.
+    pub bindings: &'a BindingSet,
+    /// Context(profile·Variant override를 넣은 set 또는 문서 Context).
+    pub context: &'a ContextSet,
+    /// 환경 입력(Target Profile 환경 포함).
+    pub environment: &'a EvaluationEnvironment,
+    /// 다른 속성의 저장 값(binding이 읽는 속성 값과 실패 대체 값). 없으면 다른 속성을 읽는 binding은 평가 오류 규칙을 따릅니다.
+    pub base: Option<&'a dyn BaseValues>,
+}
+
+/// 환경 입력과 저장 속성 값을 주는 source 제공자.
+struct SceneSources<'a> {
+    environment: StaticSources,
+    base: Option<&'a dyn BaseValues>,
+}
+
+impl SourceInputs for SceneSources<'_> {
+    fn source_type(&self, node: &DependencyNode) -> Option<TypeSpec> {
+        if let Some(spec) = self.environment.source_type(node) {
+            return Some(spec);
+        }
+        match node {
+            DependencyNode::Property(path) => self
+                .base?
+                .base_value(path)
+                .map(|value| TypeSpec::required(ExpressionType::of(&value))),
+            _ => None,
+        }
+    }
+
+    fn source_value(&self, node: &DependencyNode) -> Option<Option<TypedValue>> {
+        if let Some(value) = self.environment.source_value(node) {
+            return Some(value);
+        }
+        match node {
+            DependencyNode::Property(path) => self.base?.base_value(path).map(Some),
+            _ => None,
+        }
+    }
+}
+
+/// target root가 `include`인 scene node binding을 고정 환경·Context로 한 번 평가합니다(ADR-0163). 평가가 실패한 binding은
+/// 선언 기본값이 있을 때만 값이 있고(bindings 평가 오류 규칙), 그 밖은 값 없이 실패만 남아 최종 값 계층이 binding 없는
+/// 값을 씁니다.
+///
+/// 평가 graph를 만들지 못하는 구조 오류도 실패한 binding으로 냅니다(ADR-0163 결정 3 교차 검토 보완). View 전체를 거부하지
+/// 않습니다.
+/// - binding cycle: cycle 위 binding만 실패로 두고 빼낸 뒤 나머지를 다시 평가합니다. 뺀 binding의 target은 binding이 없는
+///   속성이 되어, 그 target을 읽는 binding은 binding 없는 값(저장 값)을 읽습니다(실패 대체 값과 같은 값).
+/// - 그 밖의 구조 오류(Context 해석·graph 구성): 범위 안 모든 binding이 실패입니다.
+pub fn evaluate_scene_bindings(
+    inputs: SceneBindingInputs<'_>,
+    include: impl Fn(StableId) -> bool,
+) -> BindingValues {
     let mut scoped = BindingSet::new();
-    for binding in doc.bindings.iter() {
-        if visible.contains(&binding.target().root()) {
+    for binding in inputs.bindings.iter() {
+        if include(binding.target().root()) {
             // 같은 모음에서 왔으므로 id·target 중복이 없습니다.
             let _ = scoped.insert(binding.clone());
         }
     }
-    let mut out = BTreeMap::new();
-    if !scoped.is_empty() {
-        let mut sources = StaticSources::new();
-        for key in ALL_KEYS {
-            if let (Some(info), Some(value)) = (key_info(key), environment.value(key)) {
-                sources.insert(
-                    DependencyNode::Environment(key),
-                    (TypeSpec::required(info.value_type), Some(value)),
-                );
-            }
+    let mut out = BindingValues::new();
+    if scoped.is_empty() {
+        return out;
+    }
+    let mut environment = StaticSources::new();
+    for key in ALL_KEYS {
+        if let (Some(info), Some(value)) = (key_info(key), inputs.environment.value(key)) {
+            environment.insert(
+                DependencyNode::Environment(key),
+                (TypeSpec::required(info.value_type), Some(value)),
+            );
         }
+    }
+    let sources = SceneSources {
+        environment,
+        base: inputs.base,
+    };
+    let resolver = ContextResolver::with_context(inputs.model, inputs.library, inputs.context);
+    let keys = ContextKeys::new(resolver.context());
+    let empty = TokenRegistry::new();
+    // cycle 하나마다 binding을 하나 이상 빼므로 binding 수만큼 돌면 끝납니다.
+    loop {
         let consumers = binding_consumers(&scoped, |binding: &ValueBinding| {
             Some(ContextSite::scene(binding.target().root()))
         });
-        let keys = ContextKeys::new(resolver.context());
-        let mut graph =
-            context_graph(resolver, &keys, &consumers).map_err(PresentationError::Context)?;
+        let mut graph = match context_graph(&resolver, &keys, &consumers) {
+            Ok(graph) => graph,
+            Err(error) => {
+                fail_all(
+                    &scoped,
+                    &format!("binding이 읽는 Context를 해석하지 못했습니다: {error}"),
+                    &mut out,
+                );
+                return out;
+            }
+        };
         graph
             .provisions
             .retain(|provision| provision.node.instances.is_empty());
-        let evaluator = BindingEvaluator::with_context(
-            doc.tokens,
+        let evaluator = match BindingEvaluator::with_context(
+            inputs.tokens.unwrap_or(&empty),
             &scoped,
             &graph,
             &sources,
             EvalLimits::DEFAULT,
-        )
-        .map_err(PresentationError::Scheduler)?;
-        for binding in scoped.iter() {
-            let value = evaluator
-                .value(&DependencyNode::Property(binding.target().clone()))
-                .and_then(|v| v.as_ref().ok().cloned())
-                .flatten();
-            out.insert(binding.target().clone(), value);
-        }
-    }
-    for (key, (_, value)) in &resolution.applied {
-        if let (PatchKey::Property(path), PatchValue::Property(value)) = (key, value) {
-            if provision_of_path(path).is_some() || !visible.contains(&path.root()) {
+        ) {
+            Ok(evaluator) => evaluator,
+            Err(SchedulerError::Cycle(cycle)) => {
+                let members: Vec<&ValueBinding> = scoped
+                    .iter()
+                    .filter(|binding| {
+                        cycle
+                            .path
+                            .contains(&DependencyNode::Property(binding.target().clone()))
+                    })
+                    .collect();
+                let message =
+                    format!("binding이 서로를 읽는 순환에 있어 평가하지 못했습니다({cycle})");
+                if members.is_empty() {
+                    fail_all(&scoped, &message, &mut out);
+                    return out;
+                }
+                let ids: Vec<_> = members.iter().map(|binding| binding.id()).collect();
+                for binding in members {
+                    out.insert(binding.target().clone(), failed(binding, &message));
+                }
+                for id in ids {
+                    scoped.remove(id);
+                }
+                if scoped.is_empty() {
+                    return out;
+                }
                 continue;
             }
-            out.entry(path.clone())
-                .or_insert_with(|| Some(value.clone()));
+            Err(error) => {
+                fail_all(
+                    &scoped,
+                    &format!("binding 평가 graph를 만들지 못했습니다: {error}"),
+                    &mut out,
+                );
+                return out;
+            }
+        };
+        for binding in scoped.iter() {
+            let node = DependencyNode::Property(binding.target().clone());
+            let value = evaluator
+                .value(&node)
+                .and_then(|v| v.as_ref().ok().cloned());
+            let outcome = match evaluator.failure(&node) {
+                None => BindingOutcome {
+                    binding: binding.id().stable_id(),
+                    value,
+                    failure: None,
+                },
+                Some(failure) => BindingOutcome {
+                    binding: binding.id().stable_id(),
+                    // 선언 기본값만 binding 값입니다. 저장 값 대체는 최종 값 계층이 binding 없는 값으로 다시 고릅니다.
+                    value: (failure.fallback == FailureFallback::DeclaredDefault)
+                        .then_some(value)
+                        .flatten(),
+                    failure: Some(failure.error.to_string()),
+                },
+            };
+            out.insert(binding.target().clone(), outcome);
+        }
+        return out;
+    }
+}
+
+/// 값 없이 실패만 있는 결과(최종 값 계층이 binding 없는 값을 씀).
+fn failed(binding: &ValueBinding, message: &str) -> BindingOutcome {
+    BindingOutcome {
+        binding: binding.id().stable_id(),
+        value: None,
+        failure: Some(message.to_owned()),
+    }
+}
+
+/// `scoped`의 모든 binding을 실패로 넣습니다.
+fn fail_all(scoped: &BindingSet, message: &str, out: &mut BindingValues) {
+    for binding in scoped.iter() {
+        out.insert(binding.target().clone(), failed(binding, message));
+    }
+}
+
+/// 문서의 scene node binding(owner가 node인 record)을 bindings 계층 binding으로 읽습니다(같은 canonical bytes, ADR-0162
+/// 결정 2). 읽지 못한 record의 id를 함께 돌려줍니다(binding id 순).
+pub fn model_bindings(model: &DocumentModel) -> (BindingSet, Vec<StableId>) {
+    let mut set = BindingSet::new();
+    let mut unreadable = Vec::new();
+    for record in model.all_bindings() {
+        if !matches!(record.owner, BindingOwner::Node(_)) {
+            continue;
+        }
+        let inserted = ValueBinding::from_bytes(&record.encode())
+            .ok()
+            .is_some_and(|binding| set.insert(binding).is_ok());
+        if !inserted {
+            unreadable.push(record.id);
         }
     }
-    Ok(out)
+    unreadable.sort();
+    (set, unreadable)
+}
+
+/// 환경 key 번호와 값으로 평가 환경을 만듭니다(Target Profile 환경 값, key 번호는 VIII.7.1 표와 같음).
+pub fn environment_from_codes(
+    values: impl IntoIterator<Item = (u32, TypedValue)>,
+) -> Result<EvaluationEnvironment, String> {
+    EvaluationEnvironment::from_values(
+        values
+            .into_iter()
+            .map(|(code, value)| (EnvironmentKey::new(code), value)),
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// View subtree의 scene 값 표: Variant 속성 patch(provision 값 경로 제외)와 scene binding 결과를 노드 최종 값 규칙으로
+/// 합칩니다(ADR-0163).
+fn scene_values(
+    bindings: &BindingValues,
+    visible: &BTreeSet<StableId>,
+    resolution: &VariantResolution,
+) -> BTreeMap<PropertyPath, Option<TypedValue>> {
+    let variant = resolution
+        .applied
+        .iter()
+        .filter_map(|(key, (_, value))| match (key, value) {
+            (PatchKey::Property(path), PatchValue::Property(value))
+                if provision_of_path(path).is_none() =>
+            {
+                Some((path, value))
+            }
+            _ => None,
+        });
+    value_table(variant, bindings, |node| visible.contains(&node))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stellar_bindings::binding::{BindingId, ScopeOwner};
+    use stellar_core_types::order_key::OrderKey;
+    use stellar_core_types::property::PropertyKey;
+    use stellar_core_types::reference::NodeRef;
+    use stellar_core_types::value::FiniteF32;
+    use stellar_document::definitions::{DocumentDefinition, PageDefinition, ViewDefinition};
+    use stellar_document::frame::FramePayload;
+    use stellar_document::records::NodeRecord;
+    use stellar_document::view_variant::resolver::ViewVariantId;
+    use stellar_expressions::ast::{ExprNode, ExprNodeId, ExpressionAst, ReferenceTarget};
+    use stellar_expressions::ops::BinaryOp;
+
+    fn sid(n: u64) -> StableId {
+        StableId::new_v7(n, 0, n)
+    }
+
+    fn num(v: f32) -> TypedValue {
+        TypedValue::Number(FiniteF32::new(v).unwrap())
+    }
+
+    fn model() -> DocumentModel {
+        let mut definition = DocumentDefinition::new(sid(1), "문서".into());
+        let mut page = PageDefinition::new(sid(2), "페이지".into());
+        page.add_view(ViewDefinition::new(sid(3), "화면".into(), sid(10)))
+            .unwrap();
+        definition.add_page(page).unwrap();
+        let mut model = DocumentModel::new(definition);
+        model
+            .insert_node(NodeRecord {
+                id: sid(10),
+                parent: None,
+                order_key: OrderKey::from_bytes(vec![0x80]).unwrap(),
+                visible: true,
+                locked: false,
+                display_name: String::new(),
+                payload: NodePayload::Frame(FramePayload::default()),
+            })
+            .unwrap();
+        model
+    }
+
+    fn path(key: u32) -> PropertyPath {
+        PropertyPath::new(sid(10)).push(PropertyKey(key))
+    }
+
+    /// `lhs ÷ rhs`(rhs가 0이면 평가 오류)를 `target`에 두는 binding.
+    fn divide(id: u64, target: PropertyPath, lhs: ExprNode, rhs: f32) -> ValueBinding {
+        let n = |k: u64| ExprNodeId::new(sid(id * 10 + k));
+        let lhs_id = lhs.id();
+        let source = ExpressionAst::new(
+            n(0),
+            vec![
+                lhs,
+                ExprNode::literal(n(2), num(rhs)),
+                ExprNode::binary(n(0), BinaryOp::Divide, lhs_id, n(2)),
+            ],
+        )
+        .unwrap();
+        ValueBinding::new(
+            BindingId::new(sid(id)),
+            target,
+            source,
+            TypeSpec::required(ExpressionType::Number),
+            ScopeOwner::Node(NodeRef::new(sid(10))),
+        )
+    }
+
+    struct Stored;
+
+    impl BaseValues for Stored {
+        fn base_value(&self, path: &PropertyPath) -> Option<TypedValue> {
+            (path.keys() == [PropertyKey(0x0200)]).then(|| num(12.0))
+        }
+    }
+
+    #[test]
+    fn a_failing_scene_binding_keeps_the_variant_value_and_is_reported() {
+        // ADR-0163 결정 3(앞 점검 I20): 0으로 나누는 binding은 같은 속성의 Variant 값을 가리지 않습니다.
+        let model = model();
+        let library = ComponentLibrary::new();
+        let failing = path(0x0108);
+        let working = path(0x0109);
+        let mut bindings = BindingSet::new();
+        bindings
+            .insert(divide(
+                700,
+                failing.clone(),
+                ExprNode::literal(ExprNodeId::new(sid(7001)), num(1.0)),
+                0.0,
+            ))
+            .unwrap();
+        // 다른 속성의 저장 값을 읽는 binding(12 ÷ 4).
+        bindings
+            .insert(divide(
+                710,
+                working.clone(),
+                ExprNode::reference(
+                    ExprNodeId::new(sid(7101)),
+                    ReferenceTarget::Property(path(0x0200)),
+                ),
+                4.0,
+            ))
+            .unwrap();
+        let environment = EvaluationEnvironment::new();
+        let values = evaluate_scene_bindings(
+            SceneBindingInputs {
+                model: &model,
+                library: &library,
+                tokens: None,
+                bindings: &bindings,
+                context: model.context(),
+                environment: &environment,
+                base: Some(&Stored),
+            },
+            |_| true,
+        );
+        let failed = values.get(&failing).unwrap();
+        assert_eq!(failed.value, None);
+        assert!(failed.failure.is_some());
+        assert_eq!(values.get(&working).unwrap().value, Some(Some(num(3.0))));
+        assert_eq!(values.failures().count(), 1);
+
+        let mut resolution = VariantResolution::default();
+        resolution.applied.insert(
+            PatchKey::Property(failing.clone()),
+            (ViewVariantId::new(sid(800)), PatchValue::Property(num(5.0))),
+        );
+        let table = scene_values(&values, &BTreeSet::from([sid(10)]), &resolution);
+        assert_eq!(table.get(&failing), Some(&Some(num(5.0))));
+        assert_eq!(table.get(&working), Some(&Some(num(3.0))));
+
+        // 저장 값을 주지 않으면 다른 속성을 읽는 binding도 평가 오류 규칙을 따릅니다(값 없음 + 실패).
+        let values = evaluate_scene_bindings(
+            SceneBindingInputs {
+                model: &model,
+                library: &library,
+                tokens: None,
+                bindings: &bindings,
+                context: model.context(),
+                environment: &environment,
+                base: None,
+            },
+            |_| true,
+        );
+        assert_eq!(values.failures().count(), 2);
+    }
+
+    #[test]
+    fn a_binding_cycle_fails_only_the_bindings_on_it() {
+        // ADR-0163 결정 3 교차 검토 보완: cycle이 있으면 평가 graph를 만들지 못해 View 전체가 실패했습니다. 이제 cycle 위
+        // binding만 실패이고(값 없음 → binding 없는 값), 다른 binding은 평가합니다.
+        let model = model();
+        let library = ComponentLibrary::new();
+        let (a, b, c) = (path(0x0108), path(0x0109), path(0x010A));
+        let read = |id: u64, from: &PropertyPath| {
+            ExprNode::reference(
+                ExprNodeId::new(sid(id)),
+                ReferenceTarget::Property(from.clone()),
+            )
+        };
+        let mut bindings = BindingSet::new();
+        bindings
+            .insert(divide(700, a.clone(), read(7001, &b), 1.0))
+            .unwrap();
+        bindings
+            .insert(divide(710, b.clone(), read(7101, &a), 1.0))
+            .unwrap();
+        bindings
+            .insert(divide(
+                720,
+                c.clone(),
+                ExprNode::literal(ExprNodeId::new(sid(7201)), num(6.0)),
+                2.0,
+            ))
+            .unwrap();
+        let environment = EvaluationEnvironment::new();
+        let values = evaluate_scene_bindings(
+            SceneBindingInputs {
+                model: &model,
+                library: &library,
+                tokens: None,
+                bindings: &bindings,
+                context: model.context(),
+                environment: &environment,
+                base: Some(&Stored),
+            },
+            |_| true,
+        );
+        for target in [&a, &b] {
+            let outcome = values.get(target).unwrap();
+            assert_eq!(outcome.value, None);
+            assert!(
+                outcome.failure.as_deref().unwrap().contains("순환"),
+                "{outcome:?}"
+            );
+        }
+        assert_eq!(values.get(&c).unwrap().value, Some(Some(num(3.0))));
+        assert_eq!(values.failures().count(), 2);
+        // 오류 문장은 사람이 읽는 문장입니다(Debug 출력 아님).
+        let error = PresentationError::UnknownView { view: sid(3) }.to_string();
+        assert!(error.starts_with("문서에 없는 View"), "{error}");
+    }
+
+    #[test]
+    fn model_bindings_read_node_owned_records() {
+        use stellar_document::binding_record::{BindingOwner, BindingRecord};
+        let mut model = model();
+        let binding = divide(
+            700,
+            path(0x0108),
+            ExprNode::literal(ExprNodeId::new(sid(7001)), num(1.0)),
+            2.0,
+        );
+        model
+            .set_binding(BindingRecord {
+                id: sid(700),
+                target: path(0x0108),
+                value_type: TypeSpec::required(ExpressionType::Number),
+                owner: BindingOwner::Node(sid(10)),
+                source: binding.source().clone(),
+            })
+            .unwrap();
+        let (set, unreadable) = model_bindings(&model);
+        assert!(unreadable.is_empty());
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.iter().next().unwrap(), &binding);
+        let environment =
+            environment_from_codes([(3, TypedValue::Number(FiniteF32::new(35.0).unwrap()))])
+                .unwrap();
+        assert_eq!(
+            environment.value(EnvironmentKey::new(3)),
+            Some(TypedValue::Number(FiniteF32::new(35.0).unwrap()))
+        );
+    }
 }

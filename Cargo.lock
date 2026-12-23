@@ -375,6 +375,7 @@ dependencies = [
  "stellar-integrity",
  "stellar-parser-worker",
  "stellar-project",
+ "stellar-prototype",
  "stellar-scene",
  "stellar-semantic-diff",
  "stellar-semantic-merge",
