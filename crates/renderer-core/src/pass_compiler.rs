@@ -530,15 +530,15 @@ impl DrawSink for MainDraws {
     }
 }
 
-/// target 하나의 항목을 paint 순서 draw로 펼치고 순위를 매겨 `out`에 넣습니다. 구간은 그 안 draw를 그대로
-/// 펼칩니다. 최상위 구간 index는 `roots`에 더합니다(cache 정리 기준).
+/// target 하나의 항목을 paint 순서 draw로 펼치고 순위를 매겨 `out`에 넣습니다(`items`는 비우고 저장소는 남김).
+/// 구간은 그 안 draw를 그대로 펼칩니다. 최상위 구간 index는 `roots`에 더합니다(cache 정리 기준).
 fn emit(
-    items: Vec<Item>,
+    items: &mut Vec<Item>,
     work: &cache::FrameWork<'_>,
     roots: &mut Vec<cache::PieceId>,
     out: &mut impl DrawSink,
 ) -> Result<(), FrameCompileError> {
-    for item in items {
+    for item in items.drain(..) {
         match item {
             Item::Slot(slot) => {
                 if let Some((class, clip)) = slot.drawn {
@@ -641,10 +641,51 @@ impl SortedZ<'_> {
     }
 }
 
+/// node 하나가 가시 후보 목록에 있는지 묻는 색인.
+enum ZMembership {
+    /// z 값 bit 표(z는 scene 안에서 1부터 거의 연속이라 목록 크기와 비슷한 bit 수). frame마다 hash 표를 만들지
+    /// 않습니다(ADR-0169).
+    Bits(Vec<u64>),
+    /// z가 목록 크기보다 훨씬 큰 범위에 흩어진 목록(직접 만든 목록 등).
+    Set(HashSet<ZOrder, AddrBuild>),
+}
+
+impl ZMembership {
+    /// bit 표 word 수가 목록 항목 수의 이 배수(+ 여유)를 넘으면 hash 표를 씁니다.
+    const MAX_WORDS_PER_ITEM: usize = 4;
+
+    fn of(list: &DrawList, max_z: Option<ZOrder>) -> ZMembership {
+        let words = max_z.and_then(|z| usize::try_from(z.0 / 64 + 1).ok());
+        match words {
+            Some(words) if words <= list.items.len() * Self::MAX_WORDS_PER_ITEM + 64 => {
+                let mut bits = vec![0u64; words];
+                for item in &list.items {
+                    // max_z 이하라 범위 안입니다.
+                    if let Some(word) = bits.get_mut((item.z.0 / 64) as usize) {
+                        *word |= 1 << (item.z.0 % 64);
+                    }
+                }
+                ZMembership::Bits(bits)
+            }
+            _ => ZMembership::Set(list.items.iter().map(|item| item.z).collect()),
+        }
+    }
+
+    fn contains(&self, z: ZOrder) -> bool {
+        match self {
+            ZMembership::Bits(bits) => usize::try_from(z.0 / 64)
+                .ok()
+                .and_then(|word| bits.get(word))
+                .is_some_and(|word| word & (1 << (z.0 % 64)) != 0),
+            ZMembership::Set(set) => set.contains(&z),
+        }
+    }
+}
+
 /// 가시 후보 z(XI.3.2).
 struct VisibleZ<'i> {
     /// node 하나를 묻는 색인.
-    set: HashSet<ZOrder, AddrBuild>,
+    set: ZMembership,
     /// z 범위를 묻는 오름차순 목록.
     sorted: SortedZ<'i>,
     /// 마지막 범위 조회가 찾은 위치. compile은 구간을 paint 순서(z 오름차순)로 물으므로 보통 앞으로만 움직입니다.
@@ -661,8 +702,9 @@ impl<'i> VisibleZ<'i> {
             z.sort_unstable();
             SortedZ::Owned(z)
         };
+        let max_z = sorted.len().checked_sub(1).map(|last| sorted.at(last));
         VisibleZ {
-            set: list.items.iter().map(|item| item.z).collect(),
+            set: ZMembership::of(list, max_z),
             sorted,
             cursor: Cell::new(0),
         }
@@ -714,7 +756,7 @@ impl FrameEnv<'_> {
     fn listed(&self, z: ZOrder) -> bool {
         self.visible
             .as_ref()
-            .is_none_or(|visible| visible.set.contains(&z))
+            .is_none_or(|visible| visible.set.contains(z))
     }
 
     /// 가시 후보 목록이 `node` subtree의 z 범위(`z..=last_z`) 안 node를 하나라도 담으면(목록이 없으면 항상)
@@ -854,15 +896,24 @@ fn compile_with(
         boundary: None,
         clip_depth: 0,
         folds: Vec::new(),
-        items: Vec::new(),
+        // main target 항목 저장소는 frame 사이에 다시 씁니다(큰 frame에서 frame마다 키우지 않음, ADR-0169).
+        items: work.take_scratch_items(),
         drawn: 0,
     }];
     // 지금까지 들어간 효과 node 수. subtree 앞뒤 값이 같으면 그 subtree에는 효과 node가 없습니다.
     let mut effects_seen = 0usize;
 
-    let mut stack: Vec<Visit<'_>> = input.snapshot.roots().map(Visit::Enter).collect();
-    stack.reverse();
-    while let Some(visit) = stack.pop() {
+    // 최상위 node는 하나씩 꺼냅니다(최상위 node가 많아도 순회 stack을 그만큼 만들지 않음). 순서는 pre-order 그대로입니다.
+    let mut stack: Vec<Visit<'_>> = Vec::new();
+    let mut top_level = input.snapshot.roots();
+    loop {
+        let visit = match stack.pop() {
+            Some(visit) => visit,
+            None => match top_level.next() {
+                Some(root) => Visit::Enter(root),
+                None => break,
+            },
+        };
         let node = match visit {
             Visit::Enter(node) => node,
             Visit::Exit {
@@ -874,8 +925,11 @@ fn compile_with(
             } => {
                 if effects == effects_seen {
                     if let Some(scope) = scopes.last_mut() {
-                        // subtree 항목을 구간으로 옮깁니다(복사 없음). target 처음부터면 목록을 통째로 넘깁니다.
-                        let items = if start == 0 {
+                        // subtree 항목을 구간으로 옮깁니다. target 처음부터면 목록을 통째로 넘깁니다(복사 없음). 다만
+                        // 다시 쓰는 큰 저장소(main target)를 작은 구간에 넘기지는 않습니다.
+                        let whole =
+                            start == 0 && scope.items.capacity() <= 2 * scope.items.len() + 16;
+                        let items = if whole {
                             std::mem::take(&mut scope.items)
                         } else {
                             scope.items.split_off(start)
@@ -975,6 +1029,7 @@ fn compile_with(
                     opaque_shape: opaque_candidate(node, opacity, blend),
                     drawn: None,
                 };
+                work.resolved += 1;
                 if resolve_slot(&mut slot, &env, &mut memo, scope.clip_depth) {
                     scope.items.push(Item::Slot(slot));
                     scope.drawn += 1;
@@ -1022,7 +1077,7 @@ fn compile_with(
     let mut roots: Vec<cache::PieceId> = Vec::new();
     // layer는 시작 순서(pre-order)로 id가 붙었으므로 역순이면 자식 layer가 부모보다 먼저입니다.
     for index in (0..layers.len()).rev() {
-        let items = std::mem::take(&mut layers[index].items);
+        let mut items = std::mem::take(&mut layers[index].items);
         if layers[index].drawn == 0 {
             // 만들지 않는 layer 안 구간도 다음 frame에 다시 쓸 수 있게 남깁니다.
             roots.extend(items.iter().filter_map(|item| match item {
@@ -1032,7 +1087,7 @@ fn compile_with(
             continue;
         }
         let mut draws: Vec<PlannedDraw> = Vec::with_capacity(layers[index].drawn);
-        emit(items, work, &mut roots, &mut draws)?;
+        emit(&mut items, work, &mut roots, &mut draws)?;
         let draft = &layers[index];
         let texture = builder.transient("effect layer", TextureDesc::surface(LAYER_FORMAT));
         let pass = builder.pass("effect layer", PassKind::Raster);
@@ -1082,7 +1137,9 @@ fn compile_with(
         opaque: Vec::new(),
         transparent: Vec::with_capacity(main.1),
     };
-    emit(main.0, work, &mut roots, &mut main_draws)?;
+    let (mut main_items, _) = main;
+    emit(&mut main_items, work, &mut roots, &mut main_draws)?;
+    work.put_scratch_items(main_items);
     work.roots = roots;
     let MainDraws {
         mut opaque,
@@ -1152,10 +1209,12 @@ fn compile_with(
         });
     }
     builder.set_output(output);
-    let graph = builder
-        .finish()
-        .compile()
-        .map_err(FrameCompileError::Graph)?;
+    // 직전 plan과 graph가 같으면(Pan처럼 그리는 draw의 구성이 그대로인 frame) 검증·실행 순서·수명을 다시 쓰지
+    // 않습니다(ADR-0169).
+    let (graph, reused_graph) =
+        CompiledRenderGraph::compile_like(builder.finish(), work.previous_graph())
+            .map_err(FrameCompileError::Graph)?;
+    work.reuse.reused_graph = reused_graph;
     passes.sort_by_key(|plan| plan.pass);
     let effects::EffectBuilder {
         passes: effect_passes,

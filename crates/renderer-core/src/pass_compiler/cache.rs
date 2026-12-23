@@ -14,6 +14,8 @@
 //!   subtree를 내려가지 않고 구간을 붙입니다. 자식이 없는 node는 구간을 남기지 않습니다(다시 계산하는 비용이 같음).
 //! - **효과 경계 결정**: 효과 node의 결정(XI.4.4)은 그 subtree만 보므로, 바깥 효과 node의 subtree 결정 목록을
 //!   root 주소로 남깁니다.
+//! - **render graph compile**: 새로 만든 graph가 직전 plan의 graph와 같으면 검증·실행 순서·수명을 다시 계산하지 않습니다
+//!   (Pan처럼 그리는 draw의 pass·resource 구성이 그대로인 frame, ADR-0169).
 //!
 //! ## 구간 저장
 //!
@@ -28,12 +30,19 @@
 //! 올라갑니다. 재사용한 구간이 이전 세대에서 정해졌으면 그 안 draw 후보의 viewport 값만 다시 정합니다
 //! ([`resolve_slot`](super::resolve_slot), 처음 compile과 같은 함수). 그래서 Pan·Zoom도 node를 다시 걷지 않습니다.
 //! 가시 후보 목록이 구간 subtree의 z 범위 안 node를 하나도 담지 않으면 그 구간은 draw 후보를 하나씩 보지 않고
-//! 그리는 것 0으로 정합니다(화면 밖 구간).
+//! 그리는 것 0으로 정합니다(화면 밖 구간). 구간은 그 세대에서 그리는 것이 있는 항목 범위를 남기고, 펼칠 때 그 범위만
+//! 봅니다(그리지 않는 후보를 두 번 훑지 않음, ADR-0169).
 //!
 //! ## 무효화
 //!
 //! 효과 경계 방식이나 clip capability가 바뀌면 모든 재사용 상태를 버리고 전체 compile합니다. 효과 경계 결정은
 //! viewport와 가시 후보에 따라 달라지므로 세대가 바뀌면 버립니다.
+//!
+//! 가시 후보 목록 없이 viewport가 바뀐 frame에서, 직전에 모든 draw 후보의 viewport 값을 정한 frame(문맥이나 viewport가
+//! 바뀐 frame, scene을 걸은 frame 포함)이 그린 draw의 2배보다 많은 후보를 정했으면(화면 밖 후보가 대부분) 구간을 쓰지
+//! 않고 scene을 한 번짜리 compile처럼 걷습니다. 걷는 frame도 이 비율을 다시 정하므로, 축소해 화면 밖 후보가 줄면 다음
+//! frame부터 다시 구간을 씁니다. 남은 구간은 그대로 두고(세대만 지남), 다시 구간을 쓰는 frame이 다시 정해 씁니다
+//! (ADR-0169).
 //!
 //! 구간 arena는 이번 frame 결과가 가리키는 구간(과 그 안쪽 구간)만 남깁니다. 구간은 subtree `Arc`를 붙잡고 있어
 //! 주소가 다른 node에 다시 쓰이지 않습니다. 그래서 frame이 이어져도 계속 늘지 않고, 상태는 draw 후보 수에
@@ -54,7 +63,7 @@ use super::{
 use crate::batching::{PassBatches, TargetInfo};
 use crate::clip_plan::ClipCapabilities;
 use crate::offscreen::{plan_subtree_boundaries, EffectDecision};
-use crate::render_graph::{ClearColor, TextureFormat};
+use crate::render_graph::{ClearColor, CompiledRenderGraph, TextureFormat};
 
 /// 주소·작은 정수 key용 hasher(곱셈·회전). 외부 입력이 key가 아니므로 충돌 공격을 고려하지 않습니다.
 #[derive(Debug, Clone, Copy, Default)]
@@ -135,8 +144,24 @@ pub(crate) struct Piece {
     epoch: u64,
     /// 그 세대에서 그리는 draw 수(안쪽 구간 포함).
     drawn: usize,
+    /// 그 세대에서 그리는 것이 있는 항목의 index 범위(처음, 끝 다음). 펼칠 때 이 범위만 봅니다. 화면 밖 후보가 많은
+    /// 구간(가시 후보 목록 없이 Pan)에서 그리지 않는 후보를 다시 훑지 않습니다(ADR-0169). `drawn`이 0이면 쓰지
+    /// 않습니다.
+    span: (u32, u32),
     /// 마지막 정리에서 결과가 가리킨 것으로 표시한 정리 번호(0은 표시 없음).
     mark: u64,
+}
+
+/// `items` 안에서 이번 세대에 그리는 것이 있는 항목의 index 범위(처음, 끝 다음). 안쪽 구간은 이미 이번 세대 값입니다.
+fn drawn_span(items: &[Item], pieces: &Pieces) -> (u32, u32) {
+    let drawn = |item: &Item| match item {
+        Item::Slot(slot) => slot.drawn.is_some(),
+        Item::Piece(id) => pieces.get(*id).is_some_and(|piece| piece.drawn > 0),
+        Item::Composite(_) => true,
+    };
+    let first = items.iter().position(drawn).unwrap_or(0);
+    let end = items.iter().rposition(drawn).map_or(0, |last| last + 1);
+    (first as u32, end as u32)
 }
 
 /// 구간 arena와 key 색인.
@@ -241,6 +266,33 @@ impl ViewState {
             visible: input.visible.map(|list| list.z_orders()),
         }
     }
+
+    /// `input`의 보기 상태와 같으면 참입니다(목록을 복사하지 않고 비교).
+    fn matches(&self, input: &CompileInput<'_>) -> bool {
+        self.size == viewport_size_bits(input.viewport)
+            && self.view == view_bits(input.viewport)
+            && match (&self.visible, input.visible) {
+                (None, None) => true,
+                (Some(z), Some(list)) => {
+                    z.len() == list.items.len()
+                        && z.iter().zip(&list.items).all(|(z, item)| *z == item.z)
+                }
+                _ => false,
+            }
+    }
+
+    /// `input`의 보기 상태로 바꿉니다(목록 저장소는 다시 씀).
+    fn assign(&mut self, input: &CompileInput<'_>) {
+        self.size = viewport_size_bits(input.viewport);
+        self.view = view_bits(input.viewport);
+        match (&mut self.visible, input.visible) {
+            (Some(z), Some(list)) => {
+                z.clear();
+                z.extend(list.items.iter().map(|item| item.z));
+            }
+            (visible, list) => *visible = list.map(|list| list.z_orders()),
+        }
+    }
 }
 
 fn viewport_size_bits(viewport: &Viewport) -> [u32; 2] {
@@ -298,6 +350,12 @@ pub struct CompileReuse {
     pub view_changed: bool,
     /// scene과 입력이 직전 compile과 같아 직전 plan을 그대로 돌려줬으면 참.
     pub reused_plan: bool,
+    /// render graph가 직전 plan의 graph와 같아 검증·실행 순서·수명을 다시 계산하지 않았으면 참(ADR-0169).
+    pub reused_graph: bool,
+    /// 가시 후보 목록 없이 viewport가 바뀐 frame에서 구간을 쓰지 않고 scene을 한 번짜리 compile처럼 걸었으면 참.
+    /// 직전에 모든 draw 후보의 viewport 값을 정한 frame이 그린 draw보다 훨씬 많은 후보(화면 밖 후보)를 정했을
+    /// 때입니다(ADR-0169).
+    pub full_walk: bool,
 }
 
 /// frame 하나를 compile하는 동안의 재사용 상태.
@@ -312,9 +370,32 @@ pub(crate) struct FrameWork<'c> {
     /// 이번 frame 결과가 가리키는 최상위 구간(cache 정리 기준).
     pub(crate) roots: Vec<PieceId>,
     pub(crate) reuse: CompileReuse,
+    /// 직전 compile의 plan(graph compile 재사용 기준).
+    previous: Option<Arc<FramePlan>>,
+    /// main target 항목 저장소(frame 사이에 다시 씀).
+    scratch_items: Vec<Item>,
+    /// 이번 frame에 viewport 값을 정한 draw 후보 수(새로 만난 후보와 구간에서 다시 정한 후보). 화면 밖 후보 비율
+    /// 판정에 씁니다([`FrameCompiler`]의 `sparse`).
+    pub(crate) resolved: u64,
 }
 
 impl FrameWork<'_> {
+    /// main target 항목 저장소(비어 있고 직전 frame의 용량을 가짐).
+    pub(crate) fn take_scratch_items(&mut self) -> Vec<Item> {
+        std::mem::take(&mut self.scratch_items)
+    }
+
+    /// 다 쓴 main target 항목 저장소를 돌려줍니다(다음 frame이 다시 씀).
+    pub(crate) fn put_scratch_items(&mut self, mut items: Vec<Item>) {
+        items.clear();
+        self.scratch_items = items;
+    }
+
+    /// 직전 compile의 graph. graph가 같으면 compile 결과를 다시 씁니다(ADR-0169).
+    pub(crate) fn previous_graph(&self) -> Option<&CompiledRenderGraph> {
+        self.previous.as_ref().map(|plan| &plan.graph)
+    }
+
     /// 다음 frame용 구간을 남기는지.
     pub(crate) fn records(&self) -> bool {
         self.record
@@ -348,11 +429,33 @@ impl FrameWork<'_> {
         env: &FrameEnv<'_>,
         memo: &mut ClipMemo,
     ) -> usize {
-        /// 다시 정하는 중인 구간.
+        /// 다시 정하는 중인 구간. 항목은 구간에서 잠시 꺼내 둡니다(항목마다 arena를 다시 찾지 않음).
         struct Pending {
             id: PieceId,
+            items: Vec<Item>,
+            clip_depth: usize,
             next: usize,
             drawn: usize,
+            /// 그리는 것이 있는 항목 index 범위(처음, 끝 다음).
+            span: Option<(u32, u32)>,
+        }
+        impl Pending {
+            fn new(id: PieceId, piece: &mut Piece) -> Pending {
+                Pending {
+                    id,
+                    items: std::mem::take(&mut piece.items),
+                    clip_depth: piece.key.clip_depth,
+                    next: 0,
+                    drawn: 0,
+                    span: None,
+                }
+            }
+
+            /// `at` 항목이 그리는 것이 있음을 범위에 넣습니다.
+            fn mark(&mut self, at: usize) {
+                let at = at as u32;
+                self.span = Some(self.span.map_or((at, at + 1), |(first, _)| (first, at + 1)));
+            }
         }
         let epoch = self.epoch;
         let mut stack: Vec<Pending> = Vec::new();
@@ -366,73 +469,75 @@ impl FrameWork<'_> {
                 piece.drawn = 0;
                 return 0;
             }
-            Some(_) => stack.push(Pending {
-                id,
-                next: 0,
-                drawn: 0,
-            }),
+            Some(piece) => stack.push(Pending::new(id, piece)),
             None => return 0,
         }
         let mut refreshed = 0u64;
         let mut total = 0usize;
-        while let Some(&Pending { id, next, drawn }) = stack.last() {
-            let Some(piece) = self.pieces.get_mut(id) else {
-                stack.pop();
-                continue;
-            };
-            let clip_depth = piece.key.clip_depth;
-            let child = match piece.items.get_mut(next) {
-                None => {
-                    // 구간 끝: 이 세대의 draw 수를 남기고 바깥 구간에 더합니다.
-                    piece.epoch = epoch;
-                    piece.drawn = drawn;
-                    stack.pop();
-                    match stack.last_mut() {
-                        Some(parent) => parent.drawn += drawn,
-                        None => total = drawn,
-                    }
-                    continue;
-                }
-                Some(Item::Slot(slot)) => {
-                    refreshed += 1;
-                    let shown = resolve_slot(slot, env, memo, clip_depth);
-                    if let Some(top) = stack.last_mut() {
-                        top.next += 1;
-                        top.drawn += usize::from(shown);
-                    }
-                    continue;
-                }
-                Some(Item::Piece(child)) => *child,
-                // 합성 draw는 구간에 들어가지 않습니다.
-                Some(Item::Composite(_)) => {
-                    if let Some(top) = stack.last_mut() {
-                        top.next += 1;
-                    }
-                    continue;
-                }
-            };
-            if let Some(top) = stack.last_mut() {
+        while let Some(top) = stack.last_mut() {
+            let mut descend: Option<Pending> = None;
+            while top.next < top.items.len() {
+                let at = top.next;
                 top.next += 1;
+                let child = match &mut top.items[at] {
+                    Item::Slot(slot) => {
+                        refreshed += 1;
+                        if resolve_slot(slot, env, memo, top.clip_depth) {
+                            top.drawn += 1;
+                            top.mark(at);
+                        }
+                        continue;
+                    }
+                    Item::Piece(child) => *child,
+                    // 합성 draw는 구간에 들어가지 않습니다.
+                    Item::Composite(_) => continue,
+                };
+                match self.pieces.get_mut(child) {
+                    Some(inner) if inner.epoch == epoch => {
+                        if inner.drawn > 0 {
+                            top.drawn += inner.drawn;
+                            top.mark(at);
+                        }
+                    }
+                    Some(inner) if !env.lists_any_in(&inner.node) => {
+                        inner.epoch = epoch;
+                        inner.drawn = 0;
+                    }
+                    Some(inner) => {
+                        descend = Some(Pending::new(child, inner));
+                        break;
+                    }
+                    None => {}
+                }
             }
-            match self.pieces.get_mut(child) {
-                Some(inner) if inner.epoch == epoch => {
-                    if let Some(top) = stack.last_mut() {
-                        top.drawn += inner.drawn;
+            if let Some(inner) = descend {
+                stack.push(inner);
+                continue;
+            }
+            // 구간 끝: 항목을 돌려놓고 이 세대의 draw 수·범위를 남긴 뒤 바깥 구간에 더합니다.
+            let Some(done) = stack.pop() else {
+                break;
+            };
+            if let Some(piece) = self.pieces.get_mut(done.id) {
+                piece.items = done.items;
+                piece.epoch = epoch;
+                piece.drawn = done.drawn;
+                piece.span = done.span.unwrap_or((0, 0));
+            }
+            match stack.last_mut() {
+                Some(parent) => {
+                    if done.drawn > 0 {
+                        parent.drawn += done.drawn;
+                        // 바깥 구간은 이 구간 항목을 지나 `next`를 하나 올린 상태입니다.
+                        let at = parent.next - 1;
+                        parent.mark(at);
                     }
                 }
-                Some(inner) if !env.lists_any_in(&inner.node) => {
-                    inner.epoch = epoch;
-                    inner.drawn = 0;
-                }
-                Some(_) => stack.push(Pending {
-                    id: child,
-                    next: 0,
-                    drawn: 0,
-                }),
-                None => {}
+                None => total = done.drawn,
             }
         }
         self.reuse.refreshed_draws += refreshed;
+        self.resolved += refreshed;
         self.reuse.reused_draws += total as u64;
         total
     }
@@ -453,6 +558,7 @@ impl FrameWork<'_> {
                 _ => None,
             })
             .collect();
+        let span = drawn_span(&items, self.pieces);
         let piece = Piece {
             node: Arc::clone(node),
             key,
@@ -460,6 +566,7 @@ impl FrameWork<'_> {
             children,
             epoch: self.epoch,
             drawn,
+            span,
             mark: 0,
         };
         let id = match self.pieces.free.pop() {
@@ -483,23 +590,28 @@ impl FrameWork<'_> {
         id: PieceId,
         out: &mut impl DrawSink,
     ) -> Result<(), FrameCompileError> {
-        let mut stack: Vec<(PieceId, usize)> = vec![(id, 0)];
-        while let Some(&(id, next)) = stack.last() {
-            let item = self
-                .pieces
-                .get(id)
-                .filter(|piece| piece.drawn > 0)
-                .and_then(|piece| piece.items.get(next));
-            let Some(item) = item else {
+        // (구간 항목, 다음 index, 끝 index). 그리는 것이 있는 항목 범위만 봅니다.
+        let mut stack: Vec<(&[Item], usize, usize)> = Vec::new();
+        let range = |piece: &Piece| (piece.span.0 as usize, piece.span.1 as usize);
+        if let Some(piece) = self.pieces.get(id).filter(|piece| piece.drawn > 0) {
+            let (first, end) = range(piece);
+            stack.push((&piece.items, first, end));
+        }
+        while let Some(top) = stack.last_mut() {
+            let (items, next, end) = *top;
+            let Some(item) = items.get(next).filter(|_| next < end) else {
                 stack.pop();
                 continue;
             };
-            if let Some(top) = stack.last_mut() {
-                top.1 += 1;
-            }
+            top.1 += 1;
             match item {
                 Item::Slot(slot) => emit_slot(slot, out)?,
-                Item::Piece(child) => stack.push((*child, 0)),
+                Item::Piece(child) => {
+                    if let Some(piece) = self.pieces.get(*child).filter(|piece| piece.drawn > 0) {
+                        let (first, end) = range(piece);
+                        stack.push((&piece.items, first, end));
+                    }
+                }
                 Item::Composite(_) => {}
             }
         }
@@ -544,7 +656,8 @@ impl FrameWork<'_> {
 ///
 /// 첫 compile(또는 효과 경계 방식·clip capability가 바뀐 뒤 첫 compile)은 전체 compile이고 다음 frame용 구간을
 /// 남깁니다. 그다음 frame부터 바뀌지 않은 subtree를 재사용합니다. Pan·Zoom처럼 viewport만 바뀌는 frame도
-/// 재사용하고, 구간 안 draw 후보의 clip·분류만 다시 정합니다.
+/// 재사용하고, 구간 안 draw 후보의 clip·분류만 다시 정합니다. 다만 가시 후보 목록 없이 화면 밖 후보가 대부분인
+/// Pan frame은 구간 대신 scene을 걷습니다(모듈 문서 "무효화", ADR-0169).
 #[derive(Debug, Default)]
 pub struct FrameCompiler {
     context: Option<FrameContext>,
@@ -559,7 +672,18 @@ pub struct FrameCompiler {
     frame: u64,
     record: bool,
     reuse: CompileReuse,
+    /// main target 항목 저장소(frame 사이에 다시 씀).
+    scratch_items: Vec<Item>,
+    /// 직전에 모든 draw 후보의 viewport 값을 정한 frame(문맥이나 viewport가 바뀐 frame)이 가시 후보 목록 없이 그린
+    /// draw의 [`SPARSE_RATIO`]배보다 많은 후보를 정했으면 참. 참이면 목록 없이 viewport가 바뀐 frame은 구간을 쓰지
+    /// 않고 scene을 걷습니다. scene을 걷는 frame도 모든 후보를 정하므로 이 값을 다시 정합니다.
+    sparse: bool,
 }
+
+/// 정한 후보가 그린 draw의 이 배수를 넘으면, 목록 없는 viewport 변경 frame은 구간 대신 scene을 걷습니다. 구간을
+/// 다시 정하는 일은 그리지 않는 후보까지 저장한 배열을 읽고 쓰므로, 화면 밖 후보가 대부분이면 scene을 한 번 걷는
+/// 것보다 느립니다(ADR-0169 Performance).
+const SPARSE_RATIO: u64 = 2;
 
 impl FrameCompiler {
     /// 빈 compiler. 첫 compile은 전체 compile입니다.
@@ -586,9 +710,8 @@ impl FrameCompiler {
             return self.compile_owned(input).map(Arc::new);
         }
         let context = FrameContext::of(input);
-        let view = ViewState::of(input);
         let context_changed = self.context != Some(context);
-        let view_changed = self.view.as_ref() != Some(&view);
+        let view_changed = !self.view.as_ref().is_some_and(|view| view.matches(input));
         if !context_changed && !view_changed {
             if let Some(last) = self.last.as_ref().filter(|last| last.same_input(input)) {
                 self.reuse = CompileReuse {
@@ -609,40 +732,71 @@ impl FrameCompiler {
             self.boundaries.clear();
         }
         self.frame = self.frame.wrapping_add(1);
+        // 가시 후보 목록 없이 viewport가 바뀌었고 화면 밖 후보가 대부분이면 구간을 쓰지 않고 scene을 한 번 걷습니다.
+        // 남은 구간은 건드리지 않으므로(세대만 지남) 다음에 viewport가 그대로인 frame이 다시 씁니다.
+        let walk = !context_changed && view_changed && input.visible.is_none() && self.sparse;
+        let mut walk_pieces = Pieces::default();
+        let mut walk_boundaries = HashMap::default();
+        let (pieces, boundaries) = if walk {
+            (&mut walk_pieces, &mut walk_boundaries)
+        } else {
+            (&mut self.pieces, &mut self.boundaries)
+        };
         let mut work = FrameWork {
-            pieces: &mut self.pieces,
-            boundaries: &mut self.boundaries,
+            pieces,
+            boundaries,
             epoch: self.epoch,
             frame: self.frame,
-            record: true,
+            record: !walk,
             stored: false,
             roots: Vec::new(),
             reuse: CompileReuse {
                 context_changed,
                 view_changed,
+                full_walk: walk,
                 ..CompileReuse::default()
             },
+            previous: self.last.as_ref().map(|last| Arc::clone(&last.plan)),
+            scratch_items: std::mem::take(&mut self.scratch_items),
+            resolved: 0,
         };
         let result = compile_with(input, &mut work);
         let FrameWork {
             reuse,
             roots,
             stored,
+            scratch_items,
+            resolved,
             ..
         } = work;
         self.reuse = reuse;
+        self.scratch_items = scratch_items;
         match result {
             Ok(plan) => {
-                // 이번 frame 결과가 가리키는 구간만 남깁니다. 새 구간이 없고 가리키는 구간도 같으면 남은 구간도
-                // 같습니다.
-                if stored || roots != self.roots {
-                    self.pieces.retain_reachable(&roots);
+                if !walk {
+                    // 이번 frame 결과가 가리키는 구간만 남깁니다. 새 구간이 없고 가리키는 구간도 같으면 남은 구간도
+                    // 같습니다.
+                    if stored || roots != self.roots {
+                        self.pieces.retain_reachable(&roots);
+                    }
+                    self.roots = roots;
+                    let frame = self.frame;
+                    self.boundaries.retain(|_, plan| plan.frame == frame);
                 }
-                self.roots = roots;
-                let frame = self.frame;
-                self.boundaries.retain(|_, plan| plan.frame == frame);
+                if context_changed || view_changed {
+                    // 이 frame은 모든 draw 후보의 viewport 값을 정했습니다(새로 만났거나, 구간에서 다시 정했거나, scene을
+                    // 걸음). 그래서 그 수와 그린 draw 수로 화면 밖 후보 비율을 다시 정합니다. scene만 바뀐 frame은 일부만
+                    // 정하므로 비율을 그대로 둡니다.
+                    self.sparse = input.visible.is_none()
+                        && resolved > SPARSE_RATIO.saturating_mul(plan.draw_count() as u64);
+                }
                 self.context = Some(context);
-                self.view = Some(view);
+                if view_changed {
+                    match &mut self.view {
+                        Some(view) => view.assign(input),
+                        None => self.view = Some(ViewState::of(input)),
+                    }
+                }
                 let plan = Arc::new(plan);
                 self.last = Some(LastPlan {
                     roots: input.snapshot.roots().cloned().collect(),
@@ -680,6 +834,9 @@ impl FrameCompiler {
                 view_changed: true,
                 ..CompileReuse::default()
             },
+            previous: None,
+            scratch_items: Vec::new(),
+            resolved: 0,
         };
         let result = compile_with(input, &mut work);
         self.reuse = work.reuse;
@@ -722,6 +879,7 @@ impl FrameCompiler {
     pub fn reset(&mut self) {
         self.context = None;
         self.view = None;
+        self.sparse = false;
         self.pieces.clear();
         self.roots.clear();
         self.boundaries.clear();

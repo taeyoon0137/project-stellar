@@ -161,3 +161,15 @@ render graph compile·batching CPU 시간(처음 2 frame 제외, frame당):
   않고 Pan·Zoom도 node를 다시 걷지 않습니다. 결과 plan은 한 번짜리 compile과 같습니다. 대안 1은 backend 계약과 golden·적합성
   fixture 재판정 비용 때문에 계속 미룹니다. compiler 안 재사용으로 단계 상한을 맞춘 것은 아니므로, Pan·Zoom 상한을 맞추려면
   대안 1을 다시 판단해야 합니다.
+
+## 개정(2026-12-01, ADR-0169: 대안 1 다시 판단)
+
+- 대안 1(draw를 world 좌표로 두고 viewport를 GPU uniform으로만 적용)을 다시 판단했습니다. compiler 안 재사용(ADR-0156)과
+  frame마다 남은 큰 몫을 줄인 뒤(ADR-0169 결정 2\~9)에도 Pan·Zoom frame은 그리는 draw마다 device 값(clip 계획, opaque 분류)과
+  출력 draw를 다시 만듭니다. 이 일은 draw 수에 비례해 compiler 안 재사용으로 더 크게 줄지 않습니다. 그래서 기준 장비에서 §6.2
+  Render Graph 상한을 확실히 맞추려면 대안 1이 필요하다고 판단합니다. 채택은 앱 render thread 연결(UI 재설계, 결정 7) 때 Metal
+  경로 재설계와 함께 하고, 그때 기준 장비에서 culling을 넣은 Pan의 render graph + 명령 인코딩 p99를 재어 정합니다(ADR-0169
+  결정 10).
+- 결정 5(무효화)에 더해, 새 render graph가 직전 plan의 graph와 같으면 검증·실행 순서·수명을 다시 계산하지 않고, 가시 후보
+  목록 없이 화면 밖 후보가 대부분인 Pan frame은 구간 대신 scene을 걷습니다(ADR-0169 결정 3·9). 결과는 한 번짜리 compile과
+  같습니다.
