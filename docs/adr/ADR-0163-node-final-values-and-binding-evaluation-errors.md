@@ -178,7 +178,7 @@ Profile 해석을 정합니다(ADR-0159 개정 절). ADR-0162 결정 7이 후속
 
 - scene Binding 평가(Context 경로표 포함)는 프리뷰가 쓰던 코드를 `prototype::presentation::evaluate_scene_bindings`로
   내었습니다.
-- render·web·native·조회는 `ops`에서 이 함수를 씁니다(`ops::node_values::view_values`). 새 edge는 ops → prototype이고
+- render·web·native·조회는 `ops`에서 이 함수를 씁니다(`ops::node_values::view_values_with_tokens`). 새 edge는 ops → prototype이고
   `crate_graph.rs`와 의존 그림에 적었습니다.
   - prototype은 core-types·expressions·document·bindings에만 의존하므로 순환이 없습니다.
   - ops의 도달 집합에는 prototype 하나가 더해집니다. 이전에는 prototype에 의존하는 crate가 없었습니다. prototype의 normal
@@ -225,12 +225,12 @@ Profile 해석을 정합니다(ADR-0159 개정 절). ADR-0162 결정 7이 후속
   연결이 없는 Property의 override가 있는 인스턴스의 영향은 다음과 같습니다.
   - PNG·SVG: `accept_issues`가 필요합니다.
   - web·native: `unlinked-override`(규칙 위반이면 `invalid-override`)로 실패합니다.
-  - `ops::node_values::view_values`는 `PropertyLinks::from_records`에 정의 binding 전체를 넘깁니다. 그래서 연결이 아닌 식
+  - `ops::node_values::view_values_with_tokens`는 `PropertyLinks::from_records`에 정의 binding 전체를 넘깁니다. 그래서 연결이 아닌 식
     binding은 `binding-not-evaluated`가 됩니다(결정 1).
 - **캔버스**: runtime은 아직 Binding 결과·연결을 넘기지 않습니다(`values: Default`). 그래서 캔버스에는 Variant 속성 patch만
   얹습니다. override와 문서의 scene node binding target은 `UnappliedValue` 기록(`unlinked-override`·
   `binding-not-evaluated`)이라 다른 값을 조용히 그리지는 않지만, 내보내기와 값은 다릅니다. runtime은 지금 이 기록을 화면에
-  내지 않습니다. runtime이 `ops::node_values::view_values`(또는 같은 입력)를 넘기는 일은 통합 확인 항목입니다.
+  내지 않습니다. runtime이 `ops::node_values::view_values_with_tokens`(또는 같은 입력)를 넘기는 일은 통합 확인 항목입니다.
 - **layout 입력 값**: Variant·Binding·root override의 크기·표시 여부 값은 아직 반영하지 않습니다. layout 코드가 최종 값을
   읽어야 합니다.
 - **무효화**: binding·token·Context 편집이 scene을 무효화하려면 다음 두 가지가 필요합니다.
@@ -240,6 +240,7 @@ Profile 해석을 정합니다(ADR-0159 개정 절). ADR-0162 결정 7이 후속
 - **효과 capability**: render는 그리는 drop shadow·layer blur를 profile 상태로 진단합니다. 속성 path가 없는 node 수준
   진단입니다(registry 표가 path 단위 규칙을 두지 않음).
 - **토큰 registry**: 제품 경로에 연결되지 않았습니다.
+- 위 캔버스의 Binding과 토큰 항목은 [ADR-0219](ADR-0219-resolve-project-tokens-in-one-place.md)가 대신합니다.
 
 ## Compatibility
 

@@ -394,9 +394,9 @@ Expression fields in `stellar apply` (Context `default` and `value`, Binding `ex
   Tokens from external libraries, tokens from token set files that could not be read, and projects without text sources are not checked yet. Proposals from MCP attached to the app do not recheck token types yet either.
 - You cannot create, replace or delete a binding on a locked node or under a locked ancestor. Unlock the node with `set-locked` first.
 - `edit-binding` in `canonical` form accepts only create, replace and delete. Restore (tag 4) belongs to undo and fails with `invalid-transaction` (65).
-- Undo restores the record as it was before a replace or delete. Exports, `render` and queries use saved binding values. The app canvas does not evaluate bindings yet.
-- `render`, `export png` and `export svg` use the value of the project token that a binding reads, directly or through a Context value, including aliases. A token that is missing, defined twice or part of a cycle has no value, so the export asks for `--accept-issues` and draws the stored value.
-  Web and native exports and value queries do not read token values yet. They report `binding-evaluation-failed` for these bindings.
+- Undo restores the record as it was before a replace or delete. Exports, `render`, queries and the app canvas use saved binding values. The canvas also evaluates unsaved edits.
+- Every export, `render`, value queries and the app canvas use the value of the project token that a binding reads, directly or through a Context value, including aliases. `stellar context --node` and MCP `document.context` resolve tokens and Target Profile environment values the same way.
+  A token that is missing, defined twice or part of a cycle has no value. PNG and SVG exports then ask for `--accept-issues` and draw the stored value. Web and native exports fail with `binding-evaluation-failed`, and the canvas draws the stored value.
 
 ## Read a trusted project through MCP
 

@@ -324,7 +324,8 @@ pub(crate) fn project_frame(
         .then(|| crate::component_source::resolved_library(snapshot).ok())
         .flatten()
         .map(|(library, _)| library);
-    let values = match crate::node_values::view_values(
+    let values = match crate::node_values::snapshot_values(
+        snapshot,
         &model,
         value_library.as_ref(),
         selected.root_frame,

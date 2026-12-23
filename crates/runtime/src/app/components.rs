@@ -8,7 +8,8 @@
 //! 첫 원본 읽기에서 시작하고, 프로젝트가 닫히거나 창이 모두 닫히면 끝납니다.
 //! 컴포넌트 원본 변경([`FileWatchEvent::affects_component_sources`])을 보면 그 프로젝트의 모든 창에 원본
 //! 다시 읽기를 예약합니다. 정의가 실제로 바뀐 창에는 요청 없는 `WINDOW_VIEW_CHANGED`(request 0)를 보내고
-//! event 준비 신호를 깨웁니다(모듈 [`super`]의 [`AppRuntime::event_ready_fd`]).
+//! event 준비 신호를 깨웁니다(모듈 [`super`]의 [`AppRuntime::event_ready_fd`]). Token files and `stellar.yaml` are read
+//! and watched the same way, because bindings read their values (ADR-0219).
 //!
 //! [`FsEventsWatcher`]: stellar_project::watcher::fsevents::FsEventsWatcher
 //! [`FileWatchEvent::affects_component_sources`]: stellar_project::watcher::FileWatchEvent::affects_component_sources
@@ -125,6 +126,16 @@ fn reload_window_components(
     }
 }
 
+/// Whether the change can give a binding another value: a token file, or the default profile in `stellar.yaml`.
+#[cfg(target_os = "macos")]
+fn affects_binding_values(event: &stellar_project::watcher::FileWatchEvent) -> bool {
+    event.paths().into_iter().any(|path| {
+        let file = path.relative();
+        path.root().is_project()
+            && (file == stellar_project::root::MANIFEST_FILE || file.starts_with("design/tokens"))
+    })
+}
+
 /// 프로젝트에 컴포넌트 원본 감시가 없으면 시작합니다(프로젝트 session마다 하나, 신뢰와 무관).
 #[cfg(target_os = "macos")]
 fn ensure_component_watch(
@@ -133,7 +144,7 @@ fn ensure_component_watch(
     project: ProjectSessionId,
 ) {
     use stellar_project::watcher::fsevents::FsEventsWatcher;
-    use stellar_project::watcher::{FileWatchEvent, ProjectFileWatcher};
+    use stellar_project::watcher::ProjectFileWatcher;
 
     let state = shared.current_state();
     let Some(summary) = state.project(project) else {
@@ -192,7 +203,9 @@ fn ensure_component_watch(
                 break;
             };
             if retry.swap(false, Ordering::SeqCst)
-                || events.iter().any(FileWatchEvent::affects_component_sources)
+                || events
+                    .iter()
+                    .any(|e| e.affects_component_sources() || affects_binding_values(e))
             {
                 for session in windows {
                     reload_window_components(&shared, &sender, session, None, &retry);
@@ -269,12 +282,13 @@ impl ProjectSummary {
             return Err("열린 프로젝트 ID가 바뀌었습니다".into());
         }
         let revision = snapshot.revision();
+        let values = stellar_ops::node_values::ProjectValues::read(&snapshot);
         if let Some(cached) =
             previous.filter(|cached| cached.revision == revision && cached.access == access)
         {
             let observed = stellar_ops::compare::working_component_hash(&snapshot)
                 .map_err(|error| error.to_string())?;
-            if observed == cached.source_hash {
+            if observed == cached.source_hash && values == cached.values {
                 return Ok(Arc::clone(cached));
             }
         }
@@ -289,6 +303,7 @@ impl ProjectSummary {
             source_hash,
             access,
             definitions,
+            values,
         }))
     }
 }
@@ -351,6 +366,85 @@ mod tests {
             .unwrap()
             .wait()
             .unwrap();
+        app.shutdown().unwrap();
+    }
+
+    /// The canvas, web export and value query give one token value, and an edited token file reaches the open window.
+    #[test]
+    fn an_edited_token_changes_the_canvas_like_every_other_output() {
+        use crate::window_session::test_fixtures::{sample_document, saved_project_with, sid};
+        use stellar_core_types::color::{Color, ColorSpace};
+        use stellar_core_types::property::PropertyPath;
+        use stellar_core_types::reference::TokenRef;
+        use stellar_core_types::typed_value::TypedValue;
+        use stellar_core_types::value::Size2;
+        use stellar_document::binding_record::{BindingOwner, BindingRecord};
+        use stellar_document::expressions::ast::{
+            ExprNode, ExprNodeId, ExpressionAst, ReferenceTarget,
+        };
+        use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+        use stellar_document::frame::{keys::BACKGROUND, FramePayload};
+        use stellar_document::records::NodePayload;
+        use stellar_project::document_io::source_v4::token::{encode, TokenSetSource, TokenSource};
+
+        let mut model = sample_document();
+        for id in [10, 11, 12] {
+            let frame = FramePayload {
+                size: Size2::new(80., 40.).unwrap(),
+                ..FramePayload::default()
+            };
+            model
+                .set_payload(sid(id), NodePayload::Frame(frame))
+                .unwrap();
+        }
+        let expr = ExprNodeId::new(sid(60));
+        let token = ReferenceTarget::Token(TokenRef::new(sid(50)));
+        model
+            .set_binding(BindingRecord {
+                id: sid(61),
+                target: PropertyPath::with_keys(sid(11), vec![BACKGROUND]),
+                value_type: TypeSpec::required(ExpressionType::Color),
+                owner: BindingOwner::Node(sid(11)),
+                source: ExpressionAst::new(expr, vec![ExprNode::reference(expr, token)]).unwrap(),
+            })
+            .unwrap();
+        let dir = saved_project_with("canvas-token", &[&model]);
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("design/tokens")).unwrap();
+        let write = |color: Color| {
+            let set = TokenSetSource {
+                id: sid(51),
+                name: "Colors".into(),
+                tokens: vec![TokenSource {
+                    id: sid(50),
+                    name: "accent".into(),
+                    expression: sid(52),
+                    value: TypedValue::Color(color),
+                }],
+                computed: Vec::new(),
+            };
+            let path = root.join("design/tokens/colors.stellar.yaml");
+            std::fs::write(path, encode(&set).unwrap()).unwrap();
+        };
+        let app = AppRuntime::start().unwrap();
+        let (session, _, _) = open_window(&app, open_project(&app, dir.path()));
+        for (r, g, css) in [(1., 0., "#ff0000"), (0., 1., "#00ff00")] {
+            let color = Color::new(ColorSpace::Srgb, r, g, 0., 1.).unwrap();
+            write(color);
+            app.reload_canvas_components(session).unwrap();
+            next_event(&app);
+            let state = app.state();
+            let canvas = state.window(session).unwrap().canvas.clone().unwrap();
+            let row = canvas.frames.iter().find(|row| row.id == sid(11)).unwrap();
+            assert_eq!(row.background, Some(color));
+
+            let snapshot = stellar_ops::snapshot::open_snapshot(&root).unwrap();
+            let web = stellar_ops::web_frame::export_web_frame(&snapshot, sid(1), sid(3)).unwrap();
+            let html = web.html.unwrap_or_else(|| panic!("{:?}", web.diagnostics));
+            assert!(html.contains(css), "{html}");
+            let found = stellar_ops::query::node_values(&snapshot, sid(1), sid(11)).unwrap();
+            assert!(found.unapplied.is_empty(), "{:?}", found.unapplied);
+        }
         app.shutdown().unwrap();
     }
 }

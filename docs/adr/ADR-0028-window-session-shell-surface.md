@@ -712,7 +712,8 @@ Stage·Unstage는 XIV.13.1·XIV.13.2에서 표시 행 번호가 아닌 변경 ID
   snapshot을 확인). 감시 범위는 프로젝트 폴더 안입니다. 신뢰한 프로젝트가 읽는 외부 symlink target 파일의 변경은
   감시하지 않으며, 다음 재읽기 요청(신뢰 확인·문서 복구 뒤, 또는 폴더 안 원본 변경) 때 반영됩니다.
   `design/components` 폴더 자체나 그 바로 아래 `*.stellar.yaml`의 변경, 또는 넘침을 보면
-  (`FileWatchEvent::affects_component_sources`) 그 프로젝트의 모든 창에 재읽기를 예약합니다. 앱·CLI·내장 터미널·Git
+  (`FileWatchEvent::affects_component_sources`) 그 프로젝트의 모든 창에 재읽기를 예약합니다. `design/tokens`와
+  `stellar.yaml`의 변경도 같은 재읽기를 예약합니다(ADR-0219). 앱·CLI·내장 터미널·Git
   checkout 중 무엇이 고쳤는지 구분하지 않으므로 창이 계속 key 창이어도 반영됩니다.
 - **요청 없는 event**: 감시가 예약한 재읽기로 정의가 실제로 바뀐 창에는 request 0인 `WINDOW_VIEW_CHANGED`를 보냅니다.
   같은 창의 요청 없는 event가 아직 남아 있으면 더하지 않고, 요청 상한 계산에 들어가지 않습니다. 셸은 이 event를 받으면

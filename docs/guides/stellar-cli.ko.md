@@ -413,11 +413,12 @@ key·provision·binding의 StableId입니다.
 - 잠긴 node(또는 잠긴 조상 아래 node)의 binding은 만들고 바꾸고 지울 수 없습니다. 먼저 그 node의 `set-locked`로 잠금을 풉니다.
 - `canonical` 형식의 `edit-binding`은 만들기·바꾸기·지우기만 받습니다. 되돌리기(tag 4)는 undo 전용이라 `invalid-transaction`
   (65)입니다.
-- undo는 바꾸기·지우기 전 record를 그대로 돌려놓습니다. 내보내기·`render`·조회는 저장한 binding 값을
-  씁니다. 앱 캔버스는 아직 binding을 평가하지 않습니다.
-- `render`, `export png`, `export svg`는 binding이 직접 또는 Context 값을 거쳐 읽는 프로젝트 토큰의 값을 별칭까지 풀어 씁니다. 없는 토큰, 두 번 정의된 토큰,
-  순환에 있는 토큰은 값이 없으므로 `--accept-issues` 확인을 요구하고 저장 값으로 그립니다. web·native 내보내기와 값 조회는 아직
-  토큰 값을 읽지 않고 이런 binding을 `binding-evaluation-failed`로 알립니다.
+- undo는 바꾸기·지우기 전 record를 그대로 돌려놓습니다. 내보내기·`render`·조회와 앱 캔버스는 저장한 binding 값을
+  씁니다. 캔버스는 저장하지 않은 편집도 평가합니다.
+- 모든 내보내기, `render`, 값 조회와 앱 캔버스는 binding이 직접 또는 Context 값을 거쳐 읽는 프로젝트 토큰의 값을 별칭까지 풀어 씁니다.
+  `stellar context --node`와 MCP `document.context`도 토큰과 Target Profile 환경 값을 같은 방법으로 풉니다.
+  없는 토큰, 두 번 정의된 토큰, 순환에 있는 토큰은 값이 없습니다. 이때 PNG·SVG 내보내기는 `--accept-issues` 확인을 요구하고 저장 값으로
+  그립니다. web·native 내보내기는 `binding-evaluation-failed`로 실패하고 캔버스는 저장 값으로 그립니다.
 
 ## 신뢰된 프로젝트를 MCP로 읽기
 

@@ -81,7 +81,7 @@ use stellar_document::context::query::binding_candidates;
 /// 조회 위치(인스턴스 chain + node, ADR-0099 결정 4).
 pub use stellar_document::context::resolve::ContextSite;
 use stellar_document::context::resolve::{
-    ContextEvaluator, ContextOrigin, ContextResolver, NoInputs, ResolveError,
+    ContextEvaluator, ContextOrigin, ContextResolver, ResolveError,
 };
 use stellar_document::context::validate::{validate_context, ContextSeverity};
 use stellar_document::expressions::ast::ExpressionAst;
@@ -305,6 +305,7 @@ pub fn read_snapshot_context(
         .map_err(ContextReadError::Document)?;
     let (library, _) = crate::component_source::resolved_library(snapshot)
         .map_err(ContextReadError::Components)?;
+    let inputs = crate::node_values::ContextValues::read(snapshot, &model);
     let set = model.context().live(&model);
     let keys = ContextKeys::new(&set);
     fn members<'s>(
@@ -314,7 +315,7 @@ pub fn read_snapshot_context(
             .map(|(owner, keys)| (owner, keys.iter().copied().collect()))
             .collect()
     }
-    let diagnostics = validate_context(&model, &library, &keys, &[], &NoInputs)
+    let diagnostics = validate_context(&model, &library, &keys, &[], &inputs)
         .into_iter()
         .map(|diagnostic| ContextDiagnosticRow {
             code: diagnostic.kind.code(),
@@ -326,7 +327,7 @@ pub fn read_snapshot_context(
         None => None,
         Some(site) => {
             let resolver = ContextResolver::with_context(&model, &library, &set);
-            let evaluator = ContextEvaluator::new(&resolver, &keys, &NoInputs);
+            let evaluator = ContextEvaluator::new(&resolver, &keys, &inputs);
             let mut resolutions = Vec::new();
             let mut ordered: Vec<_> = keys.iter().collect();
             ordered.sort_by(|a, b| (a.name(), a.id()).cmp(&(b.name(), b.id())));

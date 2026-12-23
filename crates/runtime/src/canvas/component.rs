@@ -158,7 +158,14 @@ mod tests {
         record.payload = NodePayload::ComponentInstance(instance);
         model.insert_node(record).unwrap();
 
-        let scene = CanvasScene::with_library(&model, sid(10), Some(&library), None, None);
+        let scene = CanvasScene::with_library(
+            &model,
+            sid(10),
+            Some(&library),
+            &Default::default(),
+            None,
+            None,
+        );
         let row = scene.frames.iter().find(|row| row.id == sid(11)).unwrap();
         assert_eq!(row.background, Some(green));
     }
