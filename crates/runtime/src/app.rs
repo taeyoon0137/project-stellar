@@ -135,6 +135,7 @@ pub mod flow;
 mod frame_insert;
 mod frame_move;
 pub mod gesture_math;
+mod git;
 mod image_place;
 /// 이동·크기 조절 스냅 계산과 후보 수집(UX.3.8). 원본은 [`crate::canvas::snap`](XII.10.15)입니다.
 pub use crate::canvas::snap;
@@ -165,6 +166,7 @@ pub use autosave::{ExternalStatus, StaleAlert, TRACE_LIMIT};
 pub use stellar_project::autosave::schedule::AutosaveStatus;
 /// 유휴 chunk cache GC 일정(ADR-0138 결정 2).
 pub mod gc;
+pub use git::WindowGit;
 
 use crate::app_command::AppCommand;
 use crate::command_queue::{CommandPriority, QueueCapacity};
