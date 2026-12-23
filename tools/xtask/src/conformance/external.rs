@@ -1,11 +1,14 @@
-//! 외부 구현 실행 파일 규약 (XXVIII.2.2, ADR-0144 결정 1과 개정).
+//! 외부 구현 실행 파일 규약 (XXVIII.2.2, ADR-0144 결정 1과 개정, ADR-0171).
 //!
 //! 저장소 밖 reader·writer 구현(독립 구현, 아키텍처 §35)을 같은 runner로 판정하기 위한 규약입니다.
 //!
-//! - 실행: `<실행 파일> <target> <입력 파일 경로>`. 입력 파일은 binary 대상이면 `.hex`를 푼 bytes, YAML 대상이면
-//!   파일 bytes 그대로입니다. 표준 입력은 닫혀 있고 환경은 상속합니다.
+//! - 실행: `<실행 파일> <target> <입력 경로>`. 파일 대상의 입력은 임시 파일 하나이고, binary 대상이면 `.hex`를 푼
+//!   bytes, YAML 대상이면 파일 bytes 그대로입니다. 디렉터리 대상(`text-source`)의 입력은 `design` 폴더 하나의 임시
+//!   사본 경로입니다(`generate` 지시까지 만든 뒤). 구현은 입력을 바꾸지 않아야 하며, 바꿔도 corpus에는 영향이 없습니다.
+//!   표준 입력은 닫혀 있고 환경은 상속합니다.
 //! - 표준 출력 첫 줄: `ok` 또는 `error:<이름>`. 받아들인 대상에 writer가 있으면 둘째 줄에 `canonical:true` 또는
-//!   `canonical:false`를 씁니다. 그 밖의 출력은 판정 실패입니다. 종료 코드는 보지 않습니다.
+//!   `canonical:false`를 씁니다. `text-source`의 canonical은 읽은 원본(`style-defaults/`와 AppleDouble 파일 제외)을 다시
+//!   쓴 파일 집합이 경로·bytes까지 그 읽은 원본과 같은지입니다. 그 밖의 출력은 판정 실패입니다. 종료 코드는 보지 않습니다.
 //! - 오류 이름은 기준 구현과 같지 않아도 됩니다(받아들임·거부와 canonical만 판정).
 //! - 시간 제한: 입력 하나마다 실행 시작부터 표준 출력이 닫히고 프로세스가 끝날 때까지 [`External::timeout`]
 //!   (기본 [`DEFAULT_TIMEOUT`]) 안이어야 합니다. 넘으면 그 프로세스를 강제 종료하고 [`Outcome::TimedOut`]입니다.
@@ -20,7 +23,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::corpus::Target;
-use super::official::{Implementation, Outcome};
+use super::official::{Implementation, Input, Outcome};
 
 /// 입력 하나의 기본 시간 제한.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -192,13 +195,18 @@ impl Implementation for External {
         false
     }
 
-    fn run(&self, target: Target, input: &[u8]) -> Outcome {
-        let path = match scratch_file(input) {
-            Ok(path) => path,
-            Err(e) => return Outcome::Failed(format!("입력 파일: {e}")),
-        };
-        let outcome = run_program(&self.program, target, &path, self.timeout);
-        let _ = std::fs::remove_file(&path);
-        outcome
+    fn run(&self, target: Target, input: Input<'_>) -> Outcome {
+        match input {
+            Input::Directory(dir) => run_program(&self.program, target, dir, self.timeout),
+            Input::Bytes(bytes) => {
+                let path = match scratch_file(bytes) {
+                    Ok(path) => path,
+                    Err(e) => return Outcome::Failed(format!("입력 파일: {e}")),
+                };
+                let outcome = run_program(&self.program, target, &path, self.timeout);
+                let _ = std::fs::remove_file(&path);
+                outcome
+            }
+        }
     }
 }

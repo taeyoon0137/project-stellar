@@ -1,18 +1,27 @@
-//! conformance corpus manifest와 기대 결과 schema (XXVIII.2.2, ADR-0144 결정 1·2).
+//! conformance corpus manifest와 기대 결과 schema (XXVIII.2.2, ADR-0144 결정 1·2, ADR-0171).
 //!
 //! `docs/spec/conformance/manifest.yaml`을 기준 제한 YAML loader(`stellar_project::yaml`)로 읽고, 기대 결과 schema
 //! 규칙으로 검사해 [`Corpus`]로 만듭니다. schema 규칙은 이 모듈의 검사 하나뿐이고, JSON Schema 문서
 //! ([`expected_result_schema`])는 같은 상수(대상 목록·키 목록)에서 만듭니다.
+//!
+//! manifest 형식 2(ADR-0171)는 Git 원본인 텍스트 원본 대상([`Target::TextSource`])을 더합니다. 그 항목의 입력은 파일이
+//! 아니라 `design` 폴더 하나를 담은 디렉터리이고, `sha256`은 디렉터리 digest([`tree_digest`])이며, 저장소에 둘 수 없는
+//! 입력(큰 파일, symlink)은 `generate` 지시([`Generate`])로 runner가 임시 사본에 만듭니다. 형식 1 manifest도 그대로
+//! 읽습니다(텍스트 원본 항목과 `generate`가 없음).
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use stellar_project::yaml::{load_restricted, YamlValue};
 
-/// manifest 형식 버전.
-pub const MANIFEST_SCHEMA_VERSION: &str = "1";
+/// manifest 형식 버전(쓰는 버전). 텍스트 원본 대상과 `generate`가 생긴 형식 2입니다(ADR-0171).
+pub const MANIFEST_SCHEMA_VERSION: &str = "2";
 
-/// 판정 대상 형식(README §5.1). 순서는 문서 표 순서입니다.
+/// 읽는 manifest 형식 버전. 형식 1은 텍스트 원본 항목과 `generate`를 담을 수 없습니다.
+pub const READABLE_SCHEMA_VERSIONS: [&str; 2] = ["1", MANIFEST_SCHEMA_VERSION];
+
+/// 판정 대상 형식(README §5.1). 순서는 문서 표 순서입니다. 텍스트 원본(`text-source`)만 Git 원본이고, chunk·manifest·
+/// current pointer와 문서 의미 레코드 binary 대상은 로컬 cache 형식입니다(ADR-0122).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Target {
     ChunkFile,
@@ -28,11 +37,12 @@ pub enum Target {
     RestrictedYaml,
     StellarYaml,
     StellarLockYaml,
+    TextSource,
 }
 
 impl Target {
     /// 전체 대상.
-    pub const ALL: [Target; 13] = [
+    pub const ALL: [Target; 14] = [
         Target::ChunkFile,
         Target::Envelope,
         Target::Pointer,
@@ -46,6 +56,7 @@ impl Target {
         Target::RestrictedYaml,
         Target::StellarYaml,
         Target::StellarLockYaml,
+        Target::TextSource,
     ];
 
     /// manifest 표기.
@@ -64,6 +75,7 @@ impl Target {
             Target::RestrictedYaml => "restricted-yaml",
             Target::StellarYaml => "stellar-yaml",
             Target::StellarLockYaml => "stellar-lock-yaml",
+            Target::TextSource => "text-source",
         }
     }
 
@@ -76,8 +88,21 @@ impl Target {
     pub fn is_binary(self) -> bool {
         !matches!(
             self,
-            Target::RestrictedYaml | Target::StellarYaml | Target::StellarLockYaml
+            Target::RestrictedYaml
+                | Target::StellarYaml
+                | Target::StellarLockYaml
+                | Target::TextSource
         )
+    }
+
+    /// 입력이 디렉터리(`design` 폴더 하나)인지. 그 밖의 대상은 파일 하나입니다.
+    pub fn is_directory(self) -> bool {
+        self == Target::TextSource
+    }
+
+    /// Git 원본 형식인지. 그 밖의 binary 대상은 로컬 cache 형식이고(ADR-0122), YAML 대상은 프로젝트 매니페스트입니다.
+    pub fn is_git_source(self) -> bool {
+        self == Target::TextSource
     }
 
     /// 이 대상에 writer가 있어 canonical 판정을 하는지(`restricted-yaml`은 loader만).
@@ -143,6 +168,146 @@ pub struct Entry {
     pub description: String,
     pub origin: Origin,
     pub sha256: String,
+    /// 디렉터리 입력의 임시 사본에 runner가 더 만드는 항목(`text-source`만).
+    pub generate: Vec<Generate>,
+}
+
+/// 디렉터리 입력의 임시 사본에 runner가 만드는 항목 하나(`generate` 지시, ADR-0171). 저장소에 그대로 둘 수 없는
+/// 입력(한도를 넘는 큰 파일, symlink, macOS 압축 도구가 메타데이터로 다루는 `._` 이름 파일)을 같은 결과로 다시 만듭니다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Generate {
+    /// `zeros <폴더> <개수> <bytes>`: `<폴더>/z00000.stellar.yaml`부터 번호 다섯 자리 파일 `<개수>`개. 내용은 0x00
+    /// `<bytes>`개입니다(runner는 sparse 파일로 만들 수 있음).
+    Zeros { dir: String, count: u32, bytes: u64 },
+    /// `symlink <경로> <대상>`: `<경로>`에 `<대상>`(문자 그대로)을 가리키는 symlink.
+    Symlink { path: String, target: String },
+    /// `bytes <경로> <hex>`: `<경로>`에 소문자 16진수로 적은 bytes(최대 [`GENERATE_MAX_LITERAL`]) 파일 하나.
+    Bytes { path: String, bytes: Vec<u8> },
+}
+
+/// `bytes` 지시 하나의 bytes 상한.
+pub const GENERATE_MAX_LITERAL: usize = 4_096;
+
+/// `zeros` 지시 하나의 파일 수 상한과 파일 하나의 크기 상한. corpus가 실행마다 임시 폴더에 만드는 양을 묶습니다.
+pub const GENERATE_MAX_COUNT: u32 = 4_096;
+/// [`GENERATE_MAX_COUNT`]와 같은 이유의 파일 하나 상한(16 MiB).
+pub const GENERATE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+impl Generate {
+    /// 지시 문자열을 읽습니다. 형식이 아니면 이유를 돌려줍니다.
+    pub fn parse(text: &str) -> Result<Generate, String> {
+        let words: Vec<&str> = text.split(' ').collect();
+        match words.as_slice() {
+            ["zeros", dir, count, bytes] => {
+                if !is_contained_relative(dir) {
+                    return Err(format!("폴더 `{dir}`는 입력 기준 상대 경로여야 합니다"));
+                }
+                let count = parse_decimal(count)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| (1..=GENERATE_MAX_COUNT).contains(n))
+                    .ok_or_else(|| {
+                        format!("개수는 1 이상 {GENERATE_MAX_COUNT} 이하 10진 정수입니다")
+                    })?;
+                let bytes = parse_decimal(bytes)
+                    .filter(|n| *n <= GENERATE_MAX_BYTES)
+                    .ok_or_else(|| format!("bytes는 {GENERATE_MAX_BYTES} 이하 10진 정수입니다"))?;
+                Ok(Generate::Zeros {
+                    dir: (*dir).to_owned(),
+                    count,
+                    bytes,
+                })
+            }
+            ["symlink", path, target] => {
+                if !is_contained_relative(path) {
+                    return Err(format!("경로 `{path}`는 입력 기준 상대 경로여야 합니다"));
+                }
+                if target.is_empty() {
+                    return Err("symlink 대상이 비었습니다".to_owned());
+                }
+                Ok(Generate::Symlink {
+                    path: (*path).to_owned(),
+                    target: (*target).to_owned(),
+                })
+            }
+            ["bytes", path, hex] => {
+                if !is_contained_relative(path) {
+                    return Err(format!("경로 `{path}`는 입력 기준 상대 경로여야 합니다"));
+                }
+                if hex.is_empty() || hex.len() > GENERATE_MAX_LITERAL * 2 {
+                    return Err(format!(
+                        "bytes는 1 이상 {GENERATE_MAX_LITERAL} 이하 bytes의 16진수입니다"
+                    ));
+                }
+                let bytes = decode_hex_text(hex)?;
+                Ok(Generate::Bytes {
+                    path: (*path).to_owned(),
+                    bytes,
+                })
+            }
+            _ => Err(format!(
+                "`zeros <폴더> <개수> <bytes>`, `symlink <경로> <대상>`, `bytes <경로> <hex>` 가운데 하나여야 \
+                 합니다(`{text}`)"
+            )),
+        }
+    }
+
+    /// `zeros`가 만드는 파일의 입력 기준 상대 경로들.
+    pub fn zero_paths(dir: &str, count: u32) -> impl Iterator<Item = String> + '_ {
+        (0..count).map(move |n| format!("{dir}/z{n:05}.stellar.yaml"))
+    }
+}
+
+/// 앞자리 0이 없는 10진 정수(`0`은 허용).
+fn parse_decimal(text: &str) -> Option<u64> {
+    let canonical = !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    canonical.then(|| text.parse().ok()).flatten()
+}
+
+/// 디렉터리 입력의 digest(README §3.3): 아래 모든 일반 파일을 입력 기준 상대 경로(`/` 구분)의 byte 순으로 놓고
+/// `<파일 sha256 hex64>  <경로>` 줄(LF로 끝남)을 이은 텍스트의 content hash입니다. 일반 파일이나 폴더가 아닌 항목
+/// (symlink 등), UTF-8이 아니거나 줄바꿈이 든 이름은 오류입니다. 빈 디렉터리는 들어가지 않습니다.
+pub fn tree_digest(dir: &Path) -> Result<String, String> {
+    use stellar_storage::hash::ContentHash;
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|name| format!("UTF-8이 아닌 이름 {name:?}"))?;
+            if name.contains('\n') {
+                return Err(format!("줄바꿈이 든 이름 {name:?}"));
+            }
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let kind = entry.file_type().map_err(|e| format!("{relative}: {e}"))?;
+            if kind.is_dir() {
+                walk(&entry.path(), &relative, out)?;
+            } else if kind.is_file() {
+                out.push((relative, entry.path()));
+            } else {
+                return Err(format!("{relative}: 일반 파일이나 폴더가 아님"));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, "", &mut files)?;
+    files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut listing = String::new();
+    for (relative, path) in files {
+        let bytes = std::fs::read(&path).map_err(|e| format!("{relative}: {e}"))?;
+        let hash = ContentHash::compute(&bytes).to_string();
+        let hex = hash.strip_prefix("sha256:").unwrap_or(&hash);
+        listing.push_str(&format!("{hex}  {relative}\n"));
+    }
+    Ok(ContentHash::compute(listing.as_bytes()).to_string())
 }
 
 /// 넣지 않은 seed.
@@ -176,8 +341,8 @@ pub const TOP_KEYS: [(&str, bool); 8] = [
     ("related_fixtures", false),
 ];
 
-/// 항목 키(필수 표시). `canonical`·`source`의 필요 여부는 다른 키 값이 정합니다.
-pub const ENTRY_KEYS: [(&str, bool); 11] = [
+/// 항목 키(필수 표시). `canonical`·`source`·`generate`의 필요 여부는 다른 키 값이 정합니다.
+pub const ENTRY_KEYS: [(&str, bool); 12] = [
     ("id", true),
     ("file", true),
     ("target", true),
@@ -189,6 +354,7 @@ pub const ENTRY_KEYS: [(&str, bool); 11] = [
     ("origin", true),
     ("source", false),
     ("sha256", true),
+    ("generate", false),
 ];
 
 /// schema 위반 하나.
@@ -284,13 +450,16 @@ pub fn parse_manifest(text: &str, dir: &Path) -> Result<Corpus, Vec<SchemaViolat
     if !check_keys(&root, &TOP_KEYS, "<root>", &mut out) {
         return Err(out);
     }
-    match scalar(&root, "schema_version", "<root>", &mut out) {
-        Some(MANIFEST_SCHEMA_VERSION) | None => {}
+    let schema_version = scalar(&root, "schema_version", "<root>", &mut out);
+    match schema_version {
+        Some(version) if READABLE_SCHEMA_VERSIONS.contains(&version) => {}
+        None => {}
         Some(other) => out.push(violation(
             "<root>.schema_version",
             format!("지원하지 않는 버전 `{other}`"),
         )),
     }
+    let version_one = schema_version == Some("1");
     let name = scalar(&root, "name", "<root>", &mut out)
         .unwrap_or_default()
         .to_owned();
@@ -327,6 +496,12 @@ pub fn parse_manifest(text: &str, dir: &Path) -> Result<Corpus, Vec<SchemaViolat
                 if let Some(entry) = parse_entry(item, &at, &mut out) {
                     if !ids.insert(entry.id.clone()) {
                         out.push(violation(&at, format!("id `{}` 중복", entry.id)));
+                    }
+                    if version_one && entry.target.is_directory() {
+                        out.push(violation(
+                            format!("{at}.target"),
+                            "텍스트 원본 대상은 manifest 형식 2부터입니다",
+                        ));
                     }
                     entries.push(entry);
                 }
@@ -516,6 +691,35 @@ fn parse_entry(item: &YamlValue, at: &str, out: &mut Vec<SchemaViolation>) -> Op
             "`sha256:` + 소문자 hex 64자여야 합니다",
         ));
     }
+    let directory = target.is_some_and(Target::is_directory);
+    if directory && matches!(origin, Some(Origin::Copied(_))) {
+        out.push(violation(
+            format!("{at}.origin"),
+            "디렉터리 입력은 generated입니다",
+        ));
+    }
+    let mut generate = Vec::new();
+    match item.get("generate") {
+        None => {}
+        Some(_) if !directory => out.push(violation(
+            format!("{at}.generate"),
+            "디렉터리 입력 대상에만 씁니다",
+        )),
+        Some(YamlValue::Sequence(items)) if !items.is_empty() => {
+            for (index, directive) in items.iter().enumerate() {
+                let place = format!("{at}.generate[{index}]");
+                match directive.as_scalar().map(Generate::parse) {
+                    Some(Ok(parsed)) => generate.push(parsed),
+                    Some(Err(message)) => out.push(violation(place, message)),
+                    None => out.push(violation(place, "스칼라여야 합니다")),
+                }
+            }
+        }
+        Some(_) => out.push(violation(
+            format!("{at}.generate"),
+            "비어 있지 않은 sequence여야 합니다",
+        )),
+    }
     let spec = get("spec", out);
     let description = get("description", out);
     for (key, value) in [("spec", &spec), ("description", &description)] {
@@ -537,6 +741,7 @@ fn parse_entry(item: &YamlValue, at: &str, out: &mut Vec<SchemaViolation>) -> Op
         description,
         origin: origin?,
         sha256,
+        generate,
     })
 }
 
@@ -572,7 +777,8 @@ pub fn hex_comment_expect(text: &str) -> Option<String> {
     })
 }
 
-/// 기대 결과 JSON Schema(draft 2020-12). 대상 목록과 키 목록은 이 모듈의 상수에서 옵니다.
+/// 기대 결과 JSON Schema(draft 2020-12). 대상 목록과 키 목록은 이 모듈의 상수에서 옵니다. 형식 1 manifest가 텍스트
+/// 원본 항목을 담지 못한다는 규칙과 `generate` 지시의 값 범위는 Rust 검사([`parse_manifest`])만 봅니다.
 pub fn expected_result_schema() -> String {
     let targets: Vec<String> = Target::ALL
         .iter()
@@ -583,6 +789,15 @@ pub fn expected_result_schema() -> String {
         .filter(|t| !t.has_writer())
         .map(|t| format!("\"{}\"", t.as_str()))
         .collect();
+    let directories: Vec<String> = Target::ALL
+        .iter()
+        .filter(|t| t.is_directory())
+        .map(|t| format!("\"{}\"", t.as_str()))
+        .collect();
+    let versions: Vec<String> = READABLE_SCHEMA_VERSIONS
+        .iter()
+        .map(|v| format!("\"{v}\""))
+        .collect();
     format!(
         r##"{{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -592,7 +807,7 @@ pub fn expected_result_schema() -> String {
   "required": ["schema_version", "name", "license", "content", "baseline_commit", "entries"],
   "additionalProperties": false,
   "properties": {{
-    "schema_version": {{ "const": "{version}" }},
+    "schema_version": {{ "enum": [{versions}] }},
     "name": {{ "type": "string", "minLength": 1 }},
     "license": {{
       "type": "object",
@@ -639,7 +854,12 @@ pub fn expected_result_schema() -> String {
         "description": {{ "type": "string", "minLength": 1 }},
         "origin": {{ "enum": ["copied", "generated"] }},
         "source": {{ "$ref": "#/$defs/relativePath" }},
-        "sha256": {{ "type": "string", "pattern": "^sha256:[0-9a-f]{{64}}$" }}
+        "sha256": {{ "type": "string", "pattern": "^sha256:[0-9a-f]{{64}}$" }},
+        "generate": {{
+          "type": "array",
+          "minItems": 1,
+          "items": {{ "type": "string", "pattern": "^(zeros [^ ]+ [1-9][0-9]* (0|[1-9][0-9]*)|symlink [^ ]+ [^ ]+|bytes [^ ]+ ([0-9a-f]{{2}})+)$" }}
+        }}
       }},
       "allOf": [
         {{ "if": {{ "properties": {{ "expect": {{ "const": "ok" }} }} }},
@@ -650,14 +870,19 @@ pub fn expected_result_schema() -> String {
           "else": {{ "if": {{ "properties": {{ "expect": {{ "const": "ok" }} }} }}, "then": {{ "required": ["canonical"] }} }} }},
         {{ "if": {{ "properties": {{ "origin": {{ "const": "copied" }} }} }},
           "then": {{ "required": ["source"] }},
-          "else": {{ "not": {{ "required": ["source"] }} }} }}
+          "else": {{ "not": {{ "required": ["source"] }} }} }},
+        {{ "if": {{ "properties": {{ "target": {{ "enum": [{directories}] }} }} }},
+          "then": {{ "properties": {{ "origin": {{ "const": "generated" }} }} }},
+          "else": {{ "not": {{ "required": ["generate"] }} }} }}
       ]
     }}
   }}
 }}
 "##,
         version = MANIFEST_SCHEMA_VERSION,
+        versions = versions.join(", "),
         targets = targets.join(", "),
         writer_less = writer_less.join(", "),
+        directories = directories.join(", "),
     )
 }

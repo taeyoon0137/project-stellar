@@ -589,7 +589,8 @@ contract의 role·state·action 매핑(`control`), label 누락·잘못된 중�
 `validate-commit-message`, `validate-versions`, `validate-dependencies`, `validate-adr`, `verify-task`,
 `sync-plan`, `check-core`, `validate-crate-graph`, `validate-storage-fixtures`, `bench-chunk-size`,
 `test-migrations`, `replay`, `conformance`, `release-inventory`, `release-checklist`,
-`release-streaming-gate` 23개이고, 종료 코드는 성공 0, 입력 오류 64, 정책 위반 65, 내부 오류 70입니다. 의존
+`release-streaming-gate` 23개이고, 종료 코드는 성공 0, 입력 오류 64, 정책 위반 65, 내부 오류 70입니다
+`replay run --gate`만 판정 보류에 69를 더 씁니다([ADR-0170](../adr/ADR-0170-replay-gate-verdict-cold-definition-and-contract-scenario.md "재생 gate의 판정 보류")). 의존
 방향 정책(`crate_graph`), ADR 보호 경로 정책(`adr_policy`), 의존성 승인 검사(`dependencies`), 커밋
 제목 검사(`commit_message`), PR 본문 검사(`pr_body`), 버전 검사(`versions`), FFI 헤더 생성(`ffi_header`),
 chunk 크기 측정(`chunk_bench`), migration fixture runner(`migration_fixtures`), storage fixture 검사

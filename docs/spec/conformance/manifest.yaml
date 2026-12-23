@@ -1,10 +1,10 @@
-schema_version: "1"
+schema_version: "2"
 name: stellar-format-golden-corpus
 license:
   status: undecided
   note: "저장소에 라이선스가 없고 corpus 라이선스는 정하지 않았습니다. 공개 전에 product owner 결정이 필요합니다."
 content: synthetic
-baseline_commit: "7b98892"
+baseline_commit: "58976e0"
 entries:
   -
     id: chunk-file-golden
@@ -776,6 +776,508 @@ entries:
     description: "stellar-lock-resolved 첫 entry의 requested 없음"
     origin: generated
     sha256: "sha256:7c8cdcbbdf41ad75261230b409ff5df1717c70d0647f12d307923729afff9c85"
+  -
+    id: text-source-full
+    file: "text-source/full"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "text-source-v4.md 다중 파일 원본, 식 문장(schema 5), asset catalog; ADR-0131 결정 1·2·3"
+    description: "모든 파일 종류(문서·View·catalog·컴포넌트 정의·interface·리터럴·계산 token·추가 root 문서)를 담은 공식 encoder 출력. interface·token·추가 문서 목록 파일은 source_v4 golden(interface-v5, tokens-v5, documents-v4)과 같은 bytes"
+    origin: generated
+    sha256: "sha256:316db7a62e6eef4f9eeff4ef49622690161b34b9d1a8c64b8d31159b5d0518b4"
+  -
+    id: text-source-view
+    file: "text-source/view"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "text-source-v4.md node, Frame, 도형, Path, Text, Image, 컴포넌트 인스턴스, modifier"
+    description: "모든 node 종류와 여러 modifier를 담은 View 하나의 공식 encoder 출력"
+    origin: generated
+    sha256: "sha256:adac29d6423b219d7c756dec380f4188aba4c0888ceee90a019bf819edd1a4fb"
+  -
+    id: text-source-hand-split
+    file: "text-source/hand-split"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "false"
+    spec: "text-source-v4.md 참조와 읽기(reader는 배치 규칙을 검사하지 않음)"
+    description: "root Frame의 자식 Path·Image를 손으로 묶음 파일(stellar-part)로 옮기고 View 파일에서 $ref로 참조. 다시 쓰면 View 파일 하나로 합침"
+    origin: generated
+    sha256: "sha256:ff92e1549ef439d4751ecabee05438ae7667dc9d4e1bb575b0f1192a5bce96d2"
+  -
+    id: text-source-frame-initials-omitted
+    file: "text-source/frame-initials-omitted"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "false"
+    spec: "text-source-v4.md Frame(생략 규칙), ADR-0086 결정 6"
+    description: "root Frame의 테두리 열두 줄과 layout-mode 줄을 지움. CSS 초기값(테두리 없음, layout-mode none)으로 읽고 다시 쓰면 그 줄을 씀"
+    origin: generated
+    sha256: "sha256:cbde1dc58a1d34556541d2edab73d663655971c17ba7121214fdc7c551fbe2aa"
+  -
+    id: text-source-keys-reordered
+    file: "text-source/keys-reordered"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "false"
+    spec: "text-source-v4.md 공통 규칙(mapping 키 순서), ADR-0149 결정 4"
+    description: "root node의 id·parent 줄과 payload의 width·height 줄 순서를 바꿈. 같은 의미로 읽고 다시 쓰면 registry 순서"
+    origin: generated
+    sha256: "sha256:be06fce3b8c1d3527bbf34c0da97f71a77dd055207d237e014705fe5373b690a"
+  -
+    id: text-source-hand-formatting
+    file: "text-source/hand-formatting"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "false"
+    spec: "text-source-v4.md 저장(제한 loader로 같은 값), 형식 명세 §14"
+    description: "주석 줄·줄 끝 주석과 작은따옴표 문자열. 값은 같고 다시 쓰면 canonical 표기"
+    origin: generated
+    sha256: "sha256:6f318f0ab3bd4c7303e59fcc7df40d5e99ec879933dd3f3f654cdf260f495960"
+  -
+    id: text-source-bom
+    file: "text-source/bom"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "false"
+    spec: "stellar-format.md §14.1, ADR-0149 결정 1"
+    description: "View 파일 맨 앞 BOM 하나. 인코딩 표시로 건너뛰고 다시 쓰면 BOM이 없음"
+    origin: generated
+    sha256: "sha256:2abcd3ee30d8078f8bd86a2eac4dcfcb21aa07bfda542cfef33073cfb8d26234"
+  -
+    id: text-source-style-defaults-excluded
+    file: "text-source/style-defaults-excluded"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "text-source-v4.md 다중 파일 원본(style-defaults/ 제외), ADR-0082 결정 3·4"
+    description: "style-defaults/ 아래 파일은 원본 집합에서 빠짐(크기 한도에는 셈). 그 파일 내용은 텍스트 원본 형식이 아님"
+    origin: generated
+    sha256: "sha256:e66965a61a2c5cdc58e821624cedec20d4c9e4bef04cd1d78560e3d91d3cba8a"
+  -
+    id: text-source-apple-double-skipped
+    file: "text-source/apple-double-skipped"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "text-source-v4.md 그 밖의 규칙(AppleDouble), ADR-0149 결정 7"
+    description: "이름이 ._로 시작하고 AppleDouble 머리(00 05 16 07)로 시작하는 파일은 원본이 아니라 건너뜀. 그 파일은 macOS 압축 도구가 메타데이터로 다루므로 generate 지시로 만듦"
+    origin: generated
+    sha256: "sha256:adac29d6423b219d7c756dec380f4188aba4c0888ceee90a019bf819edd1a4fb"
+    generate:
+      - "bytes pages/page/._view.stellar.yaml 0005160700020000000000000000000000000000000000000000000000000000"
+  -
+    id: text-source-schema-4-hex
+    file: "text-source/schema-4-hex"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "false"
+    spec: "text-source-v4.md 식 문장(schema 5), ADR-0161 결정 4"
+    description: "full의 interface·token 파일을 ADR-0161 전 schema 4 표기(식 AST hex)로 바꿈(source_v4 golden interface-v4, tokens-v4). 같은 의미로 읽고 다시 쓰면 schema 5 식 문장"
+    origin: generated
+    sha256: "sha256:d95a8a76b942f86a85e4231a457bcfae27635fcc22701692e39056abd5f87b38"
+  -
+    id: text-source-unknown-node-key
+    file: "text-source/unknown-node-key"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@pages/page/view.stellar.yaml:18:7"
+    spec: "text-source-v4.md 공통 규칙(모르는 키), 읽기 오류와 위치"
+    description: "root Frame payload의 clipping 키를 모르는 이름으로 바꿈"
+    origin: generated
+    sha256: "sha256:c7a0f5cb5c7808ed0effc36a82419dbeb32bbdf2c69326aa12fa76f8ba35b7f6"
+  -
+    id: text-source-unknown-file-key
+    file: "text-source/unknown-file-key"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@pages/page/view.stellar.yaml:146:1"
+    spec: "text-source-v4.md 공통 규칙(모르는 키), 읽기 오류와 위치(View 파일의 모르는 키는 그 키)"
+    description: "View 파일 최상위에 모르는 키 future를 더함"
+    origin: generated
+    sha256: "sha256:e7412b794bcf747320416bdb07a95bc59220e323938836f5d225bf819e44f0d7"
+  -
+    id: text-source-length-trailing-zero
+    file: "text-source/length-trailing-zero"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md 값 문법·Frame, 읽기 오류와 위치(node 항목의 -)"
+    description: "width를 1440.0px로 씀(같은 값의 다른 표기)"
+    origin: generated
+    sha256: "sha256:15247018f4ae320ff1c2ac3c4e9566860f6edda38198fb312e08738aad3cdc6e"
+  -
+    id: text-source-length-without-unit
+    file: "text-source/length-without-unit"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md 값 문법·Frame, 읽기 오류와 위치(node 항목의 -)"
+    description: "width의 단위를 뺌"
+    origin: generated
+    sha256: "sha256:082e66430f7e62f9911e5c8835ef0c6fcc148c91b1d6dbe47a905cc6b426aa27"
+  -
+    id: text-source-color-srgb-function
+    file: "text-source/color-srgb-function"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md 값 문법·Frame, 읽기 오류와 위치(node 항목의 -)"
+    description: "8비트 정확 sRGB를 color(srgb …)로 씀"
+    origin: generated
+    sha256: "sha256:479d255f53e13d1c22fbe0a099e2be9eb54107c8fe05655d9a077fc29a7a0237"
+  -
+    id: text-source-color-uppercase
+    file: "text-source/color-uppercase"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md 값 문법·Frame, 읽기 오류와 위치(node 항목의 -)"
+    description: "hex 색 대문자"
+    origin: generated
+    sha256: "sha256:caad32cc192f343a8bfec8fedb6d307eae1bf1438d17fc65ecef084bb9dc3e7d"
+  -
+    id: text-source-color-short
+    file: "text-source/color-short"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md 값 문법·Frame, 읽기 오류와 위치(node 항목의 -)"
+    description: "hex 색 세 자리"
+    origin: generated
+    sha256: "sha256:b755a8e3c5a0fd9132cf3976fbea4def12ff5a9aae4c33c5c206eed6396fee68"
+  -
+    id: text-source-color-name
+    file: "text-source/color-name"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md 값 문법·Frame, 읽기 오류와 위치(node 항목의 -)"
+    description: "색 이름"
+    origin: generated
+    sha256: "sha256:cdacb2edb330f025de31eb62921be1a5e2230ef282497a1ed6774162cf013b18"
+  -
+    id: text-source-missing-width
+    file: "text-source/missing-width"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md 값 문법·Frame, 읽기 오류와 위치(node 항목의 -)"
+    description: "root Frame의 width 줄을 지움(생략할 수 없는 키)"
+    origin: generated
+    sha256: "sha256:175dc28c8b19862bcfb6fc9e8f4cb07ed70597d9e869669266ab19887e6e0c2d"
+  -
+    id: text-source-border-style-dashed
+    file: "text-source/border-style-dashed"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md Frame(테두리), 읽기 오류와 위치(node 항목의 -)"
+    description: "모델에 없는 테두리 style 값"
+    origin: generated
+    sha256: "sha256:74f1d12dc9440a7c8c9db7e7eb43cf26fc4f8980d13c6a298f22af44b1735fdc"
+  -
+    id: text-source-border-sides-differ
+    file: "text-source/border-sides-differ"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@pages/page/view.stellar.yaml:8:3"
+    spec: "text-source-v4.md Frame(테두리), 읽기 오류와 위치(node 항목의 -)"
+    description: "변마다 다른 테두리 두께(모델이 표현하지 않음)"
+    origin: generated
+    sha256: "sha256:30edd2b1d1f6767aaf32ccbb3059157af2817318fa10aa62ce8d1df5df18bca1"
+  -
+    id: text-source-modifier-order-out-of-order
+    file: "text-source/modifier-order-out-of-order"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:40:3"
+    spec: "text-source-v4.md 공통 규칙(modifier 목록은 modifier-order 순서), 읽기 오류와 위치"
+    description: "fill modifier의 modifier-order를 d0으로 바꿔 shadow(80)·clip(c0)보다 뒤가 됨"
+    origin: generated
+    sha256: "sha256:d6626ab8606ab2325117a0c03cdbefe9d5f38ca14d496016d6cfdf860c5dafb2"
+  -
+    id: text-source-schema-version-3
+    file: "text-source/schema-version-3"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@pages/page/view.stellar.yaml:2:1"
+    spec: "text-source-v4.md 공통 규칙(모르는 버전), 읽기 오류와 위치(View 파일 키)"
+    description: "View 파일 schema_version을 같은 번호를 쓰던 옛 문법 버전 3으로 바꿈"
+    origin: generated
+    sha256: "sha256:c0c690249d0cca644adcb4b20ac871bc4dc15dfcaf3b4d897dd78420db76f37f"
+  -
+    id: text-source-schema-version-6
+    file: "text-source/schema-version-6"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@pages/page/view.stellar.yaml:2:1"
+    spec: "text-source-v4.md 공통 규칙(모르는 버전), 읽기 오류와 위치(View 파일 키)"
+    description: "View 파일 schema_version을 모르는 버전 6으로 바꿈"
+    origin: generated
+    sha256: "sha256:e08b201197d4e40745a6cef38431d55474efcc87d8df555e7b70e4dcd8368f6b"
+  -
+    id: text-source-old-border-key
+    file: "text-source/old-border-key"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@pages/page/view.stellar.yaml:20:7"
+    spec: "text-source-v4.md Frame(registry 이름), 읽기 오류와 위치"
+    description: "registry 이름이 아닌 옛 묶음 키 border-width"
+    origin: generated
+    sha256: "sha256:85b1248e6b45d87883bd98fc9f2781113711fd9216ce37e3a1a050e5169de9c6"
+  -
+    id: text-source-unknown-node-kind
+    file: "text-source/unknown-node-kind"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@pages/page/view.stellar.yaml:40:3"
+    spec: "text-source-v4.md node(kind), 읽기 오류와 위치"
+    description: "모르는 node 종류 star"
+    origin: generated
+    sha256: "sha256:d014aa718053c1e20945467d68676af399be6c7092f1e25e31546435fcb43a7d"
+  -
+    id: text-source-duplicate-key
+    file: "text-source/duplicate-key"
+    target: text-source
+    validity: invalid
+    expect: "error:yaml-syntax@pages/page/view.stellar.yaml:13:5"
+    spec: "stellar-format.md §14.2, text-source-v4.md 읽기 오류와 위치"
+    description: "root node에 visible 키가 두 번"
+    origin: generated
+    sha256: "sha256:b5eb6428afb23e174611a5e9b4f1600c1589053b2262a277382bca334a7a5f0d"
+  -
+    id: text-source-merge-conflict
+    file: "text-source/merge-conflict"
+    target: text-source
+    validity: invalid
+    expect: "error:merge-conflict@pages/page/view.stellar.yaml:33:1"
+    spec: "text-source-v4.md 읽기 오류와 위치(남은 Git 병합 충돌 표시), ADR-0149 결정 6"
+    description: "width 줄에 Git 병합 충돌 표시가 남음"
+    origin: generated
+    sha256: "sha256:1abebf13216fbe845dfaae344f23913711c015afbb5db7b50846f4cc106453ae"
+  -
+    id: text-source-not-utf8
+    file: "text-source/not-utf8"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:83:20"
+    spec: "text-source-v4.md 읽기 오류와 위치(UTF-8이 아님)"
+    description: "Text node 표시 이름 안에 UTF-8이 아닌 byte ff"
+    origin: generated
+    sha256: "sha256:c445edd255b6a1915316085d92d14c4c4bee3e625502efaf65d38eef4eb8d1d2"
+  -
+    id: text-source-unknown-path
+    file: "text-source/unknown-path"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@misc/extra.stellar.yaml"
+    spec: "text-source-v4.md 참조와 읽기(모르는 경로)"
+    description: "어느 파일 종류의 자리도 아닌 경로의 .stellar.yaml 파일"
+    origin: generated
+    sha256: "sha256:889e0b89bc41431adee7abe8153ed3ff860cfe20654bafab1041665b83981a3d"
+  -
+    id: text-source-apple-double-name-only
+    file: "text-source/apple-double-name-only"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/._x.stellar.yaml"
+    spec: "text-source-v4.md 그 밖의 규칙(AppleDouble), ADR-0149 결정 7"
+    description: "이름만 ._로 시작하는 보통 텍스트는 원본으로 읽어 참조하지 않은 파일(generate 지시로 만듦)"
+    origin: generated
+    sha256: "sha256:adac29d6423b219d7c756dec380f4188aba4c0888ceee90a019bf819edd1a4fb"
+    generate:
+      - "bytes pages/page/._x.stellar.yaml 23204170706c65446f75626c6520eba8b8eba6aceab08020ec9786eb8a9420ebb3b4ed86b520ed858dec8aa4ed8ab80a"
+  -
+    id: text-source-missing-document-file
+    file: "text-source/missing-document-file"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@document.stellar.yaml"
+    spec: "text-source-v4.md 다중 파일 원본(document.stellar.yaml), ADR-0152 결정 4"
+    description: "document.stellar.yaml 없이 View·catalog 파일만 있음"
+    origin: generated
+    sha256: "sha256:2f824705323cd21262bd58d31edbbbc7ed679fc7c6896f5226beb418ac57b7de"
+  -
+    id: text-source-symlink
+    file: "text-source/symlink"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/link.stellar.yaml"
+    spec: "text-source-v4.md 참조와 읽기(symlink)"
+    description: "View 폴더에 같은 폴더의 View 파일을 가리키는 symlink(generate 지시)"
+    origin: generated
+    sha256: "sha256:adac29d6423b219d7c756dec380f4188aba4c0888ceee90a019bf819edd1a4fb"
+    generate:
+      - "symlink pages/page/link.stellar.yaml view.stellar.yaml"
+  -
+    id: text-source-file-too-large
+    file: "text-source/file-too-large"
+    target: text-source
+    validity: invalid
+    expect: "error:file-too-large@style-defaults/z00000.stellar.yaml"
+    spec: "text-source-v4.md 크기 한도(파일 하나 1 MiB), stellar-format-security.md §4.1"
+    description: "style-defaults/에 1,048,577 bytes 파일 하나(generate 지시, 0x00)"
+    origin: generated
+    sha256: "sha256:adac29d6423b219d7c756dec380f4188aba4c0888ceee90a019bf819edd1a4fb"
+    generate:
+      - "zeros style-defaults 1 1048577"
+  -
+    id: text-source-total-too-large
+    file: "text-source/total-too-large"
+    target: text-source
+    validity: invalid
+    expect: "error:file-too-large@style-defaults/z00511.stellar.yaml"
+    spec: "text-source-v4.md 크기 한도(전체 512 MiB), ADR-0148"
+    description: "style-defaults/에 1 MiB 파일 512개(generate 지시, 0x00). 바탕 파일과 합쳐 512 MiB를 넘는 첫 파일"
+    origin: generated
+    sha256: "sha256:adac29d6423b219d7c756dec380f4188aba4c0888ceee90a019bf819edd1a4fb"
+    generate:
+      - "zeros style-defaults 512 1048576"
+  -
+    id: text-source-component-bytes-too-large
+    file: "text-source/component-bytes-too-large"
+    target: text-source
+    validity: invalid
+    expect: "error:file-too-large@components/z00064.stellar.yaml"
+    spec: "text-source-v4.md 크기 한도(컴포넌트 몫 64 MiB), ADR-0148 결정 4"
+    description: "components/ 바로 아래 1 MiB 파일 65개(generate 지시, 0x00). 64 MiB를 넘는 첫 파일"
+    origin: generated
+    sha256: "sha256:adac29d6423b219d7c756dec380f4188aba4c0888ceee90a019bf819edd1a4fb"
+    generate:
+      - "zeros components 65 1048576"
+  -
+    id: text-source-ref-unreferenced
+    file: "text-source/ref-unreferenced"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view/n10.part-000000000000.stellar.yaml"
+    spec: "text-source-v4.md 참조와 읽기(참조하지 않은 파일)"
+    description: "hand-split에서 View 파일의 $ref 항목을 지움"
+    origin: generated
+    sha256: "sha256:6ee84534fe9d49fd2d614b1ff0bda6e74ca1d5421f13053c8f2c55de0f6339fb"
+  -
+    id: text-source-ref-twice
+    file: "text-source/ref-twice"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:116:3"
+    spec: "text-source-v4.md 참조와 읽기(두 번 참조)"
+    description: "hand-split에서 같은 묶음 파일을 $ref 두 번"
+    origin: generated
+    sha256: "sha256:68100ef8f41494d3f439da79d4257772f062aab52340be0f29bc4112cce1e8d9"
+  -
+    id: text-source-ref-missing-target
+    file: "text-source/ref-missing-target"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:114:3"
+    spec: "text-source-v4.md 참조와 읽기(없는 파일)"
+    description: "hand-split에서 묶음 파일을 지우고 $ref만 남김"
+    origin: generated
+    sha256: "sha256:3e235fef158a85c018772e98fd083025f105cd3eef0034ee7c912cf2c58bc3b9"
+  -
+    id: text-source-ref-upward
+    file: "text-source/ref-upward"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:114:3"
+    spec: "text-source-v4.md 참조와 읽기($ref는 아래쪽 상대 경로)"
+    description: "hand-split의 묶음 파일을 다른 폴더로 옮기고 $ref를 ../로 씀"
+    origin: generated
+    sha256: "sha256:42720b2f3be9fee7b1c1a0585dcae388229d83483dc63efe0f8cd2d5be781390"
+  -
+    id: text-source-part-empty
+    file: "text-source/part-empty"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view/n10.part-000000000000.stellar.yaml:4:1"
+    spec: "text-source-v4.md 참조와 읽기(빈 묶음 없음)"
+    description: "자식이 하나도 없는 묶음 파일을 View 파일에서 참조"
+    origin: generated
+    sha256: "sha256:900f1d94308c6791038444caeaef9408462bcf8f975abe6dda730086a9c580f9"
+  -
+    id: text-source-interface-unknown-field
+    file: "text-source/interface-unknown-field"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@interfaces/Toggle-dd7bb959fb32.stellar.yaml:8:5"
+    spec: "ADR-0131 결정 1, text-source-v4.md 읽기 오류와 위치"
+    description: "interface Property의 visibility 키를 모르는 이름으로 바꿈"
+    origin: generated
+    sha256: "sha256:9ead1ca2ba4d2e5e00f1802e5394825716c749142bb9a2a7e377c178e44bc540"
+  -
+    id: text-source-interface-unknown-trigger
+    file: "text-source/interface-unknown-trigger"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@interfaces/Toggle-dd7bb959fb32.stellar.yaml"
+    spec: "ADR-0131 결정 1"
+    description: "transition trigger의 모르는 event 종류"
+    origin: generated
+    sha256: "sha256:b3546792c207b1d240a52b4552d6df0376e39a28b5749998f63628e9af6051c9"
+  -
+    id: text-source-interface-wrong-format
+    file: "text-source/interface-wrong-format"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@interfaces/Toggle-dd7bb959fb32.stellar.yaml"
+    spec: "ADR-0131 결정 1"
+    description: "interface 파일의 format을 컴포넌트 정의 형식으로 바꿈"
+    origin: generated
+    sha256: "sha256:a52d72a9c8ff8e1154d816cf6251bbbe90b4a7ce501fd4a4cbada3ff9c426131"
+  -
+    id: text-source-interface-name-mismatch
+    file: "text-source/interface-name-mismatch"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@interfaces/Other-000000000000.stellar.yaml"
+    spec: "ADR-0131 결정 1(interface 파일 이름은 정의 파일과 같음)"
+    description: "interface 파일 이름을 정의 파일과 다르게 바꿈"
+    origin: generated
+    sha256: "sha256:13fb06d737adc509229de3feec26ccaca7f47c813b1def669ba4f37a40723cd5"
+  -
+    id: text-source-tokens-formula-in-schema-4
+    file: "text-source/tokens-formula-in-schema-4"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@tokens/brand.stellar.yaml"
+    spec: "text-source-v4.md 식 문장(schema 5)"
+    description: "식 문장이 있는 token 파일을 schema 4로 씀"
+    origin: generated
+    sha256: "sha256:4d4b50e6c7cf6dbcf6015ac448cdf5219da4ad1be57d760bf36ea8006ab25a2c"
+  -
+    id: text-source-tokens-hex-in-schema-5
+    file: "text-source/tokens-hex-in-schema-5"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@tokens/brand.stellar.yaml"
+    spec: "text-source-v4.md 식 문장(schema 5)"
+    description: "옛 hex 표기(ast) token 파일을 schema 5로 씀"
+    origin: generated
+    sha256: "sha256:1c18abc95fbe43fa3eae209a48992e63b24ce2b6459ae39ecf67b013a5f0259f"
+  -
+    id: text-source-documents-missing-folder
+    file: "text-source/documents-missing-folder"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@documents/document-c51864b02eac/document.stellar.yaml"
+    spec: "ADR-0131 결정 3"
+    description: "documents.stellar.yaml이 가리키는 추가 root 문서 폴더가 없음"
+    origin: generated
+    sha256: "sha256:531596d8c1f172da247e826cc7ea9ec10dcde9e39f1d9d2c9648926b02faf4a3"
 excluded:
   -
     source: "crates/storage/tests/fuzz_corpus/chunk_canonical/stream_all_ops.hex"
@@ -803,3 +1305,15 @@ related_fixtures:
     path: "docs/fixtures/storage/canonical-primitives.yaml"
     check: "cargo xtask validate-storage-fixtures"
     spec: "stellar-format.md §3"
+  -
+    path: "crates/project/tests/text_project_layout.rs"
+    check: "cargo test -p stellar-project --test text_project_layout"
+    spec: "text-source-v4.md 크기 한도(파일 수 32,768개, 컴포넌트 몫 4,096개), stellar-format-security.md §4.1"
+  -
+    path: "crates/project/tests/text_source_spec_keys.rs"
+    check: "cargo test -p stellar-project --test text_source_spec_keys"
+    spec: "text-source-v4.md 키 표"
+  -
+    path: "crates/project/src/document_io/source_v4/golden"
+    check: "cargo test -p stellar-project --lib source_v4 (corpus 대조: cargo test -p xtask --lib text_source_corpus_matches_unit_goldens)"
+    spec: "text-source-v4.md 다중 파일 원본, ADR-0131 결정 5"

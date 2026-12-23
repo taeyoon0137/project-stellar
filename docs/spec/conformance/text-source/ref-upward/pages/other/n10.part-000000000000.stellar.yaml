@@ -1,0 +1,36 @@
+format: stellar-part
+schema_version: "4"
+parent: "00000000-000a-7000-8000-00000000000a"
+nodes:
+  -
+    id: "00000000-000d-7000-8000-00000000000d"
+    parent: "00000000-000a-7000-8000-00000000000a"
+    order_key: "60"
+    visible: "true"
+    locked: "false"
+    display_name: n13
+    kind: path
+    payload:
+      fill-rule: evenodd
+      commands:
+        - "M 00000000-003c-7000-8000-00000000003c 0 0"
+        - "C 00000000-003e-7000-8000-00000000003e 00000000-003f-7000-8000-00000000003f 00000000-003d-7000-8000-00000000003d 1 2 3 4 5 6"
+        - Z
+    modifiers: []
+  -
+    id: "00000000-000e-7000-8000-00000000000e"
+    parent: "00000000-000a-7000-8000-00000000000a"
+    order_key: "70"
+    visible: "true"
+    locked: "false"
+    display_name: n14
+    kind: image
+    payload:
+      image-asset: "00000000-0050-7000-8000-000000000050"
+      width: "64px"
+      height: "48px"
+      object-fit: contain
+      image-rendering: auto
+      image-crop: "0 0 1 1"
+      image-color-space: none
+    modifiers: []

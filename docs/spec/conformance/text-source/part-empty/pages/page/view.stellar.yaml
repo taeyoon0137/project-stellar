@@ -1,0 +1,147 @@
+format: stellar-view
+schema_version: "4"
+view:
+  id: "00000000-0003-7000-8000-000000000003"
+  display_name: View
+  root_frame: "00000000-000a-7000-8000-00000000000a"
+nodes:
+  -
+    id: "00000000-000a-7000-8000-00000000000a"
+    parent: none
+    order_key: "80"
+    visible: "true"
+    locked: "false"
+    display_name: n10
+    kind: frame
+    payload:
+      transform: "matrix(1, 0, 0, 1, 12.5, -4)"
+      clipping: frame-bounds
+      background-color: "color(display-p3 0.25 0.5 1 / 0.75)"
+      border-top-width: "1.5px"
+      border-top-style: solid
+      border-top-color: "#ff0000"
+      border-right-width: "1.5px"
+      border-right-style: solid
+      border-right-color: "#ff0000"
+      border-bottom-width: "1.5px"
+      border-bottom-style: solid
+      border-bottom-color: "#ff0000"
+      border-left-width: "1.5px"
+      border-left-style: solid
+      border-left-color: "#ff0000"
+      layout-mode: none
+      width: "1440px"
+      height: "900.5px"
+      border-top-left-radius: "1px"
+      border-top-right-radius: "2px"
+      border-bottom-right-radius: "3px"
+      border-bottom-left-radius: "4px"
+    modifiers: []
+  -
+    id: "00000000-000b-7000-8000-00000000000b"
+    parent: "00000000-000a-7000-8000-00000000000a"
+    order_key: "40"
+    visible: "true"
+    locked: "false"
+    display_name: n11
+    kind: rectangle
+    payload:
+      width: "10px"
+      height: "20px"
+      border-top-left-radius: "0px"
+      border-top-right-radius: "0px"
+      border-bottom-right-radius: "0px"
+      border-bottom-left-radius: "0px"
+    modifiers:
+      -
+        id: "00000000-0014-7000-8000-000000000014"
+        kind: fill
+        enabled: "true"
+        modifier-order: "40"
+        fill: "#ff0000"
+      -
+        id: "00000000-0015-7000-8000-000000000015"
+        kind: shadow
+        enabled: "false"
+        modifier-order: "80"
+        shadow-color: "color(display-p3 0.25 0.5 1 / 0.75)"
+        shadow-blur: "4.5px"
+        shadow-offset-x: "2px"
+        shadow-offset-y: "-3px"
+      -
+        id: "00000000-0016-7000-8000-000000000016"
+        kind: clip
+        enabled: "true"
+        modifier-order: c0
+        clip-path: "00000000-000d-7000-8000-00000000000d"
+  -
+    id: "00000000-000c-7000-8000-00000000000c"
+    parent: "00000000-000a-7000-8000-00000000000a"
+    order_key: "50"
+    visible: "true"
+    locked: "false"
+    display_name: n12
+    kind: text
+    payload:
+      content: "Hi\n둘"
+      paragraphs:
+        - "0"
+        - "1"
+      style-runs:
+        - "0 2 0"
+    modifiers: []
+  -
+    id: "00000000-000d-7000-8000-00000000000d"
+    parent: "00000000-000a-7000-8000-00000000000a"
+    order_key: "60"
+    visible: "true"
+    locked: "false"
+    display_name: n13
+    kind: path
+    payload:
+      fill-rule: evenodd
+      commands:
+        - "M 00000000-003c-7000-8000-00000000003c 0 0"
+        - "C 00000000-003e-7000-8000-00000000003e 00000000-003f-7000-8000-00000000003f 00000000-003d-7000-8000-00000000003d 1 2 3 4 5 6"
+        - Z
+    modifiers: []
+  -
+    id: "00000000-000e-7000-8000-00000000000e"
+    parent: "00000000-000a-7000-8000-00000000000a"
+    order_key: "70"
+    visible: "true"
+    locked: "false"
+    display_name: n14
+    kind: image
+    payload:
+      image-asset: "00000000-0050-7000-8000-000000000050"
+      width: "64px"
+      height: "48px"
+      object-fit: contain
+      image-rendering: auto
+      image-crop: "0 0 1 1"
+      image-color-space: none
+    modifiers: []
+  -
+    id: "00000000-000f-7000-8000-00000000000f"
+    parent: "00000000-000a-7000-8000-00000000000a"
+    order_key: "78"
+    visible: "true"
+    locked: "false"
+    display_name: n15
+    kind: component-instance
+    payload:
+      component: "00000000-005a-7000-8000-00000000005a"
+      property-overrides:
+        -
+          path: none
+          property: "00000000-005b-7000-8000-00000000005b"
+          type: boolean
+          value: "true"
+      slot-overrides:
+        -
+          slot: "00000000-005c-7000-8000-00000000005c"
+          content: "00000000-005d-7000-8000-00000000005d"
+    modifiers: []
+  -
+    "$ref": "view/n10.part-000000000000.stellar.yaml"

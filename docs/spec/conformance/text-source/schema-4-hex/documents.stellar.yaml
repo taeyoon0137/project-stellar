@@ -1,0 +1,4 @@
+format: stellar-documents
+schema_version: "4"
+documents:
+  - "documents/document-c51864b02eac/document.stellar.yaml"

@@ -200,3 +200,12 @@ Accepted (2026-11-23). 엔진 lane `text-source-codec`(V.10.3·V.10.4·IX.11.21�
    [ADR-0161](ADR-0161-expression-formula-text-and-readable-semantics.md) 결정 4가 바꿉니다. 식 문장이 있는 token set·
    Context·컴포넌트 interface 파일과 Variant 목록·새 값 리터럴이 있는 View 파일(다중 파일·단일 View)은 `"5"`이고, 새 표기가
    없는 파일은 그대로 `"4"`입니다. `"4"` 파일의 옛 hex 표기도 계속 읽습니다.
+
+## 개정(2026-12-01, spec-conformance: 전환 뒤 registry 이름)
+
+1. 결정 2의 "registry 이름이 공개 포맷 동결(V.10.7 전환) 전에 바뀌면 v4 파일 키도 바뀝니다"는 전환 전 규칙입니다. 전환
+   ([ADR-0088](ADR-0088-text-source-default-and-chunk-cache.md)) 뒤에는 같은 결정의 "같은 번호를 재정의하지 않습니다"가 그대로
+   적용되어, registry 이름을 바꾸어 파일 키가 바뀌는 변경은 텍스트 원본 schema 변경입니다. 새 schema 번호로 쓰고 옛 번호 파일의
+   키도 계속 읽습니다([ADR-0171](ADR-0171-text-source-conformance-corpus-and-spec-alignment.md) 결정 5).
+2. 텍스트 원본 명세의 키 표와 시험(`crates/project/tests/text_source_spec_keys.rs`)이 registry 이름·순서와 writer 출력을 대조하므로,
+   registry 이름 변경은 이 시험을 통해 드러납니다.

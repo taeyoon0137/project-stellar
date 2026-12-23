@@ -1,0 +1,2 @@
+# 기본값 세트 파일. 텍스트 원본 codec이 해석하지 않는 프로젝트 설정입니다.
+not: [a, text-source, file]

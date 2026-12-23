@@ -2,8 +2,8 @@
 
 - 문서 종류: 규범(normative) 명세와 현재 구현 기록. 구현된 규칙을 코드에서 옮겨 적었습니다.
 - WBS: XXVIII.1.3
-- 기준 commit: `24728e3` 위의 구현(§2.5의 Text style 표는 `d966736`, §3.2·§3.5~§3.7과 §6은
-  `e4ba248` 구현에 맞춰 갱신). 이 문서의 모든 규칙은
+- 기준 commit: `24728e3` 위의 구현(§2.5의 Text style 표는 `d966736`, §1·§2.8·§7.4\~§7.6은 `58976e0`, §3.2·§3.5\~§3.7과
+  §6은 `e4ba248` 구현에 맞춰 갱신). 이 문서의 모든 규칙은
   근거로 적은 crate·module과 일치해야 합니다. 코드와 이 문서가 다르면 이 문서가 틀린 것이며, 문서를 고칩니다.
 - 공개 상태: 내부 명세입니다. 기술 아키텍처 §35의 공개 전 조건은 아직 충족되지 않았습니다.
 - 관련 문서: 저장 형식(chunk envelope·manifest·DocumentManifest·ViewTree 바깥 틀)은
@@ -45,8 +45,8 @@
 - node payload 종류별 내부 bytes(Frame·Shape·Path·Text·Image). 각 payload의 encoder·decoder가 정합니다
   (`document::frame`, `document::shape`, `document::path`, `document::text`, `document::image`). 이
   문서는 payload를 감싸는 node 레코드와 종류 분기(§2.3)만 정합니다.
-- 컴포넌트 library·token·asset record·expression AST·View Variant의 저장 형식. 기준 commit의 chunk model은
-  이들을 저장하지 않습니다(§2.8).
+- 컴포넌트 library·token·asset record·Component Context·expression AST·View 변수·Variant·Binding의 bytes 형식. 어디에
+  저장되는지는 §2.8에 있고, 텍스트 원본 표기는 [`text-source-v4.md`](text-source-v4.md)에 있습니다.
 - Semantic Status 분류(HEAD→Index Staged, Index→WorkingTree Unstaged), 선택 Staging, conflict 해결의 상세
   규칙. 구현되어 있으며 §7.6이 구현 위치를 적습니다.
 - 성능 정책. 포맷 규칙이 아닙니다.
@@ -310,19 +310,29 @@ entry = id:raw16 ‖ key_len:u32 LE ‖ key[key_len] ‖ kind:u16 LE ‖ enabled
 6. stack 소유 node 존재·유일, 빈 stack 레코드 금지, Fragment의 modifier 금지, modifier 참조 cycle 금지.
 7. node depth ≤ `MAX_NODE_DEPTH` = 64(View root = 0).
 
-### 2.8 저장되지 않는 의미 객체
+### 2.8 문서 레코드 밖 의미 객체의 저장 위치
 
-**현재 구현**: project crate의 문서 chunk model은 kind `document-manifest`와 `view-tree`만 씁니다
-(`project::document_io::serialize`). 다음은 메모리 모델·encoder가 있어도 프로젝트 파일에 저장되지 않습니다.
+프로젝트의 Git 원본은 텍스트 원본(`design/**/*.stellar.yaml`, [`text-source-v4.md`](text-source-v4.md))이고 chunk generation은
+원본에서 다시 만들 수 있는 로컬 cache입니다(형식 명세 §2, ADR-0088·ADR-0122). 문서 chunk model(형식 명세 §9.3)은
+DocumentManifest·ViewTree·subtree·context-set chunk를 씁니다. 다음 의미 객체는 문서 node 레코드(§2.2) 밖에 있거나 그 안의
+payload이며, 아래 자리에 저장됩니다.
 
-| 객체 | 메모리·인코딩 근거 | 형식 명세 kind |
-|---|---|---|
-| 컴포넌트 library(정의, 정의 tree, Slot) | `document::component::definition::ComponentLibrary::encode` | `component-library`(등록만 됨) |
-| ComponentInstance node | `document::component::instance::ComponentInstancePayload::encode` | §2.3의 tag 7 payload |
-| token | `bindings::token`의 메모리 모델(`TokenSet`, `TokenDefinition`) | `token-set`(등록만 됨) |
-| asset record | `assets::record`(형식 명세 §15) | `asset-metadata`(PNG 배치가 AssetId별 schema 1 record를 저장) |
-| expression AST | `expressions::codec`(AST canonical bytes) | 없음 |
-| View Variant override | `document::component::variant_override::VariantOverrideSet::encode` | 없음 |
+| 객체 | 메모리·인코딩 근거 | Git 원본(텍스트 원본) | 로컬 cache(chunk) |
+|---|---|---|---|
+| 컴포넌트 library(정의, 정의 tree, Slot, Property·상태 머신) | `document::component::definition::ComponentLibrary::encode` | `design/components/`(정의·tree)와 `design/interfaces/`(Property·Slot·상태 머신, ADR-0131 결정 1) | `component-library` chunk 0\~1개 |
+| ComponentInstance node | §2.3의 tag 7 payload | node 항목 `kind: component-instance` | subtree의 node 레코드 |
+| token set(리터럴·계산 token) | `project::document_io::source_v4::token::TokenSetSource`(bindings `TokenSet`과의 변환은 bindings 계층) | `design/tokens/` | 없음(`token-set` kind는 등록만 됨) |
+| asset record | `assets::record`(형식 명세 §15) | `design/assets/catalog.stellar.yaml`(이미지 record, 등록 글꼴 record) | 이미지 record는 `asset-metadata` chunk(AssetId별 schema 1 record), 등록 글꼴 record는 문서 정의의 Text style 표(§2.5.1 `font`) |
+| Component Context | `document::context::set::ContextSet` | `design/context.stellar.yaml`(ADR-0099 결정 2) | `context-set` chunk(형식 명세 §9.2·§9.3) |
+| Frame 가이드·레이아웃 그리드 | `document::guides` | node 항목 `guides`(ADR-0126) | 그 node가 든 subtree의 확장 절 |
+| View 변수·Variant override | `document::view_variant`, `document::component::variant_override::VariantOverrideSet::encode` | View 파일 `view`의 `variables`·`variants`(ADR-0126, ADR-0161 결정 6) | View root subtree의 확장 절 |
+| node 속성 Binding | `document::binding_record::BindingRecord` | node 항목 `bindings`(ADR-0162) | target root node가 든 subtree의 확장 절 |
+| expression AST | `expressions::codec`(AST canonical bytes) | 식 문장·값 리터럴(ADR-0161): token·Context·interface·View 변수·Variant·node `bindings` | 그 식을 담은 chunk(context-set, component-library, subtree 확장 절) 안의 AST bytes |
+
+- subtree payload는 §2.4의 형식 뒤에 선택 layout 절(ADR-0086)과 확장 절(Frame 가이드·View 변수·Variant·Binding, ADR-0126·
+  ADR-0162)을 둘 수 있습니다. 두 절의 bytes 형식은 `document::record_codec`·`document::guides::persist` 모듈 문서에 있고 이
+  명세에는 아직 없습니다. 확장 절을 모르는 decoder(`SubtreeRecords::decode`)는 확장 절이 있으면 버리지 않고 거부합니다.
+- token set은 chunk cache에 없어 원본에서만 읽습니다(ADR-0077 결정 1: 제품 generation에 token chunk 없음).
 
 Semantic Snapshot(§3)은 이 객체들도 표현할 수 있으며, 호출자가 별도 입력으로 넣습니다.
 
@@ -1042,7 +1052,8 @@ parent가 있던 경우만 merge가 만든 고아로 봅니다. 입력에 이미
 ## 7. Git 연결 규칙
 
 근거: `git-porcelain::snapshot`, `git-porcelain::classify`, `git-porcelain::conflict`,
-`git-porcelain::conflict_snapshot`, `project::conflict_open`, `project::scaffold`, 기술 아키텍처 §26.1.
+`git-porcelain::conflict_snapshot`, `project::conflict_open`, `project::cache::prepare_snapshot`, `project::scaffold`,
+`ops::candidate`(merge driver 등록·conflict 세션), `ops::merge_text`, 기술 아키텍처 §26.1, ADR-0113·0122·0153.
 
 ### 7.1 snapshot 원천
 
@@ -1110,25 +1121,48 @@ parent가 있던 경우만 merge가 만든 고아로 봅니다. 입력에 이미
 4. 항목은 경로 순으로 정렬합니다. 작업 트리와 index는 읽기만 합니다.
 
 아래 함수는 chunk를 Git에 넣던 옛 배치를 여는 경로이며, 지금은 테스트만 호출합니다. 제품은 7.6의 `ConflictSession`을 씁니다.
-`project::conflict_open::open_conflict_projects`는 세 디렉터리를 실제 프로젝트 열기 loader(`stellar.yaml` →
-current pointer → manifest → chunk)로 열고, side별 결과(성공 또는 그 side의 열기 오류)를 따로 보존합니다. 한
-side가 실패해도 다른 side와 raw conflict 목록은 그대로 씁니다. 임시 디렉터리는 소유자 전용 session root 아래에
-만들고 결과를 drop하면 지웁니다.
+`project::conflict_open::open_conflict_projects`는 세 디렉터리를 side마다 다음 순서로 엽니다.
+
+1. Git이 담는 것은 Git 원본뿐이라 side에는 chunk cache가 없습니다(§7.5, ADR-0122). 먼저
+   `project::cache::prepare_snapshot`이 side 안에서 옛 배치(`design/current`·`generations/`·`objects/`를 commit한
+   이력)를 cache 위치로 옮기고(`migrate_layout`), 텍스트 원본이 있으면 원본으로 cache generation을 만듭니다(같은
+   원본의 보관 generation이 있으면 그것을 옮겨 씀, ADR-0138 결정 1). side는 이 프로세스만 쓰는 비공개 임시 폴더라
+   잠금을 잡지 않습니다. 이 단계의 실패는 따로 알리지 않고 다음 단계의 열기 오류(pointer 누락 등)로 드러납니다
+   (ADR-0122 결정 5).
+2. 실제 프로젝트 열기 loader(`SavedProjectLoader::for_materialized_snapshot`: `stellar.yaml` → current pointer →
+   manifest → chunk)로 엽니다. side는 checkout하지 않은 Git 객체에서 온 비신뢰 입력이라 저장소 경로의 symlink를
+   따르지 않고, 정규 파일이 아니거나 크기 상한을 넘는 저장소 파일은 읽기 전에 거부합니다.
+
+side별 결과(성공 또는 그 side의 열기 오류)는 따로 보존합니다. 한 side가 실패해도 다른 side와 raw conflict 목록은
+그대로 씁니다. 임시 디렉터리는 소유자 전용 session root 아래에 만들고 결과를 drop하면 지웁니다.
 
 ### 7.5 저장 형식과 Git 병합
 
-- Git 원본은 `design/`의 텍스트 원본이며, chunk는 Git에 넣지 않는 로컬 캐시(`.stellar/cache/`)입니다. 아래 두 항목은
-  chunk를 Git에 넣던 옛 배치의 병합을 설명합니다.
-- chunk와 generation manifest 파일은 content-addressed이고 불변입니다(형식 명세 §6.3, §10.3). 두 branch가
-  각각 저장하면 내용 hash 이름의 새 파일이 추가됩니다. chunk 경로는 payload hash만으로 정해지고 header의 kind는
-  경로에 들어가지 않습니다(형식 명세 §6.1, §6.2).
-- current pointer `design/current`는 manifest hash 한 줄입니다(형식 명세 §11). 두 branch가 같은 문서를 서로
-  다르게 저장한 뒤 병합하면 Stellar conflict 경로는 `design/current` 하나이고, 세 side는 각자 자기 generation을
-  엽니다.
+- Git 원본은 `stellar.yaml`·`stellar.lock.yaml`·텍스트 원본(`design/**/*.stellar.yaml`)·`assets/`입니다. chunk·
+  generation manifest·current pointer는 Git 밖 `.stellar/cache/chunks/` 아래의 로컬 cache입니다(형식 명세 §2,
+  ADR-0122). chunk와 manifest가 content-addressed이고 불변인 규칙(형식 명세 §6.3, §10.3)은 cache 안의 규칙이고
+  병합 대상이 아닙니다.
+- 그래서 두 branch가 같은 문서를 서로 다르게 저장한 뒤 병합하면 conflict 후보는 텍스트 원본 파일뿐이고 cache 경로는
+  conflict가 되지 않습니다. 세 side는 각자 자기 원본에서 만든 cache generation을 엽니다(§7.4).
+- merge driver를 등록하지 않으면 Git은 텍스트 원본 파일을 일반 텍스트로 줄 단위 병합합니다. 사이에 바뀌지 않은 줄이
+  있는 두 변경은 합쳐지고, 같은 줄이나 바로 이웃한 줄을 서로 다르게 바꾸면 그 파일이 Stellar conflict 경로로 남고
+  작업 트리 파일에 충돌 표시가 남습니다(텍스트 원본 명세의 병합 단위 절, 읽기 오류 `merge-conflict`).
+- `stellar merge-driver install <프로젝트>`는 저장소 로컬 config(`merge.stellar.name`·`merge.stellar.driver`)와 프로젝트
+  `.gitattributes`에 텍스트 원본(`design/document.stellar.yaml`, `design/pages/**/*.stellar.yaml`,
+  `design/assets/catalog.stellar.yaml`, `design/context.stellar.yaml`, `design/tokens/*.stellar.yaml`)·interface·추가 root
+  문서·컴포넌트 원본 경로의 `merge=stellar` 줄을 더합니다(`ops::candidate::install`, ADR-0081 결정 9, ADR-0113 결정 5,
+  ADR-0145 결정 4). 등록 뒤 Git은 그 경로의 병합에 driver를 부르고, driver는 줄 단위 3-way 병합을 먼저 해 구조 확인을
+  통과한 결과만 받고, 아니면 의미 병합하며, 그래도 받을 결과가 없으면 nonzero로 끝나 그 경로를 conflict로 남깁니다
+  (ADR-0153 결정 1과 개정 1). 남은 conflict는 conflict 세션(`stellar merge-driver resolve`)이 세 쪽 commit의 원본으로 다시
+  병합합니다(ADR-0153 결정 2와 개정 2).
+- 옛 배치 cache pointer(`design/current`)를 Git이 추적하던 이력끼리 병합하면 `design/current`도 conflict 경로가 될 수
+  있습니다. conflict 세션은 텍스트 원본 프로젝트면 그 경로를 지워 해결하고(cache는 병합 뒤 열기가 원본에서 다시 만듦),
+  원본이 없는 옛 chunk 프로젝트면 의미 병합하지 않고 이유와 함께 보고합니다(`ops::candidate::session` 모듈 문서,
+  ADR-0122 결정 5).
 - 새 프로젝트의 `.gitattributes`는 `* text=auto eol=lf`, 흔한 이미지 확장자 `binary` 표시, 마지막 줄
   `assets/** -text`를 담습니다(`project::scaffold::DEFAULT_GITATTRIBUTES`). 마지막 줄은 에셋 파일(content hash
-  이름)의 줄 끝 변환을 끕니다(ADR-0159 결정 1). Stellar 전용 merge driver나 `.starchunk`·`.starmanifest`의
-  binary 표시는 없습니다.
+  이름)의 줄 끝 변환을 끕니다(ADR-0159 결정 1). 새 프로젝트는 merge driver 줄을 쓰지 않습니다(위 등록 명령을 사용자가
+  부를 때만 더함). cache가 Git 밖이라 `.starchunk`·`.starmanifest`의 binary 표시도 없습니다.
 
 ### 7.6 기준 commit 뒤에 구현한 항목
 

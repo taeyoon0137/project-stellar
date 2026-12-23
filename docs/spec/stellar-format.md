@@ -2,8 +2,8 @@
 
 - 문서 종류: 규범(normative) 명세. 구현된 형식을 코드에서 옮겨 적었습니다.
 - WBS: XXVIII.1.2
-- 기준 commit: `78a574a` 위의 구현(§14.2, §14.4~§14.6은 `24728e3`, §5.3·§7·§9.2·§9.3·§16.4는 `ef0a622` 구현에 맞춰
-  갱신). 이 문서의 모든 규칙은 아래 근거 표기에 적은 crate·module과
+- 기준 commit: `78a574a` 위의 구현(§14.2, §14.4\~§14.6은 `24728e3`, §5.3·§7·§9.2·§9.3·§16.4는 `ef0a622`, §1·§2·§6.2·§10.3·
+  §11·§12·§13.1·§16·부록은 `58976e0` 구현에 맞춰 갱신). 이 문서의 모든 규칙은 아래 근거 표기에 적은 crate·module과
   일치해야 합니다. 코드와 이 문서가 다르면 이 문서가 틀린 것이며, 문서를 고칩니다.
 - 공개 상태: 내부 명세입니다. 기술 아키텍처 §35의 공개 전 조건(포맷 버전 정책 안정화, 독립 구현,
   conformance CI 등)은 아직 충족되지 않았습니다.
@@ -34,7 +34,7 @@ big-endian입니다.
 
 이 명세가 다루는 것:
 
-1. 프로젝트 폴더 안의 저장 파일 배치(§2).
+1. 프로젝트 폴더 안의 저장 파일 배치(§2): Git 원본과 Git 밖 로컬 상태.
 2. canonical binary 인코딩(§3)과 content hash(§4).
 3. 식별자: `StableId`, `ChunkId`, 문서 ChunkId 유도, `AssetId`(§5).
 4. chunk 파일(`.starchunk`)의 envelope, 경로, 쓰기·읽기 규칙(§6), chunk kind(§7), chunk pointer(§8).
@@ -54,6 +54,8 @@ big-endian입니다.
   명세 문서에는 아직 없습니다. 이 문서는 DocumentManifest가 그 chunk를 가리키는 방법(§9.2, §9.3)만 정합니다.
 - Semantic Diff·Merge 규칙. [`stellar-semantic-model.md`](stellar-semantic-model.md) §3~§7에 있습니다.
 - 에셋 content 파일(`assets/`)의 내용. 에셋 파일은 원본 bytes 그대로입니다(§2).
+- 텍스트 원본(`design/**/*.stellar.yaml`)의 파일 형식. [`text-source-v4.md`](text-source-v4.md)에 있습니다. 이 문서는 배치(§2)와
+  cache와의 관계만 정합니다.
 - 프로젝트 밖에 저장되는 형식: 복구 스냅샷(`project::recovery_payload`), 신뢰 목록
   (`project::trust_store`). 버전 목록만 호환성 문서에 있습니다.
 - 성능 정책(chunk 분할 임계치 등). 포맷 필드가 아닙니다(ADR-0012).
@@ -62,15 +64,32 @@ big-endian입니다.
 
 경로는 프로젝트 root 기준이며 구분자는 `/`로 적습니다. 디스크에서는 플랫폼 구분자를 씁니다.
 
+프로젝트 파일은 Git이 추적하는 원본과 Git 밖 로컬 상태로 나뉩니다. 문서 의미의 Git 원본은 텍스트 원본(`design/**/*.stellar.yaml`)이고,
+chunk generation은 원본에서 다시 만들 수 있는 로컬 cache입니다(ADR-0059 결정 3, ADR-0088, ADR-0122). §6\~§11의 binary 형식은 그
+cache의 형식입니다. cache 경로는 `storage::location`의 함수로만 만듭니다.
+
+Git 원본:
+
 | 경로 | 내용 | 형식 절 | 근거 |
 |---|---|---|---|
 | `stellar.yaml` | 프로젝트 매니페스트 | §14.5 | `project::manifest`, `project::probe` |
 | `stellar.lock.yaml` | 의존성 잠금 파일 | §14.6 | `project::lock` |
-| `design/current` | current pointer(manifest hash 한 줄) | §11 | `storage::generation::current` |
-| `design/generations/<alg>-<hex64>.starmanifest` | generation manifest | §10 | `storage::generation::loader` |
-| `design/objects/<xx>/<alg>-<hex64>.starchunk` | chunk 파일 | §6 | `storage::chunk::path` |
+| `design/**/*.stellar.yaml` | 텍스트 원본: 문서·View·하위 파일·컴포넌트 정의·interface·token set·asset catalog·Context·추가 root 문서와 기본값 세트(`design/style-defaults/`) | [`text-source-v4.md`](text-source-v4.md) | `project::document_io::source_v4`, `project::document_io::session` |
 | `assets/<xx>/<alg>-<hex64>.<ext>` | 에셋 원본 bytes | 범위 밖 | `assets::path` |
 | `.gitignore`, `.gitattributes` | 새 프로젝트 기본 내용 | — | `project::scaffold` |
+
+로컬 상태(Git 밖):
+
+| 경로 | 내용 | 형식 절 | 근거 |
+|---|---|---|---|
+| `.stellar/cache/chunks/current` | current pointer(manifest hash 한 줄) | §11 | `storage::location`, `storage::generation::current` |
+| `.stellar/cache/chunks/generations/<alg>-<hex64>.starmanifest` | generation manifest | §10 | `storage::generation::loader` |
+| `.stellar/cache/chunks/objects/<xx>/<alg>-<hex64>.starchunk` | chunk 파일 | §6 | `storage::chunk::path` |
+| `.stellar/cache/text-source.stamp` | cache가 만들어진 원본 파일 집합 digest와 그때의 current manifest hash | `project::document_io::session::Stamp` | ADR-0088 |
+| `.stellar/cache/text-source.layout` | 저장 속도를 위한 직전 원본 인코딩 기록. 없거나 맞지 않으면 기록 없음으로 봄 | 호환성 문서 §2 | ADR-0150 |
+| `.stellar/cache/.gitignore` | `*`. cache 폴더 전체를 Git에서 뺌(cache를 처음 쓸 때 만듦) | — | `storage::location::ensure_cache_ignore` |
+| `.stellar/cache/` 아래 그 밖의 항목(`history/`, `quarantine/`, `legacy-converted` 등) | 앱·도구의 로컬 기록 | 범위 밖 | 각 모듈(`history::journal_store`, `project::cache`) |
+| `.stellar/journal/` | 여러 원본 파일을 한 세대로 쓰는 저장 거래(`tx-<id>/manifest`·원본 사본·새 내용·commit marker)와 `.gitignore`(`*`) | `storage::journal` 모듈 문서 | ADR-0078 |
 
 - `<alg>`는 hash 알고리즘 이름(현재 `sha256`), `<hex64>`는 digest의 소문자 16진수 64자,
   `<xx>`는 `<hex64>`의 앞 2자입니다. 파일 이름에서는 hash 문자열의 `:`를 `-`로 바꿉니다
@@ -79,7 +98,12 @@ big-endian입니다.
 - atomic 쓰기의 임시 파일은 대상과 같은 디렉터리의 `.<대상 파일 이름>.tmp-<pid>-<counter>`입니다
   (`storage::atomic_file`). 이 이름은 content-addressed 이름이 아니므로 reader와 GC는 무시합니다.
 - 새 프로젝트 scaffold는 `stellar.yaml`, `stellar.lock.yaml`, `.gitignore`, `.gitattributes`와 빈
-  `design/`·`assets/`를 만듭니다. 첫 generation은 만들지 않습니다(`project::scaffold`).
+  `design/`·`assets/`를 만듭니다(`project::scaffold`). 편집 프로젝트 생성(`project::create::create_editable_project`)은 그 위에 첫
+  문서·Page·View·Frame을 텍스트 원본으로 쓰고, cache generation 1과 stamp를 쓴 뒤 최초 commit을 만듭니다(원본 → cache → stamp
+  순서, `project::create::initial_document`). 최초 commit은 원본 파일을 담고 로컬 상태는 담지 않습니다.
+- 옛 배치: ADR-0122 전 프로젝트는 같은 cache 파일을 `design/current`·`design/generations/`·`design/objects/`에 두고 Git이
+  추적했습니다. 저장소는 옛 배치를 읽지 않습니다. 앱 열기·CLI·MCP·semantic Git의 관찰이 처음 관찰할 때 옛 배치를 cache 위치로
+  옮기고(`storage::location`, `project::cache::migrate_layout`), 원본 없이 옛 배치만 있으면 원본으로 바꿉니다(ADR-0131 결정 3·4).
 - 에셋 파일은 원본 bytes 그대로여야 파일 이름의 hash와 맞습니다. 그래서 기본 `.gitattributes`의 마지막 줄
   `assets/** -text`가 `assets/` 아래 파일의 Git 줄 끝 변환을 끕니다(ADR-0159 결정 1). 이 줄이 없는 기존 프로젝트는
   `stellar diagnose`가 `asset-line-endings` 경고를 내고, `stellar assets attributes <프로젝트>`가 줄을 더합니다(결정 5).
@@ -89,16 +113,16 @@ big-endian입니다.
   있음). `stellar diagnose`가 `unreferenced-asset`(정보)으로 알리고, `stellar assets gc <프로젝트> [--dry-run]`이 catalog에서
   record를 빼고 파일을 유예 시간 뒤 지웁니다(ADR-0159 결정 5).
 
-기술 아키텍처 §19와 다른 점(현재 구현이 기준):
+기술 아키텍처 §19·§21과 다른 점(현재 구현이 기준):
 
-| 아키텍처 §19 | 구현 |
+| 아키텍처 | 구현 |
 |---|---|
-| `design/current.stellarref` | `design/current` |
-| `design/generations/<manifest-hash>.stargen` | `design/generations/<alg>-<hex64>.starmanifest` |
-| `design/objects/sha256/<prefix>/<content-hash>.starchunk` | `design/objects/<prefix>/<alg>-<hex64>.starchunk` |
-| `assets/sha256/<prefix>/...` | `assets/<prefix>/<alg>-<hex64>.<ext>` |
+| §19 tree: generation 파일(`design/current`, `design/generations/`, `design/objects/`)을 `design/` 아래 두고 일반 캔버스 문서를 generation 형식으로 저장 | 같은 이름의 파일이 Git 밖 `.stellar/cache/chunks/` 아래 cache입니다(ADR-0122). 문서의 Git 원본은 텍스트 원본입니다(ADR-0088) |
+| §19 tree의 `.stellar/cache/` 한 줄 | `.stellar/cache/`(chunk cache·stamp·저장 기록 등)와 `.stellar/journal/`(저장 거래, ADR-0078) |
+| §21 저장 절차의 `current.stellarref` | `.stellar/cache/chunks/current`(§11) |
+| `objects/sha256/<prefix>/…`, `assets/sha256/<prefix>/…`처럼 알고리즘 폴더를 둔 이름 | `<prefix>/<alg>-<hex64>.<ext>`(위 표) |
 
-ADR-0010은 이 차이를 기록만 하고 어느 쪽으로 맞출지 정하지 않았습니다.
+ADR-0010은 이름 차이를 기록만 하고 어느 쪽으로 맞출지 정하지 않았습니다. cache 위치는 ADR-0122가 정했습니다.
 
 ## 3. canonical binary 인코딩
 
@@ -306,7 +330,7 @@ header decode 오류: magic 불일치 `BadMagic`, format version이 1이 아니�
 ### 6.2 object 경로
 
 ```text
-design/objects/<hex64 앞 2자>/<alg>-<hex64>.starchunk
+.stellar/cache/chunks/objects/<hex64 앞 2자>/<alg>-<hex64>.starchunk
 ```
 
 경로는 `ContentHash` 값에서만 만들어야 합니다. 임의 문자열에서 경로를 만들면 안 됩니다
@@ -519,18 +543,18 @@ DocumentManifest pointer의 `schema_version`(§8.1)은 payload 내용으로 정�
 ### 10.3 파일과 hash
 
 - manifest hash는 인코딩된 bytes 전체의 content hash(§4)입니다.
-- 파일 경로는 `design/generations/<alg>-<hex64>.starmanifest`입니다.
+- 파일 경로는 `.stellar/cache/chunks/generations/<alg>-<hex64>.starmanifest`입니다.
 - 쓰기는 chunk와 같은 불변 규칙(§6.3)을 따릅니다. 같은 이름의 기존 파일이 다르면
   `CorruptExistingManifest`입니다.
 - 읽기는 파일이 없으면 `MissingManifest`, 파일 bytes의 hash가 이름의 hash와 다르면
   `ManifestHashMismatch`, 그 다음 decode·검증합니다.
 
-## 11. current pointer (`design/current`)
+## 11. current pointer (`.stellar/cache/chunks/current`)
 
 근거: `storage::generation::current`, ADR-0010.
 
 ```text
-design/current = content-hash ‖ 0a
+.stellar/cache/chunks/current = content-hash ‖ 0a
 ```
 
 - 파일은 current generation manifest의 hash 문자열 하나와 LF 하나만 담아야 합니다. SHA-256이면
@@ -549,7 +573,7 @@ design/current = content-hash ‖ 0a
 1. **current 세대 검증**(`load_current_generation`): current pointer(§11) → manifest 읽기·hash 일치·
    decode(§10) → manifest project id = 기대 project id(`WrongProjectId`) → 모든 pointer의 chunk 파일이
    일반 파일로 존재(`MissingChunk`). 이 단계는 chunk 내용을 읽지 않습니다.
-2. **fallback**(`open_project_storage`): 1단계가 어떤 이유로든 실패하면 `design/generations/`의 직속
+2. **fallback**(`open_project_storage`): 1단계가 어떤 이유로든 실패하면 `.stellar/cache/chunks/generations/`의 직속
    항목 중 이름이 `<alg>-<hex64>.starmanifest` 형식인 파일을 hash 순서로 정렬해 하나씩 1단계와 같은
    방식으로 검증합니다. 통과한 세대 중 generation이 가장 큰 것을 고릅니다. 같은 generation이 여럿이면
    hash 순서에서 먼저 나온 것입니다. 결과는 `ReadOnlyRecovery`이며 current pointer를 바꾸지 않습니다.
@@ -570,8 +594,12 @@ design/current = content-hash ‖ 0a
 - target generation은 base generation + 1이고, 첫 저장은 1입니다. parent는 base generation입니다.
 - 변경되지 않은 chunk는 base pointer를 그대로 씁니다. 변경 표시된 chunk라도 payload hash가 base와
   같으면 다시 쓰지 않습니다. 결과 pointer는 정렬되고 §8.2를 만족해야 합니다.
-- **현재 구현**: 제품 저장 경로(`project::external_change`)는 manifest `schema_version`을 base 세대
-  값 그대로 씁니다. 제품 코드에 "현재 storage 스키마 버전" 상수는 없습니다(§16.1).
+- **현재 구현**: 제품 저장 경로(앱 창 `runtime::window_session`, CLI·MCP `ops::snapshot::save`, 외부 변경 반영
+  `project::external_change`)는 base 세대가 있으면 manifest `schema_version`을 base 값 그대로 씁니다. base가 없을 때 쓰는 값은
+  1입니다. CLI·MCP는 제품 schema 상수 `project::migration::PRODUCT_SCHEMA_VERSION`(§16.1)을 쓰고, cache 다시 만들기
+  (`project::cache`)는 base와 관계없이 그 상수를 씁니다. 앱 창과 새 프로젝트의 첫 저장(`project::create::initial_document`)은
+  `stellar.yaml` schema 상수 `project::manifest::CURRENT_SCHEMA_VERSION`(값 1, §14.5)을 씁니다. 두 상수의 값이 같아 지금 결과는
+  같습니다.
 
 ### 13.2 단계 순서
 
@@ -842,9 +870,11 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
 
 - generation manifest의 `schema_version`(§10.1)이 storage 문서 스키마 버전입니다. `stellar.yaml`의
   `schema_version`(§14.5)과는 별개입니다.
-- 최신 storage 문서 스키마 버전은 `LATEST_SCHEMA` = `2`이며 `xtask::migration_fixtures`에
-  정의되어 있습니다. 제품 registry(`product_registry`)에 등록된 step은 payload를 바꾸지 않는 noop
-  v1→v2(`storage::migration::runner::noop_v1_to_v2`) 하나입니다.
+- 최신 storage 문서 스키마 버전은 제품 schema `PRODUCT_SCHEMA_VERSION` = `1`입니다(`project::migration`, ADR-0077 결정 4).
+  `xtask::migration_fixtures::LATEST_SCHEMA`는 이 상수와 같은 값입니다.
+- 제품 step 표(`PRODUCT_STEPS`)는 비어 있어 제품 registry(`product_registry`)에 step이 없습니다. storage의 noop
+  v1→v2(`storage::migration::runner::noop_v1_to_v2`)는 storage 시험용 step이고 제품 registry에 들어가지 않습니다. 첫 제품
+  step(1 → 2)을 더하면 표에 한 항목을 더하고 상수를 2로 올립니다.
 
 ### 16.2 호환성 판정 규칙
 
@@ -859,7 +889,10 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
 5. 그 밖에는 `Editable`.
 
 **현재 구현**: manifest는 `minimum_reader_version`·`minimum_writer_version`을 기록하지 않고, 열기 경로는
-이 판정을 호출하지 않습니다(ADR-0011 "정하지 않은 사항").
+이 판정을 호출하지 않습니다(ADR-0011 "정하지 않은 사항"). 열기는 대신 manifest `schema_version`만으로 제품 판정
+(`project::migration::decide`, V.8.1)을 씁니다: 제품 schema와 같으면 편집 가능, 낮고 제품 registry에 경로가 있으면 메모리에서만
+migration한 읽기 전용(`project::saved_project`, `ops::snapshot`. 앱 창 `runtime::window_session`은 편집 가능이 아니면 열지 않음),
+경로가 없거나 높으면 거부합니다(ADR-0077 결정 4). `ops::snapshot`은 원본에서 읽는 열기(`OpenPlan::FromText`)에서 cache 세대의 schema를 판정하지 않습니다.
 
 ### 16.3 migration step registry
 
@@ -880,14 +913,15 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
    `schema_version`은 step이 바꾼 것만 바뀌고 나머지는 원본 값 그대로입니다. DocumentManifest pointer의 값은 §9.2 표를
    따라야 하므로 step이 payload를 바꾸지 않으면 그 값도 그대로 둡니다. 내용이 같은 chunk는 다시 쓰지 않습니다.
 4. 원본 파일은 바꾸지 않습니다. pointer 교체 전에 실패하면 원본 current가 유지됩니다.
-5. Git commit을 만들지 않습니다. noop v1→v2 뒤 Git 변화는 `design/current` 수정과 새 manifest 파일
-   추가뿐입니다.
+5. Git commit을 만들지 않습니다. chunk cache는 Git 밖이므로(§2) migration은 Git working tree를 바꾸지 않고 cache 안의 current
+   pointer와 새 manifest·chunk만 씁니다.
 
 ### 16.5 migration golden fixture
 
-`cargo xtask test-migrations`가 과거 스키마 fixture를 실제 저장 파이프라인으로 만들고 `LATEST_SCHEMA`
-까지 변환한 결과를 기대 snapshot과 비교합니다. 현재 fixture는 `v1-minimal`(DocumentManifest chunk 1개),
-`v1-two-views`(DocumentManifest 1개 + ViewTree 2개)이며, 기대값은 payload가 그대로인 것입니다.
+`cargo xtask test-migrations`가 과거 스키마 fixture를 실제 저장 파이프라인으로 만들고 제품 registry로 `LATEST_SCHEMA`
+(= `PRODUCT_SCHEMA_VERSION`)까지 변환한 결과를 기대 snapshot과 비교하고, 결과 세대가 제품 열기 판정에서 편집 가능인지 봅니다
+(ADR-0077 개정 3). 현재 fixture는 `v1-minimal`(DocumentManifest chunk 1개), `v1-two-views`(DocumentManifest 1개 + ViewTree
+2개)이며, 지금 제품 schema가 1이라 step 없이 payload가 그대로인 것이 기대값입니다.
 
 ## 부록 A. 근거·fixture 대응표
 
@@ -895,6 +929,7 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
 
 | 절 | 고정하는 fixture·테스트 |
 |---|---|
+| §2(텍스트 원본) | conformance corpus `text-source` 항목(`docs/spec/conformance/text-source/`, ADR-0171) |
 | §3 | `docs/fixtures/storage/canonical-primitives.yaml`(`cargo xtask validate-storage-fixtures`) |
 | §4 | `envelope_uppercase_hash.hex`, `*_multibyte_*.hex` |
 | §6 | `chunk_golden_test.hex`, `chunk_view_tree.hex`, `envelope_bad_version.hex` |
@@ -910,6 +945,7 @@ known tag의 mandatory flag가 위 표와 다르면 거부합니다.
 
 | 아키텍처 | 구현(이 명세) |
 |---|---|
-| §19 경로 이름(`current.stellarref`, `.stargen`, `objects/sha256/`) | §2 표 |
+| §19 tree·§21 경로 이름(`design/` 아래 generation 파일, `current.stellarref`, `objects/sha256/`) | §2 표(Git 밖 `.stellar/cache/chunks/`) |
+| §20.3 `stellar.yaml` 예의 `target_profiles` 항목(`id`·`platform`·`minimum_os`·`baseline` 자유 문자열), `default_target_profile` 없음 | 현재 형식 profile(`profile_schema_version`·`registry_version`·종류별 키)과 `default_target_profile`(§14.5, ADR-0159 결정 4). 예의 항목은 옛 형식 항목으로 읽고 바꾸지 않고 다시 씀 |
 | §20.3 잠금 파일 `lock_version` | `schema_version`(§14.6) |
 | §36 프로젝트에 네 버전 기록 | manifest에는 `schema_version`만 기록(§16.2) |
