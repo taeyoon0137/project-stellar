@@ -22,7 +22,9 @@ use crate::export_native::{export_native, NativeTarget};
 use crate::export_view::{prepare_view, ViewExportRequest};
 use crate::query::node_values;
 use crate::snapshot::open_snapshot;
-use crate::test_support::{save_documents, scaffold_project, web_frame as fixture, TempDir};
+use crate::test_support::{
+    save_documents, save_text_document, scaffold_project, web_frame as fixture, TempDir,
+};
 use crate::web_frame::export_web_frame;
 
 /// `node`의 왼쪽 위 radius를 환경 `api_level`로 정하는 binding.
@@ -226,4 +228,111 @@ fn stored_definition_bindings_reach_the_view_values() {
         .unwrap();
     let values = view_values(&fixture::document(), Some(&library), fixture::id(10), None).unwrap();
     assert_eq!(values.links.for_node(fixture::id(71)).len(), 1);
+}
+
+/// An alias takes the value at its end, also through a Context value. A cycle or an ID defined in two sets affects only the
+/// bindings that read it.
+#[test]
+fn token_aliases_resolve_and_broken_tokens_stay_local() {
+    use crate::core_types::color::{Color, ColorSpace};
+    use stellar_document::context::key::{ContextKey, ContextScope};
+    use stellar_document::context::provision::{ContextOwner, ContextProvision};
+    use stellar_project::document_io::source_v4::token::TokenSource;
+    let read = |at: u64, token: u64| {
+        let expr = ExprNodeId::new(fixture::id(at));
+        let target = ReferenceTarget::Token(TokenRef::new(fixture::id(token)));
+        ExpressionAst::new(expr, vec![ExprNode::reference(expr, target)]).unwrap()
+    };
+    let color = TypeSpec::required(ExpressionType::Color);
+    let alias = |id: u64, to: u64| ComputedTokenSource {
+        id: fixture::id(id),
+        name: format!("alias {id}"),
+        value_type: color,
+        default: read(id + 100, to),
+    };
+    let red = TypedValue::Color(Color::new(ColorSpace::Srgb, 1.0, 0.0, 0.0, 1.0).unwrap());
+    let literal = |id: u64| TokenSource {
+        id: fixture::id(id),
+        name: format!("color {id}"),
+        expression: fixture::id(id + 100),
+        value: red.clone(),
+    };
+    let set = |id: u64, tokens, computed| TokenSetSource {
+        id: fixture::id(id),
+        name: format!("set {id}"),
+        tokens,
+        computed,
+    };
+    // 501 -> 502 -> 503 (red), 504 <-> 505, and 506 in both sets.
+    let sets = [
+        set(
+            590,
+            vec![literal(503), literal(506)],
+            vec![alias(501, 502), alias(502, 503), alias(504, 505)],
+        ),
+        set(591, vec![literal(506)], vec![alias(505, 504)]),
+    ];
+    let mut model = fixture::document();
+    // Context key 700 is white by default. Element 10 provides token 501 for it, and element 11 reads the key.
+    let white = TypedValue::Color(Color::new(ColorSpace::Srgb, 1.0, 1.0, 1.0, 1.0).unwrap());
+    let default = ExprNodeId::new(fixture::id(701));
+    let default = ExpressionAst::new(default, vec![ExprNode::literal(default, white)]).unwrap();
+    let key = ContextKey::new(
+        fixture::id(700),
+        "ink",
+        ContextScope::Project,
+        color,
+        default,
+    );
+    let owner = ContextOwner::View(fixture::id(3));
+    let (provider, value) = (fixture::id(10), read(703, 501));
+    let provision =
+        ContextProvision::new(fixture::id(702), owner, provider, fixture::id(700), value);
+    let mut context = model.context().clone();
+    context.insert_key(key.unwrap()).unwrap();
+    context.insert_provision(provision.unwrap()).unwrap();
+    model.replace_context(context);
+    let ink = PropertyPath::with_keys(fixture::id(11), vec![frame_keys::BACKGROUND]);
+    let expr = ExprNodeId::new(fixture::id(704));
+    let source = ReferenceTarget::Context(fixture::id(700));
+    model
+        .set_binding(BindingRecord {
+            id: fixture::id(705),
+            target: ink.clone(),
+            value_type: color,
+            owner: BindingOwner::Node(fixture::id(11)),
+            source: ExpressionAst::new(expr, vec![ExprNode::reference(expr, source)]).unwrap(),
+        })
+        .unwrap();
+    let mut paths = Vec::new();
+    for (at, (node, token)) in [(10, 501), (12, 504), (13, 506)].into_iter().enumerate() {
+        let target = PropertyPath::with_keys(fixture::id(node), vec![frame_keys::BACKGROUND]);
+        model
+            .set_binding(BindingRecord {
+                id: fixture::id(900 + at as u64),
+                target: target.clone(),
+                value_type: color,
+                owner: BindingOwner::Node(fixture::id(node)),
+                source: read(950 + at as u64, token),
+            })
+            .unwrap();
+        paths.push(target);
+    }
+    let dir = TempDir::new("token-values");
+    scaffold_project(&dir.path);
+    save_text_document(&dir.path, &model);
+    std::fs::create_dir_all(dir.path.join("design/tokens")).unwrap();
+    for set in &sets {
+        let path = format!("design/tokens/{}.stellar.yaml", set.id);
+        std::fs::write(dir.path.join(path), token::encode(set).unwrap()).unwrap();
+    }
+    let snapshot = open_snapshot(&dir.path).unwrap();
+    assert_eq!(project_token_sets(&snapshot).len(), 2);
+    let model = snapshot.document_model(fixture::id(1)).unwrap();
+    let values = snapshot_values(&snapshot, &model, None, fixture::id(10), None).unwrap();
+    let outcome = |path: &PropertyPath| values.bindings.get(path).unwrap();
+    assert_eq!(outcome(&ink).value, Some(Some(red.clone())));
+    assert_eq!(outcome(&paths[0]).value, Some(Some(red)));
+    assert!(outcome(&paths[1]).failure.is_some());
+    assert!(outcome(&paths[2]).failure.is_some());
 }

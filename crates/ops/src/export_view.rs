@@ -373,7 +373,8 @@ pub(crate) fn prepare_view(
     let library = crate::component_source::resolved_library(snapshot)
         .ok()
         .map(|(library, _)| library);
-    let values = crate::node_values::view_values(
+    let values = crate::node_values::snapshot_values(
+        snapshot,
         &model,
         library.as_ref(),
         root,

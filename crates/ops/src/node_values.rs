@@ -9,13 +9,16 @@
 //!   ([`ProfileIssue::RegistryUnavailable`]) 평가하지 않고 그 이유를 돌려줍니다(호출자가 거부·확인 진단으로 냄).
 //! - **Binding**: 문서의 scene node binding(owner node)을 View subtree 안 target만 평가합니다. 함수는 프리뷰와 같은
 //!   `stellar_prototype::presentation::evaluate_scene_bindings`이고 Context는 문서 Context입니다(저장 View는 활성 Variant가
-//!   없음). 토큰 registry는 아직 제품 경로에 연결되지 않아 비어 있으므로 토큰을 읽는 binding은 평가 오류 규칙(선언 기본값 →
-//!   binding 없는 값 + 진단)을 따릅니다. binding이 읽는 다른 속성 값과 실패 대체 값은 문서 저장 값입니다(속성 registry 읽기).
+//!   없음). binding이 읽는 다른 속성 값과 실패 대체 값은 문서 저장 값입니다(속성 registry 읽기).
+//! - **Project tokens (ADR-0219)**: [`view_values_with_tokens`] resolves every token once ([`token_values`]) and puts the
+//!   results into the bindings, and the Context values they may read, before evaluation. A token that is missing, defined
+//!   twice, on a cycle or not evaluable has no value, so only the bindings that read it follow the evaluation error rule.
 //! - **연결**: 정의 node 속성 연결(`PropertyLink`)은 컴포넌트 정의에 저장된 binding에서 옵니다(ADR-0165 결정 1). library의
 //!   정의 binding 전체를 `PropertyLinks::from_records`로 넘깁니다. 연결이 아닌 식 binding은 그 모음이 평가하지 않는
 //!   binding으로 들고, 인스턴스 안 그 정의 node는 `binding-not-evaluated` 진단입니다(ADR-0163 결정 4).
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use stellar_commands::detach::RegistryValues;
 use stellar_document::component::definition::ComponentLibrary;
@@ -23,7 +26,12 @@ use stellar_document::component::final_values::{
     BaseValues, BindingValues, PropertyLinks, UnappliedReason, UnappliedValue, ValueInputs,
     ValueRegistry, ValueSource,
 };
+use stellar_document::expressions::ast::{ExprNode, ExpressionAst, NodePayload, ReferenceTarget};
+use stellar_document::expressions::ast_eval::evaluate_ast;
+use stellar_document::expressions::environment::{key_info, EvaluationEnvironment, ALL_KEYS};
+use stellar_document::expressions::types::{ExpressionType, TypeSpec};
 use stellar_document::model::DocumentModel;
+use stellar_project::document_io::source_v4::token::{self, ComputedTokenSource, TokenSetSource};
 use stellar_prototype::presentation::{
     environment_from_codes, evaluate_scene_bindings, model_bindings, SceneBindingInputs,
 };
@@ -32,6 +40,7 @@ use stellar_target_profile::spec::TargetProfile;
 
 use crate::core_types::ids::StableId;
 use crate::core_types::property::PropertyPath;
+use crate::core_types::reference::TokenRef;
 use crate::core_types::typed_value::TypedValue;
 use crate::snapshot::ProjectSnapshot;
 
@@ -145,14 +154,152 @@ impl ViewValues {
     }
 }
 
-/// View root `root` subtree의 최종 값 입력을 `profile` 환경으로 만듭니다. 평가 구조 오류(binding cycle, Context 해석
-/// 실패)는 View 전체를 거부하지 않고 관련 binding의 평가 실패로 냅니다(ADR-0163 결정 3). 오류는 profile 환경 값을 평가
-/// 환경으로 만들지 못한 경우뿐입니다(내장 profile 환경은 key 타입이 맞으므로 생기지 않아야 함).
+/// Token values by reference. A token without a usable value has no entry.
+type TokenValues = BTreeMap<ReferenceTarget, Option<TypedValue>>;
+
+/// Resolves the tokens of `sets` in `environment`. Work starts at tokens that read no other token, so a token on a cycle
+/// or below a missing one never becomes ready. An ID defined twice is ambiguous and is left out, whichever set it is in.
+fn token_values(sets: &[TokenSetSource], environment: &EvaluationEnvironment) -> TokenValues {
+    let mut definitions = BTreeMap::<StableId, usize>::new();
+    for id in sets.iter().flat_map(TokenSetSource::token_ids) {
+        *definitions.entry(id).or_default() += 1;
+    }
+    let target = |id: StableId| ReferenceTarget::Token(TokenRef::new(id));
+    let mut types = BTreeMap::<ReferenceTarget, TypeSpec>::new();
+    let mut values = TokenValues::new();
+    for key in ALL_KEYS {
+        if let (Some(info), Some(value)) = (key_info(key), environment.value(key)) {
+            let key = ReferenceTarget::Environment(key);
+            types.insert(key.clone(), TypeSpec::required(info.value_type));
+            values.insert(key, Some(value));
+        }
+    }
+    for token in sets.iter().flat_map(|set| &set.tokens) {
+        if definitions[&token.id] == 1 {
+            let spec = TypeSpec::required(ExpressionType::of(&token.value));
+            types.insert(target(token.id), spec);
+            values.insert(target(token.id), Some(token.value.clone()));
+        }
+    }
+    let mut ready: Vec<&ComputedTokenSource> = Vec::new();
+    let mut waiting = BTreeMap::<StableId, usize>::new();
+    let mut readers = BTreeMap::<ReferenceTarget, Vec<&ComputedTokenSource>>::new();
+    for computed in sets.iter().flat_map(|set| &set.computed) {
+        if definitions[&computed.id] != 1 {
+            continue;
+        }
+        let mut missing = 0;
+        for read in computed.default.referenced_targets() {
+            if matches!(read, ReferenceTarget::Token(_)) && !values.contains_key(read) {
+                readers.entry(read.clone()).or_default().push(computed);
+                missing += 1;
+            }
+        }
+        if missing == 0 {
+            ready.push(computed);
+        } else {
+            waiting.insert(computed.id, missing);
+        }
+    }
+    while let Some(computed) = ready.pop() {
+        let Ok(Some(value)) = evaluate_ast(&computed.default, &types, &values) else {
+            continue;
+        };
+        let value_type = ExpressionType::of(&value);
+        if value_type != computed.value_type.value_type() {
+            continue;
+        }
+        let key = target(computed.id);
+        types.insert(key.clone(), TypeSpec::required(value_type));
+        values.insert(key.clone(), Some(value));
+        for reader in readers.remove(&key).into_iter().flatten() {
+            if let Some(missing) = waiting.get_mut(&reader.id) {
+                *missing -= 1;
+                if *missing == 0 {
+                    ready.push(reader);
+                }
+            }
+        }
+    }
+    values
+}
+
+fn reads_token(source: &ExpressionAst) -> bool {
+    source
+        .referenced_targets()
+        .iter()
+        .any(|read| matches!(read, ReferenceTarget::Token(_)))
+}
+
+/// `source` with each resolved token read replaced by its value. Other reads stay as they are.
+fn with_token_values(source: &ExpressionAst, values: &TokenValues) -> Option<ExpressionAst> {
+    let nodes = source
+        .nodes()
+        .iter()
+        .map(|node| match node.payload() {
+            NodePayload::Reference(read @ ReferenceTarget::Token(_)) => match values.get(read) {
+                Some(Some(value)) => ExprNode::literal(node.id(), value.clone()),
+                _ => node.clone(),
+            },
+            _ => node.clone(),
+        })
+        .collect();
+    ExpressionAst::new(source.root(), nodes).ok()
+}
+
+/// Token sets of the opened project. A set file that cannot be read is left out, so its tokens count as missing.
+fn project_token_sets(snapshot: &ProjectSnapshot) -> Vec<TokenSetSource> {
+    if let Some(library) = snapshot.decoded_library() {
+        return library.token_sets.clone();
+    }
+    snapshot
+        .source_files()
+        .into_iter()
+        .flat_map(|source| &source.files)
+        .filter(|(path, _)| path.starts_with("tokens/"))
+        .filter_map(|(_, text)| token::decode(text).ok())
+        .collect()
+}
+
+/// [`view_values_with_tokens`] with the tokens of `snapshot`. Token files are read only when a binding or a Context value
+/// reads a token.
+pub fn snapshot_values(
+    snapshot: &ProjectSnapshot,
+    model: &DocumentModel,
+    library: Option<&ComponentLibrary>,
+    root: StableId,
+    profile: Option<&TargetProfile>,
+) -> Result<ViewValues, String> {
+    let mut provided = model.context().provisions();
+    let sets = if model.all_bindings().any(|b| reads_token(&b.source))
+        || provided.any(|p| reads_token(p.value()))
+    {
+        project_token_sets(snapshot)
+    } else {
+        Vec::new()
+    };
+    view_values_with_tokens(model, library, root, profile, &sets)
+}
+
+/// [`view_values_with_tokens`] without project tokens. A binding that reads a token follows the evaluation error rule.
 pub fn view_values(
     model: &DocumentModel,
     library: Option<&ComponentLibrary>,
     root: StableId,
     profile: Option<&TargetProfile>,
+) -> Result<ViewValues, String> {
+    view_values_with_tokens(model, library, root, profile, &[])
+}
+
+/// View root `root` subtree의 최종 값 입력을 `profile` 환경으로 만듭니다. 평가 구조 오류(binding cycle, Context 해석
+/// 실패)는 View 전체를 거부하지 않고 관련 binding의 평가 실패로 냅니다(ADR-0163 결정 3). 오류는 profile 환경 값을 평가
+/// 환경으로 만들지 못한 경우뿐입니다(내장 profile 환경은 key 타입이 맞으므로 생기지 않아야 함).
+pub fn view_values_with_tokens(
+    model: &DocumentModel,
+    library: Option<&ComponentLibrary>,
+    root: StableId,
+    profile: Option<&TargetProfile>,
+    tokens: &[TokenSetSource],
 ) -> Result<ViewValues, String> {
     let environment = environment_from_codes(
         ProfileEnvironment::for_profile(profile)
@@ -163,7 +310,34 @@ pub fn view_values(
     .map_err(|error| {
         format!("Target Profile 환경 값을 Binding 평가 환경으로 만들지 못했습니다: {error}")
     })?;
-    let (bindings, unreadable) = model_bindings(model);
+    let (mut bindings, unreadable) = model_bindings(model);
+    let mut context = Cow::Borrowed(model.context());
+    if !tokens.is_empty() {
+        let values = token_values(tokens, &environment);
+        let resolved: Vec<_> = bindings
+            .iter()
+            .filter(|binding| reads_token(binding.source()))
+            .filter_map(|binding| {
+                let source = with_token_values(binding.source(), &values)?;
+                Some(binding.with_source(source, binding.expected_type()))
+            })
+            .collect();
+        for binding in resolved {
+            // The ID and target are unchanged, so the replacement cannot clash.
+            let _ = bindings.replace(binding);
+        }
+        for provision in model.context().provisions() {
+            if !reads_token(provision.value()) {
+                continue;
+            }
+            let resolved = with_token_values(provision.value(), &values)
+                .and_then(|value| provision.with_value(value).ok());
+            if let Some(resolved) = resolved {
+                // Only the value differs, so the provision keeps its place.
+                let _ = context.to_mut().replace_provision(resolved);
+            }
+        }
+    }
     let mut members = BTreeSet::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -179,7 +353,7 @@ pub fn view_values(
             library: library.unwrap_or(&empty),
             tokens: None,
             bindings: &bindings,
-            context: model.context(),
+            context: &context,
             environment: &environment,
             base: Some(&stored),
         },
