@@ -381,6 +381,17 @@ fn approved_snapshot_lists_only_implemented_resources_and_pages_without_writes()
         assert_eq!(annotations.get("destructiveHint"), Some(&J::Bool(false)));
     }
     let structure = content(&client.read(STRUCTURE), STRUCTURE);
+    let schema = resources::RESOURCES
+        .iter()
+        .find(|resource| resource.uri == STRUCTURE)
+        .map(|resource| json::parse(resource.content_schema, JsonLimits::default()).unwrap())
+        .unwrap();
+    let keys = |value: &J| match value {
+        J::Object(pairs) => pairs.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(),
+        _ => panic!("object expected: {value:?}"),
+    };
+    // 정의되지 않은 key를 허용하지 않는 schema이므로 응답의 key와 같아야 합니다.
+    assert_eq!(keys(&structure), keys(schema.get("properties").unwrap()));
     let documents = array(structure.get("documents").unwrap());
     assert_eq!(documents.len(), 1);
     let document = text(documents[0].get("id").unwrap());

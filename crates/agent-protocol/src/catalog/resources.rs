@@ -90,9 +90,9 @@ pub const RESOURCES: &[ResourceDef] = &[
         availability: Availability::All,
         paginated: false,
         content_schema: concat!(
-            r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["revision","documents","chunks"],"properties":{"revision":"#,
+            r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["revision","documents","chunks","issues"],"properties":{"revision":"#,
             revision_schema!(),
-            r#","documents":{"type":"array","items":{"type":"object","required":["id","name","pages"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"pages":{"type":"array"}}}},"chunks":{"type":"array","items":{"type":"object","required":["kind","code","count"]}}}}"#
+            r#","documents":{"type":"array","items":{"type":"object","required":["id","name","pages"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"pages":{"type":"array"}}}},"chunks":{"type":"array","items":{"type":"object","required":["kind","code","count"]}},"issues":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","code","message","path","line","column"],"properties":{"severity":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"path":{"type":["string","null"]},"line":{"type":["integer","null"]},"column":{"type":["integer","null"]}}}}}}"#
         ),
     },
     ResourceDef {

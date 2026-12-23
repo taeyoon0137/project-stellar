@@ -201,8 +201,11 @@ fn parse(
             "--scale" => value(&mut scale)?,
             "--profile" => value(&mut profile)?,
             "--background" => value(&mut background)?,
-            "--accept-issues" => accept_issues = true,
-            "--omit-skipped" => omit_skipped = true,
+            "--accept-issues" if !accept_issues => accept_issues = true,
+            "--omit-skipped" if !omit_skipped => omit_skipped = true,
+            "--accept-issues" | "--omit-skipped" => {
+                return Err(CliError::usage(format!("{arg}는 한 번만 씁니다")))
+            }
             option if option.starts_with('-') => {
                 return Err(CliError::usage(format!("알 수 없는 옵션: {option}")))
             }

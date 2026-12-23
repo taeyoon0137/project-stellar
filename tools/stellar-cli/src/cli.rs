@@ -36,7 +36,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "query",
-        "<경로> <대상>: 저장된 프로젝트를 읽기 전용으로 조회해 revision과 함께 JSON으로 출력합니다",
+        "<경로> <대상> | <design 폴더> --source-span <node id>: 저장된 프로젝트를 읽기 전용으로 조회해 revision과 함께 JSON으로 출력합니다. 두 번째 형식은 노드가 적힌 원본 파일과 줄 범위를 출력합니다",
     ),
     (
         "validate",
