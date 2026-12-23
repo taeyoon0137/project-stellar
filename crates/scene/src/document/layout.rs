@@ -37,7 +37,10 @@ use std::sync::Arc;
 
 pub use stellar_layout as engine;
 
-use stellar_commands::arrange::align::{self as placement, instance_layout_record, Placement};
+use stellar_commands::arrange::align::{
+    self as placement, classify, container_context, instance_layout_record, FlowParent, Placement,
+    PlacementInput,
+};
 use stellar_commands::change::{node_keys, ChangeSet};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::value::{Length, Size2, Transform2D};
@@ -64,6 +67,8 @@ use stellar_layout::transform::css_node_transform;
 use stellar_layout::view::{
     build_layout_tree, flatten_children, view_order_keys, LayoutSource, SourceNode,
 };
+
+use crate::source::{FastMap, FastSet};
 
 /// node 하나의 위치·크기 원천(모듈 문서).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +161,10 @@ struct DocumentSource<'a> {
     texts: &'a HashMap<StableId, Size2>,
     /// payload 크기(없으면 `None`)·종류·배치 규칙이 같고 record가 없는 node의 style(대부분의 node). 크기가 없는
     /// 종류(Line·Path·Text …)와 0×0 크기는 다른 key입니다.
-    styles: RefCell<HashMap<StyleKey, LayoutStyle>>,
+    styles: RefCell<FastMap<StyleKey, LayoutStyle>>,
+    /// 상자 컨테이너 → 자식 배치 문맥(`container_context`). 형제마다 컨테이너 longhand를 다시 풀지 않습니다(ADR-0168
+    /// 결정 3).
+    containers: RefCell<FastMap<StableId, FlowParent>>,
 }
 
 /// record 없는 node style cache key: (종류, payload 크기 bit, Stored 규칙인지).
@@ -217,7 +225,7 @@ impl DocumentSource<'_> {
             }
             _ => self.model.layout_record(id),
         };
-        let stored = placement_rule(self.model, self.set, self.root, id) == PlacementRule::Stored;
+        let stored = self.rule(id, payload) == PlacementRule::Stored;
         let key = (
             payload.kind(),
             payload_size(payload).map(|(w, h)| (w.to_bits(), h.to_bits())),
@@ -250,6 +258,47 @@ impl DocumentSource<'_> {
             self.styles.borrow_mut().insert(key, style.clone());
         }
         Ok(style)
+    }
+
+    /// [`placement_rule`]과 같은 판정(`commands::arrange::align::placement`의 구성: node 자신의 값과 컨테이너 문맥으로
+    /// `classify`)입니다. 컨테이너 문맥만 컨테이너마다 한 번 풉니다. debug build는 공용 판정과 같은지 확인합니다.
+    fn rule(&self, id: StableId, payload: &NodePayload) -> PlacementRule {
+        let rule = if id == self.root {
+            PlacementRule::Root
+        } else {
+            match PlacementInput::of(
+                self.set,
+                payload.kind(),
+                self.model.layout_record(id),
+                payload_size(payload),
+            ) {
+                Some(input) => {
+                    let parent = match box_host(self.model, id) {
+                        Some(container) => *self
+                            .containers
+                            .borrow_mut()
+                            .entry(container)
+                            .or_insert_with(|| match self.model.payload(container) {
+                                Some(payload) => container_context(
+                                    self.set,
+                                    payload,
+                                    self.model.layout_record(container),
+                                ),
+                                None => FlowParent::Free,
+                            }),
+                        None => FlowParent::Free,
+                    };
+                    rule_of(classify(input, parent))
+                }
+                None => PlacementRule::Stored,
+            }
+        };
+        debug_assert_eq!(
+            rule,
+            placement_rule(self.model, self.set, self.root, id),
+            "배치 판정이 공용 판정과 다름: {id:?}"
+        );
+        rule
     }
 
     fn content(&self, id: StableId, payload: &NodePayload) -> LayoutContent {
@@ -362,11 +411,12 @@ pub struct DocumentLayout {
     measured_text: bool,
     session: Option<IncrementalLayout>,
     error: Option<String>,
-    boxes: HashMap<StableId, LayoutBox>,
+    /// 결과 상자. scene 변환이 node마다 읽으므로 빠른 hasher를 씁니다(ADR-0168 결정 3).
+    boxes: FastMap<StableId, LayoutBox>,
     /// layout 자식 → layout 부모(Fragment를 펼친 box 부모).
-    parent: HashMap<StableId, StableId>,
+    parent: FastMap<StableId, StableId>,
     /// 숨긴 Fragment 아래라 `display: none`인 box.
-    fragment_hidden: HashSet<StableId>,
+    fragment_hidden: FastSet<StableId>,
     /// 입력에 쓴 View Variant 표시 patch.
     visibility: HashMap<StableId, bool>,
     /// 입력에 쓴 Boolean operand(상자가 없음).
@@ -436,9 +486,9 @@ impl Default for DocumentLayout {
             measured_text: false,
             session: None,
             error: None,
-            boxes: HashMap::new(),
-            parent: HashMap::new(),
-            fragment_hidden: HashSet::new(),
+            boxes: FastMap::default(),
+            parent: FastMap::default(),
+            fragment_hidden: FastSet::default(),
             visibility: HashMap::new(),
             operands: HashSet::new(),
             last: UpdateStats::default(),
@@ -571,7 +621,8 @@ impl DocumentLayout {
             set,
             inputs,
             texts: &sizes,
-            styles: RefCell::new(HashMap::new()),
+            styles: RefCell::new(FastMap::default()),
+            containers: RefCell::new(FastMap::default()),
         };
         let view = match build_layout_tree(&source) {
             Ok(view) => view,
@@ -792,15 +843,16 @@ impl DocumentLayout {
         let removed: BTreeSet<StableId> = changes.removed_nodes().into_iter().collect();
         let mut dirty: BTreeSet<StableId> = changes.changed_nodes().into_iter().collect();
         dirty.extend(changes.inserted_nodes());
-        // View Variant 표시 patch가 바뀐 node.
+        // View Variant 표시 patch만 바뀐 node(change set에 기록이 없음). 표시 변경과 같이 다룹니다.
+        let mut variant_only: HashSet<StableId> = HashSet::new();
         for (id, visible) in inputs.visibility {
-            if self.visibility.get(id) != Some(visible) {
-                dirty.insert(*id);
+            if self.visibility.get(id) != Some(visible) && dirty.insert(*id) {
+                variant_only.insert(*id);
             }
         }
         for id in self.visibility.keys() {
-            if !inputs.visibility.contains_key(id) {
-                dirty.insert(*id);
+            if !inputs.visibility.contains_key(id) && dirty.insert(*id) {
+                variant_only.insert(*id);
             }
         }
         // Boolean operand가 되거나 operand에서 벗어난 node(operand는 결과에 흡수되어 상자가 없음). 바뀐 node가 host뿐이어도
@@ -812,7 +864,7 @@ impl DocumentLayout {
                 .copied(),
         );
         let paths = changes.changed_properties();
-        let mut keys_of: HashMap<StableId, Vec<u32>> = HashMap::new();
+        let mut keys_of: FastMap<StableId, Vec<u32>> = FastMap::default();
         for path in &paths {
             if let [key] = path.keys() {
                 keys_of.entry(path.root()).or_default().push(key.0);
@@ -854,7 +906,23 @@ impl DocumentLayout {
             }
             build.insert(id);
             let keys = keys_of.get(&id);
-            // 경로 없는 구조 변경(종류 변환 등), 부모·순서·표시 변경, 처음 보는 node는 부모 자식 목록을 다시 펼칩니다.
+            let host_unchanged = self.parent.get(&id).copied() == host;
+            // 상자 node의 표시만 바뀌었으면(문서 `visible`, View Variant 표시 patch) 자기 `display`만 바뀝니다. 자식
+            // 목록·부모의 펼친 목록은 그대로라 다시 펼치지 않습니다(ADR-0168 결정 2). 전에는 표시 변경도 부모 자식
+            // 목록을 다시 펼쳐, View root 직계 card를 숨기는 Variant 전환이 형제 수에 비례했습니다. 문서 부모가 상자
+            // 부모인 node만 그렇습니다. Fragment 아래 node는 Fragment 표시도 함께 정하므로 부모 목록을 다시 펼칩니다.
+            let visibility_only = host_unchanged
+                && self.parent.contains_key(&id)
+                && parent_of(model, id) == host
+                && !self.fragment_hidden.contains(&id)
+                && match keys {
+                    Some(keys) => keys.iter().all(|k| *k == node_keys::VISIBLE.0),
+                    None => variant_only.contains(&id),
+                };
+            if visibility_only {
+                continue;
+            }
+            // 경로 없는 구조 변경(종류 변환 등), 부모·순서 변경, 처음 보는 node는 부모 자식 목록을 다시 펼칩니다.
             let structural = keys.is_none_or(|keys| {
                 keys.iter().any(|k| {
                     [
@@ -864,7 +932,7 @@ impl DocumentLayout {
                     ]
                     .contains(k)
                 })
-            }) || self.parent.get(&id).copied() != host;
+            }) || !host_unchanged;
             if self.parent.contains_key(&id) && self.parent.get(&id).copied() != host {
                 reparented.push(id);
             }
@@ -900,7 +968,7 @@ impl DocumentLayout {
         let mut sizes: HashMap<StableId, Size2> = HashMap::new();
         let empty_sizes: HashMap<StableId, Size2> = HashMap::new();
         // 펼친 자식 목록과 표시 여부.
-        let mut flattened: HashMap<StableId, Vec<(StableId, bool)>> = HashMap::new();
+        let mut flattened: FastMap<StableId, Vec<(StableId, bool)>> = FastMap::default();
         {
             let source = DocumentSource {
                 model,
@@ -908,7 +976,8 @@ impl DocumentLayout {
                 set,
                 inputs,
                 texts: &empty_sizes,
-                styles: RefCell::new(HashMap::new()),
+                styles: RefCell::new(FastMap::default()),
+                containers: RefCell::new(FastMap::default()),
             };
             let mut work: Vec<StableId> = hosts.iter().copied().collect();
             while let Some(host) = work.pop() {
@@ -958,7 +1027,8 @@ impl DocumentLayout {
                 set,
                 inputs,
                 texts: &empty_sizes,
-                styles: RefCell::new(HashMap::new()),
+                styles: RefCell::new(FastMap::default()),
+                containers: RefCell::new(FastMap::default()),
             };
             let mut fragments = Vec::new();
             let flat = flatten_children(&source, &id, &mut fragments)
@@ -987,17 +1057,18 @@ impl DocumentLayout {
             set,
             inputs,
             texts: &sizes,
-            styles: RefCell::new(HashMap::new()),
+            styles: RefCell::new(FastMap::default()),
+            containers: RefCell::new(FastMap::default()),
         };
         // 각 child의 Fragment 표시 여부(펼친 목록에서).
-        let mut shown_of: HashMap<StableId, bool> = HashMap::new();
+        let mut shown_of: FastMap<StableId, bool> = FastMap::default();
         for flat in flattened.values() {
             for (child, shown) in flat {
                 shown_of.insert(*child, *shown);
             }
         }
         let mut edits = Vec::new();
-        let mut built_nodes: HashMap<StableId, LayoutNode> = HashMap::new();
+        let mut built_nodes: FastMap<StableId, LayoutNode> = FastMap::default();
         let mut targets: BTreeSet<StableId> = build.clone();
         targets.extend(flattened.keys().copied());
         for id in &targets {
@@ -1041,7 +1112,7 @@ impl DocumentLayout {
         // View subtree를 벗어난 node와 그 이전 자손을 지웁니다(다른 box로 옮긴 node는 새 부모 자식 목록에 있음).
         let mut gone: Vec<StableId> = Vec::new();
         for (host, flat) in &flattened {
-            let now: HashSet<StableId> = flat.iter().map(|c| c.0).collect();
+            let now: FastSet<StableId> = flat.iter().map(|c| c.0).collect();
             if let Some(old) = session.node(*host) {
                 for child in &old.children {
                     if !now.contains(&child.id) && !in_layout_tree(model, root, child.id) {
@@ -1105,24 +1176,29 @@ impl DocumentLayout {
         }
         self.visibility = inputs.visibility.clone();
         self.operands = inputs.operands.clone();
-        // 상자가 바뀌었을 수 있는 node: 다시 배치한 node와 그 자식, 다시 만든 node, 지운 node.
-        let mut check: BTreeSet<StableId> = BTreeSet::new();
+        // 상자가 바뀌었을 수 있는 node: 다시 배치한 node와 그 자식, overflow만 다시 합친 조상(ADR-0168 결정 1), 다시
+        // 만든 node, 지운 node.
+        // node 순으로 봅니다(`rect_changes`의 순서). 모은 뒤 한 번 정렬합니다(ADR-0168 결정 2).
+        let mut check: Vec<StableId> = Vec::new();
         for id in session.last_arranged() {
-            check.insert(*id);
+            check.push(*id);
             if let Some(node) = session.node(*id) {
                 check.extend(node.children.iter().map(|c| c.id));
             }
         }
+        check.extend(session.last_overflow_changed().iter().copied());
         check.extend(built_nodes.keys().copied());
         check.extend(removed_layout.iter().copied());
         let mut stack = display_changed;
         stack.extend(reparented);
         while let Some(id) = stack.pop() {
-            check.insert(id);
+            check.push(id);
             if let Some(node) = session.node(id) {
                 stack.extend(node.children.iter().map(|c| c.id));
             }
         }
+        check.sort_unstable();
+        check.dedup();
         let mut moved: BTreeSet<StableId> = build;
         let mut rects = Vec::new();
         for id in check {
@@ -1188,6 +1264,7 @@ impl DocumentLayout {
                 check.extend(n.children.iter().map(|c| c.id));
             }
         }
+        check.extend(session.last_overflow_changed().iter().copied());
         for id in check {
             match session.layout_box(id) {
                 Some(layout_box) => {

@@ -50,7 +50,7 @@ use crate::cache::LayoutInputHash;
 use crate::dirty::{changed_properties, node_dirty_classes, ALL_LAYOUT_CLASSES};
 use crate::engine::{
     at, content_rect, prepare, prepare_all, size_of, with_layout_stack, Engine, LayoutStats,
-    LengthP, NodeLayout, Prepared, Request, SizeP, INLINE_LAYOUT_DEPTH,
+    LengthP, NodeLayout, Placement, Prepared, Request, SizeP, INLINE_LAYOUT_DEPTH,
 };
 use crate::error::LayoutError;
 use crate::fast_hash::{FastMap, FastSet};
@@ -186,6 +186,10 @@ struct Final {
     layout: Arc<NodeLayout>,
     /// 자신의 local 좌표 overflow bounds.
     overflow: LayoutRect,
+    /// 이 최종 배치를 쓴 뒤 자손을 따로 다시 배치했는지(relayout root, inset이 정해진 absolute 빠른 경로). 참이면 같은
+    /// 입력의 cache 배치가 이 `layout`과 같아도 자손 최종 배치가 그 배치와 맞는다고 볼 수 없어 내려가 다시 씁니다
+    /// (ADR-0168 결정 1). 이 node를 다시 쓰면 거짓이 됩니다.
+    rewritten_below: bool,
 }
 
 /// 검증을 통과한 edit batch.
@@ -250,9 +254,14 @@ pub struct IncrementalLayout {
     valid: bool,
     finals: Vec<Option<Final>>,
     last_arranged: Vec<StableId>,
+    /// 마지막 edit에서 다시 배치하지 않고 overflow bounds만 다시 합쳐 값이 바뀐 node(조상 방향 순서).
+    last_overflow: Vec<StableId>,
     metrics: LayoutMetrics,
     /// 이번 edit 앞뒤 모두 inset이 정해진 absolute node(표시 상태 유지). 부모를 다시 배치하지 않는 대상입니다.
     stable_absolute: FastSet<StableId>,
+    /// 이번 edit 앞뒤 모두 inset이 정해진 absolute node 가운데 `display: none`을 켜거나 끈 node(부모는 그대로).
+    /// 부모 배치에서 그 자리만 넣거나 뺍니다(ADR-0168 결정 2).
+    toggled_absolute: FastSet<StableId>,
 }
 
 impl IncrementalLayout {
@@ -279,8 +288,10 @@ impl IncrementalLayout {
             valid: false,
             finals: vec![None; count],
             last_arranged: Vec::new(),
+            last_overflow: Vec::new(),
             metrics: LayoutMetrics::default(),
             stable_absolute: FastSet::default(),
+            toggled_absolute: FastSet::default(),
         };
         let stats =
             session.relayout_all(measurer, UpdateStats::default(), FullLayoutReason::Initial)?;
@@ -320,6 +331,13 @@ impl IncrementalLayout {
     /// 마지막 edit에서 배치를 다시 계산한 node(배치 순서).
     pub fn last_arranged(&self) -> &[StableId] {
         &self.last_arranged
+    }
+
+    /// 마지막 edit에서 다시 배치하지 않았지만 overflow bounds가 바뀐 node(ADR-0168 결정 1). 자손이 다시 배치되어 넘친
+    /// 범위가 달라진 조상입니다. 상자를 따로 보관하는 호출자는 [`Self::last_arranged`]와 그 자식, 그리고 이 node의
+    /// 상자를 다시 읽으면 전체 계산과 같아집니다.
+    pub fn last_overflow_changed(&self) -> &[StableId] {
+        &self.last_overflow
     }
 
     /// 현재 결과를 만듭니다(node 수에 선형). 직전 계산이 실패했으면 [`LayoutError::LayoutUnavailable`].
@@ -650,13 +668,16 @@ impl IncrementalLayout {
         let mut relinked: Vec<usize> = Vec::new();
         let mut released: Vec<usize> = Vec::new();
         self.stable_absolute.clear();
+        self.toggled_absolute.clear();
         for (index, node, prepared) in staged.changed {
             let old = &self.input.nodes[index];
-            if fixed_absolute(&self.prepared[index])
-                && fixed_absolute(&prepared)
-                && self.prepared[index].display == prepared.display
-            {
-                self.stable_absolute.insert(node.id);
+            if fixed_absolute(&self.prepared[index]) && fixed_absolute(&prepared) {
+                let (before, after) = (self.prepared[index].display, prepared.display);
+                if before == after {
+                    self.stable_absolute.insert(node.id);
+                } else if (before == Display::None) != (after == Display::None) {
+                    self.toggled_absolute.insert(node.id);
+                }
             }
             let properties = changed_properties(old, &node);
             if old.children != node.children {
@@ -699,8 +720,12 @@ impl IncrementalLayout {
                     .filter_map(|c| self.tree.index.get(&c.id)),
             );
         }
+        // 떼어 낸 자식의 이전 부모. 다른 부모로 옮겨진 node는 아래에서 최종 배치를 지웁니다.
+        let mut detached: Vec<(usize, usize)> = Vec::with_capacity(released.len());
         for index in released {
-            self.tree.parent[index] = None;
+            if let Some(parent) = self.tree.parent[index].take() {
+                detached.push((index, parent));
+            }
         }
         for &index in &relinked {
             let mut ordered: Vec<_> = self.input.nodes[index]
@@ -718,6 +743,18 @@ impl IncrementalLayout {
                 self.tree.parent[child] = Some(index);
             }
             self.tree.children[index] = ordered.into_iter().map(|(_, _, child)| child).collect();
+        }
+        // 다른 부모로 옮겨진 node의 subtree 최종 배치를 지웁니다(ADR-0168 결정 1). 옛 부모는 이 node를 새 부모가 쓴다고 보고
+        // 지우지 않는데, 새 부모가 숨겨졌으면 배치하지 않아 옛 최종 배치가 남습니다. 그 뒤 subtree 입력이 그 배치 때와
+        // 같아지면(되돌리기) cache가 같은 배치를 돌려주고, `write_subtree`는 이전 최종 배치와 같다고 보고 내려가지 않아
+        // 그 사이 지웠다 다시 넣은 자손의 최종 배치가 빠졌습니다. 지우면 새 부모(또는 이전 배치가 있는 가장 가까운
+        // 조상)가 처음 배치하듯 씁니다. 비용은 옮긴 subtree 크기에 비례합니다.
+        for (index, parent) in detached {
+            if self.tree.parent[index] != Some(parent) {
+                clear_subtree(&self.tree, &mut self.finals, index);
+                // 옮긴 node는 새 부모가 처음 배치합니다(표시 전환 빠른 경로 밖).
+                self.toggled_absolute.remove(&self.input.nodes[index].id);
+            }
         }
         if staged.structural {
             for &index in &staged.removed {
@@ -814,6 +851,7 @@ impl IncrementalLayout {
         self.cache.clear();
         self.valid = false;
         self.last_arranged.clear();
+        self.last_overflow.clear();
         for fin in &mut self.finals {
             *fin = None;
         }
@@ -861,9 +899,12 @@ impl IncrementalLayout {
         mut stats: UpdateStats,
     ) -> Result<UpdateStats, LayoutError> {
         self.last_arranged.clear();
+        self.last_overflow.clear();
         let mut starts: BTreeSet<(usize, usize)> = BTreeSet::new();
         // inset이 정해진 absolute node: 부모 배치는 그 node의 위치만 읽으므로 부모를 다시 배치하지 않습니다.
-        let mut absolutes: Vec<usize> = Vec::new();
+        let mut absolutes: Vec<(usize, bool)> = Vec::new();
+        // 부모 index → 이전 배치에 자리가 있는 자식(이전 배치가 없으면 `None`).
+        let mut placed_in: FastMap<usize, Option<FastSet<StableId>>> = FastMap::default();
         for &(id, classes) in dirty {
             if !classes.affects_layout() {
                 if classes.contains(DirtyClass::PaintOnly) {
@@ -875,17 +916,33 @@ impl IncrementalLayout {
             let Some(&index) = self.tree.index.get(&id) else {
                 continue;
             };
+            // display만 켜고 끈 inset absolute node: 부모 배치에서 그 자리만 넣거나 뺍니다(ADR-0168 결정 2). 부모가
+            // 표시되고 이전 배치가 있어야 합니다.
+            if let Some(parent) = self.tree.parent[index] {
+                if self.toggled_absolute.contains(&id)
+                    && self.finals[parent].is_some()
+                    && displayed(&self.input, &self.tree, parent)
+                {
+                    absolutes.push((index, true));
+                    continue;
+                }
+            }
             // 부모의 이전 배치에 이 node 자리가 있는지. 표시되는 node인데 자리가 없으면 새로 넣었거나 다른 부모에서
             // 옮겨 온 node입니다(숨긴 subtree를 거쳐 옛 배치가 남은 node 포함). 그 node는 부모가 처음 배치해야 하므로
             // 부모부터 다시 배치하고, inset이 정해진 absolute라도 부모 안 자리만 고치는 빠른 경로를 쓰지 않습니다.
-            let placed = self.tree.parent[index].is_none_or(|parent| {
-                self.finals[parent].as_ref().is_some_and(|fin| {
-                    fin.layout
-                        .placements
-                        .iter()
-                        .any(|placed| placed.child == id)
-                })
-            });
+            // 부모마다 자리 집합을 한 번만 만듭니다(같은 부모의 자식 여럿이 바뀌어도 형제 수 × 바뀐 수가 되지 않음).
+            let placed = match self.tree.parent[index] {
+                None => true,
+                Some(parent) => placed_in
+                    .entry(parent)
+                    .or_insert_with(|| {
+                        self.finals[parent]
+                            .as_ref()
+                            .map(|fin| fin.layout.placements.iter().map(|p| p.child).collect())
+                    })
+                    .as_ref()
+                    .is_some_and(|set| set.contains(&id)),
+            };
             let arrived = !placed && displayed(&self.input, &self.tree, index);
             if let Some(parent) = self.tree.parent[index] {
                 if self.stable_absolute.contains(&id)
@@ -893,7 +950,7 @@ impl IncrementalLayout {
                     && self.finals[parent].is_some()
                     && !arrived
                 {
-                    absolutes.push(index);
+                    absolutes.push((index, false));
                     continue;
                 }
             }
@@ -940,8 +997,10 @@ impl IncrementalLayout {
             starts,
             absolutes,
             next_absolute: 0,
+            patches: std::collections::BTreeMap::new(),
             done: FastSet::default(),
             written: FastSet::default(),
+            refreshed: Vec::new(),
             stats,
         };
         // 재귀 깊이는 다시 배치하는 subtree의 높이를 넘지 않습니다. 그 높이가 호출 thread 한도 안인 relayout root는
@@ -963,6 +1022,7 @@ impl IncrementalLayout {
                 })?
             }
         };
+        self.last_overflow = work.refreshed;
         match outcome {
             Some(stats) => {
                 self.valid = true;
@@ -992,10 +1052,15 @@ enum Drain {
 /// 일을 전용 stack thread에서 이어 처리할 수 있게 상태를 한곳에 둡니다(P25).
 struct DirtyWork {
     starts: BTreeSet<(usize, usize)>,
-    absolutes: Vec<usize>,
+    /// inset이 정해진 absolute node와 표시를 켜고 끈 node인지.
+    absolutes: Vec<(usize, bool)>,
     next_absolute: usize,
+    /// 부모 index → 그 부모 배치에서 바꿀 자리(자식, 새 자리 또는 뺌, 없으면 넣을지). 부모 순서로 적용합니다.
+    patches: std::collections::BTreeMap<usize, Vec<(StableId, Option<Placement>, bool)>>,
     done: FastSet<usize>,
     written: FastSet<StableId>,
+    /// overflow bounds만 다시 합쳐 값이 바뀐 node([`IncrementalLayout::last_overflow_changed`]).
+    refreshed: Vec<StableId>,
     stats: UpdateStats,
 }
 
@@ -1052,6 +1117,7 @@ impl DirtyWork {
             let Some(parent) = tree.parent[root] else {
                 continue;
             };
+            mark_rewritten_below(tree, finals, parent);
             if layout.size != previous.layout.size || layout.baseline != previous.layout.baseline {
                 // 부모가 읽는 값이 바뀌었습니다. 부모에서 다시 relayout root를 찾습니다.
                 self.done.remove(&root);
@@ -1059,14 +1125,38 @@ impl DirtyWork {
                 self.starts.insert((depth_of(tree, parent), parent));
                 continue;
             }
-            refresh_overflow(input, tree, finals, &mut self.stats, parent)?;
+            refresh_overflow(
+                input,
+                tree,
+                finals,
+                &mut self.stats,
+                &mut self.refreshed,
+                parent,
+            )?;
         }
-        while let Some(&index) = self.absolutes.get(self.next_absolute) {
+        while let Some(&(index, toggled)) = self.absolutes.get(self.next_absolute) {
+            let id = input.nodes[index].id;
+            let Some(parent) = tree.parent[index] else {
+                return Ok(Drain::Finished(None));
+            };
+            if !displayed(input, tree, index) {
+                // 표시를 끈 node: 부모가 보이고 이번에 다시 배치되지 않았으면 부모 배치에서 자리를 뺍니다. 부모가 다시
+                // 배치되었으면 그 배치가 이미 자리를 빼고 최종 배치를 지웠습니다.
+                self.next_absolute += 1;
+                if displayed(input, tree, parent) && !self.written.contains(&input.nodes[parent].id)
+                {
+                    clear_subtree(tree, finals, index);
+                    self.patches
+                        .entry(parent)
+                        .or_default()
+                        .push((id, None, false));
+                }
+                continue;
+            }
             // 조상 배치가 이미 이 node를 새 자리에 썼으면 건너뜁니다. 이 node 자신이 relayout root였으면(자식 변경) 이전
             // 자리에 썼으므로 자기 inset 변경을 반영하도록 자리를 다시 구합니다.
-            let placed_by_ancestor =
-                self.written.contains(&input.nodes[index].id) && !self.done.contains(&index);
-            if !displayed(input, tree, index) || placed_by_ancestor {
+            let placed_by_ancestor = self.written.contains(&id) && !self.done.contains(&index);
+            if placed_by_ancestor {
                 self.next_absolute += 1;
                 continue;
             }
@@ -1074,10 +1164,7 @@ impl DirtyWork {
                 return Ok(Drain::NeedsDeepStack);
             }
             self.next_absolute += 1;
-            let Some(parent) = tree.parent[index] else {
-                return Ok(Drain::Finished(None));
-            };
-            let Some(previous) = finals[parent].clone() else {
+            let Some(previous) = finals[parent].as_ref() else {
                 return Ok(Drain::Finished(None));
             };
             // 부모가 쓰는 containing block은 자기 border-box 크기입니다(block·flex·grid 모두). inset이 정해진 축은
@@ -1087,7 +1174,8 @@ impl DirtyWork {
                 size: [LayoutUnit::ZERO; 2],
                 align: [StaticAlign::Start; 2],
             };
-            let placement = place_absolute(engine, index, previous.layout.size, rect)?;
+            let size = previous.layout.size;
+            let placement = place_absolute(engine, index, size, rect)?;
             self.stats.relayout_roots = self.stats.relayout_roots.saturating_add(1);
             let layout = engine.layout(index, placement.request)?;
             let first = last_arranged.len();
@@ -1102,23 +1190,84 @@ impl DirtyWork {
                 layout,
             )?;
             self.written.extend(last_arranged[first..].iter().copied());
-            let mut patched = (*previous.layout).clone();
-            let Some(slot) = patched
-                .placements
-                .iter_mut()
-                .find(|p| p.child == placement.child)
-            else {
+            // 표시를 켠 node는 부모 배치에 자리가 없어 새로 넣습니다.
+            self.patches
+                .entry(parent)
+                .or_default()
+                .push((id, Some(placement), toggled));
+        }
+        // 부모마다 배치를 한 번만 복제해 자리를 바꾸고 overflow를 다시 합칩니다(ADR-0168 결정 2). 전에는 node마다 부모
+        // 배치 전체를 복제했습니다.
+        for (parent, patches) in std::mem::take(&mut self.patches) {
+            if !patch_placements(tree, input, finals, parent, patches) {
                 return Ok(Drain::Finished(None));
-            };
-            *slot = placement;
-            if let Some(fin) = finals[parent].as_mut() {
-                fin.layout = Arc::new(patched);
             }
-            refresh_overflow(input, tree, finals, &mut self.stats, parent)?;
+            mark_rewritten_below(tree, finals, parent);
+            refresh_overflow(
+                input,
+                tree,
+                finals,
+                &mut self.stats,
+                &mut self.refreshed,
+                parent,
+            )?;
         }
         self.stats.absorb(&engine.stats);
         Ok(Drain::Finished(Some(self.stats)))
     }
+}
+
+/// 부모 `parent` 최종 배치의 자식 자리를 바꿉니다(ADR-0168 결정 2). `Some`은 그 자식 자리를 바꾸고, 자리가 없으면
+/// 넣어도 되는 경우(표시를 켠 node)에만 넣습니다. `None`은 자리를 뺍니다. 넣은 자리는 배치 함수와 같은 순서(표시되는
+/// 자식의 tree 순서)로 정렬합니다. 바꿀 자리가 없는데 넣을 수도 없으면 증분 불변식이 깨진 것이라 `false`입니다.
+fn patch_placements(
+    tree: &TreeIndex,
+    input: &LayoutInput,
+    finals: &mut [Option<Final>],
+    parent: usize,
+    patches: Vec<(StableId, Option<Placement>, bool)>,
+) -> bool {
+    let Some(fin) = finals[parent].as_mut() else {
+        return false;
+    };
+    let mut changes: FastMap<StableId, (Option<Placement>, bool)> = patches
+        .into_iter()
+        .map(|(child, placement, insert)| (child, (placement, insert)))
+        .collect();
+    let mut layout = (*fin.layout).clone();
+    layout
+        .placements
+        .retain_mut(|placement| match changes.remove(&placement.child) {
+            Some((Some(next), _)) => {
+                *placement = next;
+                true
+            }
+            Some((None, _)) => false,
+            None => true,
+        });
+    let mut inserted = false;
+    for (placement, insert) in changes.into_values() {
+        match placement {
+            Some(placement) if insert => {
+                layout.placements.push(placement);
+                inserted = true;
+            }
+            Some(_) => return false,
+            None => {}
+        }
+    }
+    if inserted {
+        let order: FastMap<StableId, usize> = tree.children[parent]
+            .iter()
+            .enumerate()
+            .map(|(position, &child)| (input.nodes[child].id, position))
+            .collect();
+        layout
+            .placements
+            .sort_by_key(|placement| order.get(&placement.child).copied().unwrap_or(usize::MAX));
+    }
+    fin.layout = Arc::new(layout);
+    true
 }
 
 /// `start`에서 위로 올라가 처음 만나는 배치 경계나 root(모듈 문서 규칙 3).
@@ -1195,7 +1344,9 @@ fn write_subtree(
 ) -> Result<LayoutRect, LayoutError> {
     let id = engine.nodes[index].id;
     if let Some(previous) = finals[index].as_mut() {
-        if Arc::ptr_eq(&previous.layout, &layout) {
+        // 같은 배치(cache 재사용)라도 그 뒤 자손을 따로 다시 배치했으면 내려갑니다. 입력이 되돌아오면(지웠다 다시 넣기
+        // 등) cache가 예전 배치를 돌려주는데, 자손 최종 배치는 그 사이의 것입니다.
+        if Arc::ptr_eq(&previous.layout, &layout) && !previous.rewritten_below {
             previous.request = request;
             previous.x = origin.0;
             previous.y = origin.1;
@@ -1250,8 +1401,25 @@ fn write_subtree(
         request,
         layout,
         overflow,
+        rewritten_below: false,
     });
     Ok(overflow)
+}
+
+/// `start`와 그 조상의 최종 배치에 자손을 따로 다시 배치했다고 표시합니다([`Final::rewritten_below`]). 이미 표시된
+/// node에서 멈춥니다. 표시된 node의 조상은 모두 표시되어 있기 때문입니다. node를 다시 쓰면 그 표시가 지워지는데,
+/// 표시된 node는 재사용하지 않고 내려가므로 그 subtree 안의 표시된 node도 모두 함께 다시 씁니다.
+fn mark_rewritten_below(tree: &TreeIndex, finals: &mut [Option<Final>], start: usize) {
+    let mut current = Some(start);
+    while let Some(index) = current {
+        if let Some(fin) = finals[index].as_mut() {
+            if fin.rewritten_below {
+                return;
+            }
+            fin.rewritten_below = true;
+        }
+        current = tree.parent[index];
+    }
 }
 
 /// node subtree의 최종 배치를 지웁니다(반복).
@@ -1270,12 +1438,13 @@ fn clear_subtree(tree: &TreeIndex, finals: &mut [Option<Final>], start: usize) {
     }
 }
 
-/// `start`부터 root까지 overflow bounds만 다시 합칩니다(값이 같아지면 멈춤).
+/// `start`부터 root까지 overflow bounds만 다시 합칩니다(값이 같아지면 멈춤). 값이 바뀐 node를 `refreshed`에 더합니다.
 fn refresh_overflow(
     input: &LayoutInput,
     tree: &TreeIndex,
     finals: &mut [Option<Final>],
     stats: &mut UpdateStats,
+    refreshed: &mut Vec<StableId>,
     start: usize,
 ) -> Result<(), LayoutError> {
     let mut current = Some(start);
@@ -1307,6 +1476,7 @@ fn refresh_overflow(
             return Ok(());
         }
         fin.overflow = overflow;
+        refreshed.push(id);
         current = tree.parent[index];
     }
     Ok(())

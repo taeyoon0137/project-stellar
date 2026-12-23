@@ -28,7 +28,6 @@
 //!
 //! 결과 node 순서는 box tree pre-order(부모 다음 자식, 자식은 visual order)입니다.
 
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
@@ -37,6 +36,7 @@ use stellar_core_types::order_key::OrderKey;
 
 use crate::cache::LayoutInputHasher;
 use crate::error::LayoutError;
+use crate::fast_hash::{FastMap, FastSet};
 use crate::input::{LayoutChild, LayoutInput, LayoutNode};
 use crate::style::Display;
 
@@ -195,9 +195,9 @@ pub type SourceViewError<S> = ViewError<<S as LayoutSource>::Key, <S as LayoutSo
 #[derive(Debug, Clone)]
 pub struct LayoutTreeView<K> {
     input: LayoutInput,
-    origin: HashMap<StableId, K>,
-    ids: HashMap<K, StableId>,
-    fragments: HashMap<K, StableId>,
+    origin: FastMap<StableId, K>,
+    ids: FastMap<K, StableId>,
+    fragments: FastMap<K, StableId>,
 }
 
 impl<K: Clone + Eq + Hash> LayoutTreeView<K> {
@@ -271,10 +271,11 @@ struct PendingBox<K> {
 /// view 구성 상태.
 struct Builder<'s, S: LayoutSource> {
     source: &'s S,
-    seen: HashSet<S::Key>,
-    origin: HashMap<StableId, S::Key>,
-    ids: HashMap<S::Key, StableId>,
-    fragments: HashMap<S::Key, StableId>,
+    // 문서 전체 node를 한 번씩 넣는 표라 빠른 hasher를 씁니다(ADR-0168 결정 3).
+    seen: FastSet<S::Key>,
+    origin: FastMap<StableId, S::Key>,
+    ids: FastMap<S::Key, StableId>,
+    fragments: FastMap<S::Key, StableId>,
 }
 
 impl<S: LayoutSource> Builder<'_, S> {
@@ -319,7 +320,7 @@ impl<S: LayoutSource> Builder<'_, S> {
         let source = self.source;
         let first = source.children(&host.key).map_err(ViewError::Source)?;
         self.check_pending(first.len())?;
-        let mut nodes: HashMap<S::Key, LayoutNode> = HashMap::new();
+        let mut nodes: FastMap<S::Key, LayoutNode> = FastMap::default();
         let mut fragments = Vec::new();
         let builder = std::cell::RefCell::new(&mut *self);
         let flat = flatten_core(
@@ -367,10 +368,10 @@ pub fn build_layout_tree<S: LayoutSource>(
 ) -> Result<LayoutTreeView<S::Key>, SourceViewError<S>> {
     let mut builder = Builder {
         source,
-        seen: HashSet::new(),
-        origin: HashMap::new(),
-        ids: HashMap::new(),
-        fragments: HashMap::new(),
+        seen: FastSet::default(),
+        origin: FastMap::default(),
+        ids: FastMap::default(),
+        fragments: FastMap::default(),
     };
     let root_key = source.root();
     builder.visit(&root_key)?;

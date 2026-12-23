@@ -2,8 +2,9 @@
 //!
 //! - [`LayoutInputHash`]: node 하나의 layout 입력(크기 모드·제약·자식 결과 등)을 요약한 값입니다.
 //!   [`LayoutInputHasher`]가 같은 canonical little-endian 바이트열에 서로 독립인 두 고정 알고리즘을
-//!   적용합니다: primary는 FNV-1a 64(xor·곱 mod 2^64), check는 Mersenne 소수 `2^61 - 1` 위의
-//!   다항식 hash입니다. 같은 입력은 플랫폼·실행과 무관하게 같은 두 값을 만듭니다.
+//!   적용합니다: primary는 FNV-1a 64(xor·곱 mod 2^64. 단어 단위 API는 곱과 xor shift를 번갈아 쓰는
+//!   단어 단계, ADR-0168 결정 3), check는 Mersenne 소수 `2^61 - 1` 위의 다항식 hash입니다. 같은
+//!   입력은 플랫폼·실행과 무관하게 같은 두 값을 만듭니다.
 //! - [`LayoutCache`]: node([`StableId`])별로 마지막 입력 hash, 계산한 [`LayoutRevision`],
 //!   output을 보관합니다. primary **와** check가 모두 같아야 cache hit입니다. 따라서 64비트
 //!   primary가 우연히 충돌해도 독립 check hash가 다르면 miss로 처리되어 다른 입력의 output을
@@ -23,7 +24,7 @@ use crate::revision::LayoutRevision;
 
 /// node 하나의 layout 입력을 요약한 hash (X.1.4).
 ///
-/// 서로 독립인 두 64비트 값(primary FNV-1a 64, check 다항식 hash)으로 이루어집니다. 비교·cache
+/// 서로 독립인 두 64비트 값(primary FNV-1a 64 또는 단어 단계, check 다항식 hash)으로 이루어집니다. 비교·cache
 /// 조회는 두 값을 모두 사용합니다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LayoutInputHash {
@@ -87,6 +88,10 @@ impl LayoutInputHasher {
     const CHECK_MODULUS: u64 = (1 << 61) - 1;
     /// check hash 고정 기수(`CHECK_MODULUS` 미만).
     const CHECK_BASE: u64 = 0x0d6f_1c9b_7a35_e2c1;
+    /// 단어 단계 primary의 첫·마지막 곱 상수(홀수, `⌊2^64 / φ⌋`).
+    const WORD_MUL_A: u64 = 0x9e37_79b9_7f4a_7c15;
+    /// 단어 단계 primary의 가운데 곱 상수(홀수, 1인 bit 36개).
+    const WORD_MUL_B: u64 = 0xbf58_476d_1ce4_e5b9;
 
     /// 빈 hasher를 만듭니다.
     pub const fn new() -> LayoutInputHasher {
@@ -186,6 +191,58 @@ impl LayoutInputHasher {
     /// 다른 input hash(예: 자식 결과 요약)의 primary·check를 차례로 섞습니다.
     pub fn write_hash(&mut self, hash: LayoutInputHash) -> &mut LayoutInputHasher {
         self.write_u64(hash.raw()).write_u64(hash.check())
+    }
+
+    /// 64비트 값 하나를 한 단계로 섞습니다(ADR-0168 결정 3). 바이트 8개를 섞는 [`Self::write_u64`]와 값이 다릅니다.
+    ///
+    /// - primary: `x = s ⊕ word`를 홀수 상수 곱(`A`, `B`, `A`)과 `x ← x ⊕ (x >> 32)` 두 번으로 번갈아 섞습니다. 연산이
+    ///   모두 전단사라 한 단어만 다른 두 입력은 같은 상태가 되지 않습니다. 곱이 한 번뿐이면 단어 차이가 만든 상태 차이가
+    ///   앞 상태와 무관한 경우(bit 63)나 자주 같은 경우(위 bit)가 있어, 다음 단어가 그만큼 다른 입력과 primary가 같아졌습니다.
+    /// - check: 단어를 하위·상위 32비트 두 조각으로 나눠 바이트 단계와 같은 다항식 단계를 두 번 밟습니다. 조각마다는
+    ///   단사지만 64비트 단어를 법 `2^61 - 1` 안으로 보내므로 단어 전체로는 단사가 아닙니다. 그런 단어 차이는 primary가
+    ///   가릅니다.
+    #[inline]
+    pub fn write_word(&mut self, word: u64) -> &mut LayoutInputHasher {
+        let mut state = (self.state ^ word).wrapping_mul(LayoutInputHasher::WORD_MUL_A);
+        state ^= state >> 32;
+        state = state.wrapping_mul(LayoutInputHasher::WORD_MUL_B);
+        state ^= state >> 32;
+        self.state = state.wrapping_mul(LayoutInputHasher::WORD_MUL_A);
+        for half in [word & 0xffff_ffff, word >> 32] {
+            // check < 2^61, 기수 < 2^61, 조각 < 2^32라 합이 2^123 미만입니다([`Self::reduce`]의 조건).
+            self.check = LayoutInputHasher::reduce(
+                u128::from(self.check) * u128::from(LayoutInputHasher::CHECK_BASE)
+                    + u128::from(half)
+                    + 1,
+            );
+        }
+        self
+    }
+
+    /// 다른 input hash의 primary·check를 단어 단위로 섞습니다([`Self::write_word`]).
+    pub fn write_hash_words(&mut self, hash: LayoutInputHash) -> &mut LayoutInputHasher {
+        self.write_word(hash.raw()).write_word(hash.check())
+    }
+
+    /// 가변 길이 바이트열을 길이와 8바이트 little-endian 단어(마지막 단어는 0으로 채움)로 섞습니다(ADR-0168 결정 3).
+    /// 길이를 먼저 섞으므로 채운 0과 실제 0이 구분됩니다. 같은 바이트열의 [`Self::write_bytes`]와 값이 다르고, 섞는
+    /// 단계가 약 8분의 1입니다.
+    pub fn write_bytes_by_word(&mut self, bytes: &[u8]) -> &mut LayoutInputHasher {
+        // usize → u64는 지원 플랫폼(64비트)에서 손실이 없습니다.
+        self.write_word(bytes.len() as u64);
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(chunk);
+            self.write_word(u64::from_le_bytes(word));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut word = [0u8; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.write_word(u64::from_le_bytes(word));
+        }
+        self
     }
 
     /// 지금까지 섞은 입력의 hash.

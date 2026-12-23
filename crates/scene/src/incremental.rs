@@ -681,15 +681,19 @@ impl IncrementalScene {
         order.dedup();
         let mut frame = builder.begin_frame(parent, &input)?;
         let mut node = SceneNode::clone(&previous_node);
-        // 다음에 셀 자식 위치. 그 앞 깨끗한 자식은 공유로 셉니다.
+        // 다음에 셀 자식 위치. 그 앞 깨끗한 자식은 공유로 셉니다. 이전 자식 목록은 iterator 하나로 한 번만 지나갑니다
+        // (ADR-0168 결정 2). 전에는 바뀐 자식마다 목록 처음부터 건너뛰어, 형제 수 × 바뀐 자식 수에 비례했습니다.
         let mut next = 0usize;
         let mut tail: Option<usize> = None;
         let mut direct = true;
+        let mut previous_children = previous_node.children();
         for (index, child) in &order {
-            for clean in previous_node.children().skip(next).take(index - next) {
+            for clean in previous_children.by_ref().take(index - next) {
                 pass.stats.shared += clean.subtree_len();
                 pass.stats.shared_subtrees += 1;
             }
+            // 다시 만드는 자식 자리입니다(공유로 세지 않음).
+            previous_children.next();
             // 자식 위치·크기는 이전 Frame node의 실제 자식에서 읽습니다. 조상이 z만 다시 매긴 subtree 안 node의 build
             // 기록은 이전 z를 가질 수 있습니다.
             let Some(old) = previous_node.child(*index) else {
@@ -720,7 +724,7 @@ impl IncrementalScene {
         pass.stats.copied += 1;
         match tail {
             None => {
-                for clean in previous_node.children().skip(next) {
+                for clean in previous_children {
                     pass.stats.shared += clean.subtree_len();
                     pass.stats.shared_subtrees += 1;
                 }

@@ -181,14 +181,17 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
     seed 0\~1999는 검토용 사본(같은 command 순서)으로 돌렸습니다. 아래 layout 대체로 멈춘 seed 7개는 멈춘 단계
     앞까지만 확인했습니다.
 - 남는 비용과 다른 작업의 몫은 다음과 같습니다.
-  - 문서 → layout 갱신(`scene/document/layout.rs`)이 Variant 전환과 인스턴스 편집 비용의 대부분입니다.
-    - box 입력 재해석이 원인입니다. 함께 적었던 배치 규칙 함수의 할당과 layout 입력 hash의 u128 나머지 연산은 ADR-0154
-      결정 4·5가 고쳤습니다(끝의 통합 확인 개정 절).
-    - 경로 key가 없는 modifier 변경(인스턴스 Transform 등)은 부모 자식 전체를 다시 펼칩니다.
-  - 그래서 Variant 전환 p50은 이 결정만으로 10 ms 안에 들지 않습니다.
+  - 이 결정 때는 문서 → layout 갱신(`scene/document/layout.rs`)이 Variant 전환과 인스턴스 편집 비용의 대부분이었습니다.
+    - box 입력 재해석이 원인이었습니다. 함께 적었던 배치 규칙 함수의 할당과 layout 입력 hash의 u128 나머지 연산은 ADR-0154
+      결정 4·5가 고쳤습니다(끝의 통합 확인 개정 절). Variant 전환이 표시를 바꾼 node의 부모 자식 목록을 다시 펼치고 부모를
+      다시 배치하던 비용은 ADR-0168 결정 2가 고쳤습니다.
+    - 경로 key가 없는 modifier 변경(인스턴스 Transform 등)은 부모 자식 전체를 다시 펼칩니다(그대로).
+  - 그래서 Variant 전환 p50은 이 결정만으로 10 ms 안에 들지 않습니다. ADR-0168 뒤의 값은 그 ADR의 Performance에 있습니다.
   - 재생 시나리오가 숨김 section까지 바꾸는 문제는 재생 측정 범위 작업의 몫입니다.
-- 무작위 시험에서 증분 layout이 전체 계산과 다른 경우를 찾았습니다. 모두 문서 → layout 갱신 작업에 넘깁니다. scene
-  시험은 같은 layout 결과로 비교하므로 이 차이와 무관하게 scene 변환을 검증합니다.
+- 무작위 시험에서 증분 layout이 전체 계산과 다른 경우를 찾았습니다. 이 결정 때는 모두 문서 → layout 갱신 작업에 넘겼고, scene
+  시험은 같은 layout 결과로 비교해 이 차이와 무관하게 scene 변환을 검증했습니다. 아래 셋은 모두 고쳤습니다. 첫째는 겹침 검증
+  개정(`530d5502`), 둘째는 교차 검토 개정(`5dbb3e2b`), 셋째는 겹침 검증 개정(`f8593bf2`)이 고쳤습니다. 이제 무작위 시험은 증분
+  layout 상자도 새로 만든 변환과 비교해 다르면 실패입니다(ADR-0168 결정 1).
   - 숨긴 부모 아래로 node를 옮기면 그 node의 이전 상자가 `DocumentLayout`에 남습니다.
   - Fragment를 Frame으로 바꾸면(경로 없는 구조 기록) 증분 layout이 그 자식의 layout 입력을 다시 만들지 않습니다.
     `world` fixture의 Fragment 13을 바꾸면 자식 36이 증분 결과에서 y 15 px(흐름 배치), 전체 계산에서 y 0 px(자유
@@ -196,7 +199,7 @@ ADR-0084 결정 3(subtree 단위 재변환)과 결정 5(가상 key skip 기록 �
   - 여러 command 시험을 넓은 seed로 돌리면 증분 layout이 relayout root를 찾지 못해 전체 layout으로 대신하는 경우가
     있습니다(seed 2683·3692·3793·3805·4301·5074·5314). debug 빌드는 이 대체를 panic으로 알립니다(X.7.6). release는
     전체 layout을 다시 계산합니다. layout crate를 `f678705f` 것으로 바꿔도 같은 seed에서 같은 panic이 납니다.
-    그래서 이 결정이 만든 문제가 아닙니다. 원인은 확인하지 않았습니다. 기본 seed에는 넣지 않았습니다.
+    그래서 이 결정이 만든 문제가 아닙니다. 원인은 겹침 검증 개정 절에 적었고, 일곱 seed는 ADR-0168이 기본 seed에 넣었습니다.
 - `operand_hosts`의 host 순서가 StableId 순으로 바뀝니다. 순서를 의미로 쓰는 곳은 없습니다.
 
 ## Compatibility
@@ -439,3 +442,15 @@ p95 7 ms, p99 9 ms, 통제 가능한 상한 10 ms, layout 단계 1.75 ms)과 이
 남은 비용의 주 원인은 Variant 전환이 표시를 바꾼 subtree의 layout(T2→T3 약 12.5 ms)입니다. 후속 과제로 남깁니다(scene 지연 묶음).
 이번 보완(옮긴 Fragment 아래 상자)은 Fragment를 옮기는 change set에서만 일을 더하므로 이 값에 영향이 없다고 보고 다시 재지
 않았습니다.
+
+## 개정(2026-12-01, ADR-0168: 남은 차이와 Variant 전환 비용)
+
+- 겹침 검증·교차 검토 개정 절의 "남은 차이(실패로 보지 않음)" 둘은 이제 남은 차이가 아닙니다.
+  - Fragment를 Frame으로 바꾸는 경로 없는 구조 기록: 교차 검토 개정(`5dbb3e2b`) 뒤 다시 나지 않습니다. 넓은 seed의 command 하나
+    시험(css 0\~2,999)과 배치 입력 시험(세 세트 0\~999)에서 Fragment→Frame 뒤 scene 차이가 없었습니다.
+  - overflow만 다른 경우: 증분 세션의 상자는 전체 계산과 같았고 `DocumentLayout`이 보관한 조상 상자만 이전 값이었습니다.
+    layout crate가 overflow만 다시 합친 조상을 알리고 `DocumentLayout`이 그 상자도 다시 읽습니다(ADR-0168 결정 1).
+- 엄격 비교로 넓힌 seed에서 되돌리기의 두 결함을 더 찾아 고쳤습니다(숨긴 Frame 아래로 옮겼다 되돌린 subtree, 경계 아래 자손만
+  다시 배치한 뒤 되돌림). ADR-0168 결정 1에 적었습니다.
+- 위 "무작위 시험의 비교 기준" 절의 범주 나눔(Fragment→Frame이면 남은 차이로 알림)은 없앴습니다. 차이는 모두 실패입니다.
+- "합친 build의 Variant 전환 값" 절이 후속으로 남긴 비용(표시를 바꾼 subtree의 layout)은 ADR-0168 결정 2가 줄였습니다.

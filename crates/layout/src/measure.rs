@@ -12,7 +12,8 @@
 //! [`subtree_hashes`]는 post-order(자식 먼저, 반복)로 node 자신의 hash(transform을 뺀 node 레이아웃 입력
 //! canonical bytes의 hash) + 자식 수 + visual order 자식 subtree hash를 합성합니다. transform은 레이아웃 결과에
 //! 영향을 주지 않으므로(X.2.4) 빠집니다. node 자신의 hash를 따로 두므로 증분 레이아웃(X.7.3)은 바뀐 node와 조상만
-//! 다시 합성합니다. hash는 [`LayoutInputHasher`](primary·check 두 값) 기반 런타임 key이며 저장하지 않습니다.
+//! 다시 합성합니다. hash는 [`LayoutInputHasher`](primary·check 두 값) 기반 런타임 key이며 저장하지 않습니다. 두 값은
+//! 입력을 8바이트 단어 단위로 섞어 만듭니다([`LayoutInputHasher::write_word`], ADR-0168 결정 3).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,23 +25,25 @@ use crate::engine::{NodeLayout, Request};
 use crate::fast_hash::FastMap;
 use crate::input::{node_layout_bytes, LayoutInput, LayoutNode, TreeIndex};
 
-/// node 자신의 레이아웃 입력 hash(자식 subtree·transform과 무관).
+/// node 자신의 레이아웃 입력 hash(자식 subtree·transform과 무관). 입력 bytes를 8바이트 단어로 섞습니다(ADR-0168
+/// 결정 3). 문서를 처음 열거나 layout을 처음부터 계산할 때 모든 node에서 부르므로 바이트 단위로 섞던 비용이 전체 배치
+/// 계산보다 컸습니다.
 pub(crate) fn node_hash(node: &LayoutNode) -> LayoutInputHash {
     let mut hasher = LayoutInputHasher::new();
-    hasher.write_bytes(&node_layout_bytes(node));
+    hasher.write_bytes_by_word(&node_layout_bytes(node));
     hasher.finish()
 }
 
-/// node 자신의 hash와 visual order 자식 subtree hash를 합성한 subtree hash.
+/// node 자신의 hash와 visual order 자식 subtree hash를 합성한 subtree hash(단어 단위, ADR-0168 결정 3).
 pub(crate) fn combine_subtree(
     own: LayoutInputHash,
     children: impl ExactSizeIterator<Item = LayoutInputHash>,
 ) -> LayoutInputHash {
     let mut hasher = LayoutInputHasher::new();
-    hasher.write_hash(own);
-    hasher.write_u64(children.len() as u64);
+    hasher.write_hash_words(own);
+    hasher.write_word(children.len() as u64);
     for child in children {
-        hasher.write_hash(child);
+        hasher.write_hash_words(child);
     }
     hasher.finish()
 }
