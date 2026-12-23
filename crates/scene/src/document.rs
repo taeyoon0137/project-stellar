@@ -22,7 +22,8 @@
 //! - ComponentInstance는 문서에 복제하지 않고 expansion view(IX.2.2)의 가상 subtree를 펼칩니다. 인스턴스 key는
 //!   Fragment(scene node 없음)이고 그 아래 정의 root의 가상 투영이 옵니다. 가상 node key는
 //!   `SceneKey::virtual_node(인스턴스 chain, 정의 node)`, scene `source`는 바깥 인스턴스입니다(hit test는 인스턴스를
-//!   고름). slot에 투영한 인스턴스 소유 node는 자기 StableId를 씁니다.
+//!   고름). slot에 투영한 인스턴스 소유 node는 자기 StableId를 쓰고, 문서 node와 같은 규칙(modifier·Text hook·Boolean operand
+//!   흡수·Variant 표시 patch)으로 그립니다. 자리는 저장 transform입니다(layout은 인스턴스 안을 계산하지 않음).
 //! - View Variant(IX.7.6)는 해석한 override 묶음(`VariantOverrideSet`)을 받아 적용합니다. 표시 여부(`node_keys::VISIBLE`)
 //!   patch는 layout과 함께 반영하고, 나머지 속성 patch는 노드 최종 값 규칙(`component::final_values`, ADR-0163)으로 node
 //!   값에 얹습니다. 구조·slot patch와 반영하지 못한 속성 patch는 [`DocumentSceneSource::unapplied_variant_patches`]에
@@ -44,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::boolean::{BooleanOp as SceneBooleanOp, BooleanOperand};
 use crate::bounds::Aabb;
-use crate::builder::{FragmentInput, NodeInput, PathInput, StrokeInput, TextInput};
+use crate::builder::{FragmentInput, FrameInput, NodeInput, PathInput, StrokeInput, TextInput};
 use crate::dirty::{InvalidationClasses, InvalidationOrigin, SceneDependents, SceneInvalidation};
 use crate::geometry::{FillRule, PathGeometry};
 use crate::incremental::ScenePreview;
@@ -71,7 +72,7 @@ use stellar_document::component::final_values::{
 };
 use stellar_document::component::instance::{frame_instance_transform, placed_frame};
 use stellar_document::component::variant_override::VariantOverrideSet;
-use stellar_document::frame::Clipping;
+use stellar_document::frame::{Clipping, FramePayload};
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{BooleanOp, ModifierKind, ModifierPayload, ModifierStack};
 use stellar_document::modifier_metadata::{InvalidationClass, InvalidationSet};
@@ -489,8 +490,6 @@ struct Converter<'a, 'o> {
     members: &'o HashSet<StableId>,
     /// variant 표시 여부 patch.
     visibility: &'o HashMap<StableId, bool>,
-    /// instance expansion이 읽는 문서 색인(문서 모델을 그대로 읽어 만드는 비용이 없음, ADR-0155 결정 1).
-    index: SceneIndex<'a>,
     /// 만든 skip 기록(key, 이유, 기록을 만든 변환의 node).
     skipped: Vec<(SceneKey, SkipReason, StableId)>,
     /// 변환한 문서 node가 layout 상자를 읽지 않는지(나중 값이 이김).
@@ -973,7 +972,6 @@ impl<'a, 'o> Converter<'a, 'o> {
             operand_hosts,
             members,
             visibility,
-            index: SceneIndex::from_model(model),
             skipped: Vec::new(),
             free: Vec::new(),
             contexts: Vec::new(),
@@ -1102,23 +1100,10 @@ impl<'a, 'o> Converter<'a, 'o> {
                 return Some(Converted::Instance(out));
             }
             NodePayload::Frame(frame) => {
-                if frame.layout_mode.is_some() {
-                    self.skip(key, SkipReason::LayoutNotEvaluated, id);
-                    return None;
-                }
-                if matches!(frame.clipping, Clipping::Path(_)) {
-                    self.skip(key, SkipReason::PathClip, id);
-                    return None;
-                }
-                // Frame은 합성 효과 modifier만 평가합니다(ADR-0116 결정 2). 그 밖의 종류는 비활성이어도 skip합니다.
-                if stack.is_some_and(|s| s.entries().iter().any(|e| !effects::is_effect(e.kind))) {
-                    self.skip(key, SkipReason::UnsupportedModifiers, id);
-                    return None;
-                }
-                let node_effects = match effects::evaluate_effects(stack, true) {
+                let node_effects = match frame_effects(frame, stack) {
                     Ok(node_effects) => node_effects,
-                    Err(error) => {
-                        self.skip(key, effect_skip(error), id);
+                    Err(reason) => {
+                        self.skip(key, reason, id);
                         return None;
                     }
                 };
@@ -1271,6 +1256,35 @@ impl<'a, 'o> Converter<'a, 'o> {
         Ok(node)
     }
 
+    /// [`Self::leaf`] for Slot content. Every record goes to `skipped`, because the outer instance owns it and is always
+    /// converted as a whole. Also returns the Boolean operand values that could not be applied.
+    fn slot_leaf(
+        &mut self,
+        id: StableId,
+        payload: &NodePayload,
+        visible: bool,
+        locked: bool,
+        skipped: &mut Vec<(SceneKey, SkipReason)>,
+    ) -> (Option<SourceNode>, Vec<UnappliedValue>) {
+        let recorded = self.skipped.len();
+        let leaf = self.leaf(id, payload, self.model.modifier_stack(id), visible, locked);
+        let records = self.skipped.split_off(recorded);
+        skipped.extend(records.into_iter().map(|(key, reason, _)| (key, reason)));
+        let pending = std::mem::take(&mut self.pending);
+        match leaf {
+            Ok(node) => {
+                if !pending.is_empty() {
+                    skipped.push((SceneKey::node(id), SkipReason::UnappliedValue));
+                }
+                (Some(node), pending)
+            }
+            Err(reason) => {
+                skipped.push((SceneKey::node(id), reason));
+                (None, Vec::new())
+            }
+        }
+    }
+
     /// host local 좌표로 옮긴 operand geometry(문서 pre-order 순).
     fn boolean_source(
         &mut self,
@@ -1350,7 +1364,9 @@ impl<'a, 'o> Converter<'a, 'o> {
             self.skip(key, SkipReason::UnsupportedModifiers, id);
             return None;
         };
-        let expansion = match InstanceExpansion::new(library, &self.index, id) {
+        let values = self.values;
+        let index = SceneIndex::from_model(self.model);
+        let expansion = match InstanceExpansion::new(library, &index, id) {
             Ok(expansion) => expansion,
             Err(_) => {
                 self.skip(key, SkipReason::Instance, id);
@@ -1363,7 +1379,7 @@ impl<'a, 'o> Converter<'a, 'o> {
             .slot_overrides()
             .any(|(slot, _)| expansion.entry().slot(slot).is_none())
         {
-            self.skipped.push((key, SkipReason::Instance, id));
+            self.skip(key, SkipReason::Instance, id);
             return None;
         }
         // 인스턴스 자신의 값 층 진단과 반영할 곳이 없는 override(연결 없음·규칙 위반)는 인스턴스의 진단입니다(ADR-0163).
@@ -1373,12 +1389,11 @@ impl<'a, 'o> Converter<'a, 'o> {
             expansion.entry(),
             id,
             expansion.payload(),
-            &self.values.links,
+            &values.links,
             id,
         ));
         if !unapplied.is_empty() {
-            // `self.skip`과 같은 기록(expansion이 색인을 빌리고 있어 field에 바로 넣음).
-            self.skipped.push((key, SkipReason::UnappliedValue, id));
+            self.skip(key, SkipReason::UnappliedValue, id);
             self.unapplied.extend(unapplied);
         }
         let mut virtual_nodes = Vec::new();
@@ -1395,8 +1410,8 @@ impl<'a, 'o> Converter<'a, 'o> {
             &mut virtual_nodes,
             &mut skipped,
             ExpandValues {
-                links: &self.values.links,
-                scene: Some(&self.values.index),
+                links: &values.links,
+                document: Some(&mut *self),
                 unapplied: &mut unapplied,
             },
         );
@@ -1447,18 +1462,19 @@ pub fn expand(
         skipped,
         ExpandValues {
             links: &links,
-            scene: None,
+            document: None,
             unapplied: &mut unapplied,
         },
     )
 }
 
 /// 인스턴스를 펼칠 때 얹는 최종 값 입력과 반영하지 못한 값 목록(ADR-0163).
-struct ExpandValues<'v> {
+struct ExpandValues<'v, 'a, 'o> {
     /// 정의 node 속성 연결.
     links: &'v PropertyLinks,
-    /// 인스턴스 소유 scene node(slot content)의 값 층.
-    scene: Option<&'v SceneValueIndex>,
+    /// The document conversion that owns the Slot content (its modifiers, Text hook, value layer and Variant visibility).
+    /// `None` when there is no document model.
+    document: Option<&'v mut Converter<'a, 'o>>,
     /// 반영하지 못한 값.
     unapplied: &'v mut Vec<UnappliedValue>,
 }
@@ -1473,18 +1489,29 @@ fn expanded_values(
     payload: NodePayload,
     key: SceneKey,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
-    values: &mut ExpandValues<'_>,
+    values: &mut ExpandValues<'_, '_, '_>,
 ) -> (NodePayload, bool, bool) {
-    if !has_expanded_values(id, node.kind(), values.links, values.scene) {
-        return (payload, node.visible(), node.locked());
+    let document = values.document.as_deref();
+    let scene = document.map(|document| &document.values.index);
+    // A Variant can show or hide Slot content. Its Boolean visibility patches are kept outside the value layer.
+    let visible = match id {
+        ExpandedNodeId::Owned(owned) => {
+            document.and_then(|document| document.visibility.get(owned).copied())
+        }
+        ExpandedNodeId::Virtual { .. } => None,
+    }
+    .unwrap_or_else(|| node.visible());
+    if !has_expanded_values(id, node.kind(), values.links, scene) {
+        return (payload, visible, node.locked());
     }
     let mut record = expanded_record(node, payload);
+    record.visible = visible;
     let applied = apply_expanded_values(
         expansion,
         id,
         &mut record,
         values.links,
-        values.scene,
+        scene,
         &RegistryValues,
     );
     if !applied.unapplied.is_empty() {
@@ -1514,7 +1541,7 @@ fn expand_node(
     budget: &mut Option<usize>,
     out: &mut Vec<(SceneKey, SourceNode)>,
     skipped: &mut Vec<(SceneKey, SkipReason)>,
-    mut values: ExpandValues<'_>,
+    mut values: ExpandValues<'_, '_, '_>,
 ) -> Option<SceneKey> {
     let left = (*budget)?;
     let key = match id {
@@ -1525,6 +1552,15 @@ fn expand_node(
     if budget.is_none() || depth >= MAX_INSTANCE_DEPTH {
         skipped.push((key, SkipReason::Instance));
         return None;
+    }
+    // The document modifiers of Slot content. Definition nodes have none.
+    let mut stack = None;
+    if let (ExpandedNodeId::Owned(owned), Some(document)) = (id, values.document.as_deref()) {
+        if document.operand_hosts.contains_key(owned) {
+            // The Boolean result of the host already contains this node.
+            return None;
+        }
+        stack = document.model.modifier_stack(*owned);
     }
     let Ok(node) = expansion.node(id) else {
         skipped.push((key, SkipReason::Instance));
@@ -1551,92 +1587,45 @@ fn expand_node(
     );
     let kind = match &payload {
         NodePayload::Frame(frame) => {
-            // 정의 root는 정의의 캔버스 원점을 인스턴스 배치로 바꿉니다(캔버스 행과 같은 규칙).
-            let frame = match node.definition_node() {
-                Some(_) => match placed_frame(frame.clone(), placement) {
-                    Some(mut frame) => {
-                        if let Some(size) = root_size {
-                            frame.size = size;
-                        }
-                        frame
-                    }
-                    None => {
-                        skipped.push((key, SkipReason::LayoutNotEvaluated));
-                        return None;
-                    }
-                },
-                None => frame.clone(),
+            let input = match node.definition_node() {
+                Some(_) => definition_frame(source, frame.clone(), placement, root_size, locked),
+                None => slot_frame(source, frame, stack, locked),
             };
-            let Some(mut input) = frame_input(source, &frame, locked) else {
-                skipped.push((key, SkipReason::InvalidValue));
-                return None;
+            let mut input = match input {
+                Ok(input) => input,
+                Err(reason) => {
+                    skipped.push((key, reason));
+                    return None;
+                }
             };
             input.node.visible = visible;
             SourceKind::Frame(input)
         }
-        NodePayload::Fragment(_) => SourceKind::Fragment(FragmentInput {
-            source,
-            visible,
-            locked,
-        }),
-        NodePayload::Shape(shape) => match shape_source(source, shape, None, locked) {
-            Some(shape) => {
-                let mut input = shape.input;
-                input.node.visible = visible;
-                out.push((key, SourceNode::leaf(SourceKind::Shape(input))));
-                return Some(key);
-            }
-            None => {
-                skipped.push((key, SkipReason::InvalidValue));
-                return None;
-            }
-        },
-        NodePayload::Image(image) => match image_input(source, image, None, locked) {
-            Some(mut input) => {
-                input.node.visible = visible;
-                out.push((key, SourceNode::leaf(SourceKind::Image(input))));
-                return Some(key);
-            }
-            None => {
-                skipped.push((key, SkipReason::UnsupportedModifiers));
-                return None;
-            }
-        },
-        NodePayload::Path(path) => {
-            let style = ShapeModifierStyle {
-                transform: Transform2D::identity(),
-                last_transform: None,
-                fill: None,
-                stroke: None,
-            };
-            match path_input(source, path.data(), &style, visible, locked) {
-                Some(input) => {
-                    out.push((key, SourceNode::leaf(SourceKind::Path(input))));
-                    return Some(key);
-                }
-                None => {
-                    skipped.push((key, SkipReason::InvalidValue));
-                    return None;
-                }
-            }
+        NodePayload::Fragment(_) | NodePayload::ComponentInstance(_) => {
+            SourceKind::Fragment(FragmentInput {
+                source,
+                visible,
+                locked,
+            })
         }
-        NodePayload::Text(_) => {
-            skipped.push((key, SkipReason::Text));
-            return None;
+        leaf => {
+            return expand_leaf(key, id, source, leaf, visible, locked, out, skipped, values);
         }
-        NodePayload::ComponentInstance(_) => SourceKind::Fragment(FragmentInput {
-            source,
-            visible,
-            locked,
-        }),
     };
     let Ok(children) = expansion.children(id) else {
         skipped.push((key, SkipReason::Instance));
         return None;
     };
     // The root of a nested definition does not use its canvas origin either. The nested instance node gives its place.
-    let nested = matches!(payload, NodePayload::ComponentInstance(_));
-    let placement = nested.then(Transform2D::identity);
+    let placement = if matches!(payload, NodePayload::ComponentInstance(_)) {
+        let Some(placement) = frame_instance_transform(stack) else {
+            skipped.push((key, SkipReason::UnsupportedModifiers));
+            return None;
+        };
+        Some(placement)
+    } else {
+        None
+    };
     let children = children
         .iter()
         .filter_map(|child| {
@@ -1652,7 +1641,7 @@ fn expand_node(
                 skipped,
                 ExpandValues {
                     links: values.links,
-                    scene: values.scene,
+                    document: values.document.as_deref_mut(),
                     unapplied: &mut *values.unapplied,
                 },
             )
@@ -1660,6 +1649,123 @@ fn expand_node(
         .collect();
     out.push((key, SourceNode::with_children(kind, children)));
     Some(key)
+}
+
+/// Adds one expanded leaf. Slot content is converted like a document node. It is separate from [`expand_node`] to keep the
+/// stack of that recursion small.
+#[allow(clippy::too_many_arguments)]
+fn expand_leaf(
+    key: SceneKey,
+    id: &ExpandedNodeId,
+    source: StableId,
+    payload: &NodePayload,
+    visible: bool,
+    locked: bool,
+    out: &mut Vec<(SceneKey, SourceNode)>,
+    skipped: &mut Vec<(SceneKey, SkipReason)>,
+    values: ExpandValues<'_, '_, '_>,
+) -> Option<SceneKey> {
+    let node = match (id, values.document) {
+        (ExpandedNodeId::Owned(owned), Some(document)) => {
+            let (node, unapplied) = document.slot_leaf(*owned, payload, visible, locked, skipped);
+            values.unapplied.extend(unapplied);
+            node?
+        }
+        _ => match definition_leaf(source, payload, visible, locked) {
+            Ok(node) => node,
+            Err(reason) => {
+                skipped.push((key, reason));
+                return None;
+            }
+        },
+    };
+    out.push((key, node));
+    Some(key)
+}
+
+/// A leaf without document modifiers.
+fn definition_leaf(
+    source: StableId,
+    payload: &NodePayload,
+    visible: bool,
+    locked: bool,
+) -> Result<SourceNode, SkipReason> {
+    let kind = match payload {
+        NodePayload::Shape(shape) => {
+            let mut input = shape_source(source, shape, None, locked)
+                .ok_or(SkipReason::InvalidValue)?
+                .input;
+            input.node.visible = visible;
+            SourceKind::Shape(input)
+        }
+        NodePayload::Image(image) => {
+            let mut input =
+                image_input(source, image, None, locked).ok_or(SkipReason::UnsupportedModifiers)?;
+            input.node.visible = visible;
+            SourceKind::Image(input)
+        }
+        NodePayload::Path(path) => {
+            let style = ShapeModifierStyle {
+                transform: Transform2D::identity(),
+                last_transform: None,
+                fill: None,
+                stroke: None,
+            };
+            SourceKind::Path(
+                path_input(source, path.data(), &style, visible, locked)
+                    .ok_or(SkipReason::InvalidValue)?,
+            )
+        }
+        NodePayload::Text(_) => return Err(SkipReason::Text),
+        _ => return Err(SkipReason::Payload),
+    };
+    Ok(SourceNode::leaf(kind))
+}
+
+/// A definition Frame. The root uses the instance placement and size instead of its canvas origin and size.
+fn definition_frame(
+    source: StableId,
+    frame: FramePayload,
+    placement: Option<Transform2D>,
+    root_size: Option<Size2>,
+    locked: bool,
+) -> Result<FrameInput, SkipReason> {
+    let mut frame = placed_frame(frame, placement).ok_or(SkipReason::LayoutNotEvaluated)?;
+    if let Some(size) = root_size {
+        frame.size = size;
+    }
+    frame_input(source, &frame, locked).ok_or(SkipReason::InvalidValue)
+}
+
+/// A Slot content Frame with its own effects.
+fn slot_frame(
+    source: StableId,
+    frame: &FramePayload,
+    stack: Option<&ModifierStack>,
+    locked: bool,
+) -> Result<FrameInput, SkipReason> {
+    let node_effects = frame_effects(frame, stack)?;
+    let mut input = frame_input(source, frame, locked).ok_or(SkipReason::InvalidValue)?;
+    node_effects.apply(&mut input.node.paint);
+    Ok(input)
+}
+
+/// The compositing effects of a document Frame, or why the scene cannot draw it. A Frame evaluates only effect modifiers
+/// (ADR-0116). Any other kind is unsupported, even when it is off.
+fn frame_effects(
+    frame: &FramePayload,
+    stack: Option<&ModifierStack>,
+) -> Result<effects::NodeEffects, SkipReason> {
+    if frame.layout_mode.is_some() {
+        return Err(SkipReason::LayoutNotEvaluated);
+    }
+    if matches!(frame.clipping, Clipping::Path(_)) {
+        return Err(SkipReason::PathClip);
+    }
+    if stack.is_some_and(|s| s.entries().iter().any(|e| !effects::is_effect(e.kind))) {
+        return Err(SkipReason::UnsupportedModifiers);
+    }
+    effects::evaluate_effects(stack, true).map_err(effect_skip)
 }
 
 /// 활성 Boolean modifier(연산, operand) 목록.
