@@ -39,6 +39,14 @@ use stellar_history::entry::{CommandSignature, GroupingKey};
 
 pub use stellar_commands::inspector::{parse_input, InspectorInput, InspectorProperty};
 
+/// Reads a CSS color with the grammar of the `fill` property. `None` for anything else, `none` included.
+pub fn parse_fill(text: &str) -> Option<Color> {
+    match parse_input(InspectorProperty::Fill, text) {
+        Ok(CssValue::Color(color)) => color,
+        _ => None,
+    }
+}
+
 /// 편집 단계(셸 입력의 Undo 단위).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyEditPhase {
