@@ -405,6 +405,7 @@ mod tests {
             crate::content_hash::ContentHashText::from_sha256_digest([1; 32]),
             LibraryExports {
                 components: vec![ExportedComponent {
+                    context: ExportFingerprint::new(Vec::new()),
                     id: ComponentRef::new(id(2)),
                     name: "Button".into(),
                     properties: vec![

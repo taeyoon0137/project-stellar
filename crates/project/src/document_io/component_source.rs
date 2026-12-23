@@ -10,14 +10,18 @@ use stellar_core_types::{
     reference::{ComponentRef, NodeRef},
     value::Size2,
 };
+use stellar_document::binding_record::BindingRecord;
 use stellar_document::component::definition::{
-    ComponentDefinition, ComponentLibrary, DefinitionNode, DefinitionTree,
+    check_definition_binding, ComponentDefinition, ComponentEntry, ComponentLibrary,
+    DefinitionNode, DefinitionTree,
 };
 use stellar_document::frame::FramePayload;
 use stellar_document::record_codec::encode_payload;
 use stellar_document::records::{NodePayload, NodeRecord};
 use stellar_storage::{hash::ContentHash, source_file};
 
+use super::source_v4::project::ErrorPlace;
+use super::source_v4::span::Step;
 use super::source_v4::{self, css};
 use super::text_codec::{
     field, fields, invalid, mapping, parse, parse_node, scalar, text, Grammar,
@@ -34,6 +38,22 @@ pub(crate) const EXT: &str = ".stellar.yaml";
 pub(crate) const COMPONENT_VERSION: &str = "4";
 pub(crate) const MAX_COMPONENT_FILES: usize = 4096;
 pub(crate) const MAX_PROJECT_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+/// 쓰기 v4 파일의 최상위 키(ADR-0165 결정 4). [`ComponentSource::decode_v4`]의 키 검사와 오류 위치 찾기가 같은 목록을
+/// 씁니다.
+pub(crate) const COMPONENT_FILE_KEYS: [&str; 4] =
+    ["format", "schema_version", "component", "nodes"];
+/// 쓰기 v4 `component` mapping의 키.
+pub(crate) const COMPONENT_KEYS: [&str; 4] = ["id", "name", "root", "local-tokens"];
+/// 읽기 전용 v1~v3 파일의 최상위 키(`children`은 v2와 자식이 있는 v3만).
+const LEGACY_FILE_KEYS: [&str; 5] = [
+    "format",
+    "schema_version",
+    "component",
+    "root_node",
+    "children",
+];
+/// 읽기 전용 v1~v3 `component` mapping의 키.
+const LEGACY_COMPONENT_KEYS: [&str; 3] = ["id", "name", "root"];
 
 /// 컴포넌트 조회(CLI·MCP)에서 사용하는 Frame 속성. 조회 JSON 키는 MCP catalog schema가 고정한 v3 한 줄 표현을
 /// 유지합니다. registry CSS 이름으로 바꾸는 일은 MCP payload를 맡은 css-registry 작업이 합니다(ADR-0077 결정 2).
@@ -56,6 +76,8 @@ pub struct ComponentSource {
     definition: ComponentDefinition,
     root: NodeRecord,
     children: BTreeMap<StableId, NodeRecord>,
+    /// 정의 tree node Binding(binding StableId 순, owner는 이 컴포넌트, ADR-0165 결정 1).
+    bindings: BTreeMap<StableId, BindingRecord>,
 }
 
 /// 정의 root는 Frame이어야 합니다. 자식은 v4가 쓰는 모든 node 종류를 받습니다(ADR-0077 결정 2).
@@ -74,6 +96,7 @@ impl ComponentSource {
         let value = Self {
             definition: ComponentDefinition::new(id, name, NodeRef::new(root)),
             children: BTreeMap::new(),
+            bindings: BTreeMap::new(),
             root: NodeRecord {
                 id: root,
                 parent: None,
@@ -101,6 +124,24 @@ impl ComponentSource {
     /// 정의 tree에 속한 Frame 수(root 포함).
     pub fn node_count(&self) -> usize {
         self.children.len() + 1
+    }
+
+    /// 정의 tree node Binding(binding StableId 순, ADR-0165 결정 1).
+    pub fn bindings(&self) -> impl Iterator<Item = &BindingRecord> + '_ {
+        self.bindings.values()
+    }
+
+    /// 정의 tree node Binding을 더합니다(같은 id는 바꿈). 정의 tree 기준 검사([`check_definition_binding`])를 통과해야
+    /// 합니다. library entry를 원본으로 쓸 때([`Self::from_library_entry`])와 병합 결과를 쓸 때 씁니다.
+    pub fn with_bindings(
+        mut self,
+        bindings: impl IntoIterator<Item = BindingRecord>,
+    ) -> Result<Self, TextSourceError> {
+        for binding in bindings {
+            self.bindings.insert(binding.id, binding);
+        }
+        self.definition_tree()?;
+        Ok(self)
     }
 
     fn record_mut(&mut self, id: StableId) -> Result<&mut NodeRecord, TextSourceError> {
@@ -198,6 +239,16 @@ impl ComponentSource {
         if tree.len() != self.node_count() {
             return Err(invalid("root에 연결되지 않은 Frame 또는 순환 parent입니다"));
         }
+        let mut targets = BTreeMap::new();
+        for binding in self.bindings.values() {
+            check_definition_binding(&tree, binding).map_err(invalid)?;
+            if let Some(existing) = targets.insert(&binding.target, binding.id) {
+                return Err(invalid(format!(
+                    "정의 node binding {}의 target 속성에 binding {existing}이 이미 있습니다",
+                    binding.id
+                )));
+            }
+        }
         Ok(tree)
     }
 
@@ -245,6 +296,7 @@ impl ComponentSource {
             definition: definition.clone(),
             root: root.ok_or_else(|| invalid("정의 tree에 root가 없습니다"))?,
             children,
+            bindings: entry.bindings().map(|b| (b.id, b.clone())).collect(),
         };
         source.definition_tree()?;
         Ok(source)
@@ -274,9 +326,20 @@ impl ComponentSource {
             definition,
             root,
             children,
+            bindings: BTreeMap::new(),
         };
         source.definition_tree()?;
         Ok(source)
+    }
+
+    /// library entry의 정의·정의 tree·정의 node Binding을 원본으로 옮깁니다. Property·Slot·상태 머신은 같은 이름의
+    /// interface 파일 몫이라 여기서 보지 않습니다(다중 파일 원본 쓰기, ADR-0131 결정 1).
+    pub fn from_library_entry(entry: &ComponentEntry) -> Result<Self, TextSourceError> {
+        Self::from_records(
+            entry.definition().clone(),
+            source_v4::project::definition_records(entry)?,
+        )?
+        .with_bindings(entry.bindings().cloned())
     }
 
     /// 유일한 쓰기 버전 v4의 canonical 텍스트(ADR-0077 결정 2).
@@ -295,7 +358,13 @@ impl ComponentSource {
     pub(crate) fn add_to(&self, library: &mut ComponentLibrary) -> Result<(), TextSourceError> {
         library
             .insert(self.definition.clone(), self.definition_tree()?)
-            .map_err(invalid)
+            .map_err(invalid)?;
+        for binding in self.bindings.values() {
+            library
+                .set_binding(self.definition.reference(), binding.clone())
+                .map_err(invalid)?;
+        }
+        Ok(())
     }
 
     /// 검증한 정의를 유일한 쓰기 버전 v4의 canonical YAML로 직렬화합니다(ADR-0077 결정 2).
@@ -306,6 +375,10 @@ impl ComponentSource {
         let mut records: Vec<&NodeRecord> = self.children.values().collect();
         records.push(&self.root);
         records.sort_by_key(|record| record.id);
+        let mut by_node: BTreeMap<StableId, Vec<&BindingRecord>> = BTreeMap::new();
+        for binding in self.bindings.values() {
+            by_node.entry(binding.node()).or_default().push(binding);
+        }
         let value = YamlValue::Mapping(vec![
             (scalar("format"), scalar("stellar-component")),
             (scalar("schema_version"), scalar(COMPONENT_VERSION)),
@@ -328,7 +401,10 @@ impl ComponentSource {
                 YamlValue::Sequence(
                     records
                         .into_iter()
-                        .map(|record| source_v4::node::node(record, None, None))
+                        .map(|record| {
+                            let bindings = by_node.remove(&record.id).unwrap_or_default();
+                            source_v4::node::definition_node(record, &bindings)
+                        })
                         .collect::<Result<_, _>>()?,
                 ),
             ),
@@ -338,9 +414,9 @@ impl ComponentSource {
 
     /// 쓰기 v4 원본을 읽습니다.
     fn decode_v4(v: &YamlValue) -> Result<Self, TextSourceError> {
-        fields(v, &["format", "schema_version", "component", "nodes"])?;
+        fields(v, &COMPONENT_FILE_KEYS)?;
         let component = field(v, "component")?;
-        fields(component, &["id", "name", "root", "local-tokens"])?;
+        fields(component, &COMPONENT_KEYS)?;
         let root_id = css::parse_id(text(field(component, "root")?)?)?;
         let mut definition = ComponentDefinition::new(
             css::parse_id(text(field(component, "id")?)?)?,
@@ -357,16 +433,22 @@ impl ComponentSource {
         }
         let mut root = None;
         let mut children = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
         let mut last = None;
         for item in field(v, "nodes")?
             .as_sequence()
             .ok_or_else(|| invalid("nodes는 sequence여야 합니다"))?
         {
-            let (record, _, _) = source_v4::node::parse_node(item, false)?;
+            let (record, node_bindings) = source_v4::node::parse_definition_node(item)?;
             if last.is_some_and(|prev| prev >= record.id) {
                 return Err(invalid("node는 StableId 오름차순, 중복 없이 씁니다"));
             }
             last = Some(record.id);
+            for binding in node_bindings {
+                if bindings.insert(binding.id, binding).is_some() {
+                    return Err(invalid("같은 binding id가 두 node에 있습니다"));
+                }
+            }
             if record.id == root_id {
                 root = Some(record);
             } else {
@@ -377,6 +459,7 @@ impl ComponentSource {
             definition,
             root: root.ok_or_else(|| invalid("root node가 nodes에 없습니다"))?,
             children,
+            bindings,
         })
     }
 
@@ -419,7 +502,7 @@ impl ComponentSource {
             fields(&v, &["format", "schema_version", "component", "root_node"])?;
         }
         let component = field(&v, "component")?;
-        fields(component, &["id", "name", "root"])?;
+        fields(component, &LEGACY_COMPONENT_KEYS)?;
         let value = Self {
             definition: ComponentDefinition::new(
                 parse(field(component, "id")?)?,
@@ -428,9 +511,52 @@ impl ComponentSource {
             ),
             root: parse_node(field(&v, "root_node")?, grammar)?,
             children,
+            bindings: BTreeMap::new(),
         };
         Ok(value)
     }
+}
+
+/// 컴포넌트 원본 `text`(`design/` 기준 `path`)를 읽다 난 오류에 위치를 붙입니다(ADR-0149 개정, ADR-0165 결정 4).
+/// 다중 파일 reader의 `components/` 파일과 컴포넌트 원본만 읽는 경로가 같은 위치를 냅니다. 오류가 난 자리는
+/// [`error_place`]가 정합니다.
+pub(crate) fn locate_error(path: &str, text: &str, error: TextSourceError) -> TextSourceError {
+    source_v4::project::locate_file_error(path, text, error_place, error)
+}
+
+/// 읽은 원본 `value`에서 `error`가 난 자리와 그 자리의 허용 키. 읽기와 같은 순서(최상위 키, `component` mapping, `nodes`
+/// 항목)로 같은 검사를 다시 해 같은 오류가 나는 첫 자리입니다. 어디서도 같지 않으면 최상위입니다(오류 경로에서만 부름).
+fn error_place(value: &YamlValue, error: &TextSourceError) -> ErrorPlace {
+    let message = error.to_string();
+    let same = |result: Result<(), TextSourceError>| {
+        result.is_err_and(|found| found.to_string() == message)
+    };
+    let v4 = value.get("schema_version").and_then(YamlValue::as_scalar) == Some(COMPONENT_VERSION);
+    let (file_keys, component_keys): (&'static [&'static str], &'static [&'static str]) = if v4 {
+        (&COMPONENT_FILE_KEYS, &COMPONENT_KEYS)
+    } else {
+        (&LEGACY_FILE_KEYS, &LEGACY_COMPONENT_KEYS)
+    };
+    if same(fields(value, file_keys)) {
+        return (Vec::new(), Some(file_keys));
+    }
+    if let Some(component) = value.get("component") {
+        if same(fields(component, component_keys)) {
+            return (vec![Step::Key("component")], Some(component_keys));
+        }
+    }
+    if v4 {
+        let items = value.get("nodes").and_then(YamlValue::as_sequence);
+        for (index, item) in items.into_iter().flatten().enumerate() {
+            if same(source_v4::node::parse_definition_node(item).map(|_| ())) {
+                return (
+                    vec![Step::Key("nodes"), Step::Index(index)],
+                    Some(&source_v4::node::DEFINITION_NODE_KEYS),
+                );
+            }
+        }
+    }
+    (Vec::new(), Some(file_keys))
 }
 
 /// 정확히 하나의 기존 파일. 파일명과 내용에서 같은 StableId·이름을 확인합니다.
@@ -559,8 +685,8 @@ fn decode_named(
     let relative = relative_name(path);
     let text = std::str::from_utf8(bytes)
         .map_err(|error| source_v4::project::utf8_error(&relative, bytes, &error))?;
-    let source = ComponentSource::decode(text)
-        .map_err(|error| source_v4::project::locate_file_error(&relative, text, error))?;
+    let source =
+        ComponentSource::decode(text).map_err(|error| locate_error(&relative, text, error))?;
     source
         .filename()
         .map_err(|error| error.at(relative.as_str(), None, None))?;
@@ -1041,4 +1167,71 @@ fn assemble(
         index.insert(source.definition.id, (path, hash));
     }
     Ok((lib, index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Property를 선언한 컴포넌트(interface 파일이 따로 있음)의 정의 node Binding이 PropertyLink 기본 사례(source가 그
+    /// Property)로 다중 파일 원본 저장·다시 열기를 지납니다. interface 적용이 컴포넌트 entry를 다시 등록해도 Binding을
+    /// 잃지 않습니다(ADR-0165 결정 1).
+    #[test]
+    fn definition_node_bindings_survive_the_interface_file_of_the_component() {
+        use super::super::source_v4::freeze_tests::interface_library;
+        use super::super::source_v4::project::{decode, encode, TextProject};
+        use stellar_core_types::property::{PropertyKey, PropertyPath};
+        use stellar_document::binding_record::BindingOwner;
+        use stellar_document::context::fixtures::SceneBuilder;
+        use stellar_document::expressions::ast::{
+            ExprNode, ExprNodeId, ExpressionAst, ReferenceTarget,
+        };
+        use stellar_document::expressions::types::{ExpressionType, TypeSpec};
+
+        let id = |n| StableId::new_v7(1, 0, n);
+        let component = ComponentRef::new(id(500));
+        let mut library = interface_library(id);
+        let root = ExprNodeId::new(id(901));
+        // 안쪽 Frame(503)의 표시 여부를 Property `initiallyOn`(510, Boolean)에 잇습니다.
+        let link = BindingRecord {
+            id: id(900),
+            target: PropertyPath::with_keys(id(503), vec![PropertyKey(0x0001)]),
+            value_type: TypeSpec::required(ExpressionType::Boolean),
+            owner: BindingOwner::Component(id(500)),
+            source: ExpressionAst::new(
+                root,
+                vec![ExprNode::reference(
+                    root,
+                    ReferenceTarget::ComponentProperty(id(510)),
+                )],
+            )
+            .unwrap(),
+        };
+        library.set_binding(component, link.clone()).unwrap();
+        let project = TextProject {
+            document: SceneBuilder::new(id(10), id(11), id(12), id(13)).build(),
+            components: library.clone(),
+            token_sets: Vec::new(),
+            images: BTreeMap::new(),
+        };
+        let files = encode(&project).unwrap().files;
+        assert!(
+            files
+                .keys()
+                .any(|path| super::super::source_v4::interface::is_interface_path(path)),
+            "{:?}",
+            files.keys().collect::<Vec<_>>()
+        );
+        let decoded = decode(&files).unwrap().components;
+        assert_eq!(
+            decoded
+                .get(component)
+                .unwrap()
+                .bindings()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![link]
+        );
+        assert_eq!(decoded.encode(), library.encode());
+    }
 }

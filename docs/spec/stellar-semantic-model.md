@@ -319,20 +319,25 @@ payload이며, 아래 자리에 저장됩니다.
 
 | 객체 | 메모리·인코딩 근거 | Git 원본(텍스트 원본) | 로컬 cache(chunk) |
 |---|---|---|---|
-| 컴포넌트 library(정의, 정의 tree, Slot, Property·상태 머신) | `document::component::definition::ComponentLibrary::encode` | `design/components/`(정의·tree)와 `design/interfaces/`(Property·Slot·상태 머신, ADR-0131 결정 1) | `component-library` chunk 0\~1개 |
-| ComponentInstance node | §2.3의 tag 7 payload | node 항목 `kind: component-instance` | subtree의 node 레코드 |
+| 컴포넌트 library(정의, 정의 tree, 정의 node Binding, Slot, Property·상태 머신) | `document::component::definition::ComponentLibrary::encode` | `design/components/`(정의·tree, 정의 node 항목 `bindings` ADR-0165)와 `design/interfaces/`(Property·Slot·상태 머신, ADR-0131 결정 1) | `component-library` chunk 0\~1개(정의 node Binding은 entry 목록 뒤 확장 절 tag `0x01`, ADR-0165 결정 1) |
+| ComponentInstance node | §2.3의 tag 7 payload | node 항목 `kind: component-instance`(property override는 `type`·`value` 또는 값 리터럴 `literal`, ADR-0165 결정 3) | subtree의 node 레코드 |
 | token set(리터럴·계산 token) | `project::document_io::source_v4::token::TokenSetSource`(bindings `TokenSet`과의 변환은 bindings 계층) | `design/tokens/` | 없음(`token-set` kind는 등록만 됨) |
 | asset record | `assets::record`(형식 명세 §15) | `design/assets/catalog.stellar.yaml`(이미지 record, 등록 글꼴 record) | 이미지 record는 `asset-metadata` chunk(AssetId별 schema 1 record), 등록 글꼴 record는 문서 정의의 Text style 표(§2.5.1 `font`) |
 | Component Context | `document::context::set::ContextSet` | `design/context.stellar.yaml`(ADR-0099 결정 2) | `context-set` chunk(형식 명세 §9.2·§9.3) |
 | Frame 가이드·레이아웃 그리드 | `document::guides` | node 항목 `guides`(ADR-0126) | 그 node가 든 subtree의 확장 절 |
 | View 변수·Variant override | `document::view_variant`, `document::component::variant_override::VariantOverrideSet::encode` | View 파일 `view`의 `variables`·`variants`(ADR-0126, ADR-0161 결정 6) | View root subtree의 확장 절 |
-| node 속성 Binding | `document::binding_record::BindingRecord` | node 항목 `bindings`(ADR-0162) | target root node가 든 subtree의 확장 절 |
-| expression AST | `expressions::codec`(AST canonical bytes) | 식 문장·값 리터럴(ADR-0161): token·Context·interface·View 변수·Variant·node `bindings` | 그 식을 담은 chunk(context-set, component-library, subtree 확장 절) 안의 AST bytes |
+| node 속성 Binding | `document::binding_record::BindingRecord` | 문서 node 항목 `bindings`(ADR-0162), 컴포넌트 정의 node 항목 `bindings`(owner는 그 컴포넌트, ADR-0165) | 문서 node는 target root node가 든 subtree의 확장 절, 정의 node는 `component-library` chunk의 확장 절 |
+| expression AST | `expressions::codec`(AST canonical bytes) | 식 문장·값 리터럴(ADR-0161): token·Context·interface·View 변수·Variant·node `bindings`(문서·정의 node) | 그 식을 담은 chunk(context-set, component-library, subtree 확장 절) 안의 AST bytes |
 
 - subtree payload는 §2.4의 형식 뒤에 선택 layout 절(ADR-0086)과 확장 절(Frame 가이드·View 변수·Variant·Binding, ADR-0126·
   ADR-0162)을 둘 수 있습니다. 두 절의 bytes 형식은 `document::record_codec`·`document::guides::persist` 모듈 문서에 있고 이
   명세에는 아직 없습니다. 확장 절을 모르는 decoder(`SubtreeRecords::decode`)는 확장 절이 있으면 버리지 않고 거부합니다.
+- component library bytes는 정의 node Binding이 있을 때만 entry 목록 뒤에 확장 절 하나(tag `0x01`, (컴포넌트 id, binding
+  bytes) 목록)를 둡니다. 형식은 [ADR-0165](../adr/ADR-0165-component-definition-bindings-library-context-and-override-literals.md)
+  결정 1에 있고, 절을 모르는 이전 reader는 남는 bytes로 거부합니다.
 - token set은 chunk cache에 없어 원본에서만 읽습니다(ADR-0077 결정 1: 제품 generation에 token chunk 없음).
+- library로 쓰는 프로젝트의 Component Context 가운데 컴포넌트가 owner인 선언은 사용 프로젝트의 export index에 컴포넌트마다
+  `ContextSet` canonical bytes로 실립니다(ADR-0165 결정 2). 저장 형식이 아니라 library 원본에서 다시 만드는 값입니다.
 
 Semantic Snapshot(§3)은 이 객체들도 표현할 수 있으며, 호출자가 별도 입력으로 넣습니다.
 

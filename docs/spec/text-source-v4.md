@@ -1,6 +1,6 @@
 # 텍스트 원본 쓰기 v4
 
-[ADR-0077](../adr/ADR-0077-text-source-full-semantics-and-migration-registry.md)의 형식입니다. 프로젝트의 Git 원본인 다중 파일 원본(`design/**/*.stellar.yaml`, 기본 저장 전환 V.10.7·[ADR-0088](../adr/ADR-0088-text-source-default-and-chunk-cache.md), 아래 다중 파일 원본 절), 단일 View 원본(`stellar text-source export|check`), 컴포넌트 원본(`stellar component-source`)이 이 형식을 씁니다. 파일 머리는 `schema_version: "4"`이고, 식 문장이 있는 token set·Context·컴포넌트 interface 파일과 View 변수 기본값·Variant 조건·override 목록에 새 표기(목록, 값 리터럴)를 쓴 View 파일만 `"5"`입니다(node `bindings`의 식 문장·값 리터럴은 파일 버전을 바꾸지 않음, ADR-0162)([ADR-0161](../adr/ADR-0161-expression-formula-text-and-readable-semantics.md), 아래 식 문장 절). View v1·v2와 컴포넌트 v1\~v3은 읽기 전용입니다([단일 View v1·v2](text-view-source-v1.md), [컴포넌트 v1\~v3](component-source-v1.md)).
+[ADR-0077](../adr/ADR-0077-text-source-full-semantics-and-migration-registry.md)의 형식입니다. 프로젝트의 Git 원본인 다중 파일 원본(`design/**/*.stellar.yaml`, 기본 저장 전환 V.10.7·[ADR-0088](../adr/ADR-0088-text-source-default-and-chunk-cache.md), 아래 다중 파일 원본 절), 단일 View 원본(`stellar text-source export|check`), 컴포넌트 원본(`stellar component-source`)이 이 형식을 씁니다. 파일 머리는 `schema_version: "4"`이고, 식 문장이 있는 token set·Context·컴포넌트 interface 파일과 View 변수 기본값·Variant 조건·override 목록에 새 표기(목록, 값 리터럴)를 쓴 View 파일만 `"5"`입니다(node `bindings`의 식 문장·값 리터럴과 인스턴스 property override의 `literal`은 파일 버전을 바꾸지 않음, ADR-0162·ADR-0165)([ADR-0161](../adr/ADR-0161-expression-formula-text-and-readable-semantics.md), 아래 식 문장 절). View v1·v2와 컴포넌트 v1\~v3은 읽기 전용입니다([단일 View v1·v2](text-view-source-v1.md), [컴포넌트 v1\~v3](component-source-v1.md)).
 
 구현 원본은 [`source_v4/`](../../crates/project/src/document_io/source_v4/)입니다.
 
@@ -47,7 +47,7 @@
   payload: <종류별>  # fragment는 scalar none
   layout: {...}      # 문서 node만, 선택. 명시 layout longhand(ADR-0086 결정 6)
   guides: [...]      # 문서 node만, 선택. Frame 가이드·레이아웃 그리드(ADR-0126)
-  bindings: [...]    # 문서 node만, 선택. 아래 node 속성 Binding 절(ADR-0162)
+  bindings: [...]    # 문서 node와 컴포넌트 정의 node, 선택. 아래 node 속성 Binding 절(ADR-0162·ADR-0165)
   modifiers: []      # 문서 node만. 컴포넌트 정의 tree node에는 없습니다.
 ```
 
@@ -115,13 +115,17 @@ payload:
       property: "<StableId>"
       type: boolean | number | string | length | percentage | angle | duration | color
       value: "true"
+    -
+      path: none | "<StableId> ..."
+      property: "<StableId>"
+      literal: "shadow(0px 2px 4px #ff0000)"   # type·value로 쓸 수 없는 값만
   slot-overrides:
     -
       slot: "<StableId>"
       content: none | "<StableId> ..."
 ```
 
-이 목록 밖의 값 타입(enum·gradient·shadow·typography·resource-ref)은 쓰지 않습니다.
+`type`·`value`로 쓸 수 없는 값 타입(enum·그라디언트·그림자·typography·resource 참조)은 그 두 키 대신 `literal` 한 줄에 식 문장 값 리터럴(아래 식 문장 절)로 씁니다(ADR-0161 결정 3, ADR-0165 결정 3). 예: `literal: "enum(3329) 2"`, `literal: "shadow(0px 2px 4px #ff0000)"`. 항목 하나는 한 형식만 씁니다. `type`·`value`로 쓸 수 있는 값을 `literal`로 쓴 항목과 두 형식의 키를 섞은 항목은 거부합니다. `literal`은 새 선택 키라 파일 버전을 바꾸지 않고, 이 키를 모르는 이전 Stellar는 모르는 키로 거부합니다.
 
 ### modifier
 
@@ -235,6 +239,8 @@ component:
 nodes: [...]               # root 포함, StableId 오름차순, modifiers 없음
 ```
 
+정의 node 항목의 키는 공통 일곱 키와 `payload`, 선택 `bindings`입니다(`source_v4::node::DEFINITION_NODE_KEYS`). `modifiers`·`layout`·`guides`는 없습니다. `bindings`는 정의 tree node 속성의 Binding이고 표기는 아래 node 속성 Binding 절과 같습니다. owner는 `component <이 컴포넌트 StableId>`만 받고, target root는 그 binding을 담은 정의 node입니다(ADR-0165 결정 1). 새 선택 키라 파일 버전(`"4"`)은 그대로이고, 이 키를 모르는 이전 Stellar는 모르는 키로 거부합니다. 정의 node Binding은 component library bytes의 확장 절(tag `0x01`, ADR-0165 결정 1)과 의미 snapshot의 정의 node 객체에도 실립니다.
+
 ## 다중 파일 원본(프로젝트 전체 의미)
 
 프로젝트의 Git 원본은 `design/` 아래 이 배치의 파일입니다(기본 저장 전환 V.10.7, [ADR-0088](../adr/ADR-0088-text-source-default-and-chunk-cache.md)). chunk generation은 Git 밖 `.stellar/cache/chunks/`의 로컬 cache입니다([ADR-0122](../adr/ADR-0122-chunk-cache-out-of-git.md), 형식 명세 §2). 앱 창·CLI·MCP 저장이 원본을 쓰고(아래 저장 절), `stellar text-source check-project <design 폴더>`가 프로젝트 열기와 같은 원본 집합(`session::read_source_dir`)과 검증(`session::decode_source`)으로 읽기 전용 검사를 합니다(ADR-0152 결정 7). 다만 `document.stellar.yaml`이 없을 때 열기가 먼저 하는 판정(아래 배치 규칙, ADR-0152 결정 4)은 하지 않고 넘겨받은 폴더를 원본으로 읽습니다. `stellar text-source export-project <프로젝트> <새 design 폴더>`는 저장된 generation을 프로젝트 밖 새 폴더로 내보냅니다(아래 그 밖의 규칙). 구현은 [`source_v4/project.rs`](../../crates/project/src/document_io/source_v4/project.rs)와 원본 집합을 정하는 [`session.rs`](../../crates/project/src/document_io/session.rs)입니다. 공개 적합성 corpus의 `text-source` 대상이 이 형식의 받아들임·거부·canonical 사례를 고정합니다([conformance README](conformance/README.md) §5.1, [ADR-0171](../adr/ADR-0171-text-source-conformance-corpus-and-spec-alignment.md)).
@@ -258,7 +264,7 @@ design/
 ```
 
 - `interfaces/`(형식 `stellar-component-interface`): 같은 이름의 컴포넌트 정의 파일과 짝인 Property·Slot·상태 머신입니다(ADR-0131 결정 1). interface가 비었으면 쓰지 않습니다. 정의 파일과 이름이 다르거나, 같은 컴포넌트의 interface가 둘이거나, 빈 interface면 거부합니다. 내용 문법은 [`source_v4/interface.rs`](../../crates/project/src/document_io/source_v4/interface.rs) 모듈 문서와 아래 식 문장 절입니다.
-- `context.stellar.yaml`(형식 `stellar-context`): 문서 하나의 Component Context(key·provision·requirement·Slot 공개 목록, ADR-0099 결정 2)입니다. Context가 비었으면 쓰지 않습니다. 추가 root 문서의 Context는 그 문서 폴더의 같은 이름 파일입니다.
+- `context.stellar.yaml`(형식 `stellar-context`): 문서 하나의 Component Context(key·provision·requirement·Slot 공개 목록, ADR-0099 결정 2)입니다. Context가 비었으면 쓰지 않습니다. 추가 root 문서의 Context는 그 문서 폴더의 같은 이름 파일입니다. 이 프로젝트를 library로 쓰는 사용 프로젝트에는 컴포넌트마다 그 컴포넌트가 owner인 선언(requirement·component provision·Slot 공개 목록과 이 항목들이 가리키거나 provision 값 식이 읽는 key 선언)이 export index(`ExportedComponent::context`, `ContextSet` canonical bytes)로 실립니다. 아무 컴포넌트 선언도 가리키지 않는 `library` scope key는 싣지 않습니다(ADR-0165 결정 2). 파일 형식은 바뀌지 않습니다.
 - `documents.stellar.yaml`(형식 `stellar-documents`)과 `documents/<slug>/`: 둘째 root 문서부터 generation root 순서로 목록에 두고, 문서 폴더 하나는 첫 문서와 같은 codec·배치입니다. 폴더의 catalog는 그 문서의 Text style 표만 담습니다. 컴포넌트·token·이미지 record는 프로젝트 전체 의미라 첫 문서 쪽에만 씁니다(ADR-0131 결정 3).
 - `style-defaults/`: 기본값 세트 파일(ADR-0082 결정 3·4)은 `stellar.yaml`이 고르는 프로젝트 설정이고 이 codec의 파일이 아닙니다. 원본 파일 집합에서 빼지만(`session::read_source_dir`), 아래 크기 한도에는 셉니다.
 - 이 배치에 없는 경로의 `.stellar.yaml`은 모르는 경로로 거부합니다. AppleDouble 파일은 아래 그 밖의 규칙 절입니다.
@@ -456,8 +462,8 @@ variants:
 
 [ADR-0162](../adr/ADR-0162-node-binding-persistence.md). binding은 target 경로의 root인 node 항목의 선택 키 `bindings`에
 binding StableId 순으로 씁니다. 새 선택 키라 파일 버전은 바뀌지 않습니다. 이 키는 문서 node(View·Frame·묶음 파일, 단일 View
-원본)만 받습니다. 컴포넌트 정의 파일(`components/`)의 node는 아직 받지 않고 모르는 키로 거부합니다(ADR-0162 결정 7: 저장 위치만
-정하고 연결은 후속).
+원본)와 컴포넌트 정의 파일(`components/`)의 node가 받습니다. 정의 node의 owner는 그 컴포넌트(`component <컴포넌트 StableId>`)만
+받습니다(ADR-0165 결정 1, 위 컴포넌트 원본 절).
 
 ```yaml
 bindings:
@@ -541,7 +547,8 @@ text-styles:                 # 문서 StableId 오름차순, 각 항목은 위 T
 | View·문서 파일의 키·값 오류 | 그 파일의 해당 키(모르는 키는 그 키). View 변수·Variant 오류는 `view` 키이고, 그 표기와 파일 버전이 맞지 않으면 `schema_version` 키. 가리킬 키를 정할 수 없으면 줄 없이 파일만 | 원인 종류 |
 | `$ref` 항목의 오류(없는 대상, 위쪽·절대 경로, 같은 파일 두 번 참조, 경로 순서 위반, node 앞의 `$ref`) | 그 `$ref` 항목의 `-` | `invalid-source` |
 | Frame 하위 파일·묶음 파일의 머리와 규칙(형식이 `stellar-frame`·`stellar-part`가 아님, root node 없음, 묶음에 `parent`의 자식 없음, `parent`가 참조한 파일에 없음) | 그 하위 파일의 해당 키(`format`·`frame`·`parent`, root·자식 규칙은 `nodes`) | `invalid-source` 또는 `unsupported-source` |
-| catalog·Context·컴포넌트·token·interface 파일의 오류 | 모르는 키는 그 키(같은 이름이 직접 키와 안쪽 키로 함께 있거나 안쪽에 여러 번 있으면 파일만). 값·식 문장·버전 오류는 줄 없이 파일만(ADR-0149 결정 5). 파일 사이 검사인 catalog Text style 표 오류는 `text-styles` 키, 중복 token set id는 `set` 키 | 원인 종류 |
+| catalog·Context·token·interface 파일의 오류 | 모르는 키는 그 키(같은 이름이 직접 키와 안쪽 키로 함께 있거나 안쪽에 여러 번 있으면 파일만). 값·식 문장·버전 오류는 줄 없이 파일만(ADR-0149 결정 5). 파일 사이 검사인 catalog Text style 표 오류는 `text-styles` 키, 중복 token set id는 `set` 키 | 원인 종류 |
+| 컴포넌트 정의 파일의 오류 | 모르는 키는 오류가 난 자리(최상위·`component` mapping·`nodes` 항목)의 허용 키로 찾아, 같은 이름이 안쪽에 있어도 그 키의 줄·열(ADR-0165 결정 4. 예: 최상위에 더한 `name`은 `component.name`이 아니라 그 줄). 그 밖의 값·버전 오류와 정의 node Binding 검사 오류(owner·target)는 줄 없이 파일만 | 원인 종류 |
 | 문서 validator 위반(파일 사이 id 중복, 부모 순환, OrderKey 중복, layout 기록 등) | 첫 위반의 node 항목·View·페이지 정의. Binding 위반은 그 binding 항목의 해당 키(`id`·`owner`·`property`). id 중복이면 먼저 나온 곳도 메시지에 적음 | `invalid-source` |
 | 모르는 경로, 참조하지 않은 파일, symlink | 그 파일(줄 없음) | `invalid-source` |
 | `document.stellar.yaml`이 없음: `check-project`·적합성 corpus(넘겨받은 폴더를 원본으로 읽음) | `document.stellar.yaml`(줄 없음, 첫 문서 참조 오류). 컴포넌트·token 원본만 있는 폴더도 같음 | `invalid-source` |

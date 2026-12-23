@@ -1278,6 +1278,58 @@ entries:
     description: "documents.stellar.yaml이 가리키는 추가 root 문서 폴더가 없음"
     origin: generated
     sha256: "sha256:531596d8c1f172da247e826cc7ea9ec10dcde9e39f1d9d2c9648926b02faf4a3"
+  -
+    id: text-source-definition-binding
+    file: "text-source/definition-binding"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "text-source-v4.md 컴포넌트 원본, node 속성 Binding; ADR-0165 결정 1"
+    description: "text-source-full의 컴포넌트 정의 root node에 정의 node Binding(owner 그 컴포넌트, source 그 컴포넌트 Property) 하나를 더함. interface 파일이 있는 컴포넌트"
+    origin: generated
+    sha256: "sha256:c779800563d5d65d0481483165237e76745fbb871572445d067a5f2381586a56"
+  -
+    id: text-source-definition-binding-node-owner
+    file: "text-source/definition-binding-node-owner"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@components/Toggle-dd7bb959fb32.stellar.yaml"
+    spec: "text-source-v4.md 컴포넌트 원본(정의 node Binding의 owner는 그 컴포넌트만), 읽기 오류와 위치(컴포넌트 파일의 값 오류는 파일만); ADR-0165 결정 1"
+    description: "text-source-definition-binding의 Binding owner를 그 node 자신(node owner)으로 바꿈"
+    origin: generated
+    sha256: "sha256:61ff72fd00f542f7c2dd99399b7efc683b0ba6f0ea2fad8408b1fa83e9c1fc2a"
+  -
+    id: text-source-component-unknown-top-key
+    file: "text-source/component-unknown-top-key"
+    target: text-source
+    validity: invalid
+    expect: "error:unsupported-source@components/Toggle-dd7bb959fb32.stellar.yaml:102:1"
+    spec: "text-source-v4.md 읽기 오류와 위치(컴포넌트 정의 파일의 모르는 키는 난 자리의 허용 키로 찾음); ADR-0165 결정 4"
+    description: "text-source-full의 컴포넌트 정의 파일 끝에 최상위 키 name을 더함(같은 이름이 component 안에 있음)"
+    origin: generated
+    sha256: "sha256:f4e3ca75a7e7ef298166f3e3dc5a85bada58d3bbe9aeae380dc55c2759e8bb8f"
+  -
+    id: text-source-override-literal
+    file: "text-source/override-literal"
+    target: text-source
+    validity: valid
+    expect: ok
+    canonical: "true"
+    spec: "text-source-v4.md 컴포넌트 인스턴스(type·value로 쓸 수 없는 값은 literal); ADR-0165 결정 3"
+    description: "text-source-view의 인스턴스에 그림자 값 property override를 literal 한 줄로 더함"
+    origin: generated
+    sha256: "sha256:2511f6eadfa41534668f7f2ad5b26b91cca9db35a0eceefeaca4f1eaa933d624"
+  -
+    id: text-source-override-literal-representable
+    file: "text-source/override-literal-representable"
+    target: text-source
+    validity: invalid
+    expect: "error:invalid-source@pages/page/view.stellar.yaml:125:3"
+    spec: "text-source-v4.md 컴포넌트 인스턴스(type·value로 쓸 수 있는 값을 literal로 쓰면 거부), 읽기 오류와 위치(node 항목 값 오류는 그 항목의 -); ADR-0165 결정 3"
+    description: "text-source-view의 불리언 property override를 type·value 대신 literal: \"true\"로 씀"
+    origin: generated
+    sha256: "sha256:bc70ad572ec8ee98373ababb41b5a9dcc61e76f680647013c6eab083d6e4bc48"
 excluded:
   -
     source: "crates/storage/tests/fuzz_corpus/chunk_canonical/stream_all_ops.hex"

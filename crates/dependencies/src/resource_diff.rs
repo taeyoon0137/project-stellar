@@ -6,7 +6,7 @@
 //!
 //! | 단위 | 판정 |
 //! |---|---|
-//! | component | 추가·삭제, 또는 이름·slot·외부 참조·property 순서 변경 |
+//! | component | 추가·삭제, 또는 이름·slot·외부 참조·property 순서·Context 선언 변경 |
 //! | property | 추가·삭제, 또는 이름·타입·default·공개 여부 변경(component가 양쪽에 있을 때만) |
 //! | TokenSet | 추가·삭제 |
 //! | token | 추가·삭제, 또는 이름·타입·값·외부 참조·소속 TokenSet 변경 |
@@ -115,6 +115,8 @@ pub enum ChangedField {
     References,
     /// 소속 TokenSet(token).
     TokenSet,
+    /// 컴포넌트가 owner인 Context 선언(component, ADR-0165 결정 2).
+    Context,
 }
 
 /// 변경 종류.
@@ -217,6 +219,9 @@ fn component_fields(from: &ExportedComponent, to: &ExportedComponent) -> BTreeSe
     }
     if reference_set(&from.references) != reference_set(&to.references) {
         fields.insert(ChangedField::References);
+    }
+    if from.context != to.context {
+        fields.insert(ChangedField::Context);
     }
     // 양쪽에 공통인 property의 상대 순서가 바뀌었는지(추가·삭제는 property 단위로 보고).
     let to_ids: BTreeSet<StableId> = to.properties.iter().map(|p| p.id).collect();

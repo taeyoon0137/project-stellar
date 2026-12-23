@@ -131,6 +131,7 @@ fn encode_snapshot(snapshot: &SemanticSnapshot) -> Result<Option<Vec<u8>>, Compo
     let projection = component_records(snapshot, component)
         .map_err(|e| ComponentFileError::Unsupported(e.to_string()))?;
     let text = ComponentSource::from_records(projection.definition, projection.nodes)
+        .and_then(|source| source.with_bindings(projection.bindings))
         .and_then(|source| source.to_text())
         .map_err(|e| ComponentFileError::Unsupported(e.to_string()))?;
     Ok(Some(text.into_bytes()))

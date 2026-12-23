@@ -149,6 +149,10 @@ pub struct ExportedComponent {
     /// 정의가 참조하는 다른 library resource(이 library의 의존성, XV.5.4). 이 library의
     /// `stellar.yaml` 선언 이름 기준입니다.
     pub references: Vec<ExternalResourceRef>,
+    /// 이 컴포넌트가 owner인 Component Context 선언(requirement·component provision·Slot 공개 목록과 그 항목이 가리키는
+    /// key 선언)의 producer canonical bytes입니다(ADR-0165 결정 2). 선언이 없으면 빈 bytes입니다. 이 crate는 bytes를
+    /// 해석하지 않고 같음 비교(diff)와 상한 검사에만 씁니다. 사용 프로젝트는 producer의 형식으로 다시 읽습니다.
+    pub context: ExportFingerprint,
 }
 
 impl ExportedComponent {
@@ -540,12 +544,9 @@ fn check_totals(exports: &LibraryExports, limits: &SnapshotLimits) -> Result<(),
             ExportTotal::References,
             limits.max_total_references,
         )?;
-        add(
-            &mut bytes,
-            component.name.len(),
-            ExportTotal::Bytes,
-            max_bytes,
-        )?;
+        for n in [component.name.len(), component.context.as_bytes().len()] {
+            add(&mut bytes, n, ExportTotal::Bytes, max_bytes)?;
+        }
         for property in &component.properties {
             for n in [
                 property.name.len(),
@@ -627,6 +628,7 @@ impl LibrarySnapshot {
                 });
             }
             check_references(&component.references, id, limits)?;
+            check_fingerprint(&component.context, id, limits)?;
             if component.slots.len() > limits.max_slots_per_component {
                 return Err(SnapshotError::TooManySlots {
                     component: id,

@@ -195,3 +195,25 @@ Accepted (2026-12-01). ADR-0144 결정 1·2·3(conformance runner 경계, 기대
 - corpus 형식 1 manifest를 쓰는 다른 도구는 그대로 동작합니다(runner가 형식 1을 읽음). 새 항목을 더할 때는 형식 2 규칙을
   따릅니다.
 - 이후 registry 이름 변경은 결정 5에 따라 텍스트 원본 schema 변경으로 다룹니다.
+
+## 개정(2026-12-01, 통합: 컴포넌트 정의 Binding·override 리터럴·library Context 반영)
+
+결정의 마지막 항목("다른 작업이 병렬로 바꿀 수 있는 형식은 통합 때 확인")에 따라
+[ADR-0165](ADR-0165-component-definition-bindings-library-context-and-override-literals.md)의 형식 변경을 명세와 corpus에 반영합니다.
+
+1. **명세.** 텍스트 원본 명세의 node 키 표에서 `bindings`를 "문서 node와 컴포넌트 정의 node"로 고칩니다(`layout`·`guides`·
+   `modifiers`는 문서 node만 그대로). 컴포넌트 인스턴스 절의 "목록 밖 값 타입은 쓰지 않습니다"를 `literal` 규칙으로 바꾸고,
+   컴포넌트 원본 절에 정의 node 키(`DEFINITION_NODE_KEYS`)와 owner 규칙을, Binding 절에 정의 node를, 읽기 오류 표에 컴포넌트
+   정의 파일 행(난 자리의 허용 키로 위치 찾기)을 더합니다. 호환성 명세에 두 선택 키와 component library bytes 확장 절 tag
+   `0x01` 행을, 의미 명세 §2.8에 정의 node Binding의 원본·cache 자리와 library Context export를 적습니다.
+2. **corpus.** `text-source` 항목 다섯 개를 더합니다(120 → 125). 받아들임 둘(canonical): `text-source-definition-binding`
+   (interface 파일이 있는 컴포넌트의 정의 node Binding), `text-source-override-literal`(그림자 값 override의 `literal`). 거부
+   셋: `text-source-definition-binding-node-owner`(owner가 node, 파일만), `text-source-component-unknown-top-key`(최상위
+   `name`이 `component.name`과 같은 이름이어도 그 줄·열), `text-source-override-literal-representable`(불리언 값의 `literal`,
+   그 node 항목의 `-`). 기대 결과는 명세 절에서 정해 적은 뒤 `cargo xtask conformance`로 확인했습니다(125/125, corpus 오류 0).
+   `baseline_commit`은 그대로 `58976e0`입니다. 기존 120 항목의 기대 결과가 바뀌지 않았기 때문입니다.
+3. **library Context는 corpus 대상이 아닙니다.** export index는 저장 형식이 아니라 library 원본에서 다시 만드는 메모리 값이고,
+   `text-source` 대상은 `design` 폴더의 받아들임·거부와 canonical 쓰기만 판정합니다. library Context 파일 형식은 바뀌지 않았고,
+   export 내용은 단위 시험 `component_context_declarations_reach_the_export_index`가 고정합니다.
+
+- 호환성: manifest 형식·runner·오류 이름 규칙은 그대로입니다. 외부 구현은 새 다섯 항목을 판정받습니다.

@@ -745,19 +745,30 @@ fn item_error(
     locate_error(files, path, &steps, Some(keys), error).context(context)
 }
 
+/// 파일 안 오류 자리: 오류가 난 값까지의 단계와 그 값(mapping)의 허용 키(모르면 `None`).
+pub(crate) type ErrorPlace = (Vec<Step<'static>>, Option<&'static [&'static str]>);
+
 /// 파일 하나(`path`, `design/` 기준)의 `text`를 해석하다 난 오류에 위치를 붙입니다. 문법 오류는 그 줄·열과
-/// `yaml-syntax` code이고, 모르는 키는 그 키 이름이 파일에 한 번만 있으면 그 줄·열, 아니면 파일만입니다. 다중 파일
-/// reader와 컴포넌트 원본만 읽는 경로(`component_source`)가 같은 위치를 내게 합니다(ADR-0149 개정). 오류 경로에서만
-/// 파일을 다시 읽습니다.
-pub(crate) fn locate_file_error(path: &str, text: &str, error: TextSourceError) -> TextSourceError {
+/// `yaml-syntax` code입니다. 그 밖의 오류는 `place`가 읽은 값에서 고른 자리([`ErrorPlace`])로 [`locate_error`]와 같이
+/// 정합니다: 모르는 키는 그 자리의 직접 키이고 허용 키가 아니면 그 줄·열, 아니면 그 자리 아래에 한 번만 있는 같은
+/// 이름의 줄·열입니다. 다중 파일 reader와 컴포넌트 원본만 읽는 경로(`component_source`)가 같은 위치를 내게 합니다
+/// (ADR-0149 개정, ADR-0165 결정 4). 오류 경로에서만 파일을 다시 읽습니다.
+pub(crate) fn locate_file_error(
+    path: &str,
+    text: &str,
+    place: impl FnOnce(&YamlValue, &TextSourceError) -> ErrorPlace,
+    error: TextSourceError,
+) -> TextSourceError {
     if error.location().is_some() {
         return error;
     }
-    if let Err(loader) = load_restricted(text) {
-        return syntax_error(path, loader);
-    }
+    let value = match load_restricted(text) {
+        Ok(value) => value,
+        Err(loader) => return syntax_error(path, loader),
+    };
+    let (steps, keys) = place(&value, &error);
     let files = BTreeMap::from([(path.to_owned(), text.to_owned())]);
-    locate_error(&files, path, &[], None, error)
+    locate_error(&files, path, &steps, keys, error)
 }
 
 /// 제한 loader 문법 오류를 그 파일 위치와 `yaml-syntax` code로 바꿉니다.
@@ -1262,7 +1273,7 @@ fn decode_library_with(
         let at_file = |error| locate_error(files, path, &[], None, error);
         if path.starts_with("components/") {
             ComponentSource::from_text(source)
-                .map_err(|error| locate_file_error(path, source, error))?
+                .map_err(|error| component_source::locate_error(path, source, error))?
                 .add_to(&mut components)
                 .map_err(at_file)?;
         } else if path.starts_with("tokens/") {
