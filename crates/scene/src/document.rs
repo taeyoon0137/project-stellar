@@ -215,8 +215,9 @@ impl DocumentSceneSource {
         self.last
     }
 
-    /// layout을 처음부터 다시 계산합니다(cache를 버린 측정). 결과 상자는 증분 결과와 같으므로 source는 바꾸지
-    /// 않습니다. 바뀐 상자는 [`DocumentLayout::rect_changes`]에 남습니다.
+    /// layout을 처음부터 다시 계산합니다. 결과 상자는 증분 결과와 같으므로 source는 바꾸지 않습니다. 바뀐 상자는
+    /// [`DocumentLayout::rect_changes`]에 남습니다. 증분 결과를 전체 계산과 대조하는 데 씁니다. 재생 runner의 cold
+    /// 측정은 이 함수를 쓰지 않습니다(cold는 문서를 연 직후의 첫 상호작용, ADR-0170 결정 3).
     pub fn rebuild_layout<'a>(
         &mut self,
         model: &'a DocumentModel,

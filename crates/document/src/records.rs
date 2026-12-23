@@ -12,6 +12,8 @@
 //! node 종류는 payload variant에서 유도하므로 kind와 payload가 어긋난 레코드는 표현할 수
 //! 없습니다. 컴포넌트 인스턴스는 정의와 희소 override만 보관합니다.
 
+use std::collections::BTreeMap;
+
 use stellar_core_types::ids::StableId;
 use stellar_core_types::order_key::OrderKey;
 
@@ -135,4 +137,91 @@ impl DocumentRecords {
         self.view_variants.sort_by_key(|m| m.variables().view());
         self.bindings.sort_by_key(|b| b.id);
     }
+
+    /// canonical 순서 레코드(`self`)에 `delta`를 합친 레코드(ADR-0172). 바뀐 단위는 `delta`의 값으로 바꾸거나(`Some`)
+    /// 빼고(`None`), 나머지는 그대로 복사합니다. 결과도 canonical 순서입니다. 비용은 레코드 전체 복사라, 앱 창은
+    /// document thread가 아니라 저장 writer에서 부릅니다.
+    pub fn with_delta(&self, delta: &RecordDelta) -> DocumentRecords {
+        DocumentRecords {
+            definition: delta
+                .definition
+                .clone()
+                .unwrap_or_else(|| self.definition.clone()),
+            nodes: merge_sorted(&self.nodes, |n| n.id, &delta.nodes),
+            modifier_stacks: merge_sorted(
+                &self.modifier_stacks,
+                |s| s.node,
+                &delta.modifier_stacks,
+            ),
+            layout_records: merge_sorted(&self.layout_records, |r| r.node, &delta.layout_records),
+            node_guides: merge_sorted(&self.node_guides, |r| r.owner(), &delta.node_guides),
+            view_variants: delta
+                .view_variants
+                .clone()
+                .unwrap_or_else(|| self.view_variants.clone()),
+            bindings: merge_sorted(&self.bindings, |b| b.id, &delta.bindings),
+        }
+    }
+}
+
+/// 한 시점의 영속 레코드 뒤에 바뀐 단위의 지금 값([`DocumentModel::record_delta_since`], ADR-0172). 지도마다 key는 그
+/// 목록의 canonical 정렬 key(node·소유 node·binding StableId)이고, 값이 `None`이면 그 key의 항목이 지금 레코드에
+/// 없습니다.
+///
+/// [`DocumentModel::record_delta_since`]: crate::model::DocumentModel::record_delta_since
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecordDelta {
+    /// 바뀐 문서 정의(바뀌지 않았으면 `None`).
+    pub definition: Option<crate::definitions::DocumentDefinition>,
+    /// 바뀐 node 레코드.
+    pub nodes: BTreeMap<StableId, Option<NodeRecord>>,
+    /// 바뀐 node의 modifier stack.
+    pub modifier_stacks: BTreeMap<StableId, Option<ModifierStack>>,
+    /// 바뀐 node의 명시 layout record.
+    pub layout_records: BTreeMap<StableId, Option<LayoutRecord>>,
+    /// 바뀐 node의 가이드·레이아웃 그리드 기록.
+    pub node_guides: BTreeMap<StableId, Option<crate::guides::NodeGuides>>,
+    /// View 변수·Variant 전체 목록(문서 정의나 View model이 바뀌었을 때만 `Some`).
+    pub view_variants: Option<Vec<crate::view_variant::commands::ViewVariantModel>>,
+    /// 바뀐 Binding(지워졌거나 target root가 없어진 것은 `None`).
+    pub bindings: BTreeMap<StableId, Option<crate::binding_record::BindingRecord>>,
+}
+
+impl RecordDelta {
+    /// 바뀐 단위가 없는지.
+    pub fn is_empty(&self) -> bool {
+        self.definition.is_none()
+            && self.nodes.is_empty()
+            && self.modifier_stacks.is_empty()
+            && self.layout_records.is_empty()
+            && self.node_guides.is_empty()
+            && self.view_variants.is_none()
+            && self.bindings.is_empty()
+    }
+}
+
+/// key 오름차순 목록 `base`에 `changes`를 합칩니다. `changes`의 key는 `base`에서 빼고, 값이 있으면 그 자리에 넣습니다.
+fn merge_sorted<T: Clone>(
+    base: &[T],
+    key: impl Fn(&T) -> StableId,
+    changes: &BTreeMap<StableId, Option<T>>,
+) -> Vec<T> {
+    let mut out = Vec::with_capacity(base.len() + changes.len());
+    let mut pending = changes.iter().peekable();
+    for item in base {
+        let id = key(item);
+        // key가 겹치지 않으므로 마지막으로 꺼낸 변경이 이 항목의 것일 때만 바뀐 항목입니다.
+        let mut replaced = false;
+        while let Some((changed, value)) = pending.next_if(|(changed, _)| **changed <= id) {
+            out.extend(value.iter().cloned());
+            replaced = *changed == id;
+        }
+        if !replaced {
+            out.push(item.clone());
+        }
+    }
+    for (_, value) in pending {
+        out.extend(value.iter().cloned());
+    }
+    out
 }

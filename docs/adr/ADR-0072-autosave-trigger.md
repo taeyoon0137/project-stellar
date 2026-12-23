@@ -269,6 +269,23 @@ Release, Apple M3 Max, macOS 27.2, 로컬 SSD 임시 폴더(REF-MAC 판정 아�
   놓아 이 창이 마지막 소유자라 레코드 전체 해제가 document thread에서 일어났습니다. 이제 바꿔 낀 옛 값(저장 기록, 원본 상태,
   generation, chunk 목록)을 따로 띄운 thread에서 버립니다(thread를 띄우지 못하면 그 자리에서 버림). 같은 시험을 debug로 번갈아
   잰 반영은 20,000 Frame 1.53\~1.59 ms에서 0.040\~0.047 ms, 2,000 Frame 0.18\~0.24 ms에서 0.031\~0.050 ms로 node 수와 무관해졌습니다
-  (thread 하나 띄우는 비용). release로는 다시 재지 않았습니다.
+  (thread 하나 띄우는 비용). 이 개정 때는 release로 다시 재지 않았고, 뒤에 통합본 release로 잰 반영은 Frame 2,000에서
+  0.028\~0.082 ms, 20,000에서 0.023\~0.097 ms였습니다(load average 31.0\~38.4, REF-MAC 아님, ADR-0158 개정의 apply 반영 항목).
 - 함께 볼 것: 캡처는 20,000 Frame에서 4.88\~8.20 ms로 2 ms 점유 예산을 넘습니다. 원래 있던 문제이고 자동 저장 캡처 후속 묶음의
   몫입니다(ADR-0150 Consequences의 반영 비용 설명도 이 개정을 따름).
+
+## 개정(2026-12-01, 캡처 증분과 점유 판정 기준)
+
+- **판정 기준**: 캡처는 document thread를 점유하므로 기술 아키텍처 §6.3의 "UI 또는 문서 스레드의 단일 점유 구간 최대 2ms"로
+  판정합니다. 위 Performance 절의 "20,000 Frame 캡처는 10 ms 계약 안이지만"은 인터랙션 전체 상한(10 ms)과 비교한 잘못된 판정이었고,
+  2 ms 기준으로는 Performance 표와 두 개정 절의 20,000 Frame 캡처(4.88\~8.20 ms 등)가 모두 예산 초과였습니다.
+- **결정 3 첫 항목 개정(ADR-0172 결정 1)**: 캡처는 더 이상 `DocumentModel::to_records`로 레코드 전체를 복사하지 않습니다. 창이 연
+  모델의 레코드 변경 기록으로 직전 snapshot 뒤에 바뀐 레코드 단위만 복사하고, 레코드를 합치는 일은 snapshot을 처음 읽는 writer
+  thread(복구 worker, Save Now)가 합니다. 기준 generation·소유 chunk·이미지 record를 복사하는 일은 그대로입니다. Save Now를
+  document thread에서 차례로 하는 것(결정 3 넷째 항목)은 바꾸지 않습니다.
+- 같은 측정 시험을 시작점과 번갈아 잰 값(release, load 27\~39, REF-MAC 아님): 20,000 Frame 캡처 4.52\~9.90 ms → 0.01\~0.30 ms,
+  2,000 Frame 0.38\~1.97 ms → 0.01\~0.02 ms. 표와 조건은 ADR-0172 Performance입니다. 이 Performance 절의 "복구 체크포인트도 dirty
+  revision마다 같은 `to_records`를 하므로 … 후속"은 공유 snapshot(XIII.8.2)과 이 개정으로 끝났습니다. 두 캡처는 같은 snapshot을 쓰고,
+  레코드 합치기와 직렬화는 revision마다 한 번입니다.
+- **잠금 대기(위 "같은 프로세스의 잠금 풀림 지연" 개정의 후속)**: Save Now의 잠금 대기를 writer thread로 옮기지 않습니다(ADR-0172
+  결정 5). `Busy`는 일시적 실패로 남습니다.

@@ -19,6 +19,7 @@ use stellar_commands::state::DocumentState;
 use stellar_commands::view_tabs::CanvasViewport;
 use stellar_core_types::held_lock::HeldLock;
 use stellar_document::model::DocumentModel;
+use stellar_document::records::DocumentRecords;
 use stellar_history::window::WindowHistory;
 use stellar_project::document_io::load::{load_document, MemoryChunks};
 use stellar_project::document_io::serialize::{manifest_chunk_id, serialize_document};
@@ -327,6 +328,9 @@ struct PreparedRecovery {
     lease: HeldLock,
     base: ContentHash,
     model: DocumentModel,
+    /// `model`의 영속 레코드. 복원한 창의 자동 저장 첫 증분 기준입니다(ADR-0172). worker에서 만들어 document thread가
+    /// 레코드 전체를 복사하지 않게 합니다. 만들지 못했으면 `None`(첫 캡처가 만듦)입니다.
+    records: Option<Arc<DocumentRecords>>,
     payload: RecoveryPayload,
 }
 impl ProjectSummary {
@@ -351,12 +355,14 @@ impl ProjectSummary {
             .base_manifest_hash
             .ok_or("저장된 기준 세대가 없습니다")?;
         let model = load_model(&payload)?;
+        let records = model.to_records().ok().map(Arc::new);
         Ok(PreparedRecovery {
             project,
             candidate: candidate.clone(),
             lease,
             base,
             model,
+            records,
             payload,
         })
     }
@@ -469,7 +475,7 @@ fn apply_recovery(
     let w = &mut entry.session;
     if w.identity() != &recovery.project
         || w.has_unsaved_changes()
-        || w.revision().0 != 0
+        || !w.holds_opened_document()
         || w.document_id() != Some(recovery.model.document_id())
         || w.loaded_generation().map(|g| g.manifest_hash) != Some(recovery.base)
         || read_current_pointer(w.identity().canonical_target()).ok() != Some(recovery.base)
@@ -480,6 +486,8 @@ fn apply_recovery(
         ));
     }
     let p = recovery.payload;
+    // The restored document is unsaved, so its revision must differ from the window's current (saved) one.
+    let revision = DocumentRevision(p.revision.max(w.revision().0.saturating_add(1)));
     let mut model = recovery.model;
     // 복구 payload에는 기본값 세트가 없습니다. 창이 디스크에서 연 활성 세트 거울(이름·사용자 세트·읽기 오류)을 그대로
     // 옮겨, 캔버스 layout·편집 판정이 열 때와 같은 세트로 풀리고 저장이 `stellar.yaml`을 되쓰지 않게 합니다(ADR-0154
@@ -514,8 +522,12 @@ fn apply_recovery(
         &model,
     );
     w.replace_history(history);
+    // 복원한 문서도 자동 저장 캡처가 바뀐 양만 복사하도록 레코드 변경 기록을 켜고, worker가 만든 레코드를 첫 증분 기준으로
+    // 둡니다(ADR-0172). 위의 기본값 세트 거울은 영속 레코드 밖이라 그 레코드는 지금 모델과 같습니다.
+    model.track_record_changes();
     w.document.as_mut().expect("checked document").state =
-        DocumentState::with_revision(model, DocumentRevision(p.revision));
+        DocumentState::with_revision(model, revision);
+    w.seed_record_snapshot(recovery.records);
     entry
         .checkpoint
         .retain_previous(recovery.candidate.window, recovery.lease);

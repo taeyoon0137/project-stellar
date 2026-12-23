@@ -69,6 +69,13 @@ use crate::command_queue::{
 /// document thread 이름(디버거·trace 표시용).
 pub const DOCUMENT_THREAD_NAME: &str = "stellar-document";
 
+/// document thread stack 크기(ADR-0172 결정 4). 원본 열기·외부 변경 반영이 이 thread에서 식 문장을 읽고, 식 parser·
+/// writer는 재귀라 두 상한을 함께 채운 최악 문장이 debug build에서 약 1,056 KiB를 씁니다(ADR-0161 Security). 기본값
+/// (std 문서: 지금 Tier-1 플랫폼에서 2 MiB, 바뀔 수 있고 `RUST_MIN_STACK`이 바꿈)에 기대지 않고 같은 2 MiB를 명시해
+/// 실행 환경이 줄이지 못하게 합니다. 시험 `the_worst_formula_token_source_reads_on_the_document_thread`가 이 thread에서
+/// 그 문장이 든 token 원본을 읽습니다.
+pub const DOCUMENT_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
+
 /// 현재 thread가 document thread인지 여부.
 pub fn on_document_thread() -> bool {
     current_thread_role() == Some(ThreadRole::Document)
@@ -750,6 +757,7 @@ impl DocumentThread {
         let loop_exit = MarkExitOnDrop(Arc::clone(&exit));
         let join = thread::Builder::new()
             .name(DOCUMENT_THREAD_NAME.to_string())
+            .stack_size(DOCUMENT_THREAD_STACK_BYTES)
             .spawn(move || {
                 let _exit = loop_exit;
                 run_loop(loop_inbox)

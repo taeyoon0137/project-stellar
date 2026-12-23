@@ -1225,10 +1225,16 @@ fn open_project_on_thread(
 
 /// OS 사용자 신뢰 저장소에서 `identity`의 상태를 읽거나 사용자 결정(승인·철회)을 기록합니다.
 /// 승인과 조회는 열린 폴더와 매니페스트 project ID가 열 때와 같은지 다시 확인합니다. `dir`은 신뢰 저장소 폴더입니다.
-fn check_project_trust(
+///
+/// 승인·철회를 기록하면 그 폴더의 project 글꼴 해석 위치 정책이 바뀌므로 `fonts`가 그 root에서 읽은 결과(읽지 못한
+/// face 포함)를 버리고 창 scene을 다시 게시하게 합니다(ADR-0160 개정). 그래서 worker가 없는 앱에서 신뢰를 승인하면 앱을
+/// 다시 열지 않아도 그 글꼴로 그립니다. 창 글꼴 cache도 loader의 버림 횟수를 보고 받아 둔 face를 버리므로, 철회한 창은
+/// 신뢰 아래 앱 안에서 연 face를 더 쓰지 않습니다.
+pub(crate) fn check_project_trust(
     dir: Option<PathBuf>,
     identity: &ProjectIdentity,
     decision: Option<bool>,
+    fonts: &crate::canvas::text::fonts::FaceLoader,
 ) -> Result<TrustStatus, Failure> {
     let unavailable = |message: &str| Failure::new(RequestFailure::TrustUnavailable, message);
     let dir = dir.ok_or_else(|| unavailable("사용자 데이터 위치를 찾지 못했습니다"))?;
@@ -1237,6 +1243,7 @@ fn check_project_trust(
         store
             .revoke(identity)
             .map_err(|error| unavailable(&error.to_string()))?;
+        fonts.forget_root(identity.canonical_target());
     } else {
         let probe = safe_probe(identity.root_path(), TrustStatus::NotTrusted)
             .map_err(|error| unavailable(&error.to_string()))?;
@@ -1250,6 +1257,7 @@ fn check_project_trust(
             store
                 .grant(identity)
                 .map_err(|error| unavailable(&error.to_string()))?;
+            fonts.forget_root(identity.canonical_target());
         }
     }
     Ok(store.status(identity))
@@ -2081,6 +2089,7 @@ impl AppRuntime {
         decision: Option<bool>,
     ) -> Result<RequestId, RequestError> {
         let shared = Arc::clone(&self.shared);
+        let fonts = Arc::clone(&self.fonts);
         self.submit(move |ctx, request| {
             let identity = ctx
                 .app_sessions()
@@ -2091,7 +2100,7 @@ impl AppRuntime {
                 })?
                 .identity
                 .clone();
-            let checked = check_project_trust(shared.trust_data_dir(), &identity, decision);
+            let checked = check_project_trust(shared.trust_data_dir(), &identity, decision, &fonts);
             let trusted = matches!(checked, Ok(TrustStatus::Trusted));
             let sessions = ctx.app_sessions_mut();
             let mut lowered = BTreeSet::new();

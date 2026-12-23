@@ -11,9 +11,19 @@
 //! 핸들 값(slot·generation)은 삽입·삭제 이력에 따라 달라지지만 레코드는 같습니다.
 //! 로드는 [`DocumentModel::from_records`]가 레코드를 검증한 뒤 핸들을 새로 할당하며 ID
 //! registry와 부모·자식 순서를 재구축합니다(VI.10.3).
+//!
+//! # 레코드 변경 기록(ADR-0172)
+//!
+//! 앱 창은 자동 저장 캡처가 문서 크기가 아니라 바뀐 양에 비례하도록, 연 모델에서
+//! [`DocumentModel::track_record_changes`]로 기록을 켭니다. 켠 모델은 영속 레코드에 닿는 변경마다 그 단위(node 하나 —
+//! node 레코드·modifier stack·layout record·가이드와 그 node가 target root인 Binding, Binding 하나, View 변수 전체, 문서
+//! 정의)를 단조 시점과 함께 남깁니다. [`DocumentModel::record_delta_since`]는 한 시점 뒤에 바뀐 단위의 지금 값만
+//! 모으고, [`DocumentRecords::with_delta`]가 그 시점의 레코드에 합치면 [`DocumentModel::to_records`]와 같은 레코드가
+//! 됩니다. 기록을 켜지 않은 모델(CLI·MCP·병합 등)은 아무 비용도 내지 않습니다.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use stellar_core_types::ids::{IdRegistry, RuntimeEntityId, StableId};
 use stellar_core_types::order_key::OrderKey;
@@ -23,7 +33,7 @@ use crate::frame::Clipping;
 use crate::layout_record::{record_violations, LayoutRecord};
 use crate::modifier::{validate_modifier_owner, ModifierError, ModifierStack};
 use crate::node_columns::{NodeColumns, NodeFields};
-use crate::records::{DocumentRecords, NodePayload, NodeRecord};
+use crate::records::{DocumentRecords, NodePayload, NodeRecord, RecordDelta};
 use crate::reference_index::ReferenceIndex;
 use crate::validate::{validate_document, DocumentDiagnostics, DocumentValidationError};
 
@@ -142,6 +152,11 @@ impl fmt::Display for LoadModelError {
 impl std::error::Error for LoadModelError {}
 
 /// 한 문서의 런타임 모델.
+///
+/// 유지 규칙(ADR-0172): 영속 레코드([`DocumentModel::to_records`])에 닿는 필드를 바꾸는 `&mut self` 메서드는 바꾼 단위를
+/// `self.changes.mark`로 표시합니다. 앱 창의 자동 저장은 이 표시만 보고 직전 레코드에 증분을 합치므로, 표시가 빠지면 그
+/// 편집을 저장하지 못합니다. 시험 `mutating_methods_are_pinned_with_their_record_marks`가 `&mut self` 메서드 목록을
+/// 고정하고, debug build의 앱 창 캡처가 합친 레코드를 `to_records`와 대조합니다.
 #[derive(Debug)]
 pub struct DocumentModel {
     definition: DocumentDefinition,
@@ -175,6 +190,64 @@ pub struct DocumentModel {
     /// node 속성 Binding(ADR-0162, binding StableId → record). 가이드처럼 target node를 지워도 남아 있다가 같은 id의
     /// node가 되돌아오면 다시 보입니다. 조회·영속 레코드에는 target root가 살아 있는 binding만 나옵니다.
     bindings: BTreeMap<StableId, crate::binding_record::BindingRecord>,
+    /// (target root node, binding StableId). node가 생기거나 없어지면 그 node의 Binding이 영속 레코드에 나오는지가
+    /// 바뀌므로, 레코드 변경 기록이 그 Binding을 node 수와 무관하게 찾습니다.
+    binding_nodes: BTreeSet<(StableId, StableId)>,
+    /// 영속 레코드 변경 기록(모듈 문서 "레코드 변경 기록"). 켜지 않으면 비어 있습니다.
+    changes: RecordChanges,
+}
+
+/// [`DocumentModel::track_record_changes`]가 켠 기록마다 새로 주는 값. 다른 모델(또는 다시 켠 기록)의 시점과 섞지
+/// 않게 합니다.
+static NEXT_LINEAGE: AtomicU64 = AtomicU64::new(1);
+
+/// 영속 레코드 변경 기록의 한 시점(ADR-0172). [`DocumentModel::record_stamp`]가 주고
+/// [`DocumentModel::record_delta_since`]가 받습니다. 같은 기록(같은 모델에서 켠 한 번)의 시점끼리만 비교합니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordStamp {
+    lineage: u64,
+    clock: u64,
+}
+
+impl RecordStamp {
+    /// 이 시점을 준 기록. 같은 기록의 시점끼리만 증분을 셀 수 있습니다.
+    pub fn lineage(&self) -> u64 {
+        self.lineage
+    }
+}
+
+/// 영속 레코드 변경 단위. node 하나의 단위는 그 node의 레코드·modifier stack·layout record·가이드와, 그 node가
+/// target root인 Binding이 나오는지를 함께 덮습니다. View 변수·Variant는 문서 정의가 그 출력 여부를 정하므로 하나로
+/// 셉니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ChangeKey {
+    Definition,
+    ViewVariants,
+    Node(StableId),
+    Binding(StableId),
+}
+
+/// 바뀐 단위와 그 마지막 시점. 단위마다 항목 하나라 크기는 기록을 켠 뒤 바뀐 서로 다른 단위 수입니다.
+#[derive(Debug, Default)]
+struct RecordChanges {
+    /// 켠 기록. `None`이면 기록하지 않습니다.
+    lineage: Option<u64>,
+    clock: u64,
+    stamps: BTreeMap<ChangeKey, u64>,
+    by_stamp: BTreeMap<u64, ChangeKey>,
+}
+
+impl RecordChanges {
+    fn mark(&mut self, key: ChangeKey) {
+        if self.lineage.is_none() {
+            return;
+        }
+        self.clock += 1;
+        if let Some(previous) = self.stamps.insert(key, self.clock) {
+            self.by_stamp.remove(&previous);
+        }
+        self.by_stamp.insert(self.clock, key);
+    }
 }
 
 fn remove_non_node_id(ids: &mut BTreeMap<StableId, usize>, id: StableId) {
@@ -214,7 +287,102 @@ impl DocumentModel {
             guides: BTreeMap::new(),
             view_variants: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            binding_nodes: BTreeSet::new(),
+            changes: RecordChanges::default(),
         }
+    }
+
+    /// 영속 레코드 변경 기록을 새로 켭니다(모듈 문서 "레코드 변경 기록"). 이미 켰으면 앞 기록을 버리고 새 기록을
+    /// 시작하므로, 앞 기록의 시점으로는 더 증분을 셀 수 없습니다.
+    pub fn track_record_changes(&mut self) {
+        self.changes = RecordChanges {
+            lineage: Some(NEXT_LINEAGE.fetch_add(1, Ordering::Relaxed)),
+            ..RecordChanges::default()
+        };
+    }
+
+    /// 지금 시점. 기록을 켜지 않았으면 `None`입니다.
+    pub fn record_stamp(&self) -> Option<RecordStamp> {
+        Some(RecordStamp {
+            lineage: self.changes.lineage?,
+            clock: self.changes.clock,
+        })
+    }
+
+    /// `since` 뒤에 바뀐 단위의 지금 값(ADR-0172). `since` 시점의 [`Self::to_records`] 결과에
+    /// [`DocumentRecords::with_delta`]로 합치면 지금의 [`Self::to_records`]와 같습니다. 비용은 그 뒤에 바뀐 단위 수에
+    /// 비례합니다(문서 정의가 바뀌었으면 정의 복사, View 변수가 바뀌었으면 View model 전체 복사가 더해짐).
+    ///
+    /// 기록을 켜지 않았거나 `since`가 이 기록의 시점이 아니면 `Ok(None)`입니다(호출자는 전체 레코드를 만듦). 살아 있는
+    /// node의 레코드를 만들 수 없으면(내부 불일치) [`Self::to_records`]와 같은 오류입니다.
+    pub fn record_delta_since(
+        &self,
+        since: RecordStamp,
+    ) -> Result<Option<RecordDelta>, ModelError> {
+        if self.changes.lineage != Some(since.lineage) || since.clock > self.changes.clock {
+            return Ok(None);
+        }
+        let mut delta = RecordDelta::default();
+        let mut views = false;
+        for key in self
+            .changes
+            .by_stamp
+            .range(since.clock + 1..)
+            .map(|(_, key)| *key)
+        {
+            match key {
+                ChangeKey::Definition => {
+                    delta.definition = Some(self.definition.clone());
+                    views = true;
+                }
+                ChangeKey::ViewVariants => views = true,
+                ChangeKey::Node(id) => {
+                    let record = match self.record(id) {
+                        Some(record) => Some(record),
+                        None if self.contains(id) => {
+                            return Err(ModelError::Inconsistent {
+                                id,
+                                reason: "부모 핸들 또는 payload가 없음",
+                            })
+                        }
+                        None => None,
+                    };
+                    delta.nodes.insert(id, record);
+                    delta
+                        .modifier_stacks
+                        .insert(id, self.modifiers.get(&id).cloned());
+                    delta
+                        .layout_records
+                        .insert(id, self.layout_record(id).cloned());
+                    delta.node_guides.insert(id, self.node_guides(id).cloned());
+                    for &(_, binding) in self
+                        .binding_nodes
+                        .range((id, StableId::NIL)..)
+                        .take_while(|(node, _)| *node == id)
+                    {
+                        delta
+                            .bindings
+                            .insert(binding, self.binding(binding).cloned());
+                    }
+                }
+                ChangeKey::Binding(id) => {
+                    delta.bindings.insert(id, self.binding(id).cloned());
+                }
+            }
+        }
+        if views {
+            delta.view_variants = Some(self.live_view_variants());
+        }
+        Ok(Some(delta))
+    }
+
+    /// 문서 정의에 있는 View의 변수·Variant model(View StableId 순, 영속 레코드와 같은 목록).
+    fn live_view_variants(&self) -> Vec<crate::view_variant::commands::ViewVariantModel> {
+        self.view_variants
+            .iter()
+            .filter(|(view, _)| self.definition.view_position(**view).is_some())
+            .map(|(_, model)| model.clone())
+            .collect()
     }
 
     /// target root가 살아 있는 Binding 하나(ADR-0162).
@@ -273,12 +441,22 @@ impl DocumentModel {
                 reason: "같은 target 속성에 binding이 이미 있습니다",
             });
         }
-        Ok(self.bindings.insert(record.id, record))
+        let id = record.id;
+        self.binding_nodes.insert((node, id));
+        let previous = self.bindings.insert(id, record);
+        if let Some(previous) = previous.as_ref().filter(|p| p.node() != node) {
+            self.binding_nodes.remove(&(previous.node(), id));
+        }
+        self.changes.mark(ChangeKey::Binding(id));
+        Ok(previous)
     }
 
     /// Binding을 지우고 돌려줍니다(없으면 `None`).
     pub fn remove_binding(&mut self, id: StableId) -> Option<crate::binding_record::BindingRecord> {
-        self.bindings.remove(&id)
+        let removed = self.bindings.remove(&id)?;
+        self.binding_nodes.remove(&(removed.node(), id));
+        self.changes.mark(ChangeKey::Binding(id));
+        Some(removed)
     }
 
     /// 살아 있는 Frame의 가이드·레이아웃 그리드 기록(ADR-0126). 기록이 없으면 `None`입니다.
@@ -309,6 +487,7 @@ impl DocumentModel {
             if !self.payloads.contains_key(&id) {
                 return Err(ModelError::UnknownNode { id });
             }
+            self.changes.mark(ChangeKey::Node(id));
             return Ok(self.guides.remove(&id));
         }
         match self.payloads.get(&id) {
@@ -321,6 +500,7 @@ impl DocumentModel {
                 })
             }
         }
+        self.changes.mark(ChangeKey::Node(id));
         Ok(self.guides.insert(id, record))
     }
 
@@ -357,6 +537,7 @@ impl DocumentModel {
                 reason: "View 변수 model의 View가 문서에 없습니다",
             });
         }
+        self.changes.mark(ChangeKey::ViewVariants);
         Ok(if crate::view_variables::is_empty_model(&model) {
             self.view_variants.remove(&view)
         } else {
@@ -447,6 +628,7 @@ impl DocumentModel {
         } else {
             self.layouts.insert(id, record)
         };
+        self.changes.mark(ChangeKey::Node(id));
         Ok(previous)
     }
 
@@ -461,6 +643,7 @@ impl DocumentModel {
         for id in styles.typography.keys() {
             *self.non_node_ids.entry(*id).or_default() += 1;
         }
+        self.changes.mark(ChangeKey::Definition);
         std::mem::replace(&mut self.definition.text_styles, styles)
     }
 
@@ -484,6 +667,7 @@ impl DocumentModel {
         for id in owned_ids(&definition) {
             *self.non_node_ids.entry(id).or_default() += 1;
         }
+        self.changes.mark(ChangeKey::Definition);
         std::mem::replace(&mut self.definition, definition)
     }
 
@@ -666,6 +850,7 @@ impl DocumentModel {
         }
         children.insert((order.clone(), node));
         self.columns.set_order_key(handle, order);
+        self.changes.mark(ChangeKey::Node(node));
         Ok(old.0)
     }
 
@@ -759,6 +944,7 @@ impl DocumentModel {
         }
         self.payloads.insert(record.id, record.payload);
         self.sync_references(record.id);
+        self.changes.mark(ChangeKey::Node(record.id));
         Ok(handle)
     }
 
@@ -800,6 +986,7 @@ impl DocumentModel {
             }
         }
         self.references.remove_all_from(id);
+        self.changes.mark(ChangeKey::Node(id));
         Ok(record)
     }
 
@@ -824,6 +1011,7 @@ impl DocumentModel {
         }
         *current = payload;
         self.sync_references(id);
+        self.changes.mark(ChangeKey::Node(id));
         Ok(())
     }
 
@@ -835,12 +1023,14 @@ impl DocumentModel {
         locked: bool,
     ) -> Result<(bool, bool), ModelError> {
         let handle = self.runtime_id(id).ok_or(ModelError::UnknownNode { id })?;
-        self.columns
-            .replace_flags(handle, visible, locked)
-            .ok_or(ModelError::Inconsistent {
+        let previous = self.columns.replace_flags(handle, visible, locked).ok_or(
+            ModelError::Inconsistent {
                 id,
                 reason: "registry 핸들이 살아 있지 않음",
-            })
+            },
+        )?;
+        self.changes.mark(ChangeKey::Node(id));
+        Ok(previous)
     }
 
     /// 표시 이름을 바꿉니다.
@@ -850,6 +1040,7 @@ impl DocumentModel {
             .runtime_for(id)
             .ok_or(ModelError::UnknownNode { id })?;
         if self.columns.set_display_name(handle, name) {
+            self.changes.mark(ChangeKey::Node(id));
             Ok(())
         } else {
             Err(ModelError::Inconsistent {
@@ -884,6 +1075,7 @@ impl DocumentModel {
             self.modifiers.insert(owner, stack);
         }
         self.sync_references(owner);
+        self.changes.mark(ChangeKey::Node(owner));
         Ok(())
     }
 
@@ -1025,14 +1217,55 @@ impl DocumentModel {
             .cloned()
             .collect();
         records.node_guides = self.all_node_guides().cloned().collect();
-        records.view_variants = self
-            .view_variants
-            .iter()
-            .filter(|(view, _)| self.definition.view_position(**view).is_some())
-            .map(|(_, model)| model.clone())
-            .collect();
+        records.view_variants = self.live_view_variants();
         records.bindings = self.all_bindings().cloned().collect();
         records.sort_canonical();
         Ok(records)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::context::fixtures::{sid, SceneBuilder};
+
+    /// Autosave stores the records of an earlier point plus the later changes, so the sum must equal the current records
+    /// (ADR-0172). Covers a value change, a removed node with its Binding, and a node that comes back.
+    #[test]
+    fn record_delta_since_a_stamp_rebuilds_the_current_records() {
+        use crate::binding_record::{BindingOwner, BindingRecord};
+        use crate::expressions::types::{ExpressionType, TypeSpec};
+        use stellar_core_types::property::{PropertyKey, PropertyPath};
+        use stellar_core_types::typed_value::TypedValue;
+
+        let mut model = SceneBuilder::new(sid(1), sid(2), sid(3), sid(10))
+            .frame(sid(11), sid(10))
+            .frame(sid(12), sid(10))
+            .build();
+        for node in [11, 12] {
+            model
+                .set_binding(BindingRecord {
+                    id: sid(100 + node),
+                    target: PropertyPath::with_keys(sid(node), vec![PropertyKey(0x0001)]),
+                    value_type: TypeSpec::required(ExpressionType::Boolean),
+                    owner: BindingOwner::Node(sid(node)),
+                    source: crate::context::fixtures::literal(
+                        200 + node,
+                        TypedValue::Boolean(true),
+                    ),
+                })
+                .unwrap();
+        }
+        model.track_record_changes();
+        let start = (model.record_stamp().unwrap(), model.to_records().unwrap());
+        model.set_display_name(sid(10), "renamed".into()).unwrap();
+        let removed = model.remove_leaf(sid(11)).unwrap();
+        let middle = (model.record_stamp().unwrap(), model.to_records().unwrap());
+        model.insert_node(removed).unwrap();
+        model.remove_leaf(sid(12)).unwrap();
+        let now = model.to_records().unwrap();
+        for (stamp, records) in [start, middle] {
+            let delta = model.record_delta_since(stamp).unwrap().unwrap();
+            assert_eq!(records.with_delta(&delta), now);
+        }
     }
 }

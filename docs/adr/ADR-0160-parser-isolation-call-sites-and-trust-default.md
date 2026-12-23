@@ -50,8 +50,10 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
    경로를 둡니다. 상한은 ADR-0143 결정 4의 기본값(10초, 1 GiB, 요청 512 MiB + 4 KiB, 응답 288 MiB)입니다. PNG 검사만
    메모리 상한을 decoder 상한에서 계산한 값으로 올립니다(결정 5).
 4. **실패 결과(모든 호출 지점 공통).** worker가 결과를 내지 못하면(worker 없음 = `SpawnFailed`, crash, 시간 상한, 메모리
-   상한, 잘못된 응답) 그 입력은 쓰지 않습니다. in-process로 대신 해석하지 않습니다. parser의 typed 거부(잘린 PNG,
-   SFNT가 아닌 bytes 등)는 두 정책에서 같은 값이고 이전과 같은 결과입니다.
+   상한, 잘못된 응답) 그 입력은 쓰지 않습니다. in-process로 대신 해석하지 않습니다. PNG parser의 typed 거부(잘린 PNG
+   등)는 두 정책에서 같은 값이고 이전과 같은 결과입니다. 글꼴은 다릅니다(2026-12-01 개정): in-process 정책은 검사하지 않으므로
+   (`InProcessFonts`) 검사 job에만 있는 거부, 곧 256 MiB(`MAX_PROBE_FONT_BYTES`)를 넘는 글꼴과 표본 shaping·표본 길이 검사에
+   실패하는 글꼴은 worker 정책에서만 거부됩니다. SFNT가 아닌 bytes처럼 face를 열 때의 거부는 두 정책에서 같습니다.
    - 내보내기: worker 실패는 `ViewExportError::Rejected`(CLI `png-rejected`·`svg-rejected`, 종료 1)이고 파일을 쓰지 않습니다.
      `--accept-issues`로도 넘기지 않습니다. 메시지는 asset id와 진단입니다. typed 거부는 이전처럼 읽을 수 없는 이미지(없는
      이미지 사전 진단)입니다.
@@ -128,8 +130,11 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
   runtime `canvas::text::fonts::tests`, project `fonts::project_font::tests`, worker crate `tests/isolation.rs`.
 - **앱 bundle(알려진 회귀, 별도 후속)**: 앱 bundle에는 worker가 없습니다(`release_build.bundled_executables: []`). 그래서
   앱에서 신뢰하지 않은 프로젝트의 project 글꼴은 이 변경부터 기본 chain으로 그립니다(결정 4). 프로젝트를 Git으로 받아 처음
-  연 상태가 이 경우이고, 기준 commit에서는 같은 글꼴을 열었습니다. 실패한 face는 cache되어 앱을 다시 열거나 record가 바뀌기
-  전까지 다시 시도하지 않습니다. 프로젝트를 신뢰하거나 `STELLAR_PARSER_ISOLATION=in-process`이면 앱 안에서 엽니다.
+  연 상태가 이 경우이고, 기준 commit에서는 같은 글꼴을 열었습니다. 실패한 face는 cache되어 다시 시도하지 않지만, 앱 안에서
+  프로젝트 신뢰를 승인·철회하면 loader가 그 root의 결과를 버리고 창 글꼴 cache도 받아 둔 face를 버린 뒤 창 scene을 다시
+  게시해, 새 정책으로 다시 읽습니다(2026-12-01 개정). 그래서 앱 안에서 프로젝트를 신뢰하면 앱을 다시 열지 않아도 그 글꼴로
+  그리고, 철회하면 신뢰 아래 앱 안에서 연 face를 더 쓰지 않습니다. `STELLAR_PARSER_ISOLATION=in-process`도 앱
+  안에서 엽니다(실행 환경 값이라 앱을 다시 열 때 적용).
   - 선택: worker를 bundle에 넣는 일은 이 변경에 넣지 않고 별도 후속으로 둡니다. ADR-0144 개정(2026-11-30)대로 출시
     inventory 형식 판 2, 그 검사(`xtask` release inventory), Xcode build phase를 같은 변경에서 바꿔야 하는데, 이 작업 묶음이
     맡은 범위(이미지·글꼴 해석 호출 지점과 worker crate) 밖입니다. 이 변경을 통합할 때는 그 후속을 작업 행으로 등록하고,
@@ -139,11 +144,15 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
   16-bit RGBA)은 release worker에서 약 1.3초였습니다(부하 15 안팎). 최적화 없는 시험 build는 같은 입력에 약 13초라, 경계
   시험만 시간 상한을 늘립니다.
 - CLI를 cargo로 빌드하면 worker는 같은 target 폴더에 생깁니다(`cargo build --workspace`). `stellar` 실행 파일만 따로 옮기면
-  신뢰하지 않은 프로젝트의 이미지 내보내기는 `png-rejected`로 실패합니다(메시지가 방법을 알림).
+  신뢰하지 않은 프로젝트의 이미지 내보내기는 `png-rejected`로 실패합니다(메시지가 방법을 알림). 최적화 없는(debug) worker는
+  경계 크기 이미지(8192² 16-bit RGBA)의 검사가 시간 상한 10초를 넘겨 `png-rejected`가 될 수 있습니다(2026-12-01 재현: debug
+  `stellar`와 같은 폴더의 debug worker, 11.0초 뒤 종료 1). 그때는 `STELLAR_PARSER_WORKER`로 release worker를 지정합니다.
 - `sfnt::read_font_file`(가져오기와 시스템 글꼴의 container probe)은 계속 앱 안에서 실행합니다. worker crate가 `project`에
   닿지 않게 하려면 parser를 `text`로 옮기는 구조 변경이 필요합니다.
-- 앱 글꼴 loader는 face를 처음 읽을 때 정책을 정합니다. 그 뒤 신뢰를 바꿔도 이미 읽은 face와 실패한 face의 cache는 그대로입니다
-  (record가 바뀌거나 앱을 다시 열면 새로 정함).
+- 앱 글꼴 loader는 face를 처음 읽을 때 정책을 정하고 그 결과(읽지 못한 face 포함)를 cache하며, 창마다 오래 사는 글꼴
+  cache(`FontCache`)는 loader에서 받은 face를 registry에 듭니다. 앱 안에서 프로젝트 신뢰를 승인·철회하면 loader가 그 root의
+  결과를 버리고, 창 글꼴 cache는 loader의 버림 횟수가 바뀐 것을 보고 받아 둔 face를 모두 버려, 다음 그리기가 새 정책으로 다시
+  읽습니다(2026-12-01 개정). 앱 밖(CLI 등)에서 신뢰를 바꾸면 record가 바뀌거나 앱을 다시 열 때 새로 정합니다.
 - 시험 실행(`cargo test`)은 `STELLAR_USER_DATA_DIR`이 시험 폴더라 프로젝트가 신뢰하지 않음입니다. 제품 진입점을 쓰는 시험은
   worker를 찾지 못해 실패할 수 있으므로, 해석 위치와 무관한 시험은 정책을 명시합니다(`FaceLoader::spawn_with`,
   `*_with` 진입점).
@@ -166,18 +175,21 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
 
 - 요청 하나당 worker 추가 시간(`STELLAR_MEASURE_FONT=/System/Library/Fonts/Supplemental/Arial.ttf cargo test -p
   stellar-parser-worker --release --test isolation -- --ignored --nocapture measure`, 실행 하나가 50회 중앙값). worker 쪽 값은
-  부하에 따라 실행마다 수 배씩 달라지므로 하나의 값이 아니라 실행 묶음별 범위로 적습니다. in-process 값은 묶음 사이에 거의
-  같습니다(PNG 3×2 약 2 µs, 2048×2048 14\~17 ms, Arial.ttf 53\~67 µs).
+  다른 작업과의 CPU 경쟁에 따라 실행마다 수 배씩 달라지고, 1분 부하 평균으로 범위가 정해지지도 않습니다(부하 19\~24에서 다시 잰
+  값이 부하가 비슷한 묶음(17\~20)의 최댓값보다 약 2\~7배 컸음, 2026-12-01 개정). 그래서 관측한 전체 범위와 측정 조건만 적습니다. in-process 값은 실행
+  사이에 거의 같습니다(PNG 3×2 약 2 µs, 2048×2048 14\~17 ms, Arial.ttf 53\~67 µs).
 
-  | 실행 묶음(1분 부하 평균) | PNG 3×2 worker | PNG 2048×2048(해제 16 MiB) worker | 글꼴 검사 Arial.ttf(773 KB) worker |
-  | --- | --- | --- | --- |
-  | 처음 보고(횟수·부하 기록 없음) | 10\~17 ms | 40\~45 ms | 11 ms |
-  | 반박 검토, 4회(13\~25) | 5.2\~77.2 ms | 38.0\~93.1 ms | 27.6\~72.0 ms |
-  | 이번 수정 뒤, 4회(25\~28) | 4.9\~7.8 ms | 23.0\~26.5 ms | 5.1\~9.1 ms |
-  | 이번 수정 뒤, 4회(17\~20) | 5.7\~12.0 ms | 24.6\~39.1 ms | 6.0\~15.2 ms |
+  | 입력 | worker, 관측한 전체 범위 |
+  | --- | --- |
+  | PNG 3×2 | 4.9\~77.2 ms |
+  | PNG 2048×2048(해제 16 MiB) | 23.0\~93.1 ms |
+  | 글꼴 검사 Arial.ttf(773 KB) | 5.1\~98.9 ms |
 
-  가장 작은 값(약 5 ms)은 처음 보고에서 잰 process 시작·종료 비용(3.5\~5.8 ms)에 가깝고, 나머지는 감시 loop 간격, 요청
-  복사, 다른 작업과의 CPU 경쟁으로 봅니다. 다른 빌드가 없는 기계에서는 아직 재지 않았습니다.
+  측정 조건: DEV-MAC(Apple Silicon) release, 다른 작업 여러 개가 함께 빌드하는 부하. 실행 묶음은 처음 보고(횟수·부하 기록 없음:
+  10\~17 ms, 40\~45 ms, 11 ms), 반박 검토 4회(부하 13\~25), 수정 뒤 4회씩 두 번(부하 25\~28, 17\~20), 2차 반박 검토 3회(부하
+  19\~24, 입력별 3회 최댓값 PNG 3×2 41.4 ms, 2048×2048 74.0 ms, Arial.ttf 98.9 ms)입니다. 가장 작은 값(약 5 ms)은 처음 보고에서
+  잰 process 시작·종료 비용(3.5\~5.8 ms)에 가깝고, 나머지는 감시 loop 간격, 요청 복사, 다른 작업과의 CPU 경쟁으로 봅니다. 다른
+  빌드가 없는 기계의 기준 값은 아직 재지 않았습니다.
 - `stellar export png`(이미지 asset 하나, 15회 교대 실행 중앙값): 1024×1024 PNG 기준 commit 92.1 ms → in-process 설정 84.0 ms
   → 신뢰하지 않은 프로젝트 기본(worker) 100.1 ms, 신뢰한 프로젝트 기본 84.2 ms. 2048×2048은 498.3 → 385.2 → 424.3 ms.
   이미지가 없는 View는 27.6 → 27.1 ms(차이 없음, 신뢰 저장소 읽기 포함). in-process가 빨라진 것은 asset당 decode가 세 번에서
@@ -205,3 +217,33 @@ Accepted (2026-12-01). engine lane `parser-isolation`(파일 해석 격리 연�
 
 없음. 기존 데이터와 저장 형식은 그대로입니다. `load_face`·`load_document_face`·`import_project_font`를 부르는 코드는 검사
 인자(`ParserFontCheck` 또는 `InProcessFonts`)를 넘깁니다.
+
+## 개정(2026-12-01, 신뢰 승인·철회 뒤 글꼴 다시 읽기·문장 정정·release 끝에서 끝 기록)
+
+- **신뢰를 바꾸면 그 root의 글꼴 결과를 버립니다.** 앱 글꼴 loader(`FaceLoader`)의 cache key에는 정책이 없고 읽지 못한 face(`None`)도
+  남아, 앱 안에서 신뢰를 승인해도 앱을 다시 열기 전까지 기본 chain으로 그렸습니다(회귀 완화책 "신뢰하면 앱 안에서 엶"이 효과 없음).
+  이제 `check_project_trust`가 승인·철회를 기록하면 `FaceLoader::forget_root`로 그 root의 결과(읽지 못한 face 포함)를 버립니다.
+  background loader는 받은 순서대로 처리하고(앞서 접수한 읽기의 결과도 버림) 버린 것이 있으면 `notify`로 창 scene을 다시 게시해,
+  다음 그리기가 새 정책으로 다시 읽습니다. 조회(`decision == None`)는 버리지 않습니다(정책을 바꾸지 않음). key에 정책 종류를 넣는
+  방법은 그리기마다 정책(신뢰 저장소와 `stellar.yaml`)을 읽어야 해서 택하지 않았습니다.
+  - 창마다 오래 사는 글꼴 cache(`FontCache`)는 registry에 없는 face만 loader에 묻습니다. 그래서 loader만 버리면 승인 방향(실패한
+    face는 registry에 없음)은 다시 읽지만, 철회 방향은 신뢰 아래 앱 안에서 연 face를 그 창을 다시 열거나 글꼴 record가 바뀔
+    때까지 썼습니다(반박 검토에서 지적, 시험으로 재현). loader는 결과를 버릴 때마다 버림 횟수(`FaceLoader::forgets`)를 올리고
+    (버린 것이 있을 때만, 같은 lock 안에서 버린 뒤), 창 cache는 scene을 만들 때(`sync_registrations`) 그 값이 만들 때와 다르면
+    받아 둔 face를 모두 버리고 다시 받습니다. 대체 글꼴로 만든 layout과 공유 scene은 loader 알림이 부르는 다시 게시 경로가 이미
+    버립니다. 버림 횟수는 root를 나누지 않아, 다른 프로젝트 창도 face를 한 번 다시 받습니다(드문 사용자 동작이라 단순한 쪽을
+    택함). 철회를 처리하는 `AppRuntime::project_trust`에서 같은 폴더 창의 cache만 비우는 방법은 loader가 결과를 버리기 전에 창이
+    옛 결과를 다시 받을 수 있어(loader thread가 `Forget`을 아직 처리하지 않음) 택하지 않았습니다.
+  - 시험: runtime `canvas::text::fonts::tests::trust_decisions_drop_the_roots_cached_faces`(loader cache, 제품과 같은 OS 신뢰
+    저장소 정책, worker 없음), `trust_decisions_reach_a_window_font_cache`(같은 정책에서 창 cache가 승인 뒤 project 글꼴, 철회 뒤
+    기본 chain으로 그림; 고치기 전에는 철회 뒤에도 project 글꼴이라 실패), `background_forget_notifies_and_reloads_under_the_new_policy`
+    (버림 횟수가 알림 전에 오르고, 버린 것이 없으면 그대로). Consequences의 해당 문장을 고쳤습니다.
+- **결정 4의 typed 거부 문장**을 PNG로 한정하고 글꼴 예외(검사 job에만 있는 256 MiB·표본 shaping·표본 길이 거부)를 적었습니다.
+- **Performance의 worker 추가 시간 표**를 1분 부하 평균별 범위에서 관측한 전체 범위와 측정 조건으로 바꿨습니다. 다시 재지는
+  않았습니다(부하 없는 기준 값은 남은 일).
+- **release 끝에서 끝 기록**(fe859fc1 뒤 처음): 신뢰하지 않은 프로젝트(측정 프로젝트 `write_measurement_project`, 8192² 16-bit RGBA
+  PNG asset 하나, 파일 0.8 MB)를 release `stellar`와 같은 폴더의 release worker로 `stellar export png` 하면 종료 0이고(10.2초, 부하
+  31\~37), `STELLAR_PARSER_ISOLATION=in-process` 출력(7.9초)과 byte 단위로 같습니다(SHA-256 `d1095279…`). 같은 프로젝트에서
+  `STELLAR_PARSER_WORKER=/nonexistent/…`이면 `png-rejected`라 auto 정책이 worker를 쓴 것이 맞습니다. debug `stellar`와 같은 폴더의
+  debug worker는 시간 상한으로 `png-rejected`(11.0초)이고, debug `stellar`와 release worker는 종료 0(53.1초)이며 출력이 같습니다.
+  Consequences와 `docs/guides/stellar-cli.md`(이미지 격리 항목)에 debug worker 안내를 더했습니다.

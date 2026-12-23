@@ -8,10 +8,17 @@
 //!   [`stellar_ops::parser_isolation`])에 따라 먼저 worker process에서 검사하고, 통과한 bytes만 앱 process가 엽니다.
 //!   검사가 실패하면(worker 없음·crash·시간·메모리 상한 포함) 그 face는 읽지 못한 face이고 기본 chain으로 그립니다.
 //!   기본 chain은 OS가 설치한 글꼴이라 프로젝트 내용이 아니므로 앱 안에서 엽니다.
+//! - 정책이 바뀌면(앱에서 프로젝트 신뢰를 승인·철회) [`FaceLoader::forget_root`]가 그 root에서 읽은 결과(읽지 못한 face
+//!   포함)를 버리고 `notify`로 창 scene을 다시 게시합니다. 버린 것이 있으면 버림 횟수([`FaceLoader::forgets`])가 올라,
+//!   창마다 오래 사는 글꼴 cache(`FontCache`)도 받아 둔 face를 버리고 loader에서 다시 받습니다. 그래서 다음 그리기가 새
+//!   정책으로 다시 읽습니다(ADR-0160 개정).
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex, OnceLock, PoisonError, Weak},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Mutex, OnceLock, PoisonError, Weak,
+    },
 };
 use stellar_core_types::font::{FontFaceRef, FontFileHash, FontSource};
 use stellar_document::text_styles::DocumentTextStyles;
@@ -36,6 +43,13 @@ struct Job {
     face: FontFaceRef,
 }
 
+/// loader thread가 받는 일. 순서대로 처리하므로 [`Request::Forget`] 앞에 받은 읽기 결과도 함께 버립니다.
+enum Request {
+    Load(Box<Job>),
+    /// 이 root에서 읽은 결과를 버립니다.
+    Forget(PathBuf),
+}
+
 #[derive(Default)]
 struct State {
     loaded: HashMap<Key, Option<FontFace>>,
@@ -47,9 +61,11 @@ pub(crate) type ParserPolicy = Arc<dyn Fn(&Path) -> ParserIsolation + Send + Syn
 
 /// 창들이 함께 쓰는 face loader. `inline`은 호출한 thread에서 바로 읽습니다(테스트 전용).
 pub(crate) struct FaceLoader {
-    jobs: Option<Mutex<mpsc::Sender<Job>>>,
+    jobs: Option<Mutex<mpsc::Sender<Request>>>,
     state: Mutex<State>,
     parsers: ParserPolicy,
+    /// 읽은 결과를 버린 횟수([`Self::forgets`]).
+    forgets: AtomicU64,
 }
 
 impl std::fmt::Debug for FaceLoader {
@@ -73,11 +89,12 @@ impl FaceLoader {
         notify: impl Fn() + Send + 'static,
         parsers: ParserPolicy,
     ) -> Arc<FaceLoader> {
-        let (tx, rx) = mpsc::channel::<Job>();
+        let (tx, rx) = mpsc::channel::<Request>();
         let loader = Arc::new(FaceLoader {
             jobs: Some(Mutex::new(tx)),
             state: Mutex::default(),
             parsers: Arc::clone(&parsers),
+            forgets: AtomicU64::new(0),
         });
         let weak: Weak<FaceLoader> = Arc::downgrade(&loader);
         let spawned = std::thread::Builder::new()
@@ -85,7 +102,19 @@ impl FaceLoader {
             .spawn(move || {
                 default_faces();
                 notify();
-                while let Ok(job) = rx.recv() {
+                while let Ok(request) = rx.recv() {
+                    let job = match request {
+                        Request::Load(job) => *job,
+                        Request::Forget(root) => {
+                            let Some(loader) = weak.upgrade() else { return };
+                            let forgot = loader.forget_loaded(&root);
+                            drop(loader);
+                            if forgot {
+                                notify();
+                            }
+                            continue;
+                        }
+                    };
                     let face = load_project(&job, &parsers);
                     let Some(loader) = weak.upgrade() else { return };
                     let mut state = loader.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -102,6 +131,7 @@ impl FaceLoader {
                 jobs: None,
                 state: Mutex::default(),
                 parsers: Arc::clone(&loader.parsers),
+                forgets: AtomicU64::new(0),
             });
         }
         loader
@@ -120,11 +150,52 @@ impl FaceLoader {
             jobs: None,
             state: Mutex::default(),
             parsers,
+            forgets: AtomicU64::new(0),
         })
     }
 
     fn background(&self) -> bool {
         self.jobs.is_some()
+    }
+
+    /// `root`에서 읽은 project face 결과(읽지 못한 face 포함)를 버립니다(ADR-0160 개정). 프로젝트 신뢰를 바꾸면 해석
+    /// 위치 정책이 바뀌므로, 다음 요청이 새 정책으로 다시 읽게 합니다. background loader는 받은 순서대로 처리하고(앞서
+    /// 접수한 읽기의 결과도 버림) 버린 것이 있으면 `notify`로 창 scene을 다시 게시하게 합니다.
+    pub(crate) fn forget_root(&self, root: &Path) {
+        match &self.jobs {
+            Some(jobs) => {
+                let sent = jobs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .send(Request::Forget(root.to_owned()));
+                // loader thread가 끝났으면 이 자리에서 버립니다(다시 게시할 thread가 없음).
+                if sent.is_err() {
+                    self.forget_loaded(root);
+                }
+            }
+            None => {
+                self.forget_loaded(root);
+            }
+        }
+    }
+
+    /// `root`의 읽은 결과를 버리고 버린 것이 있었는지 돌려줍니다. 버렸으면 버림 횟수를 올립니다.
+    fn forget_loaded(&self, root: &Path) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = state.loaded.len();
+        state.loaded.retain(|key, _| key.0 != root);
+        let forgot = state.loaded.len() != before;
+        if forgot {
+            // 결과를 버린 뒤(같은 lock 안) 올립니다. 새 값을 본 창 cache가 다시 받을 때는 버린 결과가 없습니다.
+            self.forgets.fetch_add(1, Ordering::SeqCst);
+        }
+        forgot
+    }
+
+    /// 읽은 결과를 버린 횟수(ADR-0160 개정). 창 글꼴 cache(`FontCache`)의 face는 모두 이 loader의 결과에서 오므로, 이
+    /// 값이 받을 때와 다르면 정책이 바뀌어 버린 결과의 face일 수 있습니다. 창 cache는 그때 받아 둔 face를 모두 버립니다.
+    pub(crate) fn forgets(&self) -> u64 {
+        self.forgets.load(Ordering::SeqCst)
     }
 
     /// 읽은 기본 chain. background loader가 아직 읽는 중이면 `None`입니다.
@@ -173,8 +244,8 @@ impl FaceLoader {
                 let sent = jobs
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .send(job);
-                if let Err(mpsc::SendError(job)) = sent {
+                    .send(Request::Load(Box::new(job)));
+                if let Err(mpsc::SendError(Request::Load(job))) = sent {
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                     state.pending.remove(&job.key);
                     state.loaded.insert(job.key, None);

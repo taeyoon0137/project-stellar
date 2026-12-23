@@ -164,6 +164,12 @@ impl MoveDrag {
             return DropTarget::Stay;
         };
         let model = document.model();
+        // 세트를 풀 수 없으면 고정 code만 냅니다(원인을 싣지 않음, ADR-0154 결정 2). 시작([`MoveDrag::begin`])이 같은
+        // 오류를 원인과 함께 먼저 거부하므로, 이 분기는 drag를 시작한 뒤 창 모델의 세트 거울이 풀 수 없게 바뀔 때만
+        // 지납니다(drag 중 다른 job이 세트 이름 command를 실행하거나 외부 세트 파일을 반영). 지금 앱에는 `MoveDrag`·
+        // `FlowDrag`의 제품 호출자가 없어(2026-12-01 확인) 실제로 지나는 경로는 없습니다. drag를 앱에 연결할 때 원인을
+        // 실을지 다시 정합니다. 시험 `a_style_set_that_breaks_during_a_drag_rejects_the_drop_with_the_fixed_code`가 이
+        // 동작을 고정합니다.
         let Ok(set) = model_style_set(model) else {
             return DropTarget::Rejected("style-defaults");
         };
