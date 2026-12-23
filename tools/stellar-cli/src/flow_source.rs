@@ -62,6 +62,21 @@ fn detail(library: &Library, id: StableId) -> Result<J, CliError> {
                 ("outcome", issue.outcome.map_or(J::Null, J::string)),
             ])
         })
+        .chain(
+            entry
+                .flow
+                .broken_references(library)
+                .into_iter()
+                .map(|broken| {
+                    J::object(vec![
+                        ("code", J::string(broken.code)),
+                        ("call", J::Null),
+                        ("source_field", J::string(broken.pointer)),
+                        ("target", J::string(broken.reference)),
+                        ("outcome", J::Null),
+                    ])
+                }),
+        )
         .collect();
     result.push(("issues", J::Array(issues)));
     Ok(J::object(result))
@@ -69,7 +84,7 @@ fn detail(library: &Library, id: StableId) -> Result<J, CliError> {
 
 pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
     let usage = || {
-        CliError::usage("flow-source list <project> | show <project> <id> | put <project> <source> [expected-hash]")
+        CliError::usage("flow-source list <project> | show <project> <id> | compare <project> <id> <scenario> [visit] | put <project> <source> [expected-hash]")
     };
     let [action, project, rest @ ..] = args else {
         return Err(usage());
@@ -93,6 +108,23 @@ pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
                 .map_err(|_| CliError::usage("Expected a Flow StableId"))?;
             let library = flow_source::read(root).map_err(|e| operation_error(&e))?;
             detail(&library, id)?
+        }
+        ("compare", [id, scenario, visit @ ..]) if visit.len() <= 1 => {
+            let id = id
+                .parse()
+                .map_err(|_| CliError::usage("Expected a Flow StableId"))?;
+            let scenario = scenario
+                .parse()
+                .map_err(|_| CliError::usage("Expected a Scenario StableId"))?;
+            let visit = visit
+                .first()
+                .map(|value| value.parse())
+                .transpose()
+                .map_err(|_| CliError::usage("Expected a zero-based visit number"))?;
+            let library = flow_source::read(root).map_err(|e| operation_error(&e))?;
+            let comparison = flow_source::trace::compare(&library, id, scenario, visit)
+                .map_err(|e| operation_error(&e.into()))?;
+            J::from(&comparison)
         }
         ("put", [input, hash @ ..]) if hash.len() <= 1 => {
             let (library, id) =

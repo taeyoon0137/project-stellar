@@ -5,7 +5,7 @@ use crate::lock::{default_lock_dir, SaveLock};
 use crate::text_source::TextSourceOperationError as Error;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-pub use stellar_project::document_io::flow_source::{Library, Source};
+pub use stellar_project::document_io::flow_source::{trace, Library, Source};
 use stellar_project::document_io::{flow_source as model, session, source_v4::project};
 use stellar_project::yaml::loader::MAX_INPUT_BYTES;
 use stellar_storage::hash::ContentHash;

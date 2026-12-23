@@ -80,7 +80,7 @@ Run `stellar --help` to see command-specific options.
 | `style-defaults` | None | `list <path>`, `show <path> [<set>]`, `set <path> <set> [--base <revision>] [--dry-run]`, `resolve <path> <document-id> <node-id>` | List default sets, show their values, change the active set in `stellar.yaml`, or show where a node's layout values come from |
 | `context` | None | `<path> <document-id> [--node <node-id> [--instances <id,...>]]` | Component Context declarations and diagnostics. `--node` adds the values resolved at that node. |
 | `guides` | None | `<path> <document-id> [--node <Frame-id>]` | Frame guides and layout grids, View variables and Variants. `--node` limits the output to one Frame. |
-| `flow-source` | None | `list <project>`, `show <project> <id>`, `put <project> <source> [expected-hash]` | [Read and save a Flow before creating screens](#flow-source "Check the saved hash and preserve undecided copy") |
+| `flow-source` | None | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `put <project> <source> [expected-hash]` | [Read and save a Flow before creating screens](#flow-source "Check the saved hash and preserve undecided copy") |
 | `component-source` | None | `create <folder> <name> <id> <root-id>`, `check <folder>`, `resize <file> <source-hash> <width> <height>`, `set-fill <file> <source-hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <file> <source-hash> <parent-id> <new-id> <name> <width> <height>`, `delete <file> <source-hash>` | Create per-component files, reassemble the library, change root Frame size or fill, add a nested Free Frame, or delete a definition together with its interface file. See [Component source format](../spec/component-source-v1.md "Component file layout and editing rules"). |
 | `text-source` | None | `export <project> <new-file>`, `check <file>`, `export-project <project> <new-design-folder>`, `check-project <design-folder>`, `adopt <project>` | Create a single-View text source or check it read-only. See [Syntax and coverage](../spec/text-view-source-v1.md "Single-View syntax and limitations"). `export-project` and `check-project` do the same for the multi-file source of a whole project. `adopt` converts a chunk project without a text source to one under `design/`. |
 | `git` | None | `status <path> [--cursor <c>] [--limit <n>]`, `stage\|unstage <path> <target>... [--with <target>]...`, `commit <path> -m <message>` | Git status, staging and commits by semantic unit, in trusted projects only. Required companion changes are reported, not added automatically. There is no push. |
@@ -198,9 +198,39 @@ Omit the hash only for a new ID. For an update, append the entire `result.hash` 
 
 - `outcomes` maps direct results to `completion` or `failure`. Callers may handle `cancelled`, a shared failure that definitions cannot redeclare.
 - An empty `notice: ""` leaves the wording undecided. Omit `notice` for no message. `retry: same-call` points to the same call site.
-- A missing verification definition produces `missing-target` and the call ID in `issues`. The advisory `not-directly-declared` leaves propagation unresolved.
+- A missing verification definition produces `missing-target` and the call ID in `issues`. `not-directly-declared` marks an outcome that neither the definition nor a Flow below it can produce.
 - Keep the same `id` when moving a source into a subfolder of `design/flows/` or renaming it. In `show` and `put`, `targets` lists each directly called definition once with its current name, path and hash. For a broken link, use the call ID and the zero-based `source_field` in `issues`, such as `calls[0].target`.
 - This command is local to the CLI. It grants no access to app sessions, MCP or task skills.
+
+<a id="flow-compare"></a>
+
+#### Compare a Scenario with its path
+
+A Flow can also name its Actions, the routes through them and the Scenarios that record what someone should experience. All four sections, `actions`, `routes`, `scenarios` and `inputs`, are optional. When a Flow has Actions, use their IDs for `entry`, `at` and `to`.
+
+```yaml
+actions:
+  - {id: 0195c530-3acd-7bc1-8414-c213f61cb960, name: Sign-up form, kind: view}
+routes:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb961
+    steps: [{action: 0195c530-3acd-7bc1-8414-c213f61cb960}]
+scenarios:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb962
+    name: Opens the form
+    route: 0195c530-3acd-7bc1-8414-c213f61cb961
+    expected: [{action: 0195c530-3acd-7bc1-8414-c213f61cb960}]
+```
+
+```sh
+stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd-7bc1-8414-c213f61cb962
+```
+
+- A route step is an Action, a call with its `outcome`, or a final `handoff` to another Flow. A call or handoff names the target’s `route` when the target has more than one Action.
+- `expected` comes from the Scenario and never changes with the route. `actual` lists every visible Action on the route, including repeated visits. `events` lists calls, handoffs, relayed failures and System Actions. Nothing is executed.
+- `status` is `match`, `different`, `undecided` or `unresolved`. Start at `first_difference` for `different` and at `problem` for `unresolved`. An empty expectation or an empty notice is undecided.
+- After a handoff, the first Flow’s caller keeps its result. The successor can stay open, hand off again or fail to the same caller.
+- The optional visit number starts at 0 and narrows the listed rows only. `sources` gives the path and hash of every Flow on the route.
+- `show` also reports `missing-action`, `missing-call`, `missing-route` and `missing-target` in `issues`, with a JSON pointer in `source_field`.
 
 #### Flow source compatibility
 

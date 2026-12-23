@@ -1,0 +1,614 @@
+//! Project only the selected route. Expectations are read separately, after
+//! resolving the current design. Execution and visit numbers are local to this read.
+use super::super::text_codec::{mapping as object, scalar};
+use super::*;
+
+impl Flow {
+    // Unlike completions, failures can originate in an unhandled nested call.
+    pub(super) fn accepts_outcome(&self, library: &Library, code: &str) -> bool {
+        if matches!(code, "cancelled" | "crash") || self.outcomes.contains_key(code) {
+            return true;
+        }
+        let mut pending = vec![self];
+        let mut seen = BTreeSet::new();
+        while let Some(flow) = pending.pop() {
+            if !seen.insert(flow.id) {
+                continue;
+            }
+            if flow
+                .outcomes
+                .get(code)
+                .is_some_and(|kind| kind == "failure")
+            {
+                return true;
+            }
+            // A successor runs under the same parent, so its failures reach the
+            // handlers of the call that started the predecessor.
+            pending.extend(
+                design::handoffs(&flow.source)
+                    .filter_map(|id| library.get(&id))
+                    .map(|source| &source.flow),
+            );
+            for call in &flow.calls {
+                if !call.handled.iter().any(|name| name == code) {
+                    if let Some(target) = library.get(&call.target) {
+                        pending.push(&target.flow);
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+fn records<'a>(source: &'a Y, key: &str) -> &'a [Y] {
+    source.get(key).and_then(Y::as_sequence).unwrap_or_default()
+}
+
+#[derive(Default)]
+struct Trace {
+    sources: BTreeSet<StableId>,
+    indices: BTreeMap<(StableId, &'static str), BTreeMap<StableId, usize>>,
+    stack: Vec<StableId>,
+    steps: usize,
+    actual: Vec<Y>,
+    events: Vec<Y>,
+    bytes: usize,
+}
+
+enum Exit<'a> {
+    End,
+    Failure(&'a str),
+    Handoff(&'a Y, String),
+}
+
+impl Trace {
+    // Build each lookup once and only for definitions on the chosen route.
+    fn find<'a>(
+        &mut self,
+        flow: &'a Flow,
+        key: &'static str,
+        id: StableId,
+    ) -> Result<(usize, &'a Y), Error> {
+        let items = records(&flow.source, key);
+        let index = self.indices.entry((flow.id, key)).or_insert_with(|| {
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| identity(item, "id").ok().map(|id| (id, i)))
+                .collect()
+        });
+        let i = *index
+            .get(&id)
+            .ok_or_else(|| invalid(format!("Missing {key} record {id} in {}", flow.id)))?;
+        Ok((i, &items[i]))
+    }
+
+    fn add(&mut self, mut fields: Vec<(&str, Y)>, visible: bool) -> Result<(), Error> {
+        // A short recursive or highly reused route can expand well beyond a source file.
+        fn size(value: &Y) -> usize {
+            match value {
+                Y::Scalar(s) => s.len(),
+                Y::Sequence(items) => items.iter().map(size).sum(),
+                Y::Mapping(items) => items.iter().map(|(k, v)| size(k) + size(v)).sum(),
+            }
+        }
+        self.bytes += fields.iter().map(|(k, v)| k.len() + size(v)).sum::<usize>();
+        if self.bytes > project::SPLIT_FILE_BYTES {
+            return Err(invalid("Route evidence exceeds the source size limit"));
+        }
+        fields.push(("visit", scalar(self.actual.len())));
+        let row = Y::Mapping(
+            fields
+                .into_iter()
+                .map(|(key, value)| (scalar(key), value))
+                .collect(),
+        );
+        if visible {
+            self.actual.push(row)
+        } else {
+            self.events.push(row)
+        }
+        Ok(())
+    }
+
+    fn action(
+        &mut self,
+        flow: &Flow,
+        execution: usize,
+        action: StableId,
+        pointer: String,
+        step: &Y,
+        branch: Option<(StableId, &str)>,
+    ) -> Result<(), Error> {
+        let (index, definition) = self.find(flow, "actions", action)?;
+        let mut fields = vec![
+            ("flow", scalar(flow.id)),
+            ("execution", scalar(execution)),
+            ("action", scalar(action)),
+            ("name", field(definition, "name")?.clone()),
+            ("kind", field(definition, "kind")?.clone()),
+            ("pointer", scalar(pointer)),
+            ("action_pointer", scalar(format!("/actions/{index}"))),
+        ];
+        if let Some((site, code)) = branch {
+            fields.extend([("call", scalar(site)), ("outcome", scalar(code))]);
+        }
+        if let Some(screen) = flow
+            .source
+            .get("screens")
+            .and_then(Y::as_mapping)
+            .and_then(|screens| {
+                // IDs can be written in either letter case.
+                screens
+                    .iter()
+                    .find(|(key, _)| text(key).ok().and_then(|k| k.parse().ok()) == Some(action))
+            })
+            .map(|(_, view)| view)
+        {
+            fields.push(("screen", screen.clone()));
+        }
+        for key in ["retain", "notice", "retry"] {
+            if let Some(value) = step.get(key) {
+                fields.push((key, value.clone()));
+            }
+        }
+        self.add(fields, text(field(definition, "kind")?)? == "view")
+    }
+
+    // An unhandled failure leaves this Flow for the caller above it.
+    fn propagate<'a>(
+        &mut self,
+        flow: StableId,
+        execution: usize,
+        site: StableId,
+        index: usize,
+        code: &'a str,
+    ) -> Result<Exit<'a>, Error> {
+        self.add(
+            vec![
+                ("kind", scalar("propagation")),
+                ("execution", scalar(execution)),
+                ("flow", scalar(flow)),
+                ("call", scalar(site)),
+                ("outcome", scalar(code)),
+                ("pointer", scalar(format!("/calls/{index}/on"))),
+            ],
+            false,
+        )?;
+        Ok(Exit::Failure(code))
+    }
+
+    fn walk<'a>(
+        &mut self,
+        library: &'a Library,
+        id: StableId,
+        choice: &Y,
+        execution: usize,
+    ) -> Result<Exit<'a>, Error> {
+        if self.stack.len() >= 48 || self.stack.contains(&id) {
+            return Err(invalid(format!(
+                "Recursive or excessively nested call to {id}"
+            )));
+        }
+        self.stack.push(id);
+        let result = self.resolve(library, id, choice, execution);
+        self.stack.pop();
+        result
+    }
+
+    fn resolve<'a>(
+        &mut self,
+        library: &'a Library,
+        id: StableId,
+        choice: &Y,
+        execution: usize,
+    ) -> Result<Exit<'a>, Error> {
+        let flow = &library
+            .get(&id)
+            .ok_or_else(|| invalid(format!("Missing Flow {id}")))?
+            .flow;
+        self.sources.insert(id);
+        let (steps, base) = if choice.get("route").is_some() {
+            let (index, route) = self.find(flow, "routes", identity(choice, "route")?)?;
+            (records(route, "steps"), format!("/routes/{index}/steps"))
+        } else {
+            // One Action leaves nothing to choose. Never guess an order for more.
+            let actions = records(&flow.source, "actions");
+            if actions.len() > 1 {
+                return Err(invalid(format!("No route selected for {id}")));
+            }
+            (actions, "/actions".to_owned())
+        };
+        let entry = identity(&flow.source, "entry")?;
+        let mut current = None;
+        let mut previous = None;
+        for (i, step) in steps.iter().enumerate() {
+            self.steps += 1;
+            if self.steps > 4096 {
+                return Err(invalid("Route exceeds 4096 steps"));
+            }
+            let pointer = format!("{base}/{i}");
+            if step.get("handoff").is_some() {
+                if execution == 0 || current.is_none() || i + 1 != steps.len() {
+                    return Err(invalid(format!(
+                        "Handoff requires a final nested step at {id}{pointer}"
+                    )));
+                }
+                return Ok(Exit::Handoff(step, pointer));
+            }
+            if step.get("call").is_none() {
+                let action = identity(step, if base == "/actions" { "id" } else { "action" })?;
+                if current.is_none() && entry != action {
+                    return Err(invalid(format!("Route does not start at {id}/entry")));
+                }
+                self.action(flow, execution, action, pointer, step, None)?;
+                current = Some(action);
+                previous = None;
+                continue;
+            }
+            let site = identity(step, "call")?;
+            let (index, call) = self.find(flow, "calls", site)?;
+            if previous == Some(site) {
+                return Err(invalid(format!(
+                    "The previous handler does not allow a retry of call {site}"
+                )));
+            }
+            if Some(identity(call, "at")?) != current {
+                return Err(invalid(format!(
+                    "Call {site} does not start at the current Action"
+                )));
+            }
+            let target = identity(call, "target")?;
+            let selected = text(field(step, "outcome")?)?;
+            let child = self.events.len() + 1;
+            let mut call_event = vec![
+                ("kind", scalar("call")),
+                ("flow", scalar(id)),
+                ("call", scalar(site)),
+                ("execution", scalar(child)),
+                ("parent", scalar(execution)),
+                ("target", scalar(target)),
+                ("pointer", scalar(pointer)),
+                ("call_pointer", scalar(format!("/calls/{index}"))),
+                ("outcome", scalar(selected)),
+                ("input", field(call, "input")?.clone()),
+            ];
+            if let Some(route) = step.get("route") {
+                call_event.push(("route", route.clone()));
+            }
+            self.add(call_event, false)?;
+            let result = self.walk(library, target, step, child)?;
+            let code = match result {
+                Exit::Failure(code) => code,
+                _ => selected,
+            };
+            let kind = library[&target].flow.outcomes.get(code).map(String::as_str);
+            let failure = matches!(result, Exit::Failure(_))
+                || matches!(code, "cancelled" | "crash")
+                || kind == Some("failure");
+            if !failure && kind != Some("completion") {
+                return Err(invalid(format!("Unknown outcome {code} for {target}")));
+            }
+            if failure && matches!(result, Exit::Handoff(..)) {
+                return Err(invalid("Only completion can start a handoff"));
+            }
+            let mut deliver = |trace: &mut Self, code: &str| -> Result<bool, Error> {
+                let Some(handler) = field(call, "on")?.get(code) else {
+                    return Ok(false);
+                };
+                let to = identity(handler, "to")?;
+                let key = code.replace('~', "~0").replace('/', "~1");
+                trace.action(
+                    flow,
+                    execution,
+                    to,
+                    format!("/calls/{index}/on/{key}"),
+                    handler,
+                    Some((site, code)),
+                )?;
+                current = Some(to);
+                previous =
+                    (handler.get("retry").and_then(Y::as_scalar) == Some("none")).then_some(site);
+                Ok(true)
+            };
+            if !deliver(self, code)? {
+                if failure {
+                    return self.propagate(id, execution, site, index, code);
+                }
+                if !matches!(result, Exit::Handoff(..)) {
+                    return Err(invalid(format!("Unhandled completion {code} for {site}")));
+                }
+            }
+            let mut result = result;
+            let mut from = target;
+            while let Exit::Handoff(next, pointer) = result {
+                let successor = identity(next, "handoff")?;
+                let sibling = self.events.len() + 1;
+                let mut handoff_event = vec![
+                    ("kind", scalar("handoff")),
+                    ("flow", scalar(from)),
+                    ("call", scalar(site)),
+                    ("execution", scalar(sibling)),
+                    ("parent", scalar(execution)),
+                    ("target", scalar(successor)),
+                    ("pointer", scalar(pointer)),
+                ];
+                if let Some(route) = next.get("route") {
+                    handoff_event.push(("route", route.clone()));
+                }
+                self.add(handoff_event, false)?;
+                // The first Flow keeps its recipient. A successor can stay open,
+                // hand off again, or fail to the handlers of the same call.
+                result = self.walk(library, successor, next, sibling)?;
+                if let Exit::Failure(reason) = result {
+                    if !deliver(self, reason)? {
+                        return self.propagate(id, execution, site, index, reason);
+                    }
+                }
+                from = successor;
+            }
+        }
+        if current.is_none() {
+            return Err(invalid(format!("No entry Action selected for {id}")));
+        }
+        Ok(Exit::End)
+    }
+}
+
+fn difference(expected: &[Y], actual: &[Y]) -> Option<(usize, &'static str)> {
+    if expected.is_empty() {
+        return None;
+    }
+    for (i, (want, got)) in expected.iter().zip(actual).enumerate() {
+        if identity(want, "action").ok() != identity(got, "action").ok() {
+            return Some((i, "action"));
+        }
+        // Retained inputs are a set. Omission still differs from an empty list.
+        let retained = |row: &Y| {
+            row.get("retain").and_then(Y::as_sequence).map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.as_scalar().map(str::to_owned))
+                    .collect::<BTreeSet<_>>()
+            })
+        };
+        if retained(want) != retained(got) {
+            return Some((i, "retain"));
+        }
+        if want.get("notice") != got.get("notice") {
+            return Some((i, "notice"));
+        }
+    }
+    (expected.len() != actual.len()).then_some((expected.len().min(actual.len()), "visit"))
+}
+
+/// Compare a saved Scenario against its selected route. A visit filter narrows
+/// the visible rows only. The verdict always covers the complete selection.
+pub fn compare(
+    library: &Library,
+    flow: StableId,
+    scenario: StableId,
+    visit: Option<usize>,
+) -> Result<Y, Error> {
+    let source = &library
+        .get(&flow)
+        .ok_or_else(|| invalid("Missing task Flow"))?
+        .flow;
+    let mut trace = Trace::default();
+    let (index, design) = trace.find(source, "scenarios", scenario)?;
+    let problem = match trace.walk(library, flow, design, 0) {
+        Ok(Exit::End) => None,
+        Ok(Exit::Failure(code)) => Some(format!("Unhandled application failure {code}")),
+        Ok(Exit::Handoff(..)) => Some("The application has no parent for handoff".to_string()),
+        Err(Error::Invalid(reason)) => Some(reason),
+        Err(error) => Some(error.to_string()),
+    };
+    let expected = records(design, "expected");
+    if visit.is_some_and(|i| i >= expected.len().max(trace.actual.len())) {
+        return Err(invalid("Visit is outside the selected path"));
+    }
+    let diff = difference(expected, &trace.actual);
+    let undecided = expected
+        .iter()
+        .chain(&trace.actual)
+        .any(|row| row.get("notice").and_then(Y::as_scalar) == Some(""));
+    let status = if problem.is_some() {
+        "unresolved"
+    } else if diff.is_some() {
+        "different"
+    } else if undecided || expected.is_empty() {
+        "undecided"
+    } else {
+        "match"
+    };
+    let rows = |items: &[Y]| {
+        Y::Sequence(match visit {
+            None => items.to_vec(),
+            Some(i) => items.get(i).cloned().into_iter().collect(),
+        })
+    };
+    let mut output = vec![
+        (scalar("flow"), scalar(flow)),
+        (scalar("task"), scalar(source.name())),
+        (scalar("scenario"), scalar(scenario)),
+        (scalar("scenario_name"), field(design, "name")?.clone()),
+        (scalar("route"), field(design, "route")?.clone()),
+        (
+            scalar("scenario_pointer"),
+            scalar(format!("/scenarios/{index}")),
+        ),
+        (scalar("status"), scalar(status)),
+        (
+            scalar("package"),
+            object([("status", scalar("unverified"))]),
+        ),
+        (scalar("expected"), rows(expected)),
+        (scalar("actual"), rows(&trace.actual)),
+        (scalar("events"), Y::Sequence(trace.events)),
+        (
+            scalar("sources"),
+            Y::Sequence(
+                trace
+                    .sources
+                    .iter()
+                    .map(|id| {
+                        let entry = &library[id];
+                        object([
+                            ("flow", scalar(id)),
+                            ("path", scalar(format!("design/{}", entry.path))),
+                            ("hash", scalar(entry.hash)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ];
+    if let Some(i) = visit {
+        output.push((scalar("visit"), scalar(i)));
+    }
+    if let Some(issue) = problem {
+        output.push((scalar("problem"), scalar(issue)));
+    } else if let Some((i, key)) = diff {
+        let mut fields = vec![(scalar("visit"), scalar(i)), (scalar("field"), scalar(key))];
+        if i < expected.len() {
+            fields.push((
+                scalar("expected_pointer"),
+                scalar(format!("/scenarios/{index}/expected/{i}")),
+            ));
+        }
+        if let Some(row) = trace.actual.get(i) {
+            for key in ["flow", "action", "call", "outcome", "pointer"] {
+                if let Some(value) = row.get(key) {
+                    fields.push((scalar(key), value.clone()));
+                }
+            }
+        }
+        output.push((scalar("first_difference"), Y::Mapping(fields)));
+    }
+    Ok(Y::Mapping(output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u32) -> String {
+        format!("00000000-0001-7000-8000-{n:012}")
+    }
+
+    fn library(sources: &[String]) -> Library {
+        sources
+            .iter()
+            .map(|yaml| {
+                let flow = Flow::decode(yaml).unwrap();
+                let source = Source {
+                    path: format!("flows/{}.stellar.yaml", flow.id()),
+                    hash: ContentHash::compute(yaml.as_bytes()),
+                    flow,
+                };
+                (source.flow.id(), source)
+            })
+            .collect()
+    }
+
+    /// Sign-up (1) calls PASS (2). PASS completes and hands off to a receipt (3).
+    fn flows(steps: &str, handlers: &str, pass_steps: &str) -> Library {
+        let head = |n: u32, name: &str, entry: u32, outcomes: &str| {
+            format!(
+                "format: stellar-flow\nschema_version: \"1\"\nid: {}\nname: {name}\nfeature: account\nentry: {}\noutcomes: {outcomes}\n",
+                id(n), id(entry)
+            )
+        };
+        library(&[
+            format!(
+                "{}calls:\n  - {{id: {call}, at: {form}, target: {pass}, input: {{}}, on: {{{handlers}}}}}\nactions:\n  - {{id: {form}, name: Form, kind: view}}\n  - {{id: {done}, name: Done, kind: view}}\nroutes:\n  - {{id: {route}, steps: [{{action: {form}}}, {steps}]}}\nscenarios:\n  - {{id: {scenario}, name: Path, route: {route}, expected: [{{action: {form}}}]}}\n",
+                head(1, "Sign up", 10, "{}"),
+                call = id(20), form = id(10), done = id(11), pass = id(2), route = id(30), scenario = id(40)
+            ),
+            format!(
+                "{}calls: []\nactions:\n  - {{id: {view}, name: PASS, kind: view}}\n  - {{id: {check}, name: Check, kind: system}}\nroutes:\n  - {{id: {route}, steps: [{{action: {view}}}{pass_steps}]}}\n",
+                head(2, "PASS", 12, "{verified: completion}"),
+                view = id(12), check = id(13), route = id(31)
+            ),
+            format!(
+                "{}calls: []\nactions:\n  - {{id: {view}, name: Receipt, kind: view}}\n",
+                head(3, "Receipt", 14, "{undelivered: failure}"),
+                view = id(14)
+            ),
+        ])
+    }
+
+    fn compare_path(library: &Library) -> (String, Vec<String>, Option<String>) {
+        let out = compare(
+            library,
+            id(1).parse().unwrap(),
+            id(40).parse().unwrap(),
+            None,
+        )
+        .unwrap();
+        let get = |v: &Y, key: &str| v.get(key).and_then(Y::as_scalar).map(str::to_owned);
+        let names = records(&out, "actual")
+            .iter()
+            .filter_map(|row| get(row, "name"))
+            .collect();
+        (get(&out, "status").unwrap(), names, get(&out, "problem"))
+    }
+
+    #[test]
+    fn a_successor_can_stay_open_and_its_failure_reaches_the_first_caller() {
+        let verified = format!("{{call: {}, outcome: verified, route: {}}}", id(20), id(31));
+        let handoff = format!(", {{handoff: {}}}", id(3));
+        let handlers = format!("verified: {{to: {0}}}, undelivered: {{to: {0}}}", id(11));
+        let library = flows(&verified, &handlers, &handoff);
+        let (status, names, problem) = compare_path(&library);
+        assert_eq!(problem, None);
+        assert_eq!(names, ["Form", "PASS", "Done", "Receipt"]);
+        assert_eq!(status, "different");
+        let caller = &library[&id(1).parse().unwrap()].flow;
+        assert!(
+            caller.issues(&library).is_empty(),
+            "the relayed failure has a valid handler"
+        );
+        assert!(caller.broken_references(&library).is_empty());
+    }
+
+    #[test]
+    fn an_impossible_or_undecided_route_is_never_reported_as_a_path() {
+        let call =
+            |outcome: &str, route: &str| format!("{{call: {}, outcome: {outcome}{route}}}", id(20));
+        let route = format!(", route: {}", id(31));
+        let cancelled = call("cancelled", &route);
+        let handler = format!("cancelled: {{to: {}, retry: none}}", id(10));
+        let twice = flows(&format!("{cancelled}, {cancelled}"), &handler, "");
+        let unchosen = flows(&call("cancelled", ""), &handler, "");
+        for (library, reason) in [
+            (twice, "does not allow a retry"),
+            (unchosen, "No route selected"),
+        ] {
+            let (status, _, problem) = compare_path(&library);
+            assert_eq!(status, "unresolved");
+            assert!(problem.unwrap().contains(reason));
+        }
+    }
+
+    #[test]
+    fn a_reference_left_behind_by_a_deletion_is_located() {
+        let verified = format!("{{call: {}, outcome: verified, route: {}}}", id(20), id(99));
+        let handlers = format!("verified: {{to: {}}}", id(98));
+        let library = flows(&verified, &handlers, "");
+        let broken: Vec<_> = library[&id(1).parse().unwrap()]
+            .flow
+            .broken_references(&library)
+            .into_iter()
+            .map(|b| (b.pointer, b.code))
+            .collect();
+        assert_eq!(
+            broken,
+            [
+                ("/calls/0/on/verified/to".to_owned(), "missing-action"),
+                ("/routes/0/steps/1/route".to_owned(), "missing-route"),
+            ]
+        );
+    }
+}

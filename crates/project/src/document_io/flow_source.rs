@@ -12,6 +12,11 @@ use std::path::Path;
 use stellar_core_types::ids::StableId;
 use stellar_storage::hash::ContentHash;
 
+mod design;
+pub use design::BrokenReference;
+/// Compare a saved Scenario with the route it selects.
+pub mod trace;
+
 /// Relative to the tracked design directory.
 pub const PREFIX: &str = "flows/";
 
@@ -57,8 +62,9 @@ pub struct Flow {
     id: StableId,
     name: String,
     source: Y,
-    outcomes: BTreeSet<String>,
+    outcomes: BTreeMap<String, String>,
     calls: Vec<Call>,
+    design_ids: Vec<StableId>,
 }
 
 #[derive(Debug)]
@@ -191,33 +197,51 @@ impl Flow {
                 version.escape_debug()
             )));
         }
-        fields(
-            &source,
-            &[
-                "format",
-                "schema_version",
-                "id",
-                "name",
-                "feature",
-                "entry",
-                "outcomes",
-                "calls",
-            ],
-        )?;
+        let mut keys = vec![
+            "format",
+            "schema_version",
+            "id",
+            "name",
+            "feature",
+            "entry",
+            "outcomes",
+            "calls",
+        ];
+        if source.get("screens").is_some() {
+            keys.push("screens");
+            for (location, value) in mapping(&source, "screens")? {
+                if text(location)?.trim().is_empty() {
+                    return Err(invalid("Screen references need a named Flow location"));
+                }
+                let view: StableId = text(value)?
+                    .parse()
+                    .map_err(|_| invalid("Invalid screen ID"))?;
+                if view == StableId::NIL {
+                    return Err(invalid("Screen ID cannot be nil"));
+                }
+            }
+        }
+        for key in ["actions", "routes", "scenarios", "inputs"] {
+            if source.get(key).is_some() {
+                keys.push(key);
+            }
+        }
+        fields(&source, &keys)?;
         let id = identity(&source, "id")?;
         let name = nonempty(&source, "name")?;
         nonempty(&source, "feature")?;
         nonempty(&source, "entry")?;
-        let mut outcomes = BTreeSet::new();
+        let mut outcomes = BTreeMap::new();
         for (key, value) in mapping(&source, "outcomes")? {
             let code = text(key)?;
+            let kind = text(value)?;
             if code.trim().is_empty()
                 || code == "cancelled"
-                || !matches!(text(value)?, "completion" | "failure")
+                || !matches!(kind, "completion" | "failure")
             {
                 return Err(invalid(format!("Invalid direct outcome {code:?}")));
             }
-            outcomes.insert(code.to_owned());
+            outcomes.insert(code.to_owned(), kind.to_owned());
         }
         let mut calls = Vec::new();
         let mut ids = BTreeSet::from([id]);
@@ -233,7 +257,9 @@ impl Flow {
             }
             calls.push(call);
         }
+        let design_ids = design::validate(&source, &mut ids)?;
         Ok(Self {
+            design_ids,
             id,
             name,
             source,
@@ -281,7 +307,7 @@ impl Flow {
             };
             if let Some(other) = library.get(&call.target) {
                 for code in &call.handled {
-                    if code != "cancelled" && !other.flow.outcomes.contains(code) {
+                    if !other.flow.accepts_outcome(library, code) {
                         issues.push(issue(Some(code.clone())));
                     }
                 }
@@ -298,7 +324,10 @@ pub fn check_ids(library: &Library) -> Result<(), Error> {
     let mut ids = BTreeMap::new();
     for entry in library.values() {
         let flow = &entry.flow;
-        for id in std::iter::once(flow.id).chain(flow.calls.iter().map(|call| call.id)) {
+        for id in std::iter::once(flow.id)
+            .chain(flow.calls.iter().map(|call| call.id))
+            .chain(flow.design_ids.iter().copied())
+        {
             if let Some(previous) = ids.insert(id, &entry.path) {
                 return Err(invalid(format!("ID {id} already used in {previous}")).at(
                     &entry.path,

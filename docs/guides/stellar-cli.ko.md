@@ -81,7 +81,7 @@ cargo run -q -p stellar-cli -- --help
 | `style-defaults` | 없음 | `list <경로>`, `show <경로> [<세트>]`, `set <경로> <세트> [--base <revision>] [--dry-run]`, `resolve <경로> <문서 id> <node id>` | 기본값 세트 목록·값 조회, `stellar.yaml`의 활성 세트 변경, node layout 값의 출처 조회 |
 | `context` | 없음 | `<경로> <문서 id> [--node <node id> [--instances <id,…>]]` | Component Context 선언과 진단. `--node`를 주면 그 node에서 해석한 값도 출력 |
 | `guides` | 없음 | `<경로> <문서 id> [--node <Frame id>]` | Frame 가이드·레이아웃 그리드와 View 변수·Variant. `--node`는 Frame 하나만 출력 |
-| `flow-source` | 없음 | `list <project>`, `show <project> <id>`, `put <project> <source> [expected-hash]` | [화면 없이 Flow 저장과 조회](#flow-source "기존 정의의 해시와 미정 상태") |
+| `flow-source` | 없음 | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `put <project> <source> [expected-hash]` | [화면 없이 Flow 저장과 조회](#flow-source "기존 정의의 해시와 미정 상태") |
 | `component-source` | 없음 | `create <폴더> <이름> <id> <root-id>`, `check <폴더>`, `resize <파일> <원본 hash> <너비> <높이>`, `set-fill <파일> <원본 hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이>`, `delete <파일> <원본 hash>` | 컴포넌트별 파일 생성·라이브러리 재조립·root Frame 크기 수정·root Frame 채우기 수정·중첩 Free Frame 추가·정의와 그 interface 파일 삭제. [컴포넌트 원본 형식](../spec/component-source-v1.md "컴포넌트 파일의 구조와 편집 규칙") |
 | `text-source` | 없음 | `export <프로젝트> <새 파일>`, `check <파일>`, `export-project <프로젝트> <새 design 폴더>`, `check-project <design 폴더>`, `adopt <프로젝트>` | 단일 View 텍스트 원본 생성·읽기 전용 검사. [문법과 지원 범위](../spec/text-view-source-v1.md "단일 View 텍스트 형식과 제한"). `export-project`와 `check-project`는 프로젝트 전체의 다중 파일 원본에 같은 일을 함. `adopt`는 텍스트 원본이 없는 chunk 프로젝트를 `design/` 텍스트 원본으로 변환 |
 | `git` | 없음 | `status <경로> [--cursor <c>] [--limit <n>]`, `stage\|unstage <경로> <대상>... [--with <대상>]...`, `commit <경로> -m <메시지>` | 신뢰한 프로젝트에서만 의미 단위 Git 상태 조회·stage·commit. 필수 동반 변경은 자동으로 넣지 않고 알림. push 없음 |
@@ -199,9 +199,39 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 
 - `outcomes`는 직접 내는 결과를 `completion` 또는 `failure`로 분류합니다. `cancelled`는 공통 실패입니다. 공용 정의에 직접 등록하지 않습니다.
 - `on`의 `notice: ""`는 문구 미정입니다. `notice`를 생략하면 안내가 없습니다. `retry: same-call`은 재시도 시 같은 호출 위치를 가리킵니다.
-- 인증 정의가 없으면 `issues`에 `missing-target`과 호출 ID가 남습니다. `not-directly-declared`는 직접 선언되지 않은 결과로, 전파 여부는 이 조회에서 판정하지 않습니다.
+- 인증 정의가 없으면 `issues`에 `missing-target`과 호출 ID가 남습니다. `not-directly-declared`는 그 정의와 아래에서 호출한 Flow 어디에서도 낼 수 없는 결과입니다.
 - `design/flows/` 안에서 파일을 하위 폴더로 옮기거나 이름을 바꿔도 `id`는 유지합니다. `show`와 `put`의 `targets`는 직접 호출한 정의별로 현재 이름·파일·해시를 한 번씩 보여 줍니다. 참조가 끊기면 `issues`의 호출 ID와 `source_field`(`calls[0].target` 등)로 고칠 위치를 찾습니다. 인덱스는 0부터 시작합니다.
 - 로컬 CLI에만 제공됩니다. 앱 내 세션, MCP와 작업 스킬은 이 명령으로 권한을 얻지 않습니다.
+
+<a id="flow-compare"></a>
+
+#### Scenario와 실제 경로 비교
+
+Flow에는 Action과 이를 잇는 경로, 사용자가 겪어야 할 일을 적은 Scenario도 저장할 수 있습니다. `actions`, `routes`, `scenarios`, `inputs`는 모두 선택 항목입니다. Action이 있으면 `entry`, `at`, `to`에 Action ID를 씁니다.
+
+```yaml
+actions:
+  - {id: 0195c530-3acd-7bc1-8414-c213f61cb960, name: 가입 화면, kind: view}
+routes:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb961
+    steps: [{action: 0195c530-3acd-7bc1-8414-c213f61cb960}]
+scenarios:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb962
+    name: 가입 화면 열기
+    route: 0195c530-3acd-7bc1-8414-c213f61cb961
+    expected: [{action: 0195c530-3acd-7bc1-8414-c213f61cb960}]
+```
+
+```sh
+stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd-7bc1-8414-c213f61cb962
+```
+
+- 경로의 단계는 Action, `outcome`을 정한 호출, 다른 Flow로 넘기는 마지막 `handoff` 중 하나입니다. 대상 Flow의 Action이 둘 이상이면 호출과 인계에 대상의 `route`를 적습니다.
+- `expected`는 Scenario에 적은 기대이며 경로가 바뀌어도 그대로입니다. `actual`에는 반복 방문을 포함해 경로에서 보이는 Action이 모두 나옵니다. `events`에는 호출, 인계, 전파된 실패와 System Action이 나옵니다. 실제로 실행하는 것은 없습니다.
+- `status`는 `match`, `different`, `undecided`, `unresolved` 중 하나입니다. `different`는 `first_difference`부터, `unresolved`는 `problem`부터 봅니다. 기대가 비었거나 안내 문구가 빈 값이면 미정입니다.
+- 인계한 뒤에도 처음 Flow의 결과는 원래 호출자가 받습니다. 이어지는 Flow는 열린 채로 있거나, 다시 인계하거나, 같은 호출자에게 실패를 전달할 수 있습니다.
+- 방문 번호는 0부터 시작하며 표시할 줄만 좁힙니다. `sources`에는 경로에 있는 모든 Flow의 파일과 해시가 나옵니다.
+- `show`의 `issues`에는 `missing-action`, `missing-call`, `missing-route`, `missing-target`도 나옵니다. `source_field`에 JSON 포인터로 위치를 적습니다.
 
 #### Flow 원본 호환성
 
