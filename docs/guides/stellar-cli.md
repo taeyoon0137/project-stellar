@@ -393,6 +393,8 @@ Expression fields in `stellar apply` (Context `default` and `value`, Binding `ex
 - You cannot create, replace or delete a binding on a locked node or under a locked ancestor. Unlock the node with `set-locked` first.
 - `edit-binding` in `canonical` form accepts only create, replace and delete. Restore (tag 4) belongs to undo and fails with `invalid-transaction` (65).
 - Undo restores the record as it was before a replace or delete. Exports, `render` and queries use saved binding values. The app canvas does not evaluate bindings yet.
+- `render`, `export png` and `export svg` use the value of the project token that a binding reads, directly or through a Context value, including aliases. A token that is missing, defined twice or part of a cycle has no value, so the export asks for `--accept-issues` and draws the stored value.
+  Web and native exports and value queries do not read token values yet. They report `binding-evaluation-failed` for these bindings.
 
 ## Read a trusted project through MCP
 
