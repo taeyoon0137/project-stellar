@@ -57,7 +57,7 @@ fn validate_path<'a>(
 }
 
 /// A validated Flow with the original source value for lossless tool queries.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Flow {
     id: StableId,
     name: String,
@@ -67,7 +67,7 @@ pub struct Flow {
     design_ids: Vec<StableId>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Call {
     id: StableId,
     target: StableId,
@@ -266,6 +266,42 @@ impl Flow {
             outcomes,
             calls,
         })
+    }
+
+    /// Replace the message that one result of one call shows, and return the previous
+    /// text. A handler without a notice shows no message, so it is left alone.
+    pub fn replace_notice(
+        &mut self,
+        call: StableId,
+        outcome: &str,
+        notice: &str,
+    ) -> Result<String, Error> {
+        fn child<'a>(value: &'a mut Y, key: &str) -> Option<&'a mut Y> {
+            let Y::Mapping(pairs) = value else {
+                return None;
+            };
+            pairs
+                .iter_mut()
+                .find(|(name, _)| name.as_scalar() == Some(key))
+                .map(|(_, value)| value)
+        }
+        let index = self
+            .calls
+            .iter()
+            .position(|site| site.id == call)
+            .ok_or_else(|| invalid(format!("Call {call} is not in this Flow")))?;
+        let saved = match child(&mut self.source, "calls") {
+            Some(Y::Sequence(calls)) => child(&mut calls[index], "on")
+                .and_then(|on| child(on, outcome))
+                .and_then(|handler| child(handler, "notice")),
+            _ => None,
+        };
+        match saved {
+            Some(Y::Scalar(text)) => Ok(std::mem::replace(text, notice.to_owned())),
+            _ => Err(invalid(format!(
+                "Call {call} has no notice for {outcome:?}. Add one with put first"
+            ))),
+        }
     }
 
     /// Stable design identity.

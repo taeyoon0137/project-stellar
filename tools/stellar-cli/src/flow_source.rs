@@ -84,7 +84,7 @@ fn detail(library: &Library, id: StableId) -> Result<J, CliError> {
 
 pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
     let usage = || {
-        CliError::usage("flow-source list <project> | show <project> <id> | compare <project> <id> <scenario> [visit] | put <project> <source> [expected-hash]")
+        CliError::usage("flow-source list <project> | show <project> <id> | compare <project> <id> <scenario> [visit] | notice <project> <caller> <hash> <call> <outcome> <text> | put <project> <source> [expected-hash]")
     };
     let [action, project, rest @ ..] = args else {
         return Err(usage());
@@ -125,6 +125,37 @@ pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
             let comparison = flow_source::trace::compare(&library, id, scenario, visit)
                 .map_err(|e| operation_error(&e.into()))?;
             J::from(&comparison)
+        }
+        ("notice", [caller, hash, call, outcome, text]) => {
+            let edit = flow_source::NoticeEdit {
+                caller: caller
+                    .parse()
+                    .map_err(|_| CliError::usage("Expected the caller StableId"))?,
+                expected: hash.clone(),
+                call: call
+                    .parse()
+                    .map_err(|_| CliError::usage("Expected the call StableId"))?,
+                outcome: outcome.clone(),
+                text: text.clone(),
+            };
+            let (library, undo) =
+                flow_source::edit_notice(root, edit).map_err(|e| operation_error(&e))?;
+            let mut fields = summary(&library[&undo.caller]);
+            // Separate arguments, so that no shell has to interpret the notice.
+            fields.push((
+                "undo_args",
+                J::Array(vec![
+                    J::string("flow-source"),
+                    J::string("notice"),
+                    J::string(project),
+                    views::id(undo.caller),
+                    J::string(undo.expected),
+                    views::id(undo.call),
+                    J::string(undo.outcome),
+                    J::string(undo.text),
+                ]),
+            ));
+            J::object(fields)
         }
         ("put", [input, hash @ ..]) if hash.len() <= 1 => {
             let (library, id) =

@@ -153,17 +153,63 @@ pub fn put(
     input: &Path,
     expected: Option<&str>,
 ) -> Result<(Library, StableId), Error> {
-    let expected: Option<ContentHash> = expected
+    let expected = expected
         .map(str::parse)
         .transpose()
         .map_err(|_| Error::Invalid("Invalid expected content hash".into()))?;
     let bytes = stellar_storage::source_file::read(input, MAX_INPUT_BYTES as u64)
         .map_err(|e| Error::Io(e.kind()))?;
-    let mut flow = model::Flow::decode(
+    let flow = model::Flow::decode(
         std::str::from_utf8(&bytes)
             .map_err(|_| Error::Invalid("Expected UTF-8 Flow source".into()))?,
     )?;
     let id = flow.id();
+    let (library, ()) = change_one(root, id, expected, |_| Ok((flow, ())))?;
+    Ok((library, id))
+}
+
+/// The message that one result of one call shows in its caller. The inverse edit has
+/// the same shape.
+#[derive(Debug)]
+pub struct NoticeEdit {
+    /// Flow that owns the call.
+    pub caller: StableId,
+    /// Full hash of the caller before this edit.
+    pub expected: String,
+    /// Call site, independent of its position.
+    pub call: StableId,
+    /// Result whose handler shows the message.
+    pub outcome: String,
+    /// New message. Empty text leaves the wording undecided.
+    pub text: String,
+}
+
+/// Change one existing notice, and return the edit that restores the previous text.
+pub fn edit_notice(root: &Path, edit: NoticeEdit) -> Result<(Library, NoticeEdit), Error> {
+    let expected = edit
+        .expected
+        .parse()
+        .map_err(|_| Error::Invalid("Invalid expected content hash".into()))?;
+    let (library, text) = change_one(root, edit.caller, Some(expected), |saved| {
+        let mut flow = saved.ok_or(Error::Changed)?.flow.clone();
+        let previous = flow.replace_notice(edit.call, &edit.outcome, &edit.text)?;
+        Ok((flow, previous))
+    })?;
+    let inverse = NoticeEdit {
+        expected: library[&edit.caller].hash.to_string(),
+        text,
+        ..edit
+    };
+    Ok((library, inverse))
+}
+
+/// Write one Flow under the project lock if its saved hash still matches.
+fn change_one<T>(
+    root: &Path,
+    id: StableId,
+    expected: Option<ContentHash>,
+    edit: impl FnOnce(Option<&Source>) -> Result<(model::Flow, T), Error>,
+) -> Result<(Library, T), Error> {
     let root = root.canonicalize().map_err(|e| Error::Io(e.kind()))?;
     let project_id_before = project_id(&root)?;
     let lock_dir = default_lock_dir().map_err(ApplyError::Lock)?;
@@ -179,12 +225,13 @@ pub fn put(
     if old.map(|source| source.hash) != expected {
         return Err(Error::Changed);
     }
+    let (mut flow, result) = edit(old)?;
     let screens = new_screens(old.map(|saved| saved.flow.source()), flow.source());
     if let Some(saved) = old {
         let mut ordered = flow.source().clone();
         keep_saved_order(saved.flow.source(), &mut ordered);
         if &ordered == saved.flow.source() {
-            return Ok((library, id));
+            return Ok((library, result));
         }
         let text = write_canonical_checked(&ordered).map_err(|e| Error::Invalid(e.to_string()))?;
         flow = model::Flow::decode(&text)?;
@@ -216,7 +263,7 @@ pub fn put(
         expected,
     );
     journal::commit(&root, &[change], MAX_INPUT_BYTES as u64).map_err(journal_error)?;
-    Ok((library, id))
+    Ok((library, result))
 }
 
 #[cfg(test)]

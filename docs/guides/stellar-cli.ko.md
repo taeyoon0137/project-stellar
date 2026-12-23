@@ -33,7 +33,7 @@
   (`tools/stellar-cli/Cargo.toml`의 `[[bin]] name = "stellar"`).
 - 현재 명령은 아래 표와 `stellar --help`에서 확인합니다. `export-web`은 지정 View의 고정 Free Frame·
   Fragment·Rectangle의 HTML+CSS를 읽기 전용으로 만듭니다.
-  다음 명령은 파일을 쓸 수 있습니다. `apply`, `migrate`, `flow-source put`, `check`를 뺀 `component-source`, `text-source`의 `export`·`export-project`·`adopt`,
+  다음 명령은 파일을 쓸 수 있습니다. `apply`, `migrate`, `flow-source`의 `put`·`notice`, `check`를 뺀 `component-source`, `text-source`의 `export`·`export-project`·`adopt`,
   `css paste`, `style-defaults set`, `git`의 `stage`·`unstage`·`commit`, `library`, `cache`, `assets`, `diagnostics`의 `export`·`consent`·`enqueue`,
   `merge-driver`, 그리고 출력 경로(`--output`, `--out-dir`)를 지정한 명령입니다.
   저장된 프로젝트를 여는 명령은 읽기 전용이어도 중단된 저장을 먼저 복구합니다.
@@ -81,7 +81,7 @@ cargo run -q -p stellar-cli -- --help
 | `style-defaults` | 없음 | `list <경로>`, `show <경로> [<세트>]`, `set <경로> <세트> [--base <revision>] [--dry-run]`, `resolve <경로> <문서 id> <node id>` | 기본값 세트 목록·값 조회, `stellar.yaml`의 활성 세트 변경, node layout 값의 출처 조회 |
 | `context` | 없음 | `<경로> <문서 id> [--node <node id> [--instances <id,…>]]` | Component Context 선언과 진단. `--node`를 주면 그 node에서 해석한 값도 출력 |
 | `guides` | 없음 | `<경로> <문서 id> [--node <Frame id>]` | Frame 가이드·레이아웃 그리드와 View 변수·Variant. `--node`는 Frame 하나만 출력 |
-| `flow-source` | 없음 | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `put <project> <source> [expected-hash]` | [화면 없이 Flow 저장과 조회](#flow-source "기존 정의의 해시와 미정 상태") |
+| `flow-source` | 없음 | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `notice <project> <caller> <hash> <call> <outcome> <text>`, `put <project> <source> [expected-hash]` | [화면 없이 Flow 저장과 조회](#flow-source "기존 정의의 해시와 미정 상태") |
 | `component-source` | 없음 | `create <폴더> <이름> <id> <root-id>`, `check <폴더>`, `resize <파일> <원본 hash> <너비> <높이>`, `set-fill <파일> <원본 hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이>`, `delete <파일> <원본 hash>` | 컴포넌트별 파일 생성·라이브러리 재조립·root Frame 크기 수정·root Frame 채우기 수정·중첩 Free Frame 추가·정의와 그 interface 파일 삭제. [컴포넌트 원본 형식](../spec/component-source-v1.md "컴포넌트 파일의 구조와 편집 규칙") |
 | `text-source` | 없음 | `export <프로젝트> <새 파일>`, `check <파일>`, `export-project <프로젝트> <새 design 폴더>`, `check-project <design 폴더>`, `adopt <프로젝트>` | 단일 View 텍스트 원본 생성·읽기 전용 검사. [문법과 지원 범위](../spec/text-view-source-v1.md "단일 View 텍스트 형식과 제한"). `export-project`와 `check-project`는 프로젝트 전체의 다중 파일 원본에 같은 일을 함. `adopt`는 텍스트 원본이 없는 chunk 프로젝트를 `design/` 텍스트 원본으로 변환 |
 | `git` | 없음 | `status <경로> [--cursor <c>] [--limit <n>]`, `stage\|unstage <경로> <대상>... [--with <대상>]...`, `commit <경로> -m <메시지>` | 신뢰한 프로젝트에서만 의미 단위 Git 상태 조회·stage·commit. 필수 동반 변경은 자동으로 넣지 않고 알림. push 없음 |
@@ -204,6 +204,21 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 - 인증 정의가 없으면 `issues`에 `missing-target`과 호출 ID가 남습니다. `not-directly-declared`는 그 정의와 아래에서 호출한 Flow 어디에서도 낼 수 없는 결과입니다.
 - `design/flows/` 안에서 파일을 하위 폴더로 옮기거나 이름을 바꿔도 `id`는 유지합니다. `show`와 `put`의 `targets`는 직접 호출한 정의별로 현재 이름·파일·해시를 한 번씩 보여 줍니다. 참조가 끊기면 `issues`의 호출 ID와 `source_field`(`calls[0].target` 등)로 고칠 위치를 찾습니다. 인덱스는 0부터 시작합니다.
 - 로컬 CLI에만 제공됩니다. 앱 내 세션, MCP와 작업 스킬은 이 명령으로 권한을 얻지 않습니다.
+
+<a id="flow-notice"></a>
+
+#### 안내 문구 하나 고치기
+
+`notice`는 호출 하나의 결과 하나에 표시할 안내만 바꿉니다. 호출하는 Flow의 ID와 `result.hash` 전체, 호출 ID, 결과 이름, 새 문구 순서로 적습니다.
+
+```sh
+stellar flow-source notice . 0195c530-3acd-7bc1-8414-c213f61cb952 <hash> \
+  0195c530-3acd-7bc1-8414-c213f61cb953 cancelled "인증을 멈췄습니다. 이름은 그대로 있습니다."
+```
+
+- 다른 호출자, 같은 호출의 다른 결과, Scenario에 적은 기대는 바뀌지 않습니다.
+- 결과에는 새 `hash`와 `undo_args`가 있습니다. `undo_args`는 `stellar` 뒤에 붙여 이전 문구로 되돌리는 인자입니다. 각각 별도의 인자로 넘깁니다. 그 사이 Flow가 바뀌었다면 되돌리지 않습니다.
+- 빈 문구는 미정이라는 뜻입니다. `notice`가 없는 결과는 안내를 표시하지 않으므로 이 명령으로 고칠 수 없습니다. 처음 넣을 때는 `put`을 씁니다.
 
 <a id="flow-compare"></a>
 
