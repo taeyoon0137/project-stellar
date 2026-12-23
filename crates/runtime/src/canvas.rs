@@ -239,6 +239,17 @@ impl CanvasCache {
         self.replace_library(next)
     }
 
+    /// A read under the `access` policy failed. The last good library stays, so a half-saved file does not empty the canvas.
+    /// A library read under another policy is dropped, because the trust behind it changed. Returns true when dropped.
+    pub(crate) fn library_read_failed(
+        &mut self,
+        order: LibraryOrder,
+        access: stellar_ops::component_source::ExternalAccess,
+    ) -> bool {
+        let same_policy = self.library.as_ref().is_none_or(|v| v.access == access);
+        !same_policy && self.update_library(order, None)
+    }
+
     /// 신뢰 철회처럼 진행 중인 읽기와 무관하게 정의 집합을 비웁니다. 외부 target을 읽은 정의를 버리고, 셸이
     /// 다시 요청한 읽기가 외부 target을 읽지 않는 정책으로 정의를 채웁니다. 그 사이 끝나는 읽기는 반영 시점의
     /// 신뢰를 다시 확인합니다.
