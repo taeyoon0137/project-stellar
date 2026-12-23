@@ -190,11 +190,13 @@ impl SourceBase {
     }
 }
 
-/// 문서 밖 의미(컴포넌트 정의·token set)만 담는 원본 파일인지(`design/` 기준 경로). 이 파일들은 창 history 밖이라
+/// 문서 밖 의미(컴포넌트 정의와 그 interface·token set)만 담는 원본 파일인지(`design/` 기준 경로). 이 파일들은 창 history 밖이라
 /// (ADR-0079 결정 2) 미저장 편집이 있어도 디스크 것을 받습니다. 이미지·Text style catalog는 문서 Text style 표를 담으므로
 /// 문서 파일로 봅니다.
 pub fn is_library_path(path: &str) -> bool {
-    path.starts_with("components/") || path.starts_with("tokens/")
+    ["components/", "interfaces/", "tokens/"]
+        .iter()
+        .any(|dir| path.starts_with(dir))
 }
 
 /// 원본 읽기 결과: 파일 내용과 그 base.
@@ -235,7 +237,7 @@ pub fn read_source(root: &Path) -> Result<Option<SourceFiles>, TextSourceError> 
 }
 
 /// 문서 파일이 없는 `design` 폴더에서 문서 원본 파일 하나를 찾습니다(`design/` 기준 경로, 이름 순서로 첫 파일).
-/// 내용은 읽지 않고 이름만 봅니다. 컴포넌트·token 원본([`is_library_path`])과 기본값 세트 파일은 문서 없이 있을 수
+/// 내용은 읽지 않고 이름만 봅니다. 컴포넌트·interface·token 원본([`is_library_path`])과 기본값 세트 파일은 문서 없이 있을 수
 /// 있으므로 뺍니다. 원본 목록처럼 AppleDouble 파일(`._<이름>`, ADR-0149 결정 7)도 원본이 아니므로 뺍니다(이 판정만 파일
 /// 머리 4 bytes를 읽음). symlink는 따르지 않고 건너뜁니다. 옛 배치 폴더(`generations/`·`objects/`)에는 원본 파일이
 /// 없으므로 내려가지 않습니다. `design` 폴더가 없으면 `None`입니다.
