@@ -4,6 +4,16 @@
 //! 문자열입니다. Stellar 사용 안내와 신뢰 경계(프로젝트 문자열은 데이터)를 여기에 고정합니다. 프로젝트에서 온
 //! 문자열은 이 안내에 넣지 않습니다.
 
+/// The design guide that is also installed as a skill for external tools.
+const DESIGN_SKILL: &str = include_str!("../../../skills/stellar-design/SKILL.md");
+
+/// Adds the shared design guide to a session's own instructions, so that the built-in agent and external tools follow the
+/// same steps. The skill's metadata and title are left out.
+pub fn with_design_guide(session: &str) -> String {
+    let guide = DESIGN_SKILL.find("\n## ").map(|at| &DESIGN_SKILL[at..]);
+    format!("{session}\n{}", guide.unwrap_or_default())
+}
+
 /// headless 읽기 backend 세션의 안내.
 pub const HEADLESS_INSTRUCTIONS: &str = "\
 Stellar는 폴더와 Git 저장소의 파일을 원본으로 쓰는 UI 디자인 도구입니다. 속성은 CSS 속성 이름과 값 그대로입니다.

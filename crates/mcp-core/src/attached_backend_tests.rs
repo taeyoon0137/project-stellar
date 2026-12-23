@@ -73,11 +73,13 @@ fn attached_server_lists_edit_tools_and_forwards_calls_to_the_app() {
         r#"{"tools":{}}"#,
         "resource 없음"
     );
-    assert!(result
-        .get("instructions")
-        .and_then(JsonValue::as_str)
-        .unwrap()
-        .contains("attached 세션"));
+    let instructions = result.get("instructions").and_then(JsonValue::as_str);
+    let instructions = instructions.unwrap();
+    assert!(instructions.contains("attached 세션"));
+    // The shared design guide follows, without the skill's metadata.
+    assert!(
+        instructions.contains("\n## Make a change\n") && !instructions.contains("description:")
+    );
     // The protocol allows `_meta` on every request.
     let list = handle(
         &mut server,
