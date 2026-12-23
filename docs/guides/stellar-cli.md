@@ -559,7 +559,8 @@ stellar render . DOCUMENT_UUID VIEW_UUID --variant VARIANT_UUID --output /tmp/va
 - The equality conditions of the Variant choose the variables. Other variables keep their defaults. Every Variant that then matches applies, and `matched_variants` lists them.
 - If equally specific Variants set the same item to different values, or the ID is not in the View, the command fails.
 - `issues` lists values that the screen could not show. An export with such values needs `--accept-issues`.
-- This command reads saved files only. MCP has no equivalent yet.
+- `query preview` reads saved files only. MCP has no equivalent yet.
+- In a headless MCP session, `document.export_png` accepts the same Variant ID as `variant` and follows the same rules. The result repeats it, or has `null` for the base View.
 
 ### Read diagnostics for saved documents
 

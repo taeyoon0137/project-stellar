@@ -266,82 +266,11 @@ fn parse(
     ))
 }
 
-/// PNG of one saved View Variant. The base View goes through [`crate::export_png`].
-fn variant_png(args: &RenderArgs, variant: StableId) -> Result<Success, CliError> {
-    use stellar_ops::export_png::view::{
-        export_variant_png, SaveFailure, ViewPngError, ViewPngRequest,
-    };
-    use stellar_ops::export_png::PngSaveError;
-    let path = args.path.as_str();
-    let request = &args.request;
-    let snapshot = stellar_ops::snapshot::open_snapshot(Path::new(path))
-        .map_err(|e| views::open_error(&e).with_context(path))?;
-    let png = ViewPngRequest {
-        document: request.document,
-        view: request.view,
-        scale: request.scale,
-        profile: args.profile.clone(),
-        background: request.background.clone(),
-        output: request.output.clone(),
-        accept_issues: request.accept_issues,
-        omit_skipped: request.omit_skipped,
-    };
-    let outcome = export_variant_png(&snapshot, &png, variant).map_err(|error| {
-        // stdout JSON carries no paths, so the output path goes to stderr.
-        if let ViewPngError::Save(PngSaveError::Write { path, error }) = &error {
-            let message = format!("PNG를 저장하지 못했습니다: {error}");
-            return CliError::new(ExitStatus::CantCreate, SaveFailure::Write.code(), message)
-                .with_context(path.display().to_string());
-        }
-        let failure = error.save_failure().unwrap_or(SaveFailure::Render);
-        let message = error.to_string();
-        match error.into_prepare() {
-            Ok(prepare) => prepare_error(prepare, ImageFormat::Png, path),
-            Err(_) => {
-                let status = match failure {
-                    SaveFailure::Write => ExitStatus::CantCreate,
-                    SaveFailure::Render => ExitStatus::Software,
-                    _ => ExitStatus::Failure,
-                };
-                CliError::new(status, failure.code(), message).with_context(path)
-            }
-        }
-    })?;
-    let saved = &outcome.saved;
-    let ids = |nodes: &[StableId]| JsonValue::Array(nodes.iter().copied().map(views::id).collect());
-    let output = saved.path.to_string_lossy().into_owned();
-    Ok(Success {
-        result: JsonValue::object(vec![
-            ("revision", views::revision(snapshot.revision())),
-            ("document", views::id(request.document)),
-            ("view", views::id(request.view)),
-            ("path", JsonValue::string(output)),
-            ("bytes", views::uint(saved.bytes)),
-            ("width", views::uint(u64::from(saved.width))),
-            ("height", views::uint(u64::from(saved.height))),
-            ("profile", JsonValue::string(saved.profile.name())),
-            (
-                "gamut",
-                JsonValue::object(vec![
-                    ("clipped_colors", views::uint(saved.gamut.clipped_colors)),
-                    ("clipped_nodes", ids(&saved.gamut.clipped_nodes)),
-                    ("extended_colors", views::uint(saved.gamut.extended_colors)),
-                    ("extended_nodes", ids(&saved.gamut.extended_nodes)),
-                ]),
-            ),
-            ("skipped", skipped_json(&outcome.skipped)),
-            ("accepted_issues", strings(&outcome.accepted)),
-        ]),
-        diagnostics: views::issue_diagnostics(&snapshot.issues()),
-    })
-}
-
 fn execute(format: ImageFormat, args: RenderArgs) -> Result<Success, CliError> {
     let variant = args.request.variant;
-    let mut success = match (format, variant) {
-        (ImageFormat::Png, Some(variant)) => variant_png(&args, variant)?,
-        (ImageFormat::Png, None) => crate::export_png::execute(&args)?,
-        (ImageFormat::Svg, _) => crate::export_svg::execute(&args)?,
+    let mut success = match format {
+        ImageFormat::Png => crate::export_png::execute(&args)?,
+        ImageFormat::Svg => crate::export_svg::execute(&args)?,
     };
     if let JsonValue::Object(fields) = &mut success.result {
         fields.insert(3, ("format".to_string(), JsonValue::string(format.name())));

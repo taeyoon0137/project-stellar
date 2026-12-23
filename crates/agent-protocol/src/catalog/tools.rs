@@ -205,8 +205,8 @@ pub const EXPORT_WEB_FRAME: ToolDef = ToolDef {
 pub const EXPORT_PNG: ToolDef = ToolDef {
     name: "document.export_png",
     title: "Export PNG",
-    description: "저장된 View를 앱과 같은 scene 변환과 CPU target으로 렌더한 PNG(base64)와 크기·profile·빠진 node·확인한 진단을 돌려줍니다(파일을 쓰지 않음, 빠진 node는 omit_skipped, 확인할 진단은 accept_issues로 확인)",
-    input_schema: r#"{"type":"object","additionalProperties":false,"required":["document","view"],"properties":{"document":{"type":"string"},"view":{"type":"string"},"scale":{"type":"number","minimum":0.01,"maximum":16},"profile":{"type":"string","enum":["srgb","display-p3"]},"background":{"type":"string","maxLength":64},"accept_issues":{"type":"boolean"},"omit_skipped":{"type":"boolean"}}}"#,
+    description: "저장된 View(variant를 주면 그 View Variant를 적용한 화면)를 앱과 같은 scene 변환과 CPU target으로 렌더한 PNG(base64)와 크기·profile·빠진 node·확인한 진단을 돌려줍니다(파일을 쓰지 않음, 빠진 node는 omit_skipped, 확인할 진단은 accept_issues로 확인)",
+    input_schema: r#"{"type":"object","additionalProperties":false,"required":["document","view"],"properties":{"document":{"type":"string"},"view":{"type":"string"},"variant":{"type":"string"},"scale":{"type":"number","minimum":0.01,"maximum":16},"profile":{"type":"string","enum":["srgb","display-p3"]},"background":{"type":"string","maxLength":64},"accept_issues":{"type":"boolean"},"omit_skipped":{"type":"boolean"}}}"#,
     read_only: true,
     destructive: false,
     idempotent: true,
