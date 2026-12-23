@@ -523,6 +523,9 @@ typedef struct StellarViewOutlineRow { uint8_t page[16], view[16]; size_t page_n
 StellarStatus stellar_window_view_outline(uint64_t handle, uint64_t session, StellarViewOutlineRow *rows, size_t row_capacity, uint8_t *text, size_t text_capacity, size_t *out_rows, size_t *out_text_len);
 /* 작업 문서의 View 탭을 열고 active로 만듭니다(이미 열려 있으면 active만). 완료는 WINDOW_VIEW_CHANGED 또는 REQUEST_FAILED. */
 StellarStatus stellar_window_session_open_view(uint64_t handle, uint64_t session, const uint8_t view[16], uint64_t *out_request);
+/* Adds an empty screen named in UTF-8 (one line, at most 1024 bytes), opens it and records one Undo entry. In an empty
+ * project this also creates the document. Completion is WINDOW_VIEW_CHANGED or REQUEST_FAILED. */
+StellarStatus stellar_window_create_screen(uint64_t handle, uint64_t session, const uint8_t *name, size_t name_len, uint64_t *out_request);
 
 /* 열린 창 session의 view state(탭 수, active view, viewport)를 씁니다(없는 창 session은 STELLAR_INVALID_ARGUMENT). */
 StellarStatus stellar_window_view_info(uint64_t handle, uint64_t session, StellarWindowViewInfo *out_info);

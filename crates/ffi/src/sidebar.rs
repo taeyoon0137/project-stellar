@@ -426,3 +426,37 @@ pub unsafe extern "C" fn stellar_window_session_open_view(
         unsafe { rt.finish_request(result, out_request) }
     })
 }
+
+/// Adds an empty screen named by the UTF-8 `name`, opens it as the active tab and records one Undo entry. In an empty
+/// project this also creates the document. Completion is `WINDOW_VIEW_CHANGED` or `REQUEST_FAILED`.
+/// # Safety
+/// `name` must cover `name_len` readable bytes. `out_request` must be null or writable for one u64.
+#[no_mangle]
+pub unsafe extern "C" fn stellar_window_create_screen(
+    handle: u64,
+    session: u64,
+    name: *const u8,
+    name_len: usize,
+    out_request: *mut u64,
+) -> StellarStatus {
+    ffi_guard(move || {
+        if !out_request.is_null() {
+            unsafe { *out_request = 0 };
+        }
+        let name = match unsafe { crate::decode_utf8_owned(name, name_len) } {
+            Ok(name) => name,
+            Err(status) => return status,
+        };
+        let Ok(mut reg) = registry().lock() else {
+            return StellarStatus::Internal;
+        };
+        let Some(rt) = reg.live.get_mut(&handle) else {
+            return StellarStatus::InvalidHandle;
+        };
+        let result = match rt.app() {
+            Ok(app) => app.create_screen(WindowSessionHandle(session), name),
+            Err(status) => return status,
+        };
+        unsafe { rt.finish_request(result, out_request) }
+    })
+}

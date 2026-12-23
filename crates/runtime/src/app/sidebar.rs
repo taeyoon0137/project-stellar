@@ -135,6 +135,34 @@ impl AppRuntime {
         })
     }
 
+    /// Adds an empty screen after the others and opens it, with one Undo entry (ADR-0205). In an empty project this
+    /// also creates the document. The usual window save writes it.
+    pub fn create_screen(
+        &self,
+        session: WindowSessionHandle,
+        name: String,
+    ) -> Result<RequestId, RequestError> {
+        self.submit(move |ctx, request| {
+            let entry = ctx
+                .app_sessions_mut()
+                .windows
+                .get_mut(&session)
+                .ok_or_else(|| unknown_window(session))?;
+            if entry.text.is_some() {
+                return Err(Failure::new(
+                    RequestFailure::UnknownView,
+                    "텍스트 입력을 마친 뒤 화면을 추가하세요",
+                ));
+            }
+            let command = super::frame_move::command_id(entry.session.window(), request);
+            entry
+                .session
+                .create_screen(command, name, super::frame_move::fresh_ids()?)
+                .map_err(|message| Failure::new(RequestFailure::UnknownView, message))?;
+            Ok(RuntimeEvent::WindowViewChanged { request, session })
+        })
+    }
+
     /// 문서 스레드의 읽기만 접수합니다. UI는 이 ticket을 기다리지 않습니다.
     pub fn sidebar_page(
         &self,
