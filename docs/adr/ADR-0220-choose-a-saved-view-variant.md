@@ -25,7 +25,7 @@ Accepted (2026-12-23)
 
 ## Consequences
 
-MCP 렌더 도구는 아직 Variant를 받지 않습니다.
+MCP `document.export_png`도 같은 요청으로 `variant`를 받습니다. `query preview`에 해당하는 MCP 도구는 아직 없습니다.
 
 ## Compatibility
 

@@ -64,6 +64,7 @@ pub(crate) fn execute(args: &RenderArgs) -> Result<Success, CliError> {
     let request = ViewPngRequest {
         document: args.request.document,
         view: args.request.view,
+        variant: args.request.variant,
         scale: args.request.scale,
         profile: args.profile.clone(),
         background: args.request.background.clone(),

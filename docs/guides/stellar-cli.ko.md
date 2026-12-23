@@ -571,7 +571,8 @@ stellar render . DOCUMENT_UUID VIEW_UUID --variant VARIANT_UUID --output /tmp/va
 - Variant의 같음 조건이 변수 값을 정하고 나머지 변수는 기본값입니다. 그 값에 맞는 Variant를 모두 적용하며 `matched_variants`에 나열합니다.
 - 우선순위가 같은 Variant들이 같은 항목을 다르게 바꾸거나 View에 없는 ID이면 실패합니다.
 - `issues`는 화면에 반영하지 못한 값입니다. 이런 값이 있는 내보내기는 `--accept-issues`가 필요합니다.
-- 저장된 파일만 읽습니다. 같은 일을 하는 MCP 도구는 아직 없습니다.
+- `query preview`는 저장된 파일만 읽습니다. 같은 일을 하는 MCP 도구는 아직 없습니다.
+- headless MCP 세션의 `document.export_png`는 같은 Variant ID를 `variant`로 받고 같은 규칙을 따릅니다. 결과에도 그 ID가 있으며 기본 View이면 `null`입니다.
 
 ### 저장된 문서의 진단 조회
 

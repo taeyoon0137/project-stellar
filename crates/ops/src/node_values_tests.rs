@@ -347,6 +347,7 @@ fn token_aliases_resolve_and_broken_tokens_stay_local() {
 #[test]
 fn a_named_variant_changes_the_export_and_the_preview() {
     use crate::core_types::color::{Color, ColorSpace};
+    use crate::export_png::view::{prepare_view_png, ViewPngRequest};
     use crate::export_view::preview_node;
     use stellar_commands::change::node_keys;
     use stellar_document::component::variant_override::VariantOverrideSet;
@@ -380,12 +381,19 @@ fn a_named_variant_changes_the_export_and_the_preview() {
     let snapshot = open_snapshot(&dir.path).unwrap();
 
     let background = |variant| {
-        let request = ViewExportRequest {
+        let base = view_request(&dir, 3, false);
+        let request = ViewPngRequest {
+            document: base.document,
+            view: base.view,
             variant,
-            ..view_request(&dir, 3, false)
+            scale: base.scale,
+            profile: "srgb".into(),
+            background: None,
+            output: base.output,
+            accept_issues: false,
+            omit_skipped: false,
         };
-        let parsers = crate::parser_isolation::snapshot_parser_isolation(&snapshot);
-        let prepared = prepare_view(&snapshot, &request, ExportFormat::Png, &parsers).unwrap();
+        let prepared = prepare_view_png(&snapshot, &request).unwrap();
         let mut stack: Vec<_> = prepared
             .export
             .capture()

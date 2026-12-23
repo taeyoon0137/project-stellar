@@ -465,6 +465,7 @@ pub(super) fn export_png(cached: &CachedRead, args: &J) -> Result<J, RpcError> {
     let request = ViewPngRequest {
         document: arg_id(args, "document")?,
         view: arg_id(args, "view")?,
+        variant: opt_arg_id(args, "variant")?,
         scale,
         profile: text("profile")?.unwrap_or_else(|| "srgb".to_string()),
         background: text("background")?,
@@ -504,6 +505,10 @@ pub(super) fn export_png(cached: &CachedRead, args: &J) -> Result<J, RpcError> {
             Kind::Unavailable,
             "이 View에 PNG 내보내기가 그리지 못하는 효과·형식이 있습니다",
         ),
+        ViewPngError::Rejected(_) if request.variant.is_some() => fail(
+            Kind::Unavailable,
+            "이 Variant로 PNG를 렌더하지 못했습니다(Variant ID가 이 View의 것인지, 다른 Variant와 충돌하는지 확인하세요)",
+        ),
         ViewPngError::Scene(_) | ViewPngError::Rejected(_) | ViewPngError::Save(_) => {
             fail(Kind::Unavailable, "이 View를 PNG로 렌더하지 못했습니다")
         }
@@ -529,6 +534,7 @@ pub(super) fn export_png(cached: &CachedRead, args: &J) -> Result<J, RpcError> {
         ("revision", revision(cached.snapshot.revision())),
         ("document", id(request.document)),
         ("view", id(request.view)),
+        ("variant", opt_id(request.variant)),
         ("width", uint(u64::from(rendered.file.width()))),
         ("height", uint(u64::from(rendered.file.height()))),
         ("profile", J::string(rendered.profile)),
