@@ -237,11 +237,15 @@ pub(super) fn unlocked_selected_roots(
         let mut current = node;
         let mut covered = false;
         loop {
-            let record = model.record(current).ok_or_else(invalid)?;
+            let id = model.runtime_id(current).ok_or_else(invalid)?;
             if current == root {
                 break;
             }
-            current = record.parent.ok_or_else(invalid)?;
+            current = model
+                .columns()
+                .parent(id)
+                .and_then(|parent| model.stable_id(parent))
+                .ok_or_else(invalid)?;
             covered |= selected.contains(current);
         }
         if !covered {

@@ -68,10 +68,10 @@ fn capabilities(window: &ProjectWindowSession, view: StableId, revision: Documen
         flags |= CAN_DELETE;
     }
     // 복제·복사는 원본을 바꾸지 않으므로 잠긴 자손을 막지 않습니다(ADR-0070 결정 5).
-    if let Ok(roots) = unlocked_selected_roots(window, view, revision) {
-        if selected.len() == 1 && roots.len() == 1 {
-            flags |= CAN_DUPLICATE | CAN_COPY;
-        }
+    if selected.len() == 1
+        && unlocked_selected_roots(window, view, revision).is_ok_and(|roots| roots.len() == 1)
+    {
+        flags |= CAN_DUPLICATE | CAN_COPY;
     }
     if let Ok(targets) = flag_targets(model, root, selected, LayerFlag::Visible) {
         flags |= CAN_HIDE;
