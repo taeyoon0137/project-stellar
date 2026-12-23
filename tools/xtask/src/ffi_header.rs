@@ -572,6 +572,10 @@ StellarStatus stellar_window_create_screen(uint64_t handle, uint64_t session, co
  * BUFFER_TOO_SMALL. A refusal returns INVALID_ARGUMENT with its reason in stellar_last_error. */
 /* [{"hash":"sha256:...","source":{...}}]. source is the Flow file as JSON with text values only. */
 StellarStatus stellar_window_flow_list(uint64_t handle, uint64_t session, uint8_t *output, size_t capacity, size_t *out_len);
+/* Saved Flow changes that Git sees in a trusted project: {"changes":[{"area":"staged"|"unstaged","kind":string,"caller":string,
+ * "caller_name":string,"call":string|null,"outcome":string|null,"property":string,"key":string|null,"before":any,"after":any}],
+ * "errors":[string]}. The fields are those of stellar semantic-diff. errors names each side that could not be read. */
+StellarStatus stellar_window_flow_changes(uint64_t handle, uint64_t session, uint8_t *output, size_t capacity, size_t *out_len);
 /* Saves every edit or none. edits is a list of {"source":{...},"expected":"sha256:..."} and
  * {"remove":"<Flow ID>","expected":"sha256:..."}. Only a new Flow leaves expected out. with_screen 1 also saves the
  * unsaved changes of the window's document in the same transaction. Returns {"<Flow ID>":"sha256:..."} for the edited
