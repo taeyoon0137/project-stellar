@@ -4,14 +4,14 @@
 >
 > **2026-12-01 개정(ADR-0161):** View Variant override를 사람이 읽는 목록으로 쓰는 단일 View 원본은 `schema_version: "5"`이고 v4와 같은 codec이 읽습니다([`text-source-v4.md`](text-source-v4.md)의 "View 변수·Variant").
 
-[ADR-0059](../adr/ADR-0059-text-source-files-with-chunk-cache.md)의 방향과 [ADR-0061](../adr/ADR-0061-text-source-format-and-layout.md)의 형식 결정을 따르는 opt-in 형식입니다. 문서 하나, 페이지 하나, View 하나와 그 아래 Frame·Fragment·Rectangle·Ellipse·Line·Polygon·Text·컴포넌트 인스턴스 참조를 사람이 읽는 YAML 파일 하나에 보관합니다. 기존 프로젝트의 기본 열기·저장 경로는 세대 기반 chunk 저장을 계속 사용합니다.
+[ADR-0059](../adr/ADR-0059-text-source-files-with-chunk-cache.md)의 방향과 [ADR-0061](../adr/ADR-0061-text-source-format-and-layout.md)의 형식 결정을 따르는 opt-in 형식입니다. 문서 하나, 페이지 하나, View 하나와 그 아래 Frame·Fragment·Rectangle·Ellipse·Line·Polygon·Text·컴포넌트 인스턴스 참조를 사람이 읽는 YAML 파일 하나에 보관합니다. 프로젝트의 기본 저장은 여러 파일로 된 텍스트 원본([`text-source-v4.md`](text-source-v4.md))이며, 이 문서는 단일 View 내보내기 형식을 다룹니다.
 
 구현 원본은 [`text_codec.rs`](../../crates/project/src/document_io/text_codec.rs), 파일 입출력은 [`text_source.rs`](../../crates/project/src/document_io/text_source.rs), 기존 프로젝트 export는 [`ops/text_source.rs`](../../crates/ops/src/text_source.rs)입니다.
 
 ## 버전
 
-- 쓰기 버전은 `schema_version: "2"` 하나입니다. 모든 저장은 v2로 씁니다.
-- `"1"`은 이미 커밋된 원본의 읽기 전용 문법입니다. 문서 style 표·도형·컴포넌트 인스턴스·배치가 없고, Frame을 `size`·`corner_radius`와 색·clipping mapping으로 기록합니다. v1 파일을 열어 저장하면 v2로 씁니다.
+- `"2"`는 이 문서가 설명하는 문법이며 읽기 전용입니다. 저장은 v4(위 개정의 경우 `"5"`)로 씁니다.
+- `"1"`은 이미 커밋된 원본의 읽기 전용 문법입니다. 문서 style 표·도형·컴포넌트 인스턴스·배치가 없고, Frame을 `size`·`corner_radius`와 색·clipping mapping으로 기록합니다. v1·v2 파일을 열어 저장하면 v4로 씁니다.
 - 번호를 재정의하기 전 작업 트리에서만 쓰인 v2(`document.initial_typography_id`)와 v3(`document_font`의 `project_fonts`) 문법은 읽지 않고 거부합니다.
 
 ## 파일 이름과 CLI
@@ -23,7 +23,7 @@ stellar text-source export ./MyProject ../exports/home-00000003.stellar.yaml
 stellar text-source check ../exports/home-00000003.stellar.yaml
 ```
 
-`export <project> <new-file>`은 지원 범위의 기존 저장 프로젝트를 새 파일로 내보냅니다. 출력 파일이 이미 있으면 실패하며 덮어쓰지 않습니다. 기존 프로젝트의 원본과 generation은 변경하지 않습니다. 기본 저장 전환(V.10.7) 전에는 generation이 원본이므로, 실제 경로로 해석한 출력 위치가 프로젝트 루트 안이면 두 번째 원본이 되어 거부합니다(종료 코드 69). `check <file>`은 텍스트를 읽어 문법·지원 범위·문서 불변식을 검증합니다. `check`와 라이브러리 `open`은 원본·캐시를 쓰지 않는 읽기 전용 작업입니다.
+`export <project> <new-file>`은 지원 범위의 기존 저장 프로젝트를 새 파일로 내보냅니다. 출력 파일이 이미 있으면 실패하며 덮어쓰지 않습니다. 기존 프로젝트의 원본과 generation은 변경하지 않습니다. 프로젝트 안에는 이미 원본이 있으므로, 두 번째 원본이 생기지 않도록 실제 경로로 해석한 출력 위치가 프로젝트 루트 안이면 거부합니다(종료 코드 69). `check <file>`은 텍스트를 읽어 문법·지원 범위·문서 불변식을 검증합니다. `check`와 라이브러리 `open`은 원본·캐시를 쓰지 않는 읽기 전용 작업입니다.
 
 ## 전체 예시
 
@@ -77,7 +77,7 @@ nodes:
 
 ## 한 속성 한 줄
 
-영속 속성 하나는 키 하나이고 값은 한 줄입니다([ADR-0061](../adr/ADR-0061-text-source-format-and-layout.md) 결정 2). Frame 키는 Stellar 파일 키입니다. 크기·모서리·`transform`은 CSS 속성 이름과 같고, `background`·`border-color`·`border-width`·`clipping`은 아래 대응 표처럼 속성 패널 행과 웹 CSS 출력의 이름이 다릅니다. 키 순서는 고정이며, 모양(배경·테두리·모서리)과 크기 키를 이름 오름차순으로 쓴 뒤 `clipping`과 `transform`을 씁니다. 내부 묶음 key `border`(0x0105)는 `border-color`와 `border-width` 두 줄로 나눠 씁니다. 공통 조상에서 서로 다른 속성을 바꾼 두 브랜치는 바뀐 두 줄 사이에 바뀌지 않은 줄이 있으면 일반 `git merge`로 합쳐집니다. 이 순서에서는 이동(`transform`)과 폭·높이, 테두리 색과 두께 사이에 늘 다른 줄이 있습니다. 바로 이웃한 줄을 양쪽에서 바꾸면 Git 텍스트 충돌로 남고, 지금은 사용자가 직접 풉니다. `stellar semantic-merge`는 속성 단위 병합 결과를 보고하는 읽기 전용 명령이라 파일을 고치지 않으며, 자동 해결은 Git merge driver(XXIV.2.1) 이후입니다.
+영속 속성 하나는 키 하나이고 값은 한 줄입니다([ADR-0061](../adr/ADR-0061-text-source-format-and-layout.md) 결정 2). Frame 키는 Stellar 파일 키입니다. 크기·모서리·`transform`은 CSS 속성 이름과 같고, `background`·`border-color`·`border-width`·`clipping`은 아래 대응 표처럼 속성 패널 행과 웹 CSS 출력의 이름이 다릅니다. 키 순서는 고정이며, 모양(배경·테두리·모서리)과 크기 키를 이름 오름차순으로 쓴 뒤 `clipping`과 `transform`을 씁니다. 내부 묶음 key `border`(0x0105)는 `border-color`와 `border-width` 두 줄로 나눠 씁니다. 공통 조상에서 서로 다른 속성을 바꾼 두 브랜치는 바뀐 두 줄 사이에 바뀌지 않은 줄이 있으면 일반 `git merge`로 합쳐집니다. 이 순서에서는 이동(`transform`)과 폭·높이, 테두리 색과 두께 사이에 늘 다른 줄이 있습니다. 바로 이웃한 줄을 양쪽에서 바꾸면 Git 텍스트 충돌로 남고, 사용자가 직접 풉니다. `stellar semantic-merge`는 속성 단위 병합 결과를 보고하는 읽기 전용 명령이라 파일을 고치지 않습니다. Git merge driver는 프로젝트의 `design/` 원본만 다루므로 따로 내보낸 단일 View 파일에는 적용되지 않습니다.
 
 | Frame 키 | 값 |
 |---|---|
@@ -141,7 +141,7 @@ document_font:
 - `font-family`는 `none`(빈 목록) 또는 큰따옴표로 감싼 이름을 `, `로 구분한 한 줄입니다(예: `"Pretendard", "system-ui"`). 이름 안의 `"`와 `\`는 `\`로 escape합니다.
 - `font-size`는 `medium` 또는 1/64 px 단위를 정확히 표현하는 십진수와 `px`입니다. `font-weight`는 1~1000, `font-stretch`는 비음수 백분율, `font-style`은 `normal`, `italic`, `oblique <각도>deg`입니다. `line-height`는 `normal`, 단위 없는 비음수 배수, 또는 1/64 px 단위의 `px`입니다. `letter-spacing`은 `normal`, `px`, `em`입니다.
 - 문단의 `line-height`는 `auto`, 배수, 또는 `px` 고정값이고 `text-align`은 `start`, `center`, `end`, `justify`, `wrapping`은 `wrap` 또는 `nowrap`입니다. 문자 style의 `letter-spacing`이 `none`이면 typography를 상속합니다. `font-feature-settings`와 `font-variation-settings`는 현재 `normal`만 지원합니다.
-- 이 블록으로 표현할 수 없는 표는 저장 전에 거부합니다. 다른 index의 문단·문자 style, 추가 typography resource, 고정 face를 지정한 family, OpenType feature·variation, 등록 글꼴이 그런 경우입니다. 문서 style 표와 글꼴·이미지 asset record의 원본은 텍스트 asset catalog 한 곳에 두고 문서는 참조만 하기로 했습니다(ADR-0061 결정 6). catalog 형식은 IX.11.21 migration 경로를 정한 뒤 설계하며, 그 전까지 등록 글꼴이 있는 문서는 이 형식으로 내보낼 수 없습니다.
+- 이 블록으로 표현할 수 없는 표는 저장 전에 거부합니다. 다른 index의 문단·문자 style, 추가 typography resource, 고정 face를 지정한 family, OpenType feature·variation, 등록 글꼴이 그런 경우입니다. 다중 파일 원본에서는 문서 style 표와 글꼴·이미지 asset record의 원본을 텍스트 asset catalog 한 곳에 두고 문서는 참조만 합니다(ADR-0061 결정 6, [`text-source-v4.md`](text-source-v4.md)의 "asset catalog"). 단일 View 파일에는 catalog가 없으므로 등록 글꼴이 있는 문서는 내보낼 수 없습니다.
 
 ## 스키마와 값 규칙
 
@@ -154,7 +154,7 @@ document_font:
 | `page` | `id`, `display_name` |
 | `view` | `id`, `display_name`, `root_frame` |
 | `nodes`의 각 항목 | `id`, `parent`, `order_key`, `visible`, `locked`, `display_name`, `kind`, `payload` |
-| Frame `payload` | [한 속성 한 줄](#한-속성-한-줄)의 열한 키 |
+| Frame `payload` | [한 속성 한 줄](#한-속성-한-줄)의 열두 키 |
 | 도형 `payload` | 종류별 기하 키와 `modifiers` 목록. [도형](#도형) 참조 |
 | Text `payload` | `content`, `paragraphs`, `style_runs`, `placement` |
 | ComponentInstance `payload` | `component`, `placement` |
@@ -272,4 +272,4 @@ Path·Image payload, component library, token set, 도형의 Transform·Fill·St
 
 ## 후속 범위
 
-에디터의 기본 열기·자동 저장 연결, codegen, 파일 감시와 외부 변경 자동 반영, Frame 경계로 여러 의미 파일을 나누는 저장 journal, 전체 프로젝트 마이그레이션, 텍스트 asset catalog, 추가 노드·component·token 직렬화는 아직 구현하지 않았습니다. 현재 보장하는 저장 원자성은 이 단일 텍스트 파일에 한정됩니다.
+기본 열기·자동 저장, 외부 변경 반영, 여러 파일의 저장 journal, 기존 프로젝트 변환(`stellar text-source adopt`), asset catalog, component·token 직렬화는 이 단일 View 형식이 아니라 다중 파일 텍스트 원본에 구현되어 있습니다. 형식은 [`text-source-v4.md`](text-source-v4.md)의 "다중 파일 원본"을 따릅니다. 이 문서의 단일 View 저장이 보장하는 원자성은 텍스트 파일 하나에 한정됩니다.

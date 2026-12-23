@@ -118,7 +118,7 @@ fn inside_project(project: &Path, output: &Path) -> Result<bool, TextSourceOpera
 }
 
 /// 저장된 단일 문서·page·View 프로젝트를 새 텍스트 파일로 내보냅니다.
-/// 기존 출력 파일은 덮어쓰지 않습니다. 기본 저장 전환(V.10.7) 전에는 generation이 원본이므로
+/// 기존 출력 파일은 덮어쓰지 않습니다. 프로젝트에는 이미 원본이 있으므로
 /// 프로젝트 루트 안으로의 출력은 두 번째 원본이 되어 거부합니다(ADR-0061 결정 5).
 pub fn export(
     project: &Path,
@@ -127,7 +127,7 @@ pub fn export(
     let snapshot = open_snapshot(project).map_err(TextSourceOperationError::Open)?;
     if inside_project(project, output)? {
         return Err(TextSourceOperationError::Unsupported(
-            "프로젝트 루트 안으로 내보내면 generation과 함께 두 번째 원본이 됩니다".into(),
+            "프로젝트에 이미 원본이 있어 그 안으로 내보내면 두 번째 원본이 됩니다".into(),
         ));
     }
     let generation = snapshot.generation().ok_or_else(|| {
@@ -225,8 +225,8 @@ fn project_outcome(
 
 /// 저장된 프로젝트 전체(문서·컴포넌트·이미지·Text style 표)를 새 `design` 폴더의 다중 파일 원본으로 내보냅니다.
 ///
-/// generation의 모든 chunk를 소비하고, 다시 읽은 의미가 원본과 같을 때만 씁니다. 기본 저장 전환(V.10.7) 전에는
-/// generation이 원본이므로 프로젝트 루트 안으로의 출력은 두 번째 원본이 되어 거부합니다. 원본 generation은 바꾸지
+/// generation의 모든 chunk를 소비하고, 다시 읽은 의미가 원본과 같을 때만 씁니다. 프로젝트에는
+/// 이미 원본이 있으므로 프로젝트 루트 안으로의 출력은 두 번째 원본이 되어 거부합니다. 원본 generation은 바꾸지
 /// 않습니다.
 pub fn export_project(
     project: &Path,
@@ -236,7 +236,7 @@ pub fn export_project(
     let snapshot = open_snapshot(project).map_err(TextSourceOperationError::Open)?;
     if inside_project(project, output)? {
         return Err(TextSourceOperationError::Unsupported(
-            "프로젝트 루트 안으로 내보내면 generation과 함께 두 번째 원본이 됩니다".into(),
+            "프로젝트에 이미 원본이 있어 그 안으로 내보내면 두 번째 원본이 됩니다".into(),
         ));
     }
     let generation = snapshot.generation().ok_or_else(|| {

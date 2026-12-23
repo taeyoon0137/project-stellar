@@ -34,9 +34,11 @@ disagree, follow the code.
 - **Forbidden transitive dependencies.** `FORBIDDEN_REACH` in `tools/xtask/src/crate_graph/reach.rs`
   encodes the column in [ADR-0005 §8 · Crate boundaries](../adr/ADR-0005-agent-tool-layers.md#8-crate-배치 "Architecture decision — Crate boundaries") that forbids even transitive reachability. Traversal starts from all
   dependency tables in the source crate, including dev dependencies. Subsequent steps follow only normal
-  and build dependencies. The rules currently cover `stellar-cli`, `stellar-ops`, `stellar-local-ipc`,
-  `stellar-mcp-core` and `stellar-mcp` in the workspace. Rules for `stellar-agent-protocol` and
-  `stellar-agent-host` apply as soon as those crates join the workspace.
+  and build dependencies. The rules cover `stellar-cli`, `stellar-ops`, `stellar-local-ipc`,
+  `stellar-mcp-core`, `stellar-mcp`, `stellar-agent-protocol`, `stellar-agent-host`, `stellar-agent-edit`,
+  `stellar-runtime` and `stellar-parser-worker`. Bans involving `stellar-agent-edit` come from
+  [ADR-0112 · App-owned agent editing](../adr/ADR-0112-app-agent-edit-crate-and-runtime-wiring.md "Architecture decision — App-owned agent editing"), and those for `stellar-parser-worker` come from
+  [ADR-0143 · Parser process isolation](../adr/ADR-0143-file-parser-worker-process-isolation.md "Architecture decision — Parser process isolation").
 - **Outside the graph check.** The graph check and policy table exclude `tools/xtask` (its directory
   name lacks the `stellar-` prefix), `benchmarks/fixtures` and `tests/integration`.
 - **External dependencies.** The allowlist is in `config/dependencies.yaml`. The command
@@ -48,8 +50,9 @@ disagree, follow the code.
 
 ## Dependency summary
 
-“dev” denotes a dependency listed only in `[dev-dependencies]`. The marker `[test-support]` indicates that
-the dependency has this feature enabled.
+“dev” denotes a dependency declared in `[dev-dependencies]`, including those that also appear as normal
+dependencies with different features. “optional” denotes a dependency enabled by a feature of the crate. The
+markers `[test-support]` and `[document]` indicate that the dependency has this feature enabled.
 
 | Crate | Location | Allowed direct dependencies (policy) | Actual internal dependencies | Direct external dependencies |
 |---|---|---|---|---|
@@ -60,37 +63,44 @@ the dependency has this feature enabled.
 | commands | `crates/commands` | document, core-types | core-types, document. dev — document`[test-support]` | None |
 | history | `crates/history` | commands, core-types | commands, core-types. dev — commands`[test-support]` | None |
 | bindings | `crates/bindings` | core-types, expressions | core-types, expressions | None |
+| prototype | `crates/prototype` | core-types, expressions, document, bindings | core-types, expressions, document, bindings. dev — document`[test-support]` | None |
+| integrity | `crates/integrity` | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile | core-types, document, commands, bindings, expressions, text, accessibility, dependencies, target-profile. dev — document`[test-support]`, commands`[test-support]` | None |
 | layout | `crates/layout` | core-types | core-types | None |
 | text | `crates/text` | core-types | core-types | `harfrust =0.15.0`, `unicode-bidi =0.3.18`, `unicode-segmentation =1.13.3`, `unicode-linebreak =0.1.5` |
-| scene | `crates/scene` | core-types | core-types | None |
+| scene | `crates/scene` | core-types, document, commands, layout | core-types. optional — document, commands, layout. dev — document`[test-support]`, commands, layout | None |
 | renderer-core | `crates/renderer-core` | scene | scene | None |
-| renderer-metal | `crates/renderer-metal` | renderer-core | renderer-core | None |
+| renderer-metal | `crates/renderer-metal` | renderer-core, export, scene, core-types | renderer-core, export, scene. dev — core-types | None |
 | renderer-d3d12 | `crates/renderer-d3d12` | renderer-core | renderer-core | None |
-| export | `crates/export` | core-types, scene | core-types, scene | None |
+| export | `crates/export` | core-types, scene, renderer-core | core-types, scene, renderer-core | None |
 | codegen | `crates/codegen` | core-types, target-profile, accessibility, layout | core-types, target-profile, accessibility, layout | None |
 | storage | `crates/storage` | core-types | core-types | None |
 | assets | `crates/assets` | storage, core-types | core-types, storage | None |
 | dependencies | `crates/dependencies` | core-types | core-types | None |
 | git-porcelain | `crates/git-porcelain` | core-types | core-types | None |
-| project | `crates/project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text. dev — document`[test-support]` | `yaml-rust2 =0.11.0` |
+| project | `crates/project` | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile | core-types, document, storage, assets, dependencies, git-porcelain, commands, history, text, target-profile. dev — document`[test-support]`, text`[test-support]` | `yaml-rust2 =0.11.0` |
 | semantic-diff | `crates/semantic-diff` | document, core-types | document, core-types. dev — document`[test-support]` | None |
 | semantic-merge | `crates/semantic-merge` | semantic-diff | semantic-diff | None |
-| runtime | `crates/runtime` | core-types, document, commands, history, project, storage, assets, renderer-core, scene, text, ops, git-porcelain | core-types, document, commands, history, project, storage, renderer-core, scene, text, ops, git-porcelain. dev — assets, document, ops, git-porcelain, text`[test-support]` | None |
+| runtime | `crates/runtime` | core-types, document, commands, history, project, storage, assets, renderer-core, scene, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc | core-types, document, commands, history, project, storage, assets, renderer-core, scene`[document]`, text, ops, git-porcelain, agent-host, agent-edit, agent-protocol, local-ipc. dev — document`[test-support]`, text`[test-support]`, ops`[test-support]`, git-porcelain`[test-support]` | None |
 | ffi | `crates/ffi` | core-types, runtime | core-types, runtime | None |
 | terminal | `crates/terminal` | core-types | core-types | None |
-| local-ipc | `crates/local-ipc` | core-types | None | None |
-| ops | `crates/ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, diagnostics, codegen, accessibility, target-profile | project, document, commands, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile. dev — document`[test-support]` | None |
-| cli | `tools/stellar-cli` | ops, diagnostics | ops. dev — ops`[test-support]` | None |
-| mcp-core | `crates/mcp-core` | ops, agent-protocol, local-ipc, diagnostics | ops, local-ipc. dev — ops`[test-support]` | None |
-| mcp | `tools/stellar-mcp` | mcp-core, core-types, diagnostics, local-ipc | mcp-core, local-ipc. dev — mcp-core`[test-support]` | None |
+| plugin-host | `crates/plugin-host` | ops, project, storage, git-porcelain | ops, project, storage, git-porcelain. dev — ops`[test-support]` | None |
+| parser-worker | `tools/stellar-parser-worker` | assets, text, export | assets, text, export. dev — text`[test-support]` | None |
+| local-ipc | `crates/local-ipc` | core-types | core-types | None |
+| agent-protocol | `crates/agent-protocol` | core-types | core-types | None |
+| agent-host | `crates/agent-host` | core-types, agent-protocol, local-ipc, diagnostics | agent-protocol, local-ipc. dev — diagnostics | None |
+| agent-edit | `crates/agent-edit` | ops, agent-protocol | ops, agent-protocol. dev — ops`[test-support]` | None |
+| ops | `crates/ops` | project, document, commands, history, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, diagnostics, git-porcelain, integrity, export, scene, assets, dependencies, parser-worker | project, document, commands, storage, semantic-diff, semantic-merge, codegen, accessibility, target-profile, git-porcelain, integrity, export, scene`[document]`, assets, dependencies, parser-worker. dev — document`[test-support]`, git-porcelain`[test-support]` | None |
+| cli | `tools/stellar-cli` | ops, diagnostics | ops, diagnostics. dev — ops`[test-support]` | None |
+| mcp-core | `crates/mcp-core` | ops, agent-protocol, local-ipc, diagnostics | ops, local-ipc, agent-protocol. dev — ops`[test-support]` | None |
+| mcp | `tools/stellar-mcp` | mcp-core, core-types, diagnostics, local-ipc | mcp-core. dev — mcp-core`[test-support]`, local-ipc | None |
 | target-profile | `crates/target-profile` | core-types | core-types | None |
 | accessibility | `crates/accessibility` | core-types | core-types | None |
-| `xtask` | `tools/xtask` | Outside policy | storage, core-types | `yaml-rust2 =0.11.0` |
-| bench-fixtures | `benchmarks/fixtures` | Outside policy | core-types, document, expressions, storage, project, layout, assets | None |
-| integration-tests | `tests/integration` | Outside policy | dev only — core-types, document`[test-support]`, commands`[test-support]`, history, storage, project, git-porcelain`[test-support]`, semantic-diff, semantic-merge, expressions`[test-support]`, renderer-core`[test-support]`, target-profile | None |
+| `xtask` | `tools/xtask` | Outside policy | storage, core-types, bench-fixtures, commands, diagnostics, document, history, layout, renderer-core, runtime, git-porcelain, scene, project, ops | `yaml-rust2 =0.11.0` |
+| bench-fixtures | `benchmarks/fixtures` | Outside policy | core-types, document, expressions, storage, project, layout, assets, scene, renderer-core, agent-host, local-ipc. dev — `xtask`, ops`[test-support]`, diagnostics, runtime, commands, renderer-metal (macOS only) | None |
+| integration-tests | `tests/integration` | Outside policy | dev only — core-types, document`[test-support]`, commands`[test-support]`, history, storage, project, git-porcelain`[test-support]`, semantic-diff, semantic-merge, expressions`[test-support]`, renderer-core`[test-support]`, target-profile, bindings, prototype, layout, export, runtime, scene`[document]`, ops`[test-support]`, dependencies, diagnostics | None |
 
 The `test-support` feature exposes test fixtures. The commands and ops crates forward the feature from
-document, and mcp-core forwards it from ops. CLI and MCP integration tests enable it on dev dependencies.
+document, and mcp-core and plugin-host forward it from ops. CLI and MCP integration tests enable it on dev dependencies.
 
 ## Shared foundations
 
@@ -192,6 +202,30 @@ inputs (`environment_index`), validation, fallback and reconnection for orphaned
 `fallback`, `orphan_commands`) and a large synthetic graph generator (`synthetic`). Both the policy and
 manifest list core-types and expressions as direct dependencies.
 
+### stellar-prototype
+
+`crates/prototype` is the engine for node-based prototyping. The prototype graph is a projection over
+bindings, expressions, state machines and MotionSpec. It is not a separate source of truth. Graph modules
+cover the projection (`graph`), deterministic automatic layout (`auto_layout`), edits (`edit`), plans that
+lower edits to existing commands (`plan`), port exposure (`expose`) and diagnostic mapping (`diagnostics`).
+Preview modules include the logical clock (`clock`), timing evaluator (`timing`), gestures (`gesture`),
+tick processing (`session`), Component Context (`context`), presentation (`presentation`) and recording
+(`recording`). The crate does not access the system clock, files or network. `edit::PrototypeTransaction` is
+the only way it changes a document. Both the policy and manifest list core-types, expressions, document and
+bindings as direct dependencies. The key decision is [ADR-0094 · Prototyping engine](../adr/ADR-0094-prototype-motion-core.md "Architecture decision — Prototyping engine").
+
+### stellar-integrity
+
+`crates/integrity` collects project integrity diagnostics from the document validator, orphaned bindings,
+missing fonts, accessibility, partially opened libraries, Target Profile capabilities and schema migration.
+Each producer's own function makes the judgment. Modules cover a single diagnostic and its identity key
+(`diagnostic`), conversion of producer results (`sources`), aggregation, filtering and pagination (`index`),
+rechecks limited to scopes affected by a command change set (`incremental`), remediation actions and plans
+(`remediation`) and the storage schema for diagnostic lists (`codec`). Diagnostics are derived data that can
+be recomputed from the source. They contain no text content, file paths or repository URLs. The crate uses
+all nine permitted direct dependencies listed in the table above. The key decision is
+[ADR-0095 · Integrity diagnostics](../adr/ADR-0095-integrity-diagnostic-index.md "Architecture decision — Integrity diagnostics").
+
 ## Layout, text, scenes and rendering
 
 ### stellar-layout
@@ -236,11 +270,15 @@ nodes and resource references (`node`), clip and paint stacks (`stack`), immutab
 (`snapshot`), canonical serialization (`codec`), mapping DocumentRevision to SceneRevision (`revision`),
 a read-only handle for the render thread (`handle`), stale snapshot detection (`freshness`), builders
 per node kind (`builder`), bounds, spatial indexing, visibility candidates and broad-phase hit testing
-(`bounds`, `spatial`, `visibility`, `hit_test`), narrow-phase hit testing per node kind (`narrow_phase`)
-and a transient hit-test layer for selection handles and modifier control points (`transient`).
+(`bounds`, `spatial`, `visibility`, `hit_test`), narrow-phase hit testing per node kind (`narrow_phase`),
+a transient hit-test layer for selection handles and modifier control points (`transient`), boolean path
+evaluation (`boolean`), the input tree, dirty set and incremental builds (`source`, `dirty`, `incremental`),
+canvas tool interaction states (`interaction`) and the selection overlay (`overlay`).
 Since renderer-core depends directly only on scene, scene re-exports basic types from core-types such as
-`ColorSpace`, `FiniteF32`, `NonFiniteError`, `Size2` and `Vec2`. Its only allowed and actual direct
-dependency is core-types.
+`ColorSpace`, `FiniteF32`, `NonFiniteError`, `Size2` and `Vec2`. The `document` module, which converts
+documents to scene sources, builds only with the `document` feature or for unit tests. This feature enables
+the optional dependencies document, commands and layout. The runtime, ops and integration-tests crates enable it, while renderers
+do not ([ADR-0116 · Scene conversion and PNG export](../adr/ADR-0116-render-effect-passes-and-png-export-paths.md "Architecture decision — Scene conversion and PNG export")). Without the feature, core-types is the only normal dependency.
 
 ### stellar-renderer-core
 
@@ -268,18 +306,20 @@ scene. The runtime crate binds these thread role markers to runtime threads ([AD
 `MetalBackend` implements the `RendererBackend` interface from renderer-core using Metal. The shared layer
 passes only handles, descriptors and graphs. Metal objects stay inside the crate. Without external binding
 crates, it directly declares the Objective-C runtime (`objc_msgSend`) and C functions from Metal, QuartzCore
-and CoreGraphics (`objc`, `sys`). All modules are internal. They handle format mapping (`format`),
+and CoreGraphics (`objc`, `sys`). All modules except `offscreen_target` are internal. They handle format mapping (`format`),
 `MTLDevice` and the command queue (`device`), CAMetalLayer attachment, drawables, resizing and skipped
 frames (`surface`), texture creation (`texture`), buffers and uploads (`buffer`), shader sources and ABI
 (`shaders`), the shader library and pipeline cache (`pipeline`), draw command recording (`commands`),
 the transient texture pool (`transient`), RenderGraph pass encoding (`encode`), per-frame CPU timestamp
 traces (`trace`), GPU timestamp queries (`timestamps`), error events and GPU memory budgets (`events`)
-and the backend implementation (`backend`). The public API exposes `MetalBackend` (accepting the shell's
+and the backend implementation (`backend`). The public `offscreen_target` module provides the Metal target
+for PNG export. The public API also exposes `MetalBackend` (accepting the shell's
 CAMetalLayer through `with_layer` or drawing only to external textures through `headless`), `MemoryUsage`,
 `MetalEvent`, `ShaderError`, `LayerOptions`, `SurfaceStats`, `MetalFrameTrace`, timing constants and the
 backend identifier `BACKEND = "metal"`. Tests [XI.8.1 · Metal initialization](../task-reports/XI.8.1.md "Task report — Metal initialization")–[XI.8.7 · Metal error handling](../task-reports/XI.8.7.md "Task report — Metal error handling") run on a real Metal device. A missing device
-fails the tests unless `STELLAR_ALLOW_MISSING_METAL=1` explicitly allows skipping them. The only allowed
-and actual direct dependency is renderer-core. There are no external dependencies. The target platform
+fails the tests unless `STELLAR_ALLOW_MISSING_METAL=1` explicitly allows skipping them. The permitted
+direct dependencies are renderer-core, export, scene and core-types. The crate uses the first three as normal
+dependencies and core-types only in tests. There are no external dependencies. The target platform
 is macOS under [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral").
 
 ### stellar-renderer-d3d12
@@ -294,8 +334,10 @@ and actual direct dependency is renderer-core.
 `crates/export` is the roadmap crate for PNG and SVG export ([Phase XX · PNG and SVG export](../PROJECT_STELLAR_IMPLEMENTATION_PLAN.md#phase-xx-로드맵--pngsvg-내보내기 "Implementation plan — PNG and SVG export")). It takes an immutable Scene
 Snapshot as input and has no direct access to the document model or GPU objects. Its current modules
 cover export requests and field schemas (`request`), pinning the input scene snapshot and resource
-revisions (`capture`) and SVG vector conversion (`svg`). Both the policy and manifest list core-types
-and scene as direct dependencies. [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates") introduced this roadmap crate.
+revisions (`capture`), checks and user confirmation before export (`preflight`), glyph input for text (`text`),
+SVG vector conversion (`svg`), the offscreen render target (`raster`) and PNG encoding (`png`). Both the policy and manifest list core-types,
+scene and renderer-core as direct dependencies. From renderer-core, it uses only backend-independent
+calculations for output color conversion and stroke tessellation ([ADR-0103 · PNG export target](../adr/ADR-0103-png-export-offscreen-target.md "Architecture decision — PNG export target")). [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates") introduced this roadmap crate.
 
 ### stellar-codegen
 
@@ -357,8 +399,9 @@ read-only policies for library resources (`read_only`), scope resolution for ext
 preparing update candidates (`library_update`) and semantic diffs of library resources (`resource_diff`).
 
 The only permitted and actual direct dependency is core-types. The document and commands crates
-cannot depend on this crate, so the project crate or the runtime working through project must connect
-the `read_only` decision to command handling. This connection is still pending. Key decisions cover the
+cannot depend on this crate, so `library_guard` in the project crate connects the `read_only` decision to
+commands. `library` in ops calls it before applying commands that change instance overrides, both for
+edits from the CLI and MCP and for edits in app windows. Key decisions cover the
 common format for dependency and lockfile entries ([ADR-0021 · Manifest and lock entries](../adr/ADR-0021-dependency-manifest-lock-format.md "Architecture decision — Manifest and lock entries")), library cache entry scope and content
 hashing ([ADR-0022 · Library cache hashing](../adr/ADR-0022-library-cache-entry-content-hash.md "Architecture decision — Library cache hashing")) and library snapshot resource keys ([ADR-0027 · Library resource keys](../adr/ADR-0027-library-snapshot-resource-key.md "Architecture decision — Library resource keys")).
 
@@ -402,8 +445,9 @@ automatic reload of external generations in windows with no local edits (`window
 autosave (`autosave`), loading saved projects (`saved_project`), private temporary directories
 (`private_temp`), opening virtual projects for conflicts (`conflict_open`) and fonts (`fonts`).
 
-The crate uses all nine permitted direct dependencies, core-types, document, storage, assets,
-dependencies, git-porcelain, commands, history and text. Commands and history support dirty-state
+The crate uses all ten permitted direct dependencies, core-types, document, storage, assets,
+dependencies, git-porcelain, commands, history, text and target-profile. The `manifest` module uses
+target-profile to read and write the Target Profile section of `stellar.yaml`. Commands and history support dirty-state
 checks for autosave and window sessions ([XIII.1.2 · Autosave triggers](../task-reports/XIII.1.2.md "Task report — Autosave triggers") and [XIII.3.1 · Automatic reloads](../task-reports/XIII.3.1.md "Task report — Automatic reloads")). The external dependency is
 `yaml-rust2 =0.11.0`. The `inspect` subcommand of `stellar` uses this crate's `probe` and `root`.
 The key decision is [ADR-0021 · Manifest and lock entries](../adr/ADR-0021-dependency-manifest-lock-format.md "Architecture decision — Manifest and lock entries").
@@ -446,7 +490,9 @@ sessions, completion events and state snapshots (`app`).
 Threading and synchronization use only the standard library, with no external dependencies. The native
 shell reaches this crate through `stellar-ffi`. There is no reverse dependency on ffi. Per-window editing
 and saving use commands, history, project and storage. The viewport uses scene. Validation of Git
-candidates for selective staging uses ops and git-porcelain. See the table above for permitted and
+candidates for selective staging uses ops and git-porcelain. Built-in agent sessions use agent-host and
+agent-edit. Connections from the MCP bridge use agent-protocol and local-ipc ([ADR-0124 · Agent connections in the app](../adr/ADR-0124-agent-runtime-host-link-frames-and-observation.md "Architecture decision — Agent connections in the app")). The crate
+must never reach mcp-core, even transitively. See the table above for permitted and
 actual dependencies. Key decisions cover crate boundaries and threading ([ADR-0013 · Runtime threads](../adr/ADR-0013-app-runtime-crate.md "Architecture decision — Runtime threads")) and the FFI between
 the shell and core ([ADR-0014 · Shell and core FFI](../adr/ADR-0014-ffi-shell-surface.md "Architecture decision — Shell and core FFI")).
 
@@ -481,6 +527,32 @@ Session state, output and process state stay in memory and are excluded from sav
 Tests enforce the absence of dependencies on storage, project, document and serialization crates. The
 only permitted and actual direct dependency is core-types. The key decision is [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates").
 
+### stellar-plugin-host
+
+`crates/plugin-host` contains the plugin engine parts that can be verified without a WebView or shell.
+Package modules cover the `plugin.yaml` manifest (`manifest`), relative path syntax (`path`), the closed
+permission enum (`permission`), package validation (`package`), the signature gate and loading policy
+(`admission`) and permission grants per plugin (`grants`). Host API modules cover the versioned IDL and
+generated bindings (`idl`, `bindgen`, `generated`), the dispatcher (`host`), editing session state that
+plugins can read (`session_state`), plugin data directories (`plugin_data`), RPC errors and limits (`rpc`),
+asynchronous and batch requests (`session`) and external process plugins (`process`). SDK modules cover the
+sample WASM module (`wasm`, `sdk_sample`) and an advisory lint for the boundary between JavaScript and WASM
+(`boundary_lint`). Shared modules cover the strict JSON codec (`json`) and the list of generated files
+(`generated_files`). The app process does not load native plugin libraries. The permitted and actual direct
+dependencies are ops, project, storage and git-porcelain. The key decision is [ADR-0097 · Plugin host](../adr/ADR-0097-plugin-host-core.md "Architecture decision — Plugin host").
+
+### stellar-parser-worker
+
+`tools/stellar-parser-worker` parses untrusted image and font bytes in a separate process. The executable
+takes no arguments, reads one request frame from stdin, writes one response frame to stdout and exits. It
+receives no file paths or project information. The library provides the same jobs to the host, so parsing in
+the app process and in the worker gives the same result. Modules cover PNG decoding and checks (`png`), font
+checks (`font`), handling a single request (`serve`) and an allocator with a heap limit (`alloc`). Among
+product crates, only ops depends directly on this crate. The permitted and actual direct dependencies are
+assets, text and export. The crate must never reach project, ops, runtime, ffi, local-ipc, mcp-core,
+agent-host or agent-edit, even transitively. Key decisions are [ADR-0143 · Parser process isolation](../adr/ADR-0143-file-parser-worker-process-isolation.md "Architecture decision — Parser process isolation") and
+[ADR-0160 · Parser isolation by trust](../adr/ADR-0160-parser-isolation-call-sites-and-trust-default.md "Architecture decision — Parser isolation by trust").
+
 ## Agent tools
 
 ### stellar-local-ipc
@@ -490,14 +562,52 @@ runtime. It uses a Unix domain socket in a per-user private directory and opens 
 cover OS user identity and user-specific directories (`os`), the registry of running app endpoints
 (`registry`), session nonces (`nonce`), same-user verification and the nonce handshake (`handshake`),
 peer credentials (`peer`), code signing identity checks (`code_identity`), authentication criteria
-(`auth`), the app endpoint and IPC I/O thread (`listener`) and the lifetime of app-side connections
-(`session`). All modules are gated by `cfg(target_os = "macos")`, so the crate builds empty on other
-operating systems.
+(`auth`), the app endpoint and IPC I/O thread (`listener`), the lifetime of app-side connections
+(`session`), binding of sessions started by the app (`binding`) and message frames exchanged after the
+handshake (`frame`). All modules except `frame` are gated by `cfg(target_os = "macos")`. Only `frame` builds
+on other operating systems.
 
 The registry and handshake implementations originally lived in `tools/stellar-mcp` and moved here for
-reuse by the app runtime. The policy allows a direct dependency on core-types, but the manifest declares
-no internal or external dependencies. The crate must never reach document, commands or ops, even
-transitively. Key decisions are in [ADR-0005 §5 · Local authentication](../adr/ADR-0005-agent-tool-layers.md#5-로컬-제어-채널과-신원-확인 "Architecture decision — Local authentication"), [ADR-0005 §8 · Crate boundaries](../adr/ADR-0005-agent-tool-layers.md#8-crate-배치 "Architecture decision — Crate boundaries") and [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral").
+reuse by the app runtime. The only permitted and actual direct dependency is core-types, which
+supplies the `StableId` values in `frame`. There are no external dependencies. The crate must never reach
+document, commands, ops or agent-edit, even transitively. Key decisions are in [ADR-0005 §5 · Local authentication](../adr/ADR-0005-agent-tool-layers.md#5-로컬-제어-채널과-신원-확인 "Architecture decision — Local authentication"), [ADR-0005 §8 · Crate boundaries](../adr/ADR-0005-agent-tool-layers.md#8-crate-배치 "Architecture decision — Crate boundaries") and [ADR-0006 · Windows deferral](../adr/ADR-0006-windows-support-deferred.md "Architecture decision — Windows deferral").
+
+### stellar-agent-protocol
+
+`crates/agent-protocol` holds the definitions shared by the MCP server in mcp-core and the attached host in
+runtime. It contains only Rust values and pure decisions. It does not access the network, write files or run
+processes. JSON serialization and backend connections belong to mcp-core. Modules cover permission names
+(`permission`), the resource and tool catalog (`catalog`), the generated input schema (`schema`), MCP
+instructions (`instructions`), result kinds and exit codes (`outcome`), resource limits (`limits`) and the
+`AttachedHost` trait implemented by runtime (`host`). The only permitted and actual direct dependency is
+core-types. The crate must never reach commands, document, ops, agent-host or agent-edit, even transitively.
+The key decision is [ADR-0085 · MCP boundary](../adr/ADR-0085-mcp-boundary-agent-protocol.md "Architecture decision — MCP boundary").
+
+### stellar-agent-host
+
+`crates/agent-host` runs the official provider CLI that the user installed and signed in to, then decodes its
+output for display only. The CLI can change a document only by calling Stellar MCP tools that pass through
+app approval. The crate has no model provider API client, API keys or credential storage. Execution modules
+cover launch profiles (`profile`), the confirmed executable (`target`), the allowed child environment (`env`),
+the process runner (`process`), connection status (`status`), checks before launch (`preflight`), the session
+state machine (`session`) and start confirmation (`start`). Output modules cover chat items and their
+assembly (`chat`, `assembly`), decoding (`decoder`), the raw output buffer (`raw`) and their connection
+(`output`). Other modules cover approval requests (`approval`), permission limits by mode (`mode`), strict
+JSON (`json`), test scenarios (`scenario`) and fields prohibited in diagnostics (`privacy`).
+
+The policy permits core-types, agent-protocol, local-ipc and diagnostics. The crate uses agent-protocol and
+local-ipc, with diagnostics as a dev dependency. It must never reach document, commands, history, storage, ops
+or agent-edit, even transitively. The key decision is [ADR-0092 · Subscription CLI host](../adr/ADR-0092-agent-host-subscription-cli-core.md "Architecture decision — Subscription CLI host").
+
+### stellar-agent-edit
+
+`crates/agent-edit` holds the state and procedures the app owns while an agent edits a document in an app
+window. Modules cover session permissions (`permission`), lease requests and ownership (`lease`), previews,
+approved changes and reverts (`attached`), the provenance index (`provenance`), session completion, stopping
+and external changes (`agent_history`) and tool result categories (`verdict`). All state stays in memory and
+has no serialization path. The runtime crate depends on this crate. The permitted and actual direct
+dependencies are ops and agent-protocol. The crate must never reach mcp-core, mcp, local-ipc, agent-host,
+runtime or ffi, even transitively. The key decision is [ADR-0112 · App-owned agent editing](../adr/ADR-0112-app-agent-edit-crate-and-runtime-wiring.md "Architecture decision — App-owned agent editing").
 
 ### stellar-ops and stellar-cli (the `stellar` command)
 
@@ -547,10 +657,9 @@ registry tables for elements, properties and contracts (`capability`), the built
 inputs to bindings (`environment`), sparse profile override resolution (`overrides`), multi-profile
 validation (`validate`), upgrade planning (`upgrade`) and applying and undoing approved upgrades (`apply`).
 
-- The `target_profiles` and `default_target_profile` keys defined by `spec` and `manifest` are drafts
-  awaiting integration. They are incompatible with the project crate's parser
-  (`docs/spec/stellar-format.md` [§14.5 · Project manifest](../spec/stellar-format.md#145-stellaryaml "File format — Project manifest")), and the crate graph has no project → target-profile edge.
-  An ADR still needs to resolve format unification and integration ([IX.10.3 · Default profile](../task-reports/IX.10.3.md "Task report — Default profile") and [IX.10.4 · Version pinning](../task-reports/IX.10.4.md "Task report — Version pinning") `[~]`).
+- The `spec` and `manifest` modules define the format of the `target_profiles` and `default_target_profile`
+  keys. The project crate depends on target-profile and uses this model to read and write both keys
+  (`docs/spec/stellar-format.md` [§14.5 · Project manifest](../spec/stellar-format.md#145-stellaryaml "File format — Project manifest"), [ADR-0159 · Target Profile format](../adr/ADR-0159-small-storage-fixes.md "Architecture decision — Target Profile format")).
 - The crate graph prevents `environment` from using expressions, so it keeps local copies of profile
   keys 1–3 from the [ADR-0026 · Bindings and environment keys](../adr/ADR-0026-binding-storage-and-environment-registry.md "Architecture decision — Bindings and environment keys") environment key registry and the numeric values of the `platform` enum.
   The `constant_copies` integration test compares the two copies.
@@ -575,11 +684,12 @@ core-types.
 ### xtask
 
 `tools/xtask` runs repository tasks. The alias in `.cargo/config.toml` maps `cargo xtask` to
-`cargo run --package xtask --`. The 17 registered commands are `help`, `generate-ledger`,
-`generate-ffi-header`, `validate-task-status`, `validate-task-report`, `validate-pr-body`,
+`cargo run --package xtask --`. The 23 registered commands are `help`, `generate-ledger`,
+`generate-ffi-header`, `generate-command-schema`, `validate-task-status`, `validate-task-report`, `validate-pr-body`,
 `validate-commit-message`, `validate-versions`, `validate-dependencies`, `validate-adr`, `verify-task`,
-`sync-plan`, `check-core`, `validate-crate-graph`, `validate-storage-fixtures`, `bench-chunk-size`
-and `test-migrations`. Exit codes are 0 for success, 64 for input errors, 65 for policy violations
+`sync-plan`, `check-core`, `validate-crate-graph`, `validate-storage-fixtures`, `bench-chunk-size`,
+`test-migrations`, `replay`, `conformance`, `release-inventory`, `release-checklist` and
+`release-streaming-gate`. Exit codes are 0 for success, 64 for input errors, 65 for policy violations
 and 70 for internal errors.
 
 Modules cover dependency direction policy (`crate_graph`), paths protected by ADR policy (`adr_policy`),
@@ -587,12 +697,16 @@ dependency approvals (`dependencies`), commit subjects (`commit_message`), PR bo
 version checks (`versions`), FFI header generation (`ffi_header`), chunk size measurement (`chunk_bench`),
 the migration fixture runner (`migration_fixtures`), storage fixture validation (`storage_fixtures`),
 checks for ADR-protected paths and commit subjects against a base commit plus workspace fmt, clippy,
-tests and doctests (`check_core`), command dispatch (`commands`), validation of the plan, task tracking
+tests and doctests (`check_core`), command schema generation (`command_schema`), input replay (`replay`),
+file format conformance (`conformance`), release checks (`release_inventory`, `release_checklist`,
+`release_streaming`) and the source lexer they use (`rust_source`), command dispatch (`commands`), validation of the plan, task tracking
 and reports (`plan`, `task_status`, `task_report`, `sync`) and restricted YAML (`yaml`).
 
 As an internal tool, xtask allows `missing_docs` in `main.rs` and sets the edition explicitly to
-`"2021"` without inheriting the workspace value. Dependencies include storage and core-types for the
-chunk size benchmark harness, plus `yaml-rust2 =0.11.0`. The crate graph policy check excludes xtask.
+`"2021"` without inheriting the workspace value. The chunk size benchmark harness uses storage and
+core-types. Input replay dependencies are bench-fixtures, commands, diagnostics, document, history, layout, renderer-core,
+runtime and scene. The release feature inventory uses git-porcelain, and command schema generation uses ops.
+The crate also depends on project and `yaml-rust2 =0.11.0`. The crate graph policy check excludes xtask.
 
 ### stellar-bench-fixtures
 
@@ -607,8 +721,9 @@ Modules cover large synthetic fixtures (`synthetic`), limit cases (`limits`), wo
 (`split`) and content hashing (`digest`). Shared components include a deterministic PRNG (`rng`),
 a StableId allocator (`ids`), generation errors (`error`), the payload factory and document finalization
 (`build`) and the generation CLI (`cli`). Run `cargo run -p stellar-bench-fixtures --release -- <fixture>`
-to print a JSON summary. Dependencies are core-types, document, expressions, storage, project, layout
-and assets. The crate graph policy check excludes this crate. The key decision is [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates").
+to print a JSON summary. Normal dependencies are core-types, document, expressions, storage, project,
+layout, assets, scene, renderer-core, agent-host and local-ipc. Benchmarks and tests also use xtask, ops
+(`test-support`), diagnostics, runtime and commands as dev dependencies, plus renderer-metal on macOS. The crate graph policy check excludes this crate. The key decision is [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates").
 
 ### stellar-integration-tests
 
@@ -616,11 +731,9 @@ and assets. The crate graph policy check excludes this crate. The key decision i
 development crate principles in [ADR-0019 · Roadmap and benchmark crates](../adr/ADR-0019-roadmap-crates.md "Architecture decision — Roadmap and benchmark crates"). Product crates have no dependency on it. Tests live under
 the crate's `tests/` directory.
 
-- Project scenarios include `project_lifecycle`, `recovery_round_trip`, `chunk_layout`, `component_library`,
-  `gesture_grouping`, `multi_window` and `random_sequences`. Shared helpers live in `tests/common/`
-  (`mod.rs`, `builders.rs`).
-- Git scenarios include `git_snapshot_diff`, `git_semantic_merge` and `git_trust_gate`. Shared helpers
-  in `tests/git_common/mod.rs` use the git-porcelain fixture harness.
+- Scenarios cover projects, Git, external libraries, Component Context, prototypes, bindings and end-to-end
+  user flows. See the [test directory](../../tests/integration/tests/ "Integration test files and shared helpers") for the current files. Shared helpers live in `tests/common/`
+  and the `*_common/` directories. `tests/git_common/mod.rs` uses the git-porcelain fixture harness.
 - The `constant_copies` test checks that crates forbidden from depending on each other by the crate
   graph agree on shared contract values they store separately. It compares target-profile's copy of
   the environment key registry with the original in expressions, and the Display P3 ↔ sRGB matrices
@@ -632,8 +745,9 @@ the crate's `tests/` directory.
 
 The `[dependencies]` table is empty. The `[dev-dependencies]` table lists core-types, document
 (`test-support`), commands (`test-support`), history, storage, project, git-porcelain (`test-support`),
-semantic-diff, semantic-merge, expressions (`test-support`), renderer-core (`test-support`) and
-target-profile. The crate graph policy check excludes this crate.
+semantic-diff, semantic-merge, expressions (`test-support`), renderer-core (`test-support`),
+target-profile, bindings, prototype, layout, export, runtime, scene (`document`), ops (`test-support`),
+dependencies and diagnostics. The crate graph policy check excludes this crate.
 
 ## Related documents
 

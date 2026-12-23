@@ -56,7 +56,7 @@ Agree on the meaning of the example first. File syntax and a public format versi
 
 ## Dependencies and progress
 
-Each task links to its implementation scope and checks. **Start independent work as soon as the necessary inputs exist. Close a task only after comparing all prerequisite results.** The starting points below refer to the [reviewed revision](#baseline "Revision and limits of the evidence"). End-to-end verification remains open for every product task.Four separate investigation drafts cover source review and earlier measurements. They fall outside the 57 implementation drafts.
+Each task links to its implementation scope and checks. **Start independent work as soon as the necessary inputs exist. Close a task only after comparing all prerequisite results.** The starting points below refer to the [reviewed revision](#baseline "Revision and limits of the evidence"). End-to-end verification remains open for every product task. Four separate investigation drafts cover source review and earlier measurements. They fall outside the 57 implementation drafts.
 
 | Work | Starting point | Required to close | First action |
 | --- | --- | --- | --- |

@@ -300,7 +300,7 @@ nodes: [...]               # parent의 자식 일부와 그 아래, StableId 오
 - 문서는 Text style 표를 담지 않고 catalog 항목을 참조합니다. root 문서는 하나입니다.
 - 이름이 `._`로 시작하고 내용이 AppleDouble 머리(`00 05 16 07`)로 시작하는 파일은 macOS가 exFAT 같은 볼륨에 만드는 속성 파일이라 원본이 아닙니다. 읽기는 건너뛰고 저장은 건드리지 않습니다(ADR-0149 결정 7). 이름만 `._`인 보통 텍스트는 원본으로 읽습니다.
 - hard link가 없는 볼륨에서는 새 원본 파일을 대상이 없음을 확인한 뒤 rename으로 게시합니다(ADR-0149 결정 8).
-- export는 generation의 chunk 전체(문서 chunk, component library, asset metadata)를 소비하고, 다시 읽은 의미가 같을 때만 씁니다. 프로젝트 루트 안으로는 내보내지 않습니다(기본 저장 전환 V.10.7 전 이중 원본 방지).
+- export는 generation의 chunk 전체(문서 chunk, component library, asset metadata)를 소비하고, 다시 읽은 의미가 같을 때만 씁니다. 프로젝트 루트 안으로는 내보내지 않습니다(이미 있는 원본과 겹치는 두 번째 원본 방지).
 
 ### 저장
 
@@ -470,7 +470,7 @@ text-styles:                 # 문서 StableId 오름차순, 각 항목은 위 T
 
 ## Git 병합
 
-줄이 병합 단위입니다. 사이에 바뀌지 않은 줄이 있는 두 속성(예: `background-color`와 `width`)은 일반 `git merge`로 합쳐집니다. registry 순서에서 바로 이웃한 두 줄(`width`·`height`, 이웃한 모서리)을 서로 다른 브랜치가 바꾸면 Git 텍스트 충돌로 남고 자동 해결은 merge driver(XXIV.2.1) 이후입니다.
+줄이 병합 단위입니다. 사이에 바뀌지 않은 줄이 있는 두 속성(예: `background-color`와 `width`)은 일반 `git merge`로 합쳐집니다. registry 순서에서 바로 이웃한 두 줄(`width`·`height`, 이웃한 모서리)을 서로 다른 브랜치가 바꾸면 일반 Git에서는 텍스트 충돌로 남습니다. `stellar merge-driver install`로 등록한 신뢰 프로젝트에서는 줄 병합이 충돌하면 merge driver가 속성 단위로 합칩니다. 같은 속성을 서로 다른 값으로 바꾼 경우처럼 합칠 수 없으면 충돌로 남고, `stellar merge-driver resolve`로 해결합니다.
 
 ## 읽기 오류와 위치
 

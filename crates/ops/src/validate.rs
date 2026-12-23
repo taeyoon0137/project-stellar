@@ -1,12 +1,13 @@
 //! 프로젝트 검증 (XXIV.1.3).
 //!
 //! [`validate_project`]는 snapshot(XXIV.4.2)의 모든 문서를 읽고 문서 validator(VI.10.1)를 다시
-//! 실행합니다. 읽기 전용이며 파일을 쓰지 않습니다.
+//! 실행합니다. 검증 자체는 파일을 쓰지 않습니다. 다만 프로젝트를 열 때 중단된 저장을 마치거나 되돌리고 옛 저장 배치를
+//! 옮기거나 변환할 수 있습니다([`crate::snapshot`]).
 //!
 //! | 심각도 | 진단 |
 //! |---|---|
-//! | 오류 | 문서 chunk를 읽거나 해석할 수 없음(`document-load`), validator 위반(`document-invalid`) |
-//! | 경고 | 미해결 참조(III.2.4, `unresolved-reference`): 문서는 유효하지만 대상이 없음 |
+//! | 오류 | 문서 chunk를 읽거나 해석할 수 없음(`document-load`), validator 위반(`document-invalid`), 컴포넌트 library를 읽을 수 없음(`component-library-load`) |
+//! | 경고 | 미해결 참조(III.2.4, `unresolved-reference`): 문서는 유효하지만 대상이 없음. 없는 컴포넌트 정의(`missing-component-definition`) |
 //!
 //! 문서 하나가 아니라 프로젝트를 연 일의 진단([`ValidationReport::issues`], ADR-0152 결정 3)도 판정에 듭니다. 텍스트
 //! 원본을 읽거나 해석할 수 없으면(`source-unreadable`) 로컬 cache가 없어 문서 목록이 비어도 오류입니다. clone 직후·CI처럼

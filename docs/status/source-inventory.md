@@ -5,41 +5,58 @@
 
 ## 요약
 
-- 추적 파일 수: 1460
-- 자동 생성물: 2
+- 추적 파일 수: 3435
+- 자동 생성물: 3
 - vendored code: 0
-- 순수 소스/문서: 1458
+- 순수 소스/문서: 3432
 
 ## 확장자별 파일 수
 
 | 확장자 | 파일 수 |
 | --- | --- |
-| `(dotfile)` | 2 |
-| `(no-ext)` | 1 |
+| `(dotfile)` | 3 |
+| `(no-ext)` | 3 |
 | `c` | 1 |
-| `golden` | 5 |
+| `conf` | 1 |
+| `css` | 2 |
+| `golden` | 33 |
 | `h` | 2 |
-| `hex` | 19 |
+| `hex` | 93 |
+| `html` | 10 |
+| `in` | 1 |
 | `jpg` | 1 |
-| `json` | 13 |
-| `jsonl` | 3 |
+| `js` | 20 |
+| `json` | 69 |
+| `jsonl` | 23 |
+| `kt` | 2 |
 | `lock` | 1 |
-| `md` | 630 |
+| `md` | 1260 |
+| `mjs` | 4 |
+| `mts` | 1 |
 | `pbxproj` | 1 |
 | `plist` | 1 |
+| `png` | 4 |
+| `py` | 8 |
+| `records` | 1 |
 | `resolved` | 1 |
-| `rs` | 608 |
-| `sh` | 10 |
-| `svg` | 5 |
-| `swift` | 89 |
-| `toml` | 35 |
-| `txt` | 3 |
+| `rs` | 1684 |
+| `sh` | 15 |
+| `snapshot` | 3 |
+| `stlhjnl` | 1 |
+| `svg` | 8 |
+| `swift` | 16 |
+| `toml` | 45 |
+| `tree` | 2 |
+| `ts` | 13 |
+| `txt` | 26 |
+| `wasm` | 3 |
 | `xcscheme` | 1 |
-| `yaml` | 27 |
-| `yml` | 1 |
+| `yaml` | 69 |
+| `yml` | 3 |
 
 ## 자동 생성물 (별도 집계)
 
+- `README.ko.md`
 - `README.md`
 - `assets/docs/readme-hero.svg`
 

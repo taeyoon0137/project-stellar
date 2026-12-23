@@ -2,8 +2,8 @@
 //!
 //! `stellar-mcp` 브리지와 실행 중 앱 runtime이 함께 쓰는 로컬 제어 채널입니다. network port를
 //! 열거나 연결하지 않고 사용자 전용 디렉터리의 Unix domain socket만 사용합니다. 허용 직접 의존은
-//! core-types뿐이며 document·commands·ops에 도달하지 않습니다(crate graph 정책). macOS 전용입니다
-//! (ADR-0006): 다른 OS에서는 빈 crate로 빌드됩니다.
+//! core-types뿐이며 document·commands·ops에 도달하지 않습니다(crate graph 정책). `frame`을
+//! 뺀 module은 macOS 전용입니다(ADR-0006).
 //!
 //! XIX.1.2(registry)·XIX.1.3(handshake) 구현은 처음에 `tools/stellar-mcp`에 있었고, 앱 runtime이
 //! 같은 코드를 쓰도록 이 crate로 옮겼습니다.

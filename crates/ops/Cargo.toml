@@ -6,8 +6,7 @@ rust-version.workspace = true
 publish = false
 
 # L1 headless 조회·편집 공용 library (XXIV.4.2, ADR-0005 §1·§8).
-# 허용 직접 의존: project, document, commands, history, storage, semantic-diff, semantic-merge,
-# diagnostics, codegen, accessibility, target-profile, integrity. local-ipc·agent-protocol·mcp-core·agent-host·ffi에는 직접·전이 모두 도달하지 않습니다.
+# 허용 직접 의존은 docs/architecture/crate-dependency-graph.md에 있습니다. local-ipc·agent-protocol·mcp-core·agent-host·ffi에는 직접·전이 모두 도달하지 않습니다.
 # 앱 UI·GUI·네트워크 없이 동작하며 AI·모델·에이전트 코드를 두지 않습니다.
 [dependencies]
 # stellar.yaml probe, 저장된 문서 chunk loader (IV.5.1, VI.10.3).

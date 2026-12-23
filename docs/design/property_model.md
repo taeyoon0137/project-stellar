@@ -5,11 +5,11 @@
 - 범위: 인스펙터가 편집하는 모든 디자인 속성의 정본 어휘, 기존 Stellar 속성과 CSS의 대응, 단위·값
   문법, 정규 텍스트 형식, 인스펙터 범주, Stellar 고유로 남는 부분
 - 구현: 계획 IX.11(CSS 기반 속성 체계)
-- 상위 기준: `docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`(이하 "아키텍처"), ADR-0024,
-  `docs/design/ui/inspector.md`(이하 "인스펙터 명세"), `docs/design/macos-shell-design.md`(이하 "가이드"),
-  `docs/design/ux/stellar-ux-spec.md`(이하 "UX 명세") 6장
+- 상위 기준: `docs/PROJECT_STELLAR_TECHNICAL_ARCHITECTURE.md`(이하 "아키텍처"), ADR-0024
+- 삭제된 문서: 인스펙터(이하 "인스펙터 명세")·macOS 셸(이하 "가이드")·UX 사양(이하 "UX 명세") 문서는 셸 UI
+  재설정(ADR-0098) 때 삭제됐습니다. 아래에 남은 절 번호는 당시 문서의 기록입니다.
 
-근거 표기는 가이드 0.1절을 따릅니다. `[아키텍처 §n]`, `[ADR-000n]`, `[계획 ID]` 외에 `[CSS <명세>]`는
+근거는 대괄호로 적습니다. `[아키텍처 §n]`, `[ADR-000n]`, `[계획 ID]` 외에 `[CSS <명세>]`는
 W3C CSS 명세의 해당 모듈입니다(예: `[CSS Flexbox]`, `[CSS Grid]`, `[CSS Color 4]`). 코드 근거는
 `crates/` 아래 파일 이름으로 적습니다.
 
