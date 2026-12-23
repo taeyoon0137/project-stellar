@@ -294,6 +294,32 @@ fn recovery_never_overwrites_external_edits() {
     assert_eq!(snapshot(&dir.path), expected);
 }
 
+/// A quarantined transaction still holds both versions of every file, also of those already rolled back.
+#[test]
+fn quarantine_keeps_both_versions() {
+    let dir = crashed_at("journal-both-versions", Step::WriteMarker);
+    std::fs::write(
+        dir.path.join("design/components/new/confirm.yaml"),
+        b"user edit\n",
+    )
+    .unwrap();
+    recover(&dir.path).unwrap();
+    let names = journal_names(&dir.path);
+    assert!(names.len() == 1 && names[0].starts_with(QUARANTINE_PREFIX));
+    assert_eq!(
+        snapshot(&dir.path.join(".stellar/journal").join(&names[0]))
+            .into_iter()
+            .filter(|(path, _)| path != MANIFEST_FILE)
+            .collect::<Tree>(),
+        tree(&[
+            ("orig/0", "home v1\n"),
+            ("orig/1", "button v1\n"),
+            ("new/0", "home v2 longer\n"),
+            ("new/2", "confirm v2\n"),
+        ])
+    );
+}
+
 /// 반영 도중 다른 대상이 외부에서 바뀌면 이미 반영한 대상을 되돌리고 stale입니다.
 #[test]
 fn concurrent_external_edit_during_publish_rolls_back() {

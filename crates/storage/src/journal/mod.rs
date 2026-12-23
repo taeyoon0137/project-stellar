@@ -11,8 +11,9 @@
 //!    [`JournalError::Stale`]입니다.
 //! 3. `.stellar/journal/tx-<id>/manifest`(대상 목록·기대 hash·새 hash)를 temp/fsync/rename으로 씁니다.
 //! 4. 원본 사본 `orig/<번호>`와 새 내용 `new/<번호>`를 쓰고 fsync합니다. 그다음 staging 디렉터리를 sync합니다.
-//! 5. 대상마다 디렉터리 identity와 기대 hash를 다시 확인하고 rename(교체)·hard link(새 파일, 없는 볼륨은 확인 뒤
-//!    rename)·삭제합니다.
+//! 5. 새 내용의 게시용 사본을 모두 만듭니다. 그다음 대상마다 디렉터리 identity와 기대 hash를 다시 확인하고 그 사본을
+//!    rename(교체)·hard link(새 파일, 없는 볼륨은 확인 뒤 rename)하거나 대상을 삭제합니다. `orig/`·`new/`는 거래가 끝날
+//!    때까지 남습니다.
 //! 6. 대상 부모 디렉터리를 sync하고 commit marker `committed`를 씁니다. marker가 새 세대 확정 지점입니다.
 //! 7. 거래 디렉터리를 `trash-<id>`로 옮기고 지웁니다.
 //!
@@ -48,8 +49,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use stellar_core_types::held_lock::HeldLock;
 
 use crate::atomic_file::{
-    links_unsupported, publish_new, sync_parent_dir, write_file_atomic,
-    write_file_atomic_observed_with_permissions, NoopObserver,
+    publish_new, sync_parent_dir, write_file_atomic, write_file_atomic_observed_with_permissions,
+    NoopObserver,
 };
 use crate::fs_guard::{
     ensure_real_dirs, existing_real_dirs, read_regular_file, same_dir, DirGuard, FileIdentity,
@@ -982,12 +983,27 @@ fn stage_and_publish(
         sync_parent_dir(&dir).map_err(|e| io_error(&dir, e))?;
     }
 
-    for (i, (item, entry)) in staged.iter().zip(&manifest.entries).enumerate() {
+    // Write every copy before the first target changes. A disk that fills up here leaves all targets untouched, and
+    // no other reader sees a half-published save while a copy is synced.
+    let mut copies = Vec::with_capacity(staged.len());
+    for item in staged {
+        let permissions = item.current.as_ref().map(|c| c.permissions.clone());
+        copies.push(
+            item.bytes
+                .map(|bytes| PublicationCopy::write(tx, bytes, permissions))
+                .transpose()?,
+        );
+    }
+    for (i, ((item, entry), copy)) in staged.iter().zip(&manifest.entries).zip(copies).enumerate() {
         step(observer, Step::Publish(i), &item.target)?;
         recheck(root, item, entry, limit)?;
         // 반영을 시도하는 항목부터 되돌림 범위에 넣습니다(부분 반영도 hash로 판정).
         *published = i + 1;
-        publish(tx, i, item, entry).map_err(|e| io_error(&item.target, e))?;
+        match copy {
+            Some(copy) => copy.publish(&item.target, entry.expected.is_some()),
+            None => std::fs::remove_file(&item.target),
+        }
+        .map_err(|e| io_error(&item.target, e))?;
     }
 
     step(observer, Step::SyncTargets, root)?;
@@ -1031,19 +1047,36 @@ fn recheck(root: &Path, item: &Staged<'_>, entry: &Entry, limit: u64) -> Result<
     Ok(())
 }
 
-fn publish(tx: &Path, i: usize, item: &Staged<'_>, entry: &Entry) -> io::Result<()> {
-    match entry.op {
-        Op::Write => {
-            let source = tx.join(NEW_DIR).join(i.to_string());
-            if entry.expected.is_some() {
-                std::fs::rename(&source, &item.target)
-            } else {
-                // 새 파일은 마지막 순간 생긴 항목도 교체하지 않도록 hard link로 게시합니다. hard link가 없는 볼륨은
-                // 대상이 없음을 다시 확인한 뒤 rename합니다(ADR-0149 결정 8).
-                publish_new(&source, &item.target)
-            }
+/// A synced copy that publication consumes. `orig/` and `new/` stay in the transaction, so a quarantined
+/// transaction still holds both versions. A hard link to them would let an in-place edit change them.
+struct PublicationCopy(PathBuf);
+
+impl PublicationCopy {
+    fn write(
+        tx: &Path,
+        bytes: &[u8],
+        permissions: Option<Permissions>,
+    ) -> Result<PublicationCopy, JournalError> {
+        // A copy left by an interrupted attempt keeps its name, so every attempt uses a new one.
+        let copy = PublicationCopy(tx.join(format!("publish-{}", new_txid())));
+        write_new_file(&copy.0, bytes, permissions).map_err(|e| io_error(&copy.0, e))?;
+        Ok(copy)
+    }
+
+    /// 새 파일은 마지막 순간 생긴 항목도 교체하지 않도록 [`publish_new`]로 게시합니다(ADR-0149 결정 8).
+    fn publish(self, target: &Path, replace: bool) -> io::Result<()> {
+        if replace {
+            std::fs::rename(&self.0, target)
+        } else {
+            publish_new(&self.0, target)
         }
-        Op::Delete => std::fs::remove_file(&item.target),
+    }
+}
+
+impl Drop for PublicationCopy {
+    fn drop(&mut self) {
+        // Already gone after a publication. Otherwise the transaction cleanup removes what stays.
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -1096,7 +1129,7 @@ enum Action {
     Keep,
     /// 대상을 지웁니다.
     Remove,
-    /// journal 파일(`orig` 또는 `new`)을 대상으로 옮깁니다. `replace`면 rename, 아니면 hard link(없는 볼륨은 사본).
+    /// journal 파일(`orig` 또는 `new`)의 사본을 게시합니다. `replace`면 교체, 아니면 없는 대상에만 만듭니다.
     Install { from_orig: bool, replace: bool },
     /// 앞·새 세대 어느 쪽도 아니라 건드리지 않습니다.
     Conflict,
@@ -1193,17 +1226,22 @@ fn resolve(
                     sync_ancestors(root, parent_components)
                         .map_err(|(path, e)| io_error(&path, e))?;
                 }
-                if replace {
-                    std::fs::rename(&source, &target).map_err(|e| io_error(&target, e))?;
-                } else {
-                    match install_new(&source, &target, &bytes) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                            conflicts.push(entry.path.clone());
-                            continue;
-                        }
-                        Err(e) => return Err(io_error(&target, e).into()),
+                let permissions = std::fs::symlink_metadata(&source)
+                    .map_err(|e| io_error(&source, e))?
+                    .permissions();
+                let copy = PublicationCopy::write(tx, &bytes, Some(permissions))?;
+                // Writing the copy takes time. Keep an edit that arrived meanwhile.
+                if state(root, &components, limit).map_err(|e| io_error(&target, e))? != found {
+                    conflicts.push(entry.path.clone());
+                    continue;
+                }
+                match copy.publish(&target, replace) {
+                    Ok(()) => {}
+                    Err(e) if !replace && e.kind() == ErrorKind::AlreadyExists => {
+                        conflicts.push(entry.path.clone());
+                        continue;
                     }
+                    Err(e) => return Err(io_error(&target, e).into()),
                 }
                 parents.insert(join(root, parent_components));
             }
@@ -1214,25 +1252,6 @@ fn resolve(
         sync_parent_dir(&parent).map_err(|e| io_error(&parent, e))?;
     }
     Ok(conflicts)
-}
-
-/// 복구가 없는 대상에 journal 파일(`source`, 내용 `bytes`)을 설치합니다. journal 파일은 남깁니다(다시 중단돼도 같은
-/// 판정을 하도록). hard link로 설치하고, hard link가 없는 볼륨에서는 같은 권한의 사본을 temp로 쓰고 fsync한 뒤 대상이
-/// 없음을 확인하고 게시합니다(ADR-0149 결정 8). 대상이 이미 있으면 `AlreadyExists`입니다.
-fn install_new(source: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
-    match std::fs::hard_link(source, target) {
-        Err(error) if links_unsupported(&error) => {
-            let permissions = std::fs::symlink_metadata(source)?.permissions();
-            write_file_atomic_observed_with_permissions(
-                target,
-                bytes,
-                &mut NoopObserver,
-                Some(permissions),
-                false,
-            )
-        }
-        other => other,
-    }
 }
 
 pub(crate) fn recover_observed(
