@@ -53,7 +53,7 @@ stellar query . node <document-id> <node-id>
 stellar query . component-uses <component-id>
 ```
 
-공유 컴포넌트 변경을 제안하기 전에 `component-uses`를 확인합니다. 쓰는 곳이 모두 함께 바뀝니다.
+공유 컴포넌트 변경을 제안하기 전에 `component-uses`를 확인합니다. 쓰는 곳이 모두 함께 바뀝니다. 중첩 인스턴스에 `private-property`가 나오면 `owner_component`, `file`, `line`으로 재정의 위치를 알려 줍니다. 수정 후 원본을 다시 검증합니다.
 
 ## 변경하기
 
