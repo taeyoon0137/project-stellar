@@ -136,14 +136,23 @@ impl FaceLoader {
             });
         if spawned.is_err() {
             // 이 loader는 요청한 thread에서 읽습니다. 해석 위치 정책은 그대로 씁니다.
-            return Arc::new(FaceLoader {
-                jobs: None,
-                state: Mutex::default(),
-                parsers: Arc::clone(&loader.parsers),
-                forgets: AtomicU64::new(0),
-            });
+            return Self::blocking(Arc::clone(&loader.parsers));
         }
         loader
+    }
+
+    /// Use the application's parsing policy on an offline worker without an event loop.
+    pub(crate) fn offline() -> Arc<FaceLoader> {
+        Self::blocking(Arc::new(root_parser_isolation))
+    }
+
+    fn blocking(parsers: ParserPolicy) -> Arc<FaceLoader> {
+        Arc::new(FaceLoader {
+            jobs: None,
+            state: Mutex::default(),
+            parsers,
+            forgets: AtomicU64::new(0),
+        })
     }
 
     /// 요청한 thread에서 바로 읽는 loader(테스트 전용). project face는 앱 안에서 엽니다.

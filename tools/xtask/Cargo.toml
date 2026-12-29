@@ -24,6 +24,8 @@ stellar-storage = { path = "../../crates/storage" }
 stellar-core-types = { path = "../../crates/core-types" }
 # core 입력 재생 runner(XVI.2.2, ADR-0084): 문서 command → layout → scene → render graph encode.
 stellar-bench-fixtures = { path = "../../benchmarks/fixtures" }
+stellar-bindings = { path = "../../crates/bindings" }
+stellar-expressions = { path = "../../crates/expressions" }
 stellar-commands = { path = "../../crates/commands" }
 stellar-diagnostics = { path = "../../crates/diagnostics" }
 stellar-document = { path = "../../crates/document" }
@@ -37,6 +39,9 @@ stellar-scene = { path = "../../crates/scene" }
 stellar-project = { path = "../../crates/project" }
 # CommandTransaction 입력 schema 생성(XIX.9.2): commands closed enum과 ops 필드 종류 표.
 stellar-ops = { path = "../../crates/ops" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+stellar-renderer-metal = { path = "../../crates/renderer-metal" }
 
 [lints]
 workspace = true

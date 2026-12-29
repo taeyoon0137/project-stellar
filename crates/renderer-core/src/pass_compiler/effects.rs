@@ -140,7 +140,7 @@ impl EffectDiagnostic {
 }
 
 /// 효과 pass 하나가 하는 일.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EffectStep {
     /// shadow 원본을 투명 layer(`LAYER_FORMAT`)에 그립니다. [`ShadowShape::ContentAlpha`]는 node 자기 내용(paint layer·
     /// image·text, shadow 제외), [`ShadowShape::BorderBox`]는 테두리 상자를 불투명하게 칠한 모양입니다. clip은 적용하지
@@ -188,7 +188,7 @@ pub enum EffectStep {
 }
 
 /// graph의 효과 pass.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EffectPass {
     /// graph pass.
     pub pass: PassId,
@@ -214,7 +214,7 @@ pub struct ShadowComposite {
 }
 
 /// draw 하나에 붙은 효과.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DrawEffects {
     /// draw가 있는 pass.
     pub pass: PassId,

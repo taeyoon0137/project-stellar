@@ -249,6 +249,13 @@ pub(crate) fn draws_component(
 }
 
 impl CanvasCache {
+    /// Offline tools without a document thread or event loop can load fonts
+    /// synchronously while retaining the same project trust policy.
+    /// Do not use on the UI or document thread.
+    pub fn for_offline_layout() -> Self {
+        Self::new(text::fonts::FaceLoader::offline())
+    }
+
     pub(crate) fn new(fonts: Arc<text::fonts::FaceLoader>) -> Self {
         Self {
             fonts: text::document::FontCache::new(fonts),

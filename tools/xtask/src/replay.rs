@@ -5,7 +5,11 @@
 //! cargo xtask replay record <scenario> --out <file> [--fixture <name>] [--seed N] [--size N] [--samples N]
 //!     [--cache warm|cold]
 //! cargo xtask replay record-suite --dir <dir> [--fixture <name>] [--seed N] [--size N] [--samples N]
-//! cargo xtask replay run <file>... [--out <result.json>] [--gate]
+//! cargo xtask replay compare <file>
+//! cargo xtask replay bindings <file> (--compare | --frames <file.csv>)
+//! cargo xtask replay layout|typeset <file> (--compare | --frames <file.csv>)
+//! cargo xtask replay metal <file> --frames <file.csv> [--fresh|--prewarm] [--bindings] [--readback [first-frame.bgra]]
+//! cargo xtask replay run <file>... [--out <result.json>] [--frames <file.csv>] [--gate]
 //!     [--commit <hex>] [--hardware-model <s>] [--hardware-cpu <s>] [--memory-gib <n>]
 //!     [--os-build <s>] [--app-build <s>]
 //! ```
@@ -33,6 +37,8 @@
 
 pub mod file;
 pub mod layout;
+#[cfg(target_os = "macos")]
+mod metal;
 pub mod runner;
 
 use std::path::Path;
@@ -52,9 +58,11 @@ use stellar_diagnostics::result::{
 
 use file::{FixtureSpec, ReplayFile, ReplayScenario};
 use runner::{
-    default_fixture_size, load_fixture, run_replay, standard_replay, FixtureLoadError, ReplayRun,
+    default_fixture_size, load_fixture, standard_replay, Diagnostic, FixtureLoadError, ReplayRun,
     DEFAULT_SAMPLES,
 };
+
+const FRAME_HEADER: &str = "scenario,cache,event,total_ns,nodes,candidates,visible,builds,rebuilt,passes,draws,batches,layers,input_ns,command_ns,layout_span_ns,scene_span_ns,present_ns,scene_build_ns,cull_ns,graph_ns,variant_ns,source_ns,values_ns,layout_ns,conversion_ns,invalidation_ns,scene_update_ns,index_ns,indexed,binding_ns,binding_visited,binding_affected,binding_evaluated,binding_targets\n";
 
 /// 기본 fixture: 가시 node 20,000(아키텍처 §5.3).
 pub const DEFAULT_FIXTURE: FixtureSpec = FixtureSpec {
@@ -308,6 +316,13 @@ pub fn gate_outcome(result: &PerformanceResult) -> Result<(), (i32, String)> {
     }
 }
 
+fn write_new(path: &str, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::File::create_new(path)
+        .and_then(|mut file| file.write_all(data))
+        .map_err(|e| format!("{path}: {e}"))
+}
+
 fn budget(repo_root: &Path) -> Result<InteractionBudget, String> {
     let text = std::fs::read_to_string(repo_root.join("config/performance-budgets.yaml"))
         .map_err(|e| format!("performance-budgets.yaml: {e}"))?;
@@ -334,7 +349,11 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
              [--samples N] [--cache warm|cold]\n\
              \x20      cargo xtask replay record-suite --dir <dir> [--fixture <name>] [--seed N] [--size N] \
              [--samples N]\n\
-             \x20      cargo xtask replay run <file>... [--out <result.json>] [--gate] [--commit <hex>] \
+             \x20      cargo xtask replay compare <file>\n\
+             \x20      cargo xtask replay bindings <file> (--compare | --frames <file.csv>)\n\
+             \x20      cargo xtask replay layout|typeset <file> (--compare | --frames <file.csv>)\n\
+             \x20      cargo xtask replay metal <file> --frames <file.csv> [--fresh|--prewarm] [--bindings] [--readback [first-frame.bgra]]\n\
+             \x20      cargo xtask replay run <file>... [--out <result.json>] [--frames <file.csv>] [--gate] [--commit <hex>] \
              [--hardware-model <s>] [--hardware-cpu <s>] [--memory-gib <n>] [--os-build <s>] [--app-build <s>]"
                 .to_owned(),
         )
@@ -443,7 +462,107 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
             }
             Ok(())
         }
+        Some("metal") => {
+            #[cfg(target_os = "macos")]
+            {
+                if args.len() < 4 || args[2] != "--frames" {
+                    return Err(usage());
+                }
+                let (mode, rest) = match args.get(4).map(String::as_str) {
+                    Some("--fresh") => (metal::Mode::Fresh, &args[5..]),
+                    Some("--prewarm") => (metal::Mode::Prewarm, &args[5..]),
+                    _ => (metal::Mode::Cache, &args[4..]),
+                };
+                let output = metal::Output::parse(&args[3], rest).ok_or_else(usage)?;
+                let path = &args[1];
+                let text =
+                    std::fs::read_to_string(path).map_err(|e| (USAGE, format!("{path}: {e}")))?;
+                let replay = ReplayFile::parse(&text).map_err(|e| (USAGE, e.to_string()))?;
+                let started = std::time::Instant::now();
+                // Keep all device work on the render thread. Only generate the
+                // immutable document on a worker while the pipelines load.
+                let (fixture, device) = std::thread::scope(|scope| {
+                    let fixture = scope.spawn(|| load_fixture(&replay.fixture));
+                    let device = metal::open(&replay, mode);
+                    let fixture = fixture
+                        .join()
+                        .map_err(|_| (INTERNAL, "fixture worker failed".to_string()))?
+                        .map_err(fixture_error)?;
+                    Ok::<_, (i32, String)>((fixture, device.map_err(|e| (INTERNAL, e))?))
+                })?;
+                device
+                    .run(&replay, &fixture, output, started)
+                    .map_err(|e| (INTERNAL, e))
+            }
+            #[cfg(not(target_os = "macos"))]
+            Err((USAGE, "Metal replay requires macOS.".into()))
+        }
+        Some("bindings" | "layout" | "typeset") if args.len() == 4 && args[2] == "--frames" => {
+            let path = &args[1];
+            let text =
+                std::fs::read_to_string(path).map_err(|e| (USAGE, format!("{path}: {e}")))?;
+            let replay = ReplayFile::parse(&text).map_err(|e| (USAGE, e.to_string()))?;
+            let fixture = load_fixture(&replay.fixture).map_err(fixture_error)?;
+            let mut frames = String::from(FRAME_HEADER);
+            let run = runner::run_diagnostic(
+                &replay,
+                &fixture,
+                Some(&mut frames),
+                if args[0] != "bindings" {
+                    Diagnostic::Layout {
+                        typeset: args[0] == "typeset",
+                        compare: false,
+                    }
+                } else {
+                    Diagnostic::Bindings
+                },
+                None,
+            )
+            .map_err(|e| (INTERNAL, e))?;
+            write_new(&args[3], frames.as_bytes()).map_err(|e| (INTERNAL, e))?;
+            println!(
+                "{} binding frames, scene {:032x}",
+                run.traces.len(),
+                run.scene_hash
+            );
+            Ok(())
+        }
+        Some("compare" | "bindings" | "layout" | "typeset")
+            if (args[0] == "compare" && args.len() == 2)
+                || (args.len() == 3 && args[0] != "compare" && args[2] == "--compare") =>
+        {
+            let path = &args[1];
+            let text =
+                std::fs::read_to_string(path).map_err(|e| (USAGE, format!("{path}: {e}")))?;
+            let replay = ReplayFile::parse(&text).map_err(|e| (USAGE, e.to_string()))?;
+            let fixture = load_fixture(&replay.fixture).map_err(fixture_error)?;
+            let mode = match args[0].as_str() {
+                "bindings" => Diagnostic::CompareBindings,
+                "layout" | "typeset" => Diagnostic::Layout {
+                    typeset: args[0] == "typeset",
+                    compare: true,
+                },
+                _ => Diagnostic::Compare,
+            };
+            let run = runner::run_diagnostic(&replay, &fixture, None, mode, None)
+                .map_err(|e| (INTERNAL, e))?;
+            println!(
+                "{}.{}: {} frames matched full computation ({} setup events), {} hit stacks, first card at original center {}/{} (hits/misses), at current center {}, subtree drawn {}, scene {:032x}",
+                run.scenario.name(),
+                run.cache.name(),
+                run.traces.len(),
+                run.setup_events,
+                run.hit_counts.queries,
+                run.hit_counts.card_hits,
+                run.hit_counts.card_misses,
+                run.hit_counts.current_hits,
+                run.hit_counts.drawn,
+                run.scene_hash
+            );
+            Ok(())
+        }
         Some("run") => {
+            let mut frames_path = None;
             let mut files = Vec::new();
             let mut out = None;
             let mut gate = false;
@@ -458,6 +577,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 };
                 match arg {
                     "--out" => out = Some(value("--out")?),
+                    "--frames" if frames_path.is_none() => frames_path = Some(value("--frames")?),
                     "--gate" => gate = true,
                     "--commit" => env.commit = Some(value("--commit")?),
                     "--hardware-model" => env.model = Some(value("--hardware-model")?),
@@ -476,7 +596,7 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 }
                 i += 1;
             }
-            if files.is_empty() {
+            if files.is_empty() || (frames_path.is_some() && frames_path == out) {
                 return Err(usage());
             }
             let budget = budget(repo_root).map_err(|e| (INTERNAL, e))?;
@@ -498,9 +618,19 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                 ));
             }
             let fixture = load_fixture(&first).map_err(fixture_error)?;
+            let mut frames = frames_path.as_ref().map(|_| String::from(FRAME_HEADER));
             let mut runs = Vec::new();
             for replay in &replays {
-                runs.push(run_replay(replay, &fixture).map_err(|e| (INTERNAL, e))?);
+                runs.push(
+                    runner::run_diagnostic(
+                        replay,
+                        &fixture,
+                        frames.as_mut(),
+                        Diagnostic::Run,
+                        None,
+                    )
+                    .map_err(|e| (INTERNAL, e))?,
+                );
             }
             let environment = environment(&env, repo_root).map_err(|e| (USAGE, e))?;
             let identity = FixtureIdentity {
@@ -540,6 +670,9 @@ pub fn run_cli(args: &[String], repo_root: &Path) -> Result<(), (i32, String)> {
                     println!("재생 결과 기록 완료: {path}");
                 }
                 None => print!("{json}"),
+            }
+            if let (Some(path), Some(rows)) = (frames_path, frames) {
+                write_new(&path, rows.as_bytes()).map_err(|e| (INTERNAL, e))?;
             }
             if gate {
                 gate_outcome(&result)

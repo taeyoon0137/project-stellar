@@ -101,6 +101,25 @@ The [core replay runner](../../tools/xtask/src/replay/runner.rs "The final times
 | --- | --- | --- | --- | --- | --- |
 | <a id="unit-s-measurement"></a>[S-measurement · Measurement plan](#task-1d "Scope and verification · Measurement plan") | Specify repeatable inputs, timing boundaries and exclusions for each scenario. Separate core replay from app timings. | — | — | Measurement design | Check the build, cache and results for each comparison. Exclude mismatched results and list runs to repeat. |
 
+**Local integration evidence** · Unmerged changes based on [0879efca](https://github.com/taeyoon0137/project-stellar/commit/0879efca6911ae82c4b93789e0b4e3f068e6612f "Base for the local checks") · Apple M3 Max · macOS 27.2.1 · Release replay with a warm cache at 1920×1080. CLI and MCP checks used debug builds. Reference hardware and the regular editor input path remain unverified.
+
+- [S-measurement · Measurement plan](#unit-s-measurement "Local integration evidence") · The integrated macOS measurement build delivered 1,002 local AppKit events each for pan and zoom. Input to submission p99 was 5.238 and 12.531 ms, respectively. Input to presentation p99 was 24.320 and 32.335 ms. Zoom exceeded the 9 ms submission budget. These synthetic runs use placeholder images and wait for one drawable at a time.
+
+After enabling reuse of the draw effects list, the standalone probe replayed the same inputs. For pan and zoom respectively, submission p99 was 0.870 and 2.300 ms and presentation p99 was 19.235 and 16.148 ms. A container motion check was also running, so the difference between runs cannot be attributed to the code change. Zoom graph and command preparation p99 was 2.103 ms, above the 1.25 ms limit.
+
+After the container changes, the standalone AppKit probe replayed 1,002 events each for pan and zoom with no other replay running. Submission p99 was 6.821 and 13.020 ms respectively. Presentation p99 was 24.394 and 32.386 ms. Submission exceeded 10 ms on 7 pan samples and 67 zoom samples. Graph and command preparation p99 was 5.632 and 12.182 ms, both above the limit. All presentation timestamps were available.
+
+On macOS the [presentation script](../../scripts/macos/replay_display.sh "Replay from AppKit receipt to presentation") opens a small measurement window. Replace `zoom` with `pan` to reproduce the pan run. The script builds a separate release executable and leaves the regular app unchanged.
+
+```sh
+out="$(mktemp -d)"
+cargo run --locked --release -p xtask -- replay record zoom --fixture visible-nodes \
+    --size 20000 --seed 1 --samples 1000 --cache warm --out "$out/zoom.replay"
+./scripts/macos/replay_display.sh "$out/zoom.replay" "$out/zoom.csv"
+```
+
+The CSV columns `app_submit_ns` and `app_presented_ns` measure nanoseconds from receipt of the local event to GPU submission and presentation, respectively. They exclude physical input delivery. A missing presentation timestamp on a measured frame fails the run. Offscreen `replay metal` omits both columns.
+
 ## Shared engine work
 
 <a id="task-2a"></a>
