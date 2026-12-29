@@ -41,6 +41,8 @@ When the sign-up form appears twice, check the task at `task_pointer` and compar
 
 For an address submitted twice, check the `execution` on both visits and the `completion` event. Follow a failed call’s code and value through `propagation`. After a handoff, end the trace at the parent marked `stopped`. Check `forward` before attributing a successor completion to the caller.
 
+When verification returns to the same form, select the `visit`. Use `selection.properties.notice` to distinguish cancellation from expiry, `call_execution` to separate retries and `selection.state` for the state at that visit. The full `branches` list can include later visits.
+
 Report the Flow, the call, the outcome and the file with its hash. Keep these apart: a value that is absent, a value left empty because nobody decided it, and a link that cannot be found.
 
 ## Read a screen

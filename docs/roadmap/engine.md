@@ -158,6 +158,8 @@ Start from the [reopened Flow](#task-2a "Known caller and destination"). The [si
 
 [2B.1 · Outcome routing](#unit-2b-1 "Failure boundaries for calls and handoffs") · In a local build based on `0879efca`, [route comparison](../guides/stellar-cli.md#flow-compare "Read intermediate completions and failures") showed the original and corrected addresses reaching the caller in one execution. A nested call relayed `LockedOut` and `keypad` to the payment passcode handler. After a handoff the same failure returned only to a matching handler on the original call. Otherwise it stopped at the shared parent. Only an explicitly forwarded handler received the successor completion. CLI and headless MCP both showed repeated completion and the failure boundary. Live application termination remains unverified.
 
+[2B.2 · Visit resolution](#unit-2b-2 "Sources and state for repeated visits") · In a local build based on `0879efca`, we selected the [second visit to the sign-up form](../guides/stellar-cli.md#flow-compare "Compare cancellation and expiry notices"). Both routes returned to the same Action. Each recorded only its own handler and notice location. Expiry copy remained undecided. CLI and headless MCP agreed. The integrated build with state changes showed a pending request followed by a checked state after the hidden step. A retry at the same call site had a distinct execution number. Reselecting visits in the app remains unverified.
+
 <a id="task-2c"></a>
 
 ### [2C · Match what people see, select and inspect](../design/product-plan.md#task-2c "Resolve final screen values consistently")

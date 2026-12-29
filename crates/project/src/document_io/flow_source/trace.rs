@@ -61,6 +61,8 @@ fn records<'a>(source: &'a Y, key: &str) -> &'a [Y] {
     source.get(key).and_then(Y::as_sequence).unwrap_or_default()
 }
 
+const MAX_ROUTE_STEPS: usize = 4096;
+
 #[derive(Default)]
 struct Trace {
     sources: BTreeSet<StableId>,
@@ -69,6 +71,7 @@ struct Trace {
     steps: usize,
     actual: Vec<Y>,
     events: Vec<Y>,
+    branches: Vec<Y>,
     bytes: usize,
 }
 
@@ -165,6 +168,83 @@ impl Trace {
         Ok(())
     }
 
+    // Executions are one-based event positions. A return uses the call
+    // that selected its handler, even when the caller itself is nested.
+    fn selection(&self, visit: usize, row: &Y) -> Result<Y, Error> {
+        let mut properties = Vec::new();
+        for (base, keys) in [
+            (
+                "action_pointer",
+                &["name", "kind", "interaction", "changes"][..],
+            ),
+            ("pointer", &["retain", "notice", "retry"][..]),
+        ] {
+            let pointer = text(field(row, base)?)?;
+            for key in keys {
+                if row.get(key).is_some() {
+                    properties.push((scalar(key), scalar(format!("{pointer}/{key}"))));
+                }
+            }
+        }
+        if let Some(pointer) = row.get("screen_pointer") {
+            properties.push((scalar("screen"), pointer.clone()));
+        }
+        let mut selected = vec![
+            (scalar("properties"), Y::Mapping(properties)),
+            (scalar("state"), self.state_at(visit)?),
+        ];
+        for (key, name) in [
+            ("execution", "entered_by"),
+            ("call_execution", "returned_from"),
+        ] {
+            let Some(number) = row.get(key).and_then(Y::as_scalar) else {
+                continue;
+            };
+            let index: usize = number.parse().map_err(|_| invalid("Invalid execution"))?;
+            if let Some(event) = index.checked_sub(1).and_then(|i| self.events.get(i)) {
+                selected.push((scalar(name), event.clone()));
+            }
+        }
+        Ok(Y::Mapping(selected))
+    }
+
+    // Events share the index of the next visible Action. Fold them first
+    // and keep the latest observation for each Flow and state name.
+    fn state_at(&self, visit: usize) -> Result<Y, Error> {
+        let mut states = BTreeMap::new();
+        let mut events = self.events.iter().peekable();
+        for (i, visible) in self.actual.iter().take(visit + 1).enumerate() {
+            let index = i.to_string();
+            let hidden = std::iter::from_fn(|| {
+                events.next_if(|event| {
+                    event.get("visit").and_then(Y::as_scalar) == Some(index.as_str())
+                })
+            });
+            for row in hidden.chain(std::iter::once(visible)) {
+                let Some(changes) = row.get("changes").and_then(Y::as_mapping) else {
+                    continue;
+                };
+                let flow = text(field(row, "flow")?)?;
+                let action = text(field(row, "action_pointer")?)?;
+                for (key, value) in changes {
+                    let name = text(key)?;
+                    let escaped = name.replace('~', "~0").replace('/', "~1");
+                    states.insert(
+                        (flow, name),
+                        object([
+                            ("flow", scalar(flow)),
+                            ("name", scalar(name)),
+                            ("value", value.clone()),
+                            ("execution", field(row, "execution")?.clone()),
+                            ("pointer", scalar(format!("{action}/changes/{escaped}"))),
+                        ]),
+                    );
+                }
+            }
+        }
+        Ok(Y::Sequence(states.into_values().collect()))
+    }
+
     fn action(
         &mut self,
         flow: &Flow,
@@ -172,7 +252,7 @@ impl Trace {
         action: StableId,
         pointer: String,
         step: &Y,
-        branch: Option<(StableId, &str, Option<&Y>)>,
+        branch: Option<(StableId, usize, &str, Option<&Y>)>,
     ) -> Result<(), Error> {
         let (index, definition) = self.find(flow, "actions", action)?;
         let mut fields = vec![
@@ -181,7 +261,7 @@ impl Trace {
             ("action", scalar(action)),
             ("name", field(definition, "name")?.clone()),
             ("kind", field(definition, "kind")?.clone()),
-            ("pointer", scalar(pointer)),
+            ("pointer", scalar(&pointer)),
             ("action_pointer", scalar(format!("/actions/{index}"))),
         ];
         for key in ["interaction", "changes"] {
@@ -189,25 +269,37 @@ impl Trace {
                 fields.push((key, value.clone()));
             }
         }
-        if let Some((site, code, value)) = branch {
+        if let Some((site, call_execution, code, value)) = branch {
             if let Some(value) = value {
                 fields.push(("value", value.clone()));
             }
-            fields.extend([("call", scalar(site)), ("outcome", scalar(code))]);
+            fields.extend([
+                ("call", scalar(site)),
+                ("call_execution", scalar(call_execution)),
+                ("outcome", scalar(code)),
+            ]);
+            self.branches.push(object([
+                ("flow", scalar(flow.id)),
+                ("call", scalar(site)),
+                ("call_execution", scalar(call_execution)),
+                ("outcome", scalar(code)),
+                ("pointer", scalar(pointer)),
+                ("visit", scalar(self.actual.len())),
+            ]));
         }
-        if let Some(screen) = flow
-            .source
-            .get("screens")
-            .and_then(Y::as_mapping)
-            .and_then(|screens| {
-                // IDs can be written in either letter case.
-                screens
-                    .iter()
-                    .find(|(key, _)| text(key).ok().and_then(|k| k.parse().ok()) == Some(action))
-            })
-            .map(|(_, view)| view)
+        if let Some((key, screen)) =
+            flow.source
+                .get("screens")
+                .and_then(Y::as_mapping)
+                .and_then(|screens| {
+                    // IDs can be written in either letter case.
+                    screens.iter().find(|(key, _)| {
+                        text(key).ok().and_then(|k| k.parse().ok()) == Some(action)
+                    })
+                })
         {
             fields.push(("screen", screen.clone()));
+            fields.push(("screen_pointer", scalar(format!("/screens/{}", text(key)?))));
         }
         for key in ["retain", "notice", "retry"] {
             if let Some(value) = step.get(key) {
@@ -291,8 +383,8 @@ impl Trace {
         let mut previous = None;
         for (i, step) in steps.iter().enumerate() {
             self.steps += 1;
-            if self.steps > 4096 {
-                return Err(invalid("Route exceeds 4096 steps"));
+            if self.steps > MAX_ROUTE_STEPS {
+                return Err(invalid(format!("Route exceeds {MAX_ROUTE_STEPS} steps")));
             }
             let pointer = format!("{base}/{i}");
             if let Some(code) = step.get("complete") {
@@ -374,7 +466,7 @@ impl Trace {
                         to,
                         format!("/calls/{index}/on/{key}"),
                         handler,
-                        Some((site, code, value)),
+                        Some((site, child, code, value)),
                     )?;
                     current = Some(to);
                     previous = (handler.get("retry").and_then(Y::as_scalar) == Some("none"))
@@ -501,6 +593,22 @@ fn difference(expected: &[Y], actual: &[Y]) -> Option<(usize, &'static str)> {
     (expected.len() != actual.len()).then_some((expected.len().min(actual.len()), "visit"))
 }
 
+fn source_rows(library: &Library, sources: &BTreeSet<StableId>) -> Y {
+    Y::Sequence(
+        sources
+            .iter()
+            .map(|id| {
+                let entry = &library[id];
+                object([
+                    ("flow", scalar(id)),
+                    ("path", scalar(format!("design/{}", entry.path))),
+                    ("hash", scalar(entry.hash)),
+                ])
+            })
+            .collect(),
+    )
+}
+
 /// Compare a saved Scenario against its selected route. A visit filter narrows
 /// the visible rows only. The verdict always covers the complete selection.
 pub fn compare(
@@ -546,6 +654,9 @@ pub fn compare(
             Some(i) => items.get(i).cloned().into_iter().collect(),
         })
     };
+    let selected = visit
+        .and_then(|i| trace.actual.get(i).map(|row| trace.selection(i, row)))
+        .transpose()?;
     let mut output = vec![
         (scalar("flow"), scalar(flow)),
         (
@@ -577,24 +688,12 @@ pub fn compare(
         (scalar("expected"), rows(expected)),
         (scalar("actual"), rows(&trace.actual)),
         (scalar("events"), Y::Sequence(trace.events)),
-        (
-            scalar("sources"),
-            Y::Sequence(
-                trace
-                    .sources
-                    .iter()
-                    .map(|id| {
-                        let entry = &library[id];
-                        object([
-                            ("flow", scalar(id)),
-                            ("path", scalar(format!("design/{}", entry.path))),
-                            ("hash", scalar(entry.hash)),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
+        (scalar("branches"), Y::Sequence(trace.branches)),
+        (scalar("sources"), source_rows(library, &trace.sources)),
     ];
+    if let Some(selected) = selected {
+        output.push((scalar("selection"), selected));
+    }
     if let Some(i) = visit {
         output.push((scalar("visit"), scalar(i)));
     }

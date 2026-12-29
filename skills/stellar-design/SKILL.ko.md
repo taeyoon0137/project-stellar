@@ -38,6 +38,8 @@ MCP에서는 `document.flow_handoff`가 같은 내용을 돌려줍니다. 인자
 
 주소를 다시 제출했다면 두 방문의 `execution`과 `completion` 이벤트를 확인합니다. 실패한 호출은 `propagation`에서 코드와 값을 따라갑니다. 인계 뒤 `stopped`가 나오면 그 부모에서 추적을 마칩니다. 후속 완료를 누구에게 전달할지는 `forward`로 확인합니다.
 
+인증 후 같은 양식으로 돌아왔다면 `visit`를 지정합니다. `selection.properties.notice`로 취소와 만료 안내의 원본을 구별합니다. 재시도는 `call_execution`으로 구분하고 해당 방문의 상태는 `selection.state`에서 읽습니다. `branches`에는 선택한 경로의 다른 방문도 들어 있습니다.
+
 Flow, call, 결과, 파일과 hash를 함께 보고합니다. 값이 없는 것, 아무도 정하지 않아 비워 둔 것, 찾을 수 없는 연결을 구분합니다.
 
 ## 화면 읽기

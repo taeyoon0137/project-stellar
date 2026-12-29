@@ -300,7 +300,9 @@ stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd
 - To correct an address in one execution, place `{complete: submitted, value: original}` between the two visits to the address form in the called Flow. Put `outcome: submitted` and `value: corrected` on the call step. Declare `submitted` as a completion and give it an `on` handler on the call. An intermediate completion cannot be the last step.
 - On handoff, the original caller receives the first Flow’s completion. Omit `outcome` on the `handoff` step to leave the successor open. To pass a successor completion back, put `outcome: verified` and `forward: verified` on that step and define a handler of that name on the original call.
 - An unhandled call failure travels up with its code and optional string `value` intact (`propagation`). After a handoff, the shared parent checks the original call’s handlers. If none matches, the failure stops there (`stopped`).
-- The optional visit number starts at 0 and narrows the listed rows only. `sources` gives the path and hash of every Flow on the route.
+- Visits start at 0. A visit number filters `expected` and `actual`. The comparison and `branches` cover the entire selected route. `branches` lists only the handlers applied, in order. `sources` gives the file and hash of each Flow on the route.
+- Select an actual visit to find each property in its Flow under `selection.properties`. For a form → verification → form route, visit `2` points `notice` to `/calls/0/on/cancelled/notice` after cancellation and `/calls/0/on/expired/notice` after expiry. A first visit without a notice has no such key.
+- `entered_by` identifies the call or handoff that started this execution. `returned_from` identifies the original call that supplied the return handler. Use `call_execution` to distinguish retries at the same call site. `selection.state` gives the last observed value and source of each named state per Flow up to this visit, including hidden steps.
 - `show` also reports `missing-action`, `missing-call`, `missing-route` and `missing-target` in `issues`, with a JSON pointer in `source_field`.
 
 #### Flow source compatibility
@@ -530,7 +532,7 @@ In the same headless session, `document.flow_handoff` reads the files that `stel
 
 - Without `flow`, `flows` lists the ID, name, path and hash of each Flow. Pass `next_cursor` as `cursor` for the next page. If any Flow in the list changes, start over from the first page.
 - With `flow`, the result adds the whole `source`.
-- With `flow` and `scenario`, the result is the same [comparison](#flow-compare "Compare a Scenario with its path") as in the CLI. The optional `visit` number narrows the listed rows.
+- With `flow` and `scenario`, the result is the same [comparison](#flow-compare "Compare a Scenario with its path") as in the CLI. Use `visit` to select a row and inspect its property locations.
 - To ask about the same visit again, pass the `sources` of the first comparison as `expected_sources`. If any compared Flow has changed since, the call returns `stale` and lists the affected Flow IDs in `changed`. Compare again without `expected_sources`, because the visit number can now mean another step.
 - A source or comparison over 384 KiB returns `too-large`. Read it with the CLI.
 
