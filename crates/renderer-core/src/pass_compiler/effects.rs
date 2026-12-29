@@ -230,6 +230,21 @@ pub struct DrawEffects {
     pub mask: Option<ResourceVersion>,
 }
 
+/// One ordered transparent pass without shadows, masks, layers or
+/// folded blend modes has no per-draw resource reads. Its depths start
+/// at one, as checked when building the main draw list.
+pub(super) fn transparent_effects(pass: PassId, count: usize) -> impl Iterator<Item = DrawEffects> {
+    let composite = Composite::resolve(SceneBlendMode::Normal, &mut Vec::new());
+    (1..=count).map(move |depth| DrawEffects {
+        pass,
+        depth: depth as u32,
+        composite,
+        node_opacity: Opacity::OPAQUE,
+        shadows: Vec::new(),
+        mask: None,
+    })
+}
+
 /// layer 하나의 효과.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayerEffects {

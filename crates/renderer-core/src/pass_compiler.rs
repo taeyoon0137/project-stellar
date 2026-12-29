@@ -285,10 +285,7 @@ pub fn has_compositing_effect(node: &SceneNode) -> bool {
 
 /// node 자기 내용이 무언가를 그리면 참입니다(text·image는 고유 모습이 있어 항상 그림).
 pub fn draws_content(node: &SceneNode) -> bool {
-    match node.content() {
-        SceneContent::Text(_) | SceneContent::Image(_) => true,
-        SceneContent::Rect(_) | SceneContent::Path(_) => !node.paint().get().paints_nothing(),
-    }
+    node.draws_content()
 }
 
 /// node 자기 내용의 분류(모듈 문서 규칙). `clip_from_depth`부터의 clip만 봅니다(XI.4.3).
@@ -310,7 +307,7 @@ fn classify_with_clip(
     viewport: &Viewport,
     scissor_exact: bool,
 ) -> PrimitiveClass {
-    if opaque_shape(node) && scissor_exact && device_rect_aligned(node, viewport) {
+    if scissor_exact && opaque_shape(node) && device_rect_aligned(node, viewport) {
         PrimitiveClass::Opaque
     } else {
         PrimitiveClass::Transparent
@@ -710,8 +707,8 @@ impl<'i> VisibleZ<'i> {
         }
     }
 
-    /// `first..=last` 안 z가 하나라도 있으면 참입니다.
-    fn any_in(&self, first: ZOrder, last: ZOrder) -> bool {
+    /// The first listed z in the inclusive range, if any.
+    fn first_in(&self, first: ZOrder, last: ZOrder) -> Option<ZOrder> {
         let len = self.sorted.len();
         let cursor = self.cursor.get().min(len);
         // `first` 이상인 첫 위치를 [low, high) 안에서 찾습니다. high는 목록 끝이거나 z가 `first` 이상인 위치입니다.
@@ -737,7 +734,9 @@ impl<'i> VisibleZ<'i> {
             }
         }
         self.cursor.set(low);
-        low < len && self.sorted.at(low) <= last
+        (low < len)
+            .then(|| self.sorted.at(low))
+            .filter(|&z| z <= last)
     }
 }
 
@@ -765,7 +764,7 @@ impl FrameEnv<'_> {
     fn lists_any_in(&self, node: &SceneNode) -> bool {
         self.visible
             .as_ref()
-            .is_none_or(|visible| visible.any_in(node.z(), node.last_z()))
+            .is_none_or(|visible| visible.first_in(node.z(), node.last_z()).is_some())
     }
 
     /// `node`의 clip을 `from_depth`부터 계획하고, scissor로 정확한지도 돌려줍니다. 같은 clip stack(구조 공유)과
@@ -863,8 +862,80 @@ enum Visit<'a> {
         /// subtree 시작 때 target이 그리는 draw 수.
         drawn: usize,
         /// subtree 시작 때까지 들어간 효과 node 수.
-        effects: usize,
+        barriers: usize,
     },
+}
+
+// A validated, flat draw list has no boundary decisions, folded
+// effects, or hidden nodes. Resolve its clips in paint order without a
+// second descent through projected child lists or a cache of unique poses.
+fn compile_visible(
+    input: &CompileInput<'_>,
+    work: &mut cache::FrameWork<'_>,
+    visible: &DrawList,
+    prior: &[PlannedDraw],
+    paint: Option<&[u32]>,
+) -> Result<FramePlan, FrameCompileError> {
+    let (surface_width, surface_height) = surface_extent(input.viewport);
+    let env = FrameEnv {
+        viewport: input.viewport,
+        surface_width,
+        surface_height,
+        clip_caps: input.clip_caps,
+        visible: None,
+    };
+    let mut memo = ClipMemo::default();
+    let mut draws = MainDraws {
+        opaque: Vec::new(),
+        transparent: Vec::with_capacity(paint.map_or(visible.items.len(), <[u32]>::len)),
+    };
+    work.reuse.visited_nodes = visible.items.len() as u64;
+    // The transparent pass and the visible list both follow z order.
+    // Previous depth is not stable when an earlier item enters or leaves.
+    // Reused draws come from a frame without effect passes. Check new
+    // nodes while their paints and clip decisions are still available.
+    let mut plain = true;
+    let mut previous = prior.iter().peekable();
+    let count = paint.map_or(visible.items.len(), <[u32]>::len);
+    for i in 0..count {
+        let item = &visible.items[paint.map_or(i, |indices| indices[i] as usize)];
+        let node = &item.node;
+        while previous.next_if(|old| old.z < item.z).is_some() {}
+        if let Some(draw) = previous
+            .next_if(|old| old.z == item.z)
+            .filter(|old| Arc::ptr_eq(old.source.node(), node))
+        {
+            let mut draw = draw.clone();
+            draw.depth = draws.next_depth()?;
+            draws.transparent.push(draw);
+            work.reuse.reused_draws += 1;
+            continue;
+        }
+        if paint.is_none() && !draws_content(node) {
+            continue;
+        }
+        work.resolved += 1;
+        let (clip, exact) = env.clip(&mut memo, node, 0);
+        if clip == ClipPlan::Culled {
+            continue;
+        }
+        plain &= node.paint().get().shadows.is_empty() && !matches!(clip, ClipPlan::Mask { .. });
+        draws.push(PlannedDraw {
+            z: item.z,
+            depth: draws.next_depth()?,
+            class: classify_with_clip(node, input.viewport, exact),
+            source: DrawSource::Content(Arc::clone(node)),
+            opacity: Opacity::OPAQUE,
+            blend: SceneBlendMode::Normal,
+            clip,
+        });
+    }
+    let target = if plain && draws.opaque.is_empty() {
+        MainTarget::Plain(draws)
+    } else {
+        MainTarget::Ready(draws)
+    };
+    assemble(input, work, Vec::new(), target)
 }
 
 /// frame 하나를 compile합니다. `work`가 이전 frame의 재사용 가능한 결과를 들고 있으며, 비어 있으면 전체 compile과
@@ -900,8 +971,9 @@ fn compile_with(
         items: work.take_scratch_items(),
         drawn: 0,
     }];
-    // 지금까지 들어간 효과 node 수. subtree 앞뒤 값이 같으면 그 subtree에는 효과 node가 없습니다.
-    let mut effects_seen = 0usize;
+    // A reusable piece must include every candidate for a future viewport.
+    // Both layer effects and omitted offscreen ranges prevent that.
+    let mut cache_barriers = 0usize;
 
     // 최상위 node는 하나씩 꺼냅니다(최상위 node가 많아도 순회 stack을 그만큼 만들지 않음). 순서는 pre-order 그대로입니다.
     let mut stack: Vec<Visit<'_>> = Vec::new();
@@ -921,9 +993,9 @@ fn compile_with(
                 key,
                 start,
                 drawn,
-                effects,
+                barriers,
             } => {
-                if effects == effects_seen {
+                if barriers == cache_barriers {
                     if let Some(scope) = scopes.last_mut() {
                         // subtree 항목을 구간으로 옮깁니다. target 처음부터면 목록을 통째로 넘깁니다(복사 없음). 다만
                         // 다시 쓰는 큰 저장소(main target)를 작은 구간에 넘기지는 않습니다.
@@ -960,6 +1032,13 @@ fn compile_with(
                 scope.folds.pop();
             }
         }
+        // Nothing in an effect-free, unlisted branch can affect a layer.
+        // An enclosing piece must not cache the omission: a later pan can
+        // bring this branch back without changing any node identities.
+        if node.child_count() > 0 && node.known_effect_free() && !env.lists_any_in(node) {
+            cache_barriers += 1;
+            continue;
+        }
         // 이전 frame과 같은 subtree(같은 `Arc`)를 같은 target 문맥(clip 시작 depth, 접힌 효과)에서 다시 만나면
         // 이전 구간을 그대로 씁니다. viewport·가시 후보가 바뀌었으면 구간 안 draw 후보의 clip·분류만 다시
         // 정합니다(ADR-0156). 효과 node가 없는 subtree만 구간이 있습니다.
@@ -982,11 +1061,11 @@ fn compile_with(
         }
         let start = scopes.last().map_or(0, |scope| scope.items.len());
         let drawn_before = scopes.last().map_or(0, |scope| scope.drawn);
-        let effects_before = effects_seen;
+        let barriers_before = cache_barriers;
         let shown = node.hit().visibility == Visibility::Visible;
         let effect = shown && has_compositing_effect(node);
         if effect {
-            effects_seen += 1;
+            cache_barriers += 1;
             if minimal && boundary_plan.decision(node.z()).is_none() {
                 let decisions = work.subtree_boundaries(node, input.viewport, &is_visible);
                 boundary_plan.extend(&decisions);
@@ -1045,11 +1124,33 @@ fn compile_with(
                 key,
                 start,
                 drawn: drawn_before,
-                effects: effects_before,
+                barriers: barriers_before,
             });
         }
         let first = stack.len();
-        stack.extend(node.children().map(Visit::Enter));
+        if let Some(visible) = env
+            .visible
+            .as_ref()
+            .filter(|_| node.has_projected_children())
+        {
+            // Panning into a moved group must not place its offscreen children.
+            // Follow the snapshot by z, not the caller's draw item pointers.
+            cache_barriers += 1;
+            let mut after = node.z();
+            while after < node.last_z() {
+                let Some(z) = visible.first_in(ZOrder(after.0 + 1), node.last_z()) else {
+                    break;
+                };
+                if let Some(child) = node.child_covering(z) {
+                    stack.push(Visit::Enter(child));
+                    after = child.last_z();
+                } else {
+                    after = z;
+                }
+            }
+        } else {
+            stack.extend(node.children().map(Visit::Enter));
+        }
         stack[first..].reverse();
     }
     while scopes.len() > 1 {
@@ -1059,6 +1160,21 @@ fn compile_with(
         .pop()
         .map_or((Vec::new(), 0), |scope| (scope.items, scope.drawn));
 
+    assemble(input, work, layers, MainTarget::Collected(main))
+}
+
+enum MainTarget {
+    Collected((Vec<Item>, usize)),
+    Ready(MainDraws),
+    Plain(MainDraws),
+}
+
+fn assemble(
+    input: &CompileInput<'_>,
+    work: &mut cache::FrameWork<'_>,
+    mut layers: Vec<LayerDraft>,
+    main: MainTarget,
+) -> Result<FramePlan, FrameCompileError> {
     // 2. graph: layer pass(안쪽 먼저) → opaque → transparent.
     let mut builder = RenderGraphBuilder::new();
     let surface = builder.import(
@@ -1133,14 +1249,20 @@ fn compile_with(
 
     // main target은 opaque(앞 → 뒤, 순위 내림차순)와 transparent(뒤 → 앞, 순위 오름차순)로 나눕니다. 둘 다 순위
     // 오름차순으로 받았으므로 opaque만 뒤집으면 됩니다(순위는 모두 다름).
-    let mut main_draws = MainDraws {
-        opaque: Vec::new(),
-        transparent: Vec::with_capacity(main.1),
+    let plain = matches!(main, MainTarget::Plain(_));
+    let main_draws = match main {
+        MainTarget::Ready(draws) | MainTarget::Plain(draws) => draws,
+        MainTarget::Collected((mut items, count)) => {
+            let mut draws = MainDraws {
+                opaque: Vec::new(),
+                transparent: Vec::with_capacity(count),
+            };
+            emit(&mut items, work, &mut roots, &mut draws)?;
+            work.put_scratch_items(items);
+            work.roots = roots;
+            draws
+        }
     };
-    let (mut main_items, _) = main;
-    emit(&mut main_items, work, &mut roots, &mut main_draws)?;
-    work.put_scratch_items(main_items);
-    work.roots = roots;
     let MainDraws {
         mut opaque,
         transparent,
@@ -1189,18 +1311,37 @@ fn compile_with(
                 StoreOp::Discard,
             )
             .map_err(graph_error)?;
-        for draw in &transparent {
-            if let DrawSource::Layer { layer, .. } = draw.source {
-                if let Some(version) = outputs[layer.0 as usize] {
-                    builder
-                        .read(transparent_pass, version)
-                        .map_err(graph_error)?;
+        if plain {
+            work.plain_effects = true;
+            let mut effects = std::mem::take(&mut work.recycled);
+            if effects
+                .first()
+                .is_some_and(|item| item.pass != transparent_pass)
+            {
+                effects.clear();
+            }
+            effects.truncate(transparent.len());
+            let keep = effects.len();
+            if keep < transparent.len() {
+                effects.extend(
+                    effects::transparent_effects(transparent_pass, transparent.len()).skip(keep),
+                );
+            }
+            effect_builder.draws = effects;
+        } else {
+            for draw in &transparent {
+                if let DrawSource::Layer { layer, .. } = draw.source {
+                    if let Some(version) = outputs[layer.0 as usize] {
+                        builder
+                            .read(transparent_pass, version)
+                            .map_err(graph_error)?;
+                    }
                 }
             }
+            effect_builder
+                .draws(&mut builder, transparent_pass, &transparent)
+                .map_err(graph_error)?;
         }
-        effect_builder
-            .draws(&mut builder, transparent_pass, &transparent)
-            .map_err(graph_error)?;
         passes.push(PassPlan {
             pass: transparent_pass,
             class: PassClass::Transparent,
@@ -1224,7 +1365,9 @@ fn compile_with(
         diagnostics: effect_diagnostics,
         ..
     } = effect_builder;
-    draw_effects.sort_by_key(|effects| (effects.pass, effects.depth));
+    if !plain {
+        draw_effects.sort_by_key(|effects| (effects.pass, effects.depth));
+    }
     layer_effects.sort_by_key(|effects| effects.layer);
     Ok(FramePlan {
         graph,
@@ -1245,4 +1388,4 @@ pub mod effects;
 mod cache;
 
 pub(crate) use cache::AddrBuild;
-pub use cache::{CompileReuse, FrameCompiler};
+pub use cache::{CompileReuse, FrameCompiler, FrameReclaimer};

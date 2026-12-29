@@ -32,7 +32,7 @@ use stellar_core_types::value::{Size2, Transform2D, Vec2};
 use crate::bounds::{path_control_bounds, Aabb};
 use crate::node::{SceneNode, Visibility, ZOrder};
 use crate::source::FastMap;
-use crate::spatial::{SceneSpatialIndex, SpatialIndex};
+use crate::spatial::SceneSpatialIndex;
 use crate::stack::{ClipShape, ClipStackRef};
 
 /// viewport 생성 오류.
@@ -266,7 +266,14 @@ pub fn visible_candidates(index: &SceneSpatialIndex, viewport: &Viewport) -> Dra
     let area = viewport.world_bounds();
     let mut candidates = Vec::new();
     index.query_rect(&area, &mut candidates);
-    let grid = index.index();
+    select_candidates(index, area, candidates)
+}
+
+pub(crate) fn select_candidates(
+    index: &SceneSpatialIndex,
+    area: Aabb,
+    candidates: Vec<ZOrder>,
+) -> DrawList {
     // 형제 node는 stack을 같이 쓰므로 서로 다른 stack은 후보보다 훨씬 적습니다.
     let mut clips = ClipBoundsMemo::with_capacity(candidates.len() / 4);
     let mut stats = CullStats {
@@ -274,7 +281,19 @@ pub fn visible_candidates(index: &SceneSpatialIndex, viewport: &Viewport) -> Dra
         ..CullStats::default()
     };
     let mut accepted: Vec<(ZOrder, Aabb, &Arc<SceneNode>)> = Vec::with_capacity(candidates.len());
+    let excluded = index.clipped_motion(&area);
     for z in candidates {
+        if excluded.as_ref().is_some_and(|range| range.contains(&z)) {
+            if index
+                .base_node(z)
+                .is_some_and(|node| node.hit().visibility == Visibility::Hidden)
+            {
+                stats.hidden += 1;
+            } else {
+                stats.clipped += 1;
+            }
+            continue;
+        }
         let Some(node) = index.node(z) else {
             continue;
         };
@@ -282,7 +301,7 @@ pub fn visible_candidates(index: &SceneSpatialIndex, viewport: &Viewport) -> Dra
             stats.hidden += 1;
             continue;
         }
-        let Some(on_screen) = grid
+        let Some(on_screen) = index
             .bounds_of(z)
             .and_then(|bounds| bounds.intersection(&area))
         else {

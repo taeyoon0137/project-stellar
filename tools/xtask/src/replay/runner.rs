@@ -105,7 +105,7 @@ use stellar_history::history::History;
 use stellar_renderer_core::batching::TargetInfo;
 use stellar_renderer_core::clip_plan::ClipCapabilities;
 use stellar_renderer_core::graph_trace::{
-    compile_frame_traced_with, RenderGraphCompileTrace, TraceClock,
+    compile_frame_traced_with_index, RenderGraphCompileTrace, TraceClock,
 };
 use stellar_renderer_core::pass_compiler::{CompileInput, EffectBoundaries, FrameCompiler};
 use stellar_renderer_core::render_graph::{ClearColor, SampleCount, TextureFormat};
@@ -113,6 +113,7 @@ use stellar_runtime::canvas::scene_source::{
     document_scene_source, scene_edits, scene_invalidations, DocumentSceneSource,
     SceneSourceOptions,
 };
+use stellar_runtime::worker_pool::{WorkerPool, WorkerPoolConfig};
 use stellar_scene::dirty::{SceneDirtySet, SceneInvalidation};
 use stellar_scene::incremental::{IncrementalScene, SceneBuildTrace, ScenePreview};
 use stellar_scene::interaction::{
@@ -123,7 +124,7 @@ use stellar_scene::narrow_phase::{LayoutBoxesOnly, NarrowPhaseOptions};
 use stellar_scene::source::{SceneKey, SourceEdit, SourceKind};
 use stellar_scene::spatial::SceneSpatialIndex;
 use stellar_scene::transient::{hit_test_canvas, CanvasHit, HandleMetrics, TransientLayer};
-use stellar_scene::visibility::{visible_candidates, Viewport};
+use stellar_scene::visibility::Viewport;
 
 use super::file::{FixtureSpec, Modifiers, ReplayEvent, ReplayFile, ReplayInput, ReplayScenario};
 
@@ -828,7 +829,7 @@ impl Pipeline {
         self.index = index;
         self.open = open;
         self.scene_traces.push(first);
-        self.compiler = FrameCompiler::new();
+        self.compiler.reset();
         self.refresh_selection()
     }
 
@@ -871,14 +872,15 @@ impl Pipeline {
         let viewport = self.viewport()?;
         // culling(XI.3.2): 공간 인덱스로 viewport 가시 후보를 고르고 그 node만 그립니다.
         let started = MonotonicClock::now_nanos(&self.wall);
-        let visible = visible_candidates(&self.index, &viewport);
+        let indexed = self.index.indexed_visibility(&viewport);
+        let visible = indexed.list();
         self.cull_nanos
             .push(MonotonicClock::now_nanos(&self.wall).saturating_sub(started));
         self.cull = (visible.stats.candidates, visible.items.len());
         let input = CompileInput {
             snapshot: self.scene.snapshot(),
             viewport: &viewport,
-            visible: Some(&visible),
+            visible: Some(visible),
             surface_format: TextureFormat::Bgra8Unorm,
             clear: ClearColor::TRANSPARENT,
             boundaries: EffectBoundaries::Minimal,
@@ -891,9 +893,10 @@ impl Pipeline {
             format: TextureFormat::Bgra8Unorm,
             samples: SampleCount::X4,
         };
-        compile_frame_traced_with(
+        compile_frame_traced_with_index(
             &mut self.compiler,
             &input,
+            Some(&indexed),
             surface,
             &self.wall,
             &mut self.graph_traces,
@@ -1369,6 +1372,12 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
         file.viewport,
         file.scenario,
     )?;
+    if let Some(worker) = WorkerPoolConfig::new(1)
+        .ok()
+        .and_then(|config| WorkerPool::new(config).ok())
+    {
+        pipeline.compiler.set_reclaimer(std::sync::Arc::new(worker));
+    }
     let dims = TraceDimensions {
         kind: file.scenario.kind(),
         document: DocumentSizeBucket::of(nodes),

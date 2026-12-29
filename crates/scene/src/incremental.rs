@@ -157,7 +157,7 @@ pub struct SceneBuildStats {
     pub nodes: u64,
     /// 다시 평가한 node 수.
     pub rebuilt: u64,
-    /// 자손 변경 때문에 다시 만든 조상 node 수(path copying).
+    /// Ancestors copied along an edit path and descendants projected at a new position.
     pub copied: u64,
     /// z-order만 다시 매긴 node 수.
     pub renumbered: u64,
@@ -285,8 +285,12 @@ struct Pass<'a> {
     /// 조상 → dirty·preview node로 가는 길의 자식.
     dirty_children: FastMap<SceneKey, Vec<SceneKey>>,
     preview: &'a ScenePreview,
+    translated: Option<SceneKey>,
     stats: SceneBuildStats,
 }
+
+mod motion;
+use motion::MotionPath;
 
 /// dirty subtree만 다시 만드는 scene builder(모듈 문서).
 #[derive(Debug)]
@@ -296,6 +300,7 @@ pub struct IncrementalScene {
     revisions: SceneRevisionMap,
     snapshot: SceneSnapshot,
     preview: ScenePreview,
+    motion: Option<MotionPath>,
 }
 
 impl IncrementalScene {
@@ -314,8 +319,9 @@ impl IncrementalScene {
             revisions,
             snapshot: empty,
             preview: ScenePreview::new(),
+            motion: None,
         };
-        let trace = scene.run(document, &SceneDirtySet::new(), true, clock)?;
+        let trace = scene.run(document, &SceneDirtySet::new(), true, None, clock)?;
         Ok((scene, trace))
     }
 
@@ -327,6 +333,51 @@ impl IncrementalScene {
         document: DocumentRevision,
         edits: &[SourceEdit],
         dirty: &SceneDirtySet,
+        clock: &dyn MonotonicClock,
+    ) -> Result<SceneBuildTrace, IncrementalError> {
+        let translated = self.translation_edit(edits);
+        self.apply(document, edits, dirty, translated, clock)
+    }
+
+    // Check the old input before replacing it. A structural edit, changed
+    // clip, or preview still needs the regular scene evaluation.
+    fn translation_edit(&self, edits: &[SourceEdit]) -> Option<SceneKey> {
+        let [SourceEdit::Upsert(key, next)] = edits else {
+            return None;
+        };
+        let SourceKind::Frame(frame) = &next.kind else {
+            return None;
+        };
+        // For a subtree fitting in a single chunk a query would usually
+        // project the whole group. Keep these small moves on the eager path.
+        if !self.preview.is_empty()
+            || next.children.is_empty()
+            || self.built.get(key)?.count <= crate::persistent::WIDTH as u64
+        {
+            return None;
+        }
+        let previous = self.source.get(*key)?;
+        let SourceKind::Frame(old) = &previous.kind else {
+            return None;
+        };
+        if frame.node.transform == old.node.transform
+            || previous.children != next.children
+            || previous.boolean.is_some()
+            || next.boolean.is_some()
+        {
+            return None;
+        }
+        let mut moved = old.clone();
+        moved.node.transform = frame.node.transform;
+        (moved == *frame).then_some(*key)
+    }
+
+    fn apply(
+        &mut self,
+        document: DocumentRevision,
+        edits: &[SourceEdit],
+        dirty: &SceneDirtySet,
+        translated: Option<SceneKey>,
         clock: &dyn MonotonicClock,
     ) -> Result<SceneBuildTrace, IncrementalError> {
         self.source.apply(edits).map_err(IncrementalError::Source)?;
@@ -344,7 +395,7 @@ impl IncrementalScene {
                 SourceEdit::SetRoots(_) => {}
             }
         }
-        self.run(document, &dirty, false, clock)
+        self.run(document, &dirty, false, translated, clock)
     }
 
     /// pointer up 확정: preview를 지우고 확정한 command의 source 편집을 한 build로 반영합니다(XII.3.7).
@@ -361,8 +412,9 @@ impl IncrementalScene {
         for key in self.preview.keys() {
             dirty.insert(key.id(), SceneDirtyKind::Geometry);
         }
+        let translated = self.translation_edit(edits);
         let previous = std::mem::take(&mut self.preview);
-        let result = self.update(document, edits, &dirty, clock);
+        let result = self.apply(document, edits, &dirty, translated, clock);
         if result.is_err() {
             self.preview = previous;
         }
@@ -391,7 +443,7 @@ impl IncrementalScene {
         }
         self.preview = preview;
         let document = self.snapshot.document_revision();
-        self.run(document, &dirty, false, clock)
+        self.run(document, &dirty, false, None, clock)
     }
 
     /// preview를 지운 snapshot을 만듭니다(취소 또는 확정 뒤).
@@ -450,9 +502,12 @@ impl IncrementalScene {
         document: DocumentRevision,
         dirty: &SceneDirtySet,
         full: bool,
+        translated: Option<SceneKey>,
         clock: &dyn MonotonicClock,
     ) -> Result<SceneBuildTrace, IncrementalError> {
         let start_nanos = clock.now_nanos();
+        let last_motion = self.motion.take();
+        let motion = translated.and_then(|key| MotionPath::capture(self, key, dirty));
         let preview = std::mem::take(&mut self.preview);
         let mut ancestors = FastSet::default();
         let mut dirty_children: FastMap<SceneKey, Vec<SceneKey>> = FastMap::default();
@@ -477,6 +532,7 @@ impl IncrementalScene {
             ancestors,
             dirty_children,
             preview: &preview,
+            translated,
             stats: SceneBuildStats {
                 dirty: dirty.counts(),
                 full,
@@ -486,7 +542,8 @@ impl IncrementalScene {
         let result = self.build_roots(&mut pass);
         let stats = pass.stats;
         self.preview = preview;
-        let roots = result?;
+        let mut roots = result?;
+        let motion = motion.and_then(|path| path.finish(self, last_motion, &mut roots));
         let snapshot = self
             .revisions
             .generate(document, roots)
@@ -502,6 +559,7 @@ impl IncrementalScene {
                 },
             })?;
         let mut stats = stats;
+        self.motion = motion;
         stats.nodes = snapshot.node_count();
         let scene_revision = snapshot.scene_revision().0;
         self.snapshot = snapshot;
@@ -524,6 +582,25 @@ impl IncrementalScene {
             self.visit(key, &mut root, &mut builder, false, pass)?;
         }
         Ok(builder.finish(root))
+    }
+
+    fn translated_frame(
+        &mut self,
+        key: SceneKey,
+        scope: &ScopeKey,
+        first_z: u64,
+    ) -> Option<(&mut Built, Arc<SceneNode>)> {
+        let previous = self.built.get_mut(&key)?;
+        if previous.first_z != first_z || previous.scope != *scope {
+            return None;
+        }
+        let [node] = previous.output.as_slice() else {
+            return None;
+        };
+        let input = self.source.get(key)?.kind.node_input()?;
+        let world = input.transform.then(&scope.world).ok()?;
+        let next = node.translated(world)?;
+        Some((previous, next))
     }
 
     /// `key` subtree를 `parent` scope에 쌓습니다.
@@ -593,6 +670,16 @@ impl IncrementalScene {
             return Ok(());
         }
         let force_children = forced || dirty == Some(SceneDirtyKind::Subtree);
+        if pass.translated == Some(key) && !force_children && !pass.ancestors.contains(&key) {
+            if let Some((previous, next)) = self.translated_frame(key, &scope, first_z) {
+                builder.skip(previous.count)?;
+                parent.nodes.push(Arc::clone(&next));
+                previous.output[0] = next;
+                pass.stats.rebuilt += 1;
+                pass.stats.copied += previous.count - 1;
+                return Ok(());
+            }
+        }
         let node: SourceNode = self
             .source
             .get(key)
@@ -654,6 +741,15 @@ impl IncrementalScene {
             }
         }
         let count = builder.next_z() - first_z;
+        // A boolean also reports evaluation failures. It must not disappear
+        // from the accounting when an ancestor moves.
+        if node.boolean.is_none() {
+            if let Some(input) = kind.node_input() {
+                if let Some(built) = parent.nodes.get_mut(start).and_then(Arc::get_mut) {
+                    built.prepare_motion(input.transform);
+                }
+            }
+        }
         if !matches!(kind, SourceKind::Fragment(_)) {
             if evaluated {
                 pass.stats.rebuilt += 1;
@@ -725,19 +821,12 @@ impl IncrementalScene {
         order.dedup();
         let mut frame = builder.begin_frame(parent, &input)?;
         let mut node = SceneNode::clone(&previous_node);
-        // 다음에 셀 자식 위치. 그 앞 깨끗한 자식은 공유로 셉니다. 이전 자식 목록은 iterator 하나로 한 번만 지나갑니다
-        // (ADR-0168 결정 2). 전에는 바뀐 자식마다 목록 처음부터 건너뛰어, 형제 수 × 바뀐 자식 수에 비례했습니다.
+        // The builder emits consecutive z values. Their gaps count every
+        // shared descendant without walking (or projecting) clean siblings.
         let mut next = 0usize;
         let mut tail: Option<usize> = None;
         let mut direct = true;
-        let mut previous_children = previous_node.children();
         for (index, child) in &order {
-            for clean in previous_children.by_ref().take(index - next) {
-                pass.stats.shared += clean.subtree_len();
-                pass.stats.shared_subtrees += 1;
-            }
-            // 다시 만드는 자식 자리입니다(공유로 세지 않음).
-            previous_children.next();
             // 자식 위치·크기는 이전 Frame node의 실제 자식에서 읽습니다. 조상이 z만 다시 매긴 subtree 안 node의 build
             // 기록은 이전 z를 가질 수 있습니다.
             let Some(old) = previous_node.child(*index) else {
@@ -746,7 +835,10 @@ impl IncrementalScene {
                 }));
             };
             let (old_z, old_count) = (old.z().0, old.subtree_len());
-            builder.skip(old_z.saturating_sub(builder.next_z()))?;
+            let shared = old_z.saturating_sub(builder.next_z());
+            pass.stats.shared += shared;
+            pass.stats.shared_subtrees += (index - next) as u64;
+            builder.skip(shared)?;
             self.visit(*child, frame.scope_mut(), builder, false, pass)?;
             let produced = std::mem::take(&mut frame.scope_mut().nodes);
             let same = produced.len() == 1 && builder.next_z() == old_z + old_count;
@@ -768,11 +860,10 @@ impl IncrementalScene {
         pass.stats.copied += 1;
         match tail {
             None => {
-                for clean in previous_children {
-                    pass.stats.shared += clean.subtree_len();
-                    pass.stats.shared_subtrees += 1;
-                }
-                builder.skip((first_z + previous_count).saturating_sub(builder.next_z()))?;
+                let shared = (first_z + previous_count).saturating_sub(builder.next_z());
+                pass.stats.shared += shared;
+                pass.stats.shared_subtrees += (child_count - next) as u64;
+                builder.skip(shared)?;
                 let node = Arc::new(node);
                 parent.nodes.push(Arc::clone(&node));
                 self.built.insert(

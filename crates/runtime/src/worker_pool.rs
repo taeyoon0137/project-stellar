@@ -928,6 +928,13 @@ impl WorkerPool {
     }
 }
 
+impl stellar_renderer_core::pass_compiler::FrameReclaimer for WorkerPool {
+    fn retire(&self, frame: Box<dyn Send>) {
+        // On rejection the returned closure releases the plan here.
+        let _ = self.try_submit(WorkerClass::Gc, move |_| drop(frame));
+    }
+}
+
 impl Drop for WorkerPool {
     fn drop(&mut self) {
         if !self.workers.is_empty() {

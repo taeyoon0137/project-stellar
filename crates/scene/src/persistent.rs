@@ -13,22 +13,63 @@
 //! 해제할 때 그 version만 가진 chunk만 풀고 공유 chunk는 참조만 줄입니다.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const BITS: u32 = 5;
-const WIDTH: usize = 1 << BITS;
+pub(crate) const WIDTH: usize = 1 << BITS;
 const MASK: usize = WIDTH - 1;
 
 enum Chunk<T> {
+    Ready(Data<T>),
+    Deferred(Arc<Deferred<T>>),
+}
+
+enum Data<T> {
     Leaf(Arc<Vec<T>>),
     Branch(Arc<Vec<Chunk<T>>>),
+}
+
+type Project<T> = Arc<dyn Fn(&T) -> T + Send + Sync>;
+
+struct Deferred<T> {
+    source: Chunk<T>,
+    project: Project<T>,
+    result: OnceLock<Data<T>>,
 }
 
 impl<T> Clone for Chunk<T> {
     fn clone(&self) -> Chunk<T> {
         match self {
-            Chunk::Leaf(leaf) => Chunk::Leaf(Arc::clone(leaf)),
-            Chunk::Branch(branch) => Chunk::Branch(Arc::clone(branch)),
+            Chunk::Ready(Data::Leaf(leaf)) => Chunk::Ready(Data::Leaf(Arc::clone(leaf))),
+            Chunk::Ready(Data::Branch(branch)) => Chunk::Ready(Data::Branch(Arc::clone(branch))),
+            Chunk::Deferred(deferred) => Chunk::Deferred(Arc::clone(deferred)),
+        }
+    }
+}
+
+impl<T> Chunk<T> {
+    fn project(&self, project: &Project<T>) -> Self {
+        Chunk::Deferred(Arc::new(Deferred {
+            source: self.clone(),
+            project: Arc::clone(project),
+            result: OnceLock::new(),
+        }))
+    }
+
+    fn read(&self) -> &Data<T> {
+        match self {
+            Chunk::Ready(data) => data,
+            Chunk::Deferred(deferred) => deferred.result.get_or_init(|| {
+                let project = &deferred.project;
+                match deferred.source.read() {
+                    Data::Leaf(items) => {
+                        Data::Leaf(Arc::new(items.iter().map(&**project).collect()))
+                    }
+                    Data::Branch(parts) => Data::Branch(Arc::new(
+                        parts.iter().map(|part| part.project(project)).collect(),
+                    )),
+                }
+            }),
         }
     }
 }
@@ -68,6 +109,17 @@ impl<T> PersistentVec<T> {
         }
     }
 
+    /// Map an immutable list a chunk at a time. A point query need not place
+    /// every sibling just to reach one child of a moved container.
+    pub(crate) fn projected(&self, project: impl Fn(&T) -> T + Send + Sync + 'static) -> Self {
+        let project: Project<T> = Arc::new(project);
+        Self {
+            len: self.len,
+            shift: self.shift,
+            root: self.root.as_ref().map(|chunk| chunk.project(&project)),
+        }
+    }
+
     /// 원소 수.
     pub const fn len(&self) -> usize {
         self.len
@@ -86,12 +138,12 @@ impl<T> PersistentVec<T> {
         let mut chunk = self.root.as_ref()?;
         let mut shift = self.shift;
         loop {
-            match chunk {
-                Chunk::Branch(branch) => {
+            match chunk.read() {
+                Data::Branch(branch) => {
                     chunk = branch.get((index >> shift) & MASK)?;
                     shift = shift.checked_sub(BITS)?;
                 }
-                Chunk::Leaf(leaf) => return leaf.get(index & MASK),
+                Data::Leaf(leaf) => return leaf.get(index & MASK),
             }
         }
     }
@@ -108,10 +160,10 @@ impl<T> PersistentVec<T> {
             leaf: &[],
             pos: 0,
         };
-        match &self.root {
+        match self.root.as_ref().map(Chunk::read) {
             None => {}
-            Some(Chunk::Leaf(leaf)) => iter.leaf = leaf.as_slice(),
-            Some(Chunk::Branch(branch)) => iter.stack.push((branch.as_slice(), 0)),
+            Some(Data::Leaf(leaf)) => iter.leaf = leaf.as_slice(),
+            Some(Data::Branch(branch)) => iter.stack.push((branch.as_slice(), 0)),
         }
         iter
     }
@@ -119,9 +171,9 @@ impl<T> PersistentVec<T> {
     /// 두 vector가 공유하는 leaf chunk 수(같은 위치의 같은 `Arc`). 구조 공유 진단용입니다.
     pub fn shared_leaf_chunks(&self, other: &PersistentVec<T>) -> usize {
         fn walk<T>(a: &Chunk<T>, b: &Chunk<T>) -> usize {
-            match (a, b) {
-                (Chunk::Leaf(x), Chunk::Leaf(y)) => usize::from(Arc::ptr_eq(x, y)),
-                (Chunk::Branch(x), Chunk::Branch(y)) => {
+            match (a.read(), b.read()) {
+                (Data::Leaf(x), Data::Leaf(y)) => usize::from(Arc::ptr_eq(x, y)),
+                (Data::Branch(x), Data::Branch(y)) => {
                     if Arc::ptr_eq(x, y) {
                         x.iter().map(leaf_count).sum()
                     } else {
@@ -132,9 +184,9 @@ impl<T> PersistentVec<T> {
             }
         }
         fn leaf_count<T>(chunk: &Chunk<T>) -> usize {
-            match chunk {
-                Chunk::Leaf(_) => 1,
-                Chunk::Branch(branch) => branch.iter().map(leaf_count).sum(),
+            match chunk.read() {
+                Data::Leaf(_) => 1,
+                Data::Branch(branch) => branch.iter().map(leaf_count).sum(),
             }
         }
         match (&self.root, &other.root) {
@@ -147,16 +199,19 @@ impl<T> PersistentVec<T> {
     /// version을 비교하면 바뀐 경로의 leaf 원소만 봅니다. 길이나 높이가 다르면 모든 원소를 넘깁니다.
     pub fn for_each_unshared<'s>(&'s self, old: &PersistentVec<T>, mut f: impl FnMut(&'s T)) {
         fn all<'c, T>(chunk: &'c Chunk<T>, f: &mut impl FnMut(&'c T)) {
-            match chunk {
-                Chunk::Leaf(leaf) => leaf.iter().for_each(f),
-                Chunk::Branch(branch) => branch.iter().for_each(|c| all(c, f)),
+            match chunk.read() {
+                Data::Leaf(leaf) => leaf.iter().for_each(f),
+                Data::Branch(branch) => branch.iter().for_each(|c| all(c, f)),
             }
         }
         fn walk<'c, T>(new: &'c Chunk<T>, old: &Chunk<T>, f: &mut impl FnMut(&'c T)) {
-            match (new, old) {
-                (Chunk::Leaf(a), Chunk::Leaf(b)) if Arc::ptr_eq(a, b) => {}
-                (Chunk::Branch(a), Chunk::Branch(b)) if Arc::ptr_eq(a, b) => {}
-                (Chunk::Branch(a), Chunk::Branch(b)) if a.len() == b.len() => {
+            if matches!((new, old), (Chunk::Deferred(a), Chunk::Deferred(b)) if Arc::ptr_eq(a, b)) {
+                return;
+            }
+            match (new.read(), old.read()) {
+                (Data::Leaf(a), Data::Leaf(b)) if Arc::ptr_eq(a, b) => {}
+                (Data::Branch(a), Data::Branch(b)) if Arc::ptr_eq(a, b) => {}
+                (Data::Branch(a), Data::Branch(b)) if a.len() == b.len() => {
                     for (x, y) in a.iter().zip(b.iter()) {
                         walk(x, y, f);
                     }
@@ -185,18 +240,39 @@ impl<T> PersistentVec<T> {
     /// 진단에 씁니다.
     pub fn release_unique(self, out: &mut Vec<T>) -> usize {
         let mut released = 0usize;
-        let mut stack: Vec<Chunk<T>> = self.root.into_iter().collect();
-        while let Some(chunk) = stack.pop() {
+        // Most lists fit in one leaf. Reuse branch storage for pending
+        // chunks instead of allocating a stack for each small list.
+        let mut first = self.root;
+        let mut stack = Vec::new();
+        while let Some(chunk) = first.take().or_else(|| stack.pop()) {
             released += 1;
-            match chunk {
-                Chunk::Leaf(leaf) => {
+            let data = match chunk {
+                Chunk::Ready(data) => data,
+                Chunk::Deferred(deferred) => {
+                    let Some(deferred) = Arc::into_inner(deferred) else {
+                        continue;
+                    };
+                    // The source belongs to the old list. Only detach items
+                    // materialized in this projection, never compute them in Drop.
+                    let Some(data) = deferred.result.into_inner() else {
+                        continue;
+                    };
+                    data
+                }
+            };
+            match data {
+                Data::Leaf(leaf) => {
                     if let Some(items) = Arc::into_inner(leaf) {
                         out.extend(items);
                     }
                 }
-                Chunk::Branch(branch) => {
+                Data::Branch(branch) => {
                     if let Some(chunks) = Arc::into_inner(branch) {
-                        stack.extend(chunks);
+                        if stack.is_empty() {
+                            stack = chunks;
+                        } else {
+                            stack.extend(chunks);
+                        }
                     }
                 }
             }
@@ -212,15 +288,22 @@ impl<T: Clone> PersistentVec<T> {
         if len == 0 {
             return PersistentVec::new();
         }
+        if len <= WIDTH {
+            return PersistentVec {
+                len,
+                shift: 0,
+                root: Some(Chunk::Ready(Data::Leaf(Arc::new(items)))),
+            };
+        }
         let mut level: Vec<Chunk<T>> = items
             .chunks(WIDTH)
-            .map(|chunk| Chunk::Leaf(Arc::new(chunk.to_vec())))
+            .map(|chunk| Chunk::Ready(Data::Leaf(Arc::new(chunk.to_vec()))))
             .collect();
         let mut shift = 0;
         while level.len() > 1 {
             level = level
                 .chunks(WIDTH)
-                .map(|chunk| Chunk::Branch(Arc::new(chunk.to_vec())))
+                .map(|chunk| Chunk::Ready(Data::Branch(Arc::new(chunk.to_vec()))))
                 .collect();
             shift += BITS;
         }
@@ -244,18 +327,18 @@ impl<T: Clone> PersistentVec<T> {
             index: usize,
             value: T,
         ) -> Option<Chunk<T>> {
-            match chunk {
-                Chunk::Leaf(leaf) => {
+            match chunk.read() {
+                Data::Leaf(leaf) => {
                     let mut items: Vec<T> = leaf.to_vec();
                     *items.get_mut(index & MASK)? = value;
-                    Some(Chunk::Leaf(Arc::new(items)))
+                    Some(Chunk::Ready(Data::Leaf(Arc::new(items))))
                 }
-                Chunk::Branch(branch) => {
+                Data::Branch(branch) => {
                     let slot = (index >> shift) & MASK;
                     let child = replace(branch.get(slot)?, shift.checked_sub(BITS)?, index, value)?;
                     let mut chunks: Vec<Chunk<T>> = branch.to_vec();
                     *chunks.get_mut(slot)? = child;
-                    Some(Chunk::Branch(Arc::new(chunks)))
+                    Some(Chunk::Ready(Data::Branch(Arc::new(chunks))))
                 }
             }
         }
@@ -318,12 +401,12 @@ impl<'a, T> Iterator for Iter<'a, T> {
                 }
                 Some(chunk) => {
                     *next += 1;
-                    match chunk {
-                        Chunk::Leaf(leaf) => {
+                    match chunk.read() {
+                        Data::Leaf(leaf) => {
                             self.leaf = leaf.as_slice();
                             self.pos = 0;
                         }
-                        Chunk::Branch(child) => self.stack.push((child.as_slice(), 0)),
+                        Data::Branch(child) => self.stack.push((child.as_slice(), 0)),
                     }
                 }
             }

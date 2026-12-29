@@ -39,6 +39,9 @@ use crate::geometry::{FillRule, PathGeometry};
 use crate::persistent::PersistentVec;
 use crate::stack::{ClipStackRef, PaintStackRef};
 
+mod translation;
+use translation::Motion;
+
 /// scene 값 생성 오류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneValueError {
@@ -603,6 +606,7 @@ pub struct SceneNode {
     z: ZOrder,
     hit: HitTestMeta,
     children: PersistentVec<Arc<SceneNode>>,
+    motion: Motion,
     subtree_len: u64,
     last_z: ZOrder,
 }
@@ -661,6 +665,7 @@ impl SceneNode {
             z: spec.z,
             hit: spec.hit,
             children,
+            motion: Motion::Disabled,
             subtree_len,
             last_z,
         }
@@ -718,6 +723,7 @@ impl SceneNode {
             .subtree_len
             .saturating_sub(old.subtree_len)
             .saturating_add(child.subtree_len);
+        let motion = self.motion.with_replacement(&child.motion);
         let children = self
             .children
             .set(index, child)
@@ -725,6 +731,7 @@ impl SceneNode {
         // 자식 목록 복제는 root 참조만 늘리는 O(1)이고, 바로 새 목록으로 바꿉니다.
         let mut node = self.clone();
         node.children = children;
+        node.motion = motion;
         node.subtree_len = subtree_len;
         node.last_z = last_z;
         Ok(node)
@@ -762,6 +769,14 @@ impl SceneNode {
     /// 원본 document node의 StableId.
     pub const fn source(&self) -> StableId {
         self.source
+    }
+
+    /// True if this node contributes paint of its own, independently of its children.
+    pub fn draws_content(&self) -> bool {
+        match &self.content {
+            SceneContent::Text(_) | SceneContent::Image(_) => true,
+            SceneContent::Rect(_) | SceneContent::Path(_) => !self.paint.get().paints_nothing(),
+        }
     }
 
     /// 그리는 내용.
@@ -850,12 +865,18 @@ impl Drop for SceneNode {
     /// 목록 chunk도 참조만 줄입니다(`detach_children`). `Arc::into_inner`는 동시에 해제하는
     /// thread 중 정확히 하나에게만 node와 chunk를 넘깁니다.
     fn drop(&mut self) {
-        if self.children.is_empty() {
+        // A single generation of leaves cannot recurse into a deeper
+        // tree. Drop those Arcs in their own chunks without moving every
+        // node into and back out of the explicit work list.
+        if self.subtree_len == self.children.len() as u64 + 1 {
             return;
         }
         let mut pending = Vec::new();
         detach_children(&mut self.children, &mut pending);
         while let Some(child) = pending.pop() {
+            if child.subtree_len == child.children.len() as u64 + 1 {
+                continue;
+            }
             if let Some(mut node) = Arc::into_inner(child) {
                 detach_children(&mut node.children, &mut pending);
             }
