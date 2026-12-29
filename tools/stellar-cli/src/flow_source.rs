@@ -83,9 +83,17 @@ fn detail(library: &Library, id: StableId) -> Result<J, CliError> {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
-    let usage = || {
-        CliError::usage("flow-source list <project> | show <project> <id> | compare <project> <id> <scenario> [visit] | notice <project> <caller> <hash> <call> <outcome> <text> | put <project> <source> [expected-hash]")
-    };
+    const USAGE: &str = "flow-source list <project> | show <project> <id> | compare <project> <id> <scenario> [visit] | edit-visit <project> <flow> <scenario> <visit> <revision> <action-name|branch-notice> <text> | notice <project> <caller> <hash> <call> <outcome> <text> | put <project> <source> [expected-hash]";
+    let usage = || CliError::usage(USAGE);
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        return Ok(Success {
+            result: J::object(vec![
+                ("usage", J::string(USAGE)),
+                ("edit", J::string("Compare a visit first. Choose one of edit.scopes and pass edit.revision. Reuse undo_args for undo and redo.")),
+            ]),
+            diagnostics: Vec::new(),
+        });
+    }
     let [action, project, rest @ ..] = args else {
         return Err(usage());
     };
@@ -125,6 +133,40 @@ pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
             let comparison = flow_source::trace::compare(&library, id, scenario, visit)
                 .map_err(|e| operation_error(&e.into()))?;
             J::from(&comparison)
+        }
+        ("edit-visit", [flow, scenario, visit, revision, scope, text]) => {
+            let edit = flow_source::VisitEdit {
+                flow: flow
+                    .parse()
+                    .map_err(|_| CliError::usage("Expected a Flow StableId"))?,
+                scenario: scenario
+                    .parse()
+                    .map_err(|_| CliError::usage("Expected a Scenario StableId"))?,
+                visit: visit
+                    .parse()
+                    .map_err(|_| CliError::usage("Expected a zero-based visit number"))?,
+                revision: revision.clone(),
+                scope: scope.clone(),
+                text: text.clone(),
+            };
+            let (entry, undo) =
+                flow_source::edit_visit(root, edit).map_err(|e| operation_error(&e))?;
+            let mut fields = summary(&entry);
+            fields.push((
+                "undo_args",
+                J::Array(vec![
+                    J::string("flow-source"),
+                    J::string("edit-visit"),
+                    J::string(project),
+                    views::id(undo.flow),
+                    views::id(undo.scenario),
+                    J::string(undo.visit.to_string()),
+                    J::string(undo.revision),
+                    J::string(undo.scope),
+                    J::string(undo.text),
+                ]),
+            ));
+            J::object(fields)
         }
         ("notice", [caller, hash, call, outcome, text]) => {
             let edit = flow_source::NoticeEdit {

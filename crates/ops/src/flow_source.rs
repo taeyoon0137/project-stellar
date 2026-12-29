@@ -219,13 +219,94 @@ pub fn edit_notice(root: &Path, edit: NoticeEdit) -> Result<(Library, NoticeEdit
     Ok((library, inverse))
 }
 
-/// Write one Flow under the project lock if its saved hash still matches.
-fn change_one<T>(
+/// A visit is editable only against the exact route that was inspected.
+pub struct VisitEdit {
+    /// Scenario owner.
+    pub flow: StableId,
+    /// Selected Scenario.
+    pub scenario: StableId,
+    /// Zero-based visible visit.
+    pub visit: usize,
+    /// Revision from the comparison, including every participating Flow.
+    pub revision: String,
+    /// Explicit shared or branch property.
+    pub scope: String,
+    /// Replacement text.
+    pub text: String,
+}
+
+impl VisitEdit {
+    fn resolve(&self, library: &Library) -> Result<(Y, String), Error> {
+        let result = trace::compare(library, self.flow, self.scenario, Some(self.visit))?;
+        let edit = result.get("edit").ok_or(Error::Changed)?;
+        let revision = edit
+            .get("revision")
+            .and_then(Y::as_scalar)
+            .ok_or(Error::Changed)?;
+        let scopes = edit
+            .get("scopes")
+            .and_then(Y::as_sequence)
+            .ok_or(Error::Changed)?;
+        if !scopes.iter().any(|s| s.as_scalar() == Some(&self.scope)) {
+            return Err(Error::Invalid(
+                "Select an available edit scope from the visit comparison".into(),
+            ));
+        }
+        let row = result
+            .get("actual")
+            .and_then(Y::as_sequence)
+            .and_then(|rows| rows.first())
+            .ok_or(Error::Changed)?;
+        Ok((row.clone(), revision.to_owned()))
+    }
+}
+
+/// Apply one selected property and return a revision-bound inverse for undo or redo.
+pub fn edit_visit(root: &Path, edit: VisitEdit) -> Result<(Source, VisitEdit), Error> {
+    with_library(root, |root, library| {
+        let (row, revision) = edit.resolve(&library)?;
+        if revision != edit.revision {
+            return Err(Error::Changed);
+        }
+        let property = |key| row.get(key).and_then(Y::as_scalar).ok_or(Error::Changed);
+        let id = |key| {
+            property(key)?
+                .parse::<StableId>()
+                .map_err(|_| Error::Changed)
+        };
+        let owner = id("flow")?;
+        let saved = library.get(&owner).ok_or(Error::Changed)?;
+        let mut flow = saved.flow.clone();
+        let text = match edit.scope.as_str() {
+            "action-name" => flow.replace_action_name(id("action")?, &edit.text)?,
+            "branch-notice" => {
+                flow.replace_notice(id("call")?, property("outcome")?, &edit.text)?
+            }
+            _ => return Err(Error::Invalid("Unknown edit scope".into())),
+        };
+        let change = FlowEdit {
+            flow,
+            expected: Some(saved.hash),
+        };
+        let (mut planned, changes) = batch::plan(root, library, vec![change], &[], None)?;
+        let (_, revision) = edit.resolve(&planned)?;
+        let source = planned.remove(&owner).ok_or(Error::Changed)?;
+        batch::write(root, Vec::new(), changes).map_err(batch::commit_error)?;
+        Ok((
+            source,
+            VisitEdit {
+                text,
+                revision,
+                ..edit
+            },
+        ))
+    })
+}
+
+fn with_library<T>(
     root: &Path,
-    id: StableId,
-    expected: Option<ContentHash>,
-    edit: impl FnOnce(Option<&Source>) -> Result<(model::Flow, T), Error>,
-) -> Result<(Library, T), Error> {
+    operation: impl FnOnce(&Path, Library) -> Result<T, Error>,
+) -> Result<T, Error> {
     let root = root.canonicalize().map_err(|e| Error::Io(e.kind()))?;
     let project_id_before = project_id(&root)?;
     let lock_dir = default_lock_dir().map_err(ApplyError::Lock)?;
@@ -236,15 +317,27 @@ fn change_one<T>(
         return Err(Error::Changed);
     }
     let library = model::read(&root)?;
-    let old = library.get(&id);
-    if old.map(|source| source.hash) != expected {
-        return Err(Error::Changed);
-    }
-    let (flow, result) = edit(old)?;
-    let edits = vec![FlowEdit { flow, expected }];
-    let (library, changes) = batch::plan(&root, library, edits, &[], None)?;
-    batch::write(&root, Vec::new(), changes).map_err(batch::commit_error)?;
-    Ok((library, result))
+    operation(&root, library)
+}
+
+/// Write one Flow under the project lock if its saved hash still matches.
+fn change_one<T>(
+    root: &Path,
+    id: StableId,
+    expected: Option<ContentHash>,
+    edit: impl FnOnce(Option<&Source>) -> Result<(model::Flow, T), Error>,
+) -> Result<(Library, T), Error> {
+    with_library(root, |root, library| {
+        let old = library.get(&id);
+        if old.map(|source| source.hash) != expected {
+            return Err(Error::Changed);
+        }
+        let (flow, result) = edit(old)?;
+        let edits = vec![FlowEdit { flow, expected }];
+        let (library, changes) = batch::plan(root, library, edits, &[], None)?;
+        batch::write(root, Vec::new(), changes).map_err(batch::commit_error)?;
+        Ok((library, result))
+    })
 }
 
 #[cfg(test)]

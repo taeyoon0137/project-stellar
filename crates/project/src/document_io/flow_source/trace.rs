@@ -696,6 +696,25 @@ pub fn compare(
     }
     if let Some(i) = visit {
         output.push((scalar("visit"), scalar(i)));
+        if let Some(row) = trace.actual.get(i).filter(|_| problem.is_none()) {
+            // The same visit number can resolve to a different call after
+            // an edit in any of the Flows used to reach it.
+            let mut key = format!("{flow}/{scenario}/{i}");
+            for id in &trace.sources {
+                key.push_str(&format!("/{id}/{}", library[id].hash));
+            }
+            let mut scopes = vec![scalar("action-name")];
+            if row.get("call").is_some() && row.get("notice").is_some() {
+                scopes.push(scalar("branch-notice"));
+            }
+            output.push((
+                scalar("edit"),
+                object([
+                    ("revision", scalar(ContentHash::compute(key.as_bytes()))),
+                    ("scopes", Y::Sequence(scopes)),
+                ]),
+            ));
+        }
     }
     if let Some(issue) = problem {
         output.push((scalar("problem"), scalar(issue)));
