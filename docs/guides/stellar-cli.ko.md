@@ -301,7 +301,9 @@ stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd
 - 주소를 제출한 뒤 같은 실행에서 수정하려면 호출된 Flow의 두 주소 방문 사이에 `{complete: submitted, value: original}`을 넣습니다. 호출 단계에 `outcome: submitted`와 `value: corrected`를 적습니다. `submitted`를 완료로 선언하고 호출의 `on`에 처리기를 둡니다. 중간 완료는 마지막 단계에 올 수 없습니다.
 - 인계할 때 원래 호출자는 먼저 이전 Flow의 완료를 받습니다. 후속 Flow를 열린 채로 두려면 `handoff` 단계에서 `outcome`을 생략합니다. 후속 완료를 전달하려면 그 단계에 `outcome: verified`와 `forward: verified`를 적고 원래 호출에 같은 이름의 처리기를 둡니다.
 - 호출에서 처리하지 않은 실패는 코드와 선택 사항인 문자열 `value`를 유지해 위로 전달합니다(`propagation`). 인계 뒤에는 공통 부모가 원래 호출의 처리기를 확인합니다. 일치하는 처리기가 없으면 그 부모에서 멈춥니다(`stopped`).
-- 방문 번호는 0부터 시작하며 표시할 줄만 좁힙니다. `sources`에는 경로에 있는 모든 Flow의 파일과 해시가 나옵니다.
+- 방문 번호는 0부터 셉니다. 번호를 주면 `expected`와 `actual`에서 해당 방문만 표시합니다. 판정과 `branches`는 선택한 경로 전체를 기준으로 합니다. `branches`에는 실제로 적용한 처리기만 순서대로 나옵니다. `sources`에는 경로에 있는 각 Flow의 파일과 해시가 나옵니다.
+- 실제 방문을 지정하면 `selection.properties`에서 해당 Flow의 속성별 원본 위치를 찾을 수 있습니다. 가입 양식 → 인증 → 가입 양식 경로에서 방문 `2`의 `notice`는 취소라면 `/calls/0/on/cancelled/notice`, 만료라면 `/calls/0/on/expired/notice`를 가리킵니다. 첫 방문에 안내가 없으면 이 키도 없습니다.
+- `entered_by`는 현재 실행을 시작한 호출 또는 인계이고 `returned_from`은 복귀 처리기를 고른 원래 호출입니다. `call_execution`으로 같은 호출의 재시도를 구별합니다. `selection.state`에는 그 방문까지 관찰한 이름별 마지막 상태와 원본 위치가 Flow별로 나옵니다. 숨은 단계도 포함합니다.
 - `show`의 `issues`에는 `missing-action`, `missing-call`, `missing-route`, `missing-target`도 나옵니다. `source_field`에 JSON 포인터로 위치를 적습니다.
 
 #### Flow 원본 호환성
@@ -552,7 +554,7 @@ Flow를 스테이징하려면 `units`에 있는 원본 단위를 고릅니다. F
 
 - `flow`가 없으면 `flows`에 Flow별 ID, 이름, 파일, 해시가 나옵니다. 다음 페이지는 `next_cursor`를 `cursor`로 전달합니다. 목록의 Flow가 바뀌면 첫 페이지부터 다시 읽습니다.
 - `flow`를 주면 원본 전체를 `source`에 더합니다.
-- `flow`와 `scenario`를 주면 CLI와 같은 [비교 결과](#flow-compare "Scenario와 실제 경로 비교")가 나옵니다. `visit`는 표시할 줄만 좁힙니다.
+- `flow`와 `scenario`를 주면 CLI와 같은 [비교 결과](#flow-compare "Scenario와 실제 경로 비교")가 나옵니다. `visit`를 지정하면 해당 방문과 속성별 원본 위치를 확인할 수 있습니다.
 - 같은 방문을 다시 물을 때는 첫 비교 결과의 `sources`를 `expected_sources`로 전달합니다. 그 뒤 비교에 쓰인 Flow가 하나라도 바뀌었으면 `stale`을 돌려주고 해당 Flow의 ID를 `changed`에 적습니다. 방문 번호가 다른 단계를 가리킬 수 있으므로 `expected_sources` 없이 다시 비교합니다.
 - 원본이나 비교 결과가 384 KiB를 넘으면 `too-large`를 돌려줍니다. 이때는 CLI로 읽습니다.
 
