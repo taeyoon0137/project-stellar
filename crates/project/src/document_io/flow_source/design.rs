@@ -5,12 +5,12 @@ use super::{
 };
 use std::collections::BTreeSet;
 
-/// A saved design record that points at nothing in the current library.
+/// A reference or outcome declaration that needs repair.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BrokenReference {
     /// JSON pointer to the field in the Flow that holds the reference.
     pub pointer: String,
-    /// `missing-action`, `missing-call`, `missing-route` or `missing-target`.
+    /// The missing reference kind or `invalid-direct-outcome`.
     pub code: &'static str,
     /// Referenced text, normally a StableId.
     pub reference: String,
@@ -20,12 +20,18 @@ fn items<'a>(source: &'a Y, key: &str) -> &'a [Y] {
     source.get(key).and_then(Y::as_sequence).unwrap_or_default()
 }
 
-/// Successors named by any saved route.
+/// A contract can name successors before any route uses them. Without
+/// a declaration, older sources describe successors in the routes alone.
 pub(super) fn handoffs(source: &Y) -> impl Iterator<Item = StableId> + '_ {
-    items(source, "routes")
+    items(source, "handoffs")
         .iter()
-        .flat_map(|route| items(route, "steps"))
-        .filter_map(|step| identity(step, "handoff").ok())
+        .filter_map(|target| target.as_scalar()?.parse().ok())
+        .chain(
+            items(source, "routes")
+                .iter()
+                .flat_map(|route| items(route, "steps"))
+                .filter_map(|step| identity(step, "handoff").ok()),
+        )
 }
 
 impl Flow {
@@ -103,6 +109,29 @@ impl Flow {
                 &routes,
             );
         }
+        for (i, target) in items(source, "handoffs").iter().enumerate() {
+            let Some(id) = target.as_scalar() else {
+                continue;
+            };
+            if !id.parse().is_ok_and(|id| flows.contains(&id)) {
+                broken.push(BrokenReference {
+                    pointer: format!("/handoffs/{i}"),
+                    code: "missing-target",
+                    reference: id.to_owned(),
+                });
+            }
+        }
+        if source
+            .get("outcomes")
+            .and_then(|map| map.get("crash"))
+            .is_some()
+        {
+            broken.push(BrokenReference {
+                pointer: "/outcomes/crash".into(),
+                code: "invalid-direct-outcome",
+                reference: "crash".into(),
+            });
+        }
         broken
     }
 }
@@ -150,6 +179,32 @@ fn route_choice(value: &Y, mut keys: Vec<&str>) -> Result<(), Error> {
     fields(value, &keys)
 }
 
+fn action(item: &Y) -> Result<(), Error> {
+    let mut keys = vec!["id", "name", "kind"];
+    nonempty(item, "name")?;
+    let interactions: &[&str] = match text(field(item, "kind")?)? {
+        "view" => &["screen", "sheet", "dialog"],
+        "system" => &["network", "local", "external"],
+        _ => return Err(invalid("Expected a view or system Action")),
+    };
+    if let Some(interaction) = item.get("interaction") {
+        if !interactions.contains(&text(interaction)?) {
+            return Err(invalid("Interaction does not match the Action kind"));
+        }
+        keys.push("interaction");
+    }
+    if item.get("changes").is_some() {
+        for (name, state) in mapping(item, "changes")? {
+            if text(name)?.trim().is_empty() {
+                return Err(invalid("A state change needs a name"));
+            }
+            text(state)?;
+        }
+        keys.push("changes");
+    }
+    fields(item, &keys)
+}
+
 pub(super) fn validate(source: &Y, ids: &mut BTreeSet<StableId>) -> Result<Vec<StableId>, Error> {
     let mut owned = Vec::new();
     if source.get("inputs").is_some() {
@@ -157,7 +212,24 @@ pub(super) fn validate(source: &Y, ids: &mut BTreeSet<StableId>) -> Result<Vec<S
             if text(name)?.trim().is_empty() {
                 return Err(invalid("Input names cannot be empty"));
             }
-            text(description)?;
+            if description.as_mapping().is_some() {
+                fields(description, &["type", "description"])?;
+                nonempty(description, "type")?;
+                text(field(description, "description")?)?;
+            } else {
+                text(description)?;
+            }
+        }
+    }
+    let mut allowed = BTreeSet::new();
+    if source.get("handoffs").is_some() {
+        for target in sequence(source, "handoffs")? {
+            let id: StableId = text(target)?
+                .parse()
+                .map_err(|_| invalid("Invalid handoff ID"))?;
+            if id == StableId::NIL || !allowed.insert(id) {
+                return Err(invalid("Handoff IDs must be distinct and non-nil"));
+            }
         }
     }
     for section in ["actions", "routes", "scenarios"] {
@@ -171,17 +243,17 @@ pub(super) fn validate(source: &Y, ids: &mut BTreeSet<StableId>) -> Result<Vec<S
             }
             owned.push(id);
             match section {
-                "actions" => {
-                    fields(item, &["id", "name", "kind"])?;
-                    nonempty(item, "name")?;
-                    if !matches!(nonempty(item, "kind")?.as_str(), "view" | "system") {
-                        return Err(invalid("Expected a view or system Action"));
-                    }
-                }
+                "actions" => action(item)?,
                 "routes" => {
                     fields(item, &["id", "steps"])?;
                     for item in sequence(item, "steps")? {
                         step(item, false)?;
+                        if item.get("handoff").is_some()
+                            && source.get("handoffs").is_some()
+                            && !allowed.contains(&identity(item, "handoff")?)
+                        {
+                            return Err(invalid("Route hands off to a Flow outside its contract"));
+                        }
                     }
                 }
                 _ => {

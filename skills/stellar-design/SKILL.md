@@ -35,6 +35,8 @@ A Flow describes one task without needing a screen. Its Actions are the places a
 
 In MCP, `document.flow_handoff` returns the same data. Call it without arguments for the list, with `flow` for the source, and with `flow` and `scenario` for the comparison. A session attached to the app does not have this tool.
 
+For verification, distinguish a direct expiry from cancellation, a crash or a failure passed up by a child. Preserve any declared input and result types. Read `handoffs` for allowed successors and `handoff` for the selected route. Look in `events` for the hidden check’s `changes`.
+
 Report the Flow, the call, the outcome and the file with its hash. Keep these apart: a value that is absent, a value left empty because nobody decided it, and a link that cannot be found.
 
 ## Read a screen

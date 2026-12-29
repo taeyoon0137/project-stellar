@@ -211,6 +211,49 @@ stellar flow-source show . 0195c530-3acd-7bc1-8414-c213f61cb952
 - [에이전트용 디자인 안내](../../skills/stellar-design/SKILL.ko.md "경로를 읽고 Scenario를 비교하며 디자인을 안전하게 바꾸는 방법")가 이 순서를 설명합니다. headless와 앱에 연결된 MCP 세션은 `initialize` 결과의 `instructions`로 같은 안내를 받습니다. 이 안내는 권한을 주지 않습니다.
 - 다른 에이전트 도구에 안내를 주려면 macOS 앱에서 `Stellar → Agent Design Guide…`를 열고 `~/.claude/skills`나 `~/.agents/skills`를 고릅니다. 앱은 자신이 설치했고 아무도 고치지 않은 사본만 설치·갱신·제거합니다. 이전 사본은 휴지통으로 옮깁니다.
 
+<a id="flow-contract"></a>
+
+#### 인증 과정과 인계 대상 기록하기
+
+위의 가입 Flow는 PASS를 호출합니다. PASS는 시트를 보여 준 뒤 별도 화면 없이 응답을 확인합니다. 인증 결과를 가입 Flow에 돌려주고, 같은 부모 아래에서 확인증 Flow를 시작할 수 있습니다. 아래 내용을 프로젝트의 상위 폴더에 `pass.yaml`로 저장하고 프로젝트에서 `stellar flow-source put . ../pass.yaml`을 실행합니다.
+
+```yaml
+format: stellar-flow
+schema_version: "1"
+id: 0195c530-3acd-7bc1-8414-c213f61cb951
+name: PASS
+feature: account
+entry: 0195c530-3acd-7bc1-8414-c213f61cb971
+inputs:
+  purpose: {type: Purpose, description: 인증 목적}
+outcomes:
+  verified: {kind: completion, type: Confirmation}
+  expired: {kind: failure, type: Expiry}
+handoffs: [0195c530-3acd-7bc1-8414-c213f61cb975]
+calls: []
+actions:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb971
+    name: 인증 요청
+    kind: view
+    interaction: sheet
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb972
+    name: 응답 확인
+    kind: system
+    interaction: network
+    changes: {verification: checked}
+routes:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb973
+    steps:
+      - {action: 0195c530-3acd-7bc1-8414-c213f61cb971}
+      - {action: 0195c530-3acd-7bc1-8414-c213f61cb972}
+      - {handoff: 0195c530-3acd-7bc1-8414-c213f61cb975}
+```
+
+- `type`에 사용자가 제공하거나 받는 값의 형식을 짧은 이름으로 적습니다. 같은 실패 코드에 형식을 명시하면 Flow마다 같은 이름을 써야 합니다. 기존 `inputs`의 설명문과 `outcomes`의 `completion` 또는 `failure` 단일 값도 계속 읽습니다.
+- 이 예에서 직접 실패는 `expired`뿐입니다. `cancelled`, `crash`와 중첩 호출에서 전파된 실패는 호출자의 `on`에서 처리합니다. 기존 원본에서 직접 선언한 `crash`는 읽을 수 있습니다. 저장하기 전에 `outcomes`에서 제거합니다.
+- 선택 항목인 `interaction`에는 View Action이면 `screen`, `sheet`, `dialog`, System Action이면 `network`, `local`, `external`을 씁니다. `changes`에는 동작 후의 상태를 이름별로 적을 수 있습니다. 경로 비교는 확인 단계를 `events`에만 기록합니다. 실제로 실행하거나 보이는 방문을 추가하지 않습니다.
+- `handoffs`에는 인계할 수 있는 후속 Flow의 ID를 적습니다. 빈 목록은 인계를 허용하지 않습니다. 생략하면 경로에 적힌 대상만 사용합니다. 경로의 마지막 `handoff` 단계에서 대상을 정합니다. 확인증 Flow를 만들기 전에는 `show`가 두 참조 위치에 `missing-target`을 표시합니다. PASS의 결과는 계속 원래 호출자가 받습니다.
+
 <a id="flow-notice"></a>
 
 #### 안내 문구 하나 고치기
