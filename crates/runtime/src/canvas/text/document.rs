@@ -165,7 +165,15 @@ impl DocumentText {
             Size2::new(0., px(rect.height)).ok()?,
         ))
     }
+}
+/// Line metrics used by layout before any outline or atlas work.
+pub(crate) struct ShapedText {
+    layout: TextLayout,
+    offsets: Vec<ParagraphOffsets>,
+    fill: Color,
+}
 
+impl ShapedText {
     /// 첫 줄 baseline(text box 위쪽 기준 px). 줄이 없으면 `None`입니다.
     pub(crate) fn first_baseline(&self) -> Option<f32> {
         self.layout.first_baseline().map(px)
@@ -204,7 +212,9 @@ impl DocumentText {
         }
         Some(px(TextUnit::from_i64(widest.max(unit)).ok()?))
     }
+}
 
+impl DocumentText {
     /// 문단 경계를 넘는 selection을 visual rect로 반환합니다.
     pub fn selection_rects(&self, start: u32, end: u32) -> Option<Vec<Rect>> {
         if start > end {
@@ -283,6 +293,10 @@ impl FontCache {
         }
     }
 
+    pub(crate) fn revision(&self) -> u64 {
+        self.loader.revision()
+    }
+
     fn insert(
         &mut self,
         source: FontSource,
@@ -340,22 +354,20 @@ impl FontCache {
         modifiers: Option<&ModifierStack>,
         engine: &mut IncrementalTextLayout,
     ) -> Option<(DocumentText, Size2, Transform2D)> {
-        self.layout_input_width(root, id, payload, table, modifiers, engine, None)
+        let (text, size, transform) = self.shape(root, payload, table, modifiers, engine, None)?;
+        Some((self.paint(id, text)?, size, transform))
     }
 
-    /// [`Self::layout_input`]에 줄 너비(`max_width`, 없으면 줄바꿈 없음)를 더한 것입니다. layout 흐름의 Text 측정과
-    /// 그리기가 이 함수 하나를 씁니다(ADR-0134 결정 1).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn layout_input_width(
+    /// Resolve fonts and break lines without touching the drawing cache.
+    pub(crate) fn shape(
         &mut self,
         root: &Path,
-        id: StableId,
         payload: &TextPayload,
         table: &DocumentTextStyles,
         modifiers: Option<&ModifierStack>,
         engine: &mut IncrementalTextLayout,
         max_width: Option<TextUnit>,
-    ) -> Option<(DocumentText, Size2, Transform2D)> {
+    ) -> Option<(ShapedText, Size2, Transform2D)> {
         let mut transform = Transform2D::identity();
         let mut modifier_fill = None;
         if let Some(stack) = modifiers {
@@ -570,6 +582,24 @@ impl FontCache {
             text_box: TextBox::default(),
         };
         let (layout, _) = engine.layout(&request, &self.faces).ok()?;
+        let bounds = Size2::new(px(layout.width), px(layout.height)).ok()?;
+        Some((
+            ShapedText {
+                layout,
+                offsets,
+                fill: color?,
+            },
+            bounds,
+            transform,
+        ))
+    }
+
+    fn paint(&mut self, id: StableId, text: ShapedText) -> Option<DocumentText> {
+        let ShapedText {
+            layout,
+            offsets,
+            fill,
+        } = text;
         let key = TextLayoutKey::from_bytes(id.to_bytes());
         let geometry = CanvasTextGeometry::from_layout(key, &layout).ok()?;
         let rasterizer = TextOutlineRasterizer {
@@ -609,23 +639,18 @@ impl FontCache {
             };
             indices.insert(g.key, index);
         }
-        let bounds = Size2::new(px(layout.width), px(layout.height)).ok()?;
         let paint_token = NEXT_PAINT
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .ok()?;
-        Some((
-            DocumentText {
-                paint_token,
-                outlines,
-                glyphs,
-                lines: geometry.line_rects,
-                fill: color?,
-                layout,
-                offsets,
-            },
-            bounds,
-            transform,
-        ))
+        Some(DocumentText {
+            paint_token,
+            outlines,
+            glyphs,
+            lines: geometry.line_rects,
+            fill,
+            layout,
+            offsets,
+        })
     }
 }
 

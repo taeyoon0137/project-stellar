@@ -19,11 +19,14 @@
 //! node 레코드·modifier stack·layout record·가이드와 그 node가 target root인 Binding, Binding 하나, View 변수 전체, 문서
 //! 정의)를 단조 시점과 함께 남깁니다. [`DocumentModel::record_delta_since`]는 한 시점 뒤에 바뀐 단위의 지금 값만
 //! 모으고, [`DocumentRecords::with_delta`]가 그 시점의 레코드에 합치면 [`DocumentModel::to_records`]와 같은 레코드가
-//! 됩니다. 기록을 켜지 않은 모델(CLI·MCP·병합 등)은 아무 비용도 내지 않습니다.
+//! 됩니다.
+//! Models without tracking keep no change log. A scene that requests a
+//! [`DocumentModel::record_version`] only needs the stamp to advance.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use stellar_core_types::ids::{IdRegistry, RuntimeEntityId, StableId};
 use stellar_core_types::order_key::OrderKey;
@@ -197,12 +200,11 @@ pub struct DocumentModel {
     changes: RecordChanges,
 }
 
-/// [`DocumentModel::track_record_changes`]가 켠 기록마다 새로 주는 값. 다른 모델(또는 다시 켠 기록)의 시점과 섞지
-/// 않게 합니다.
+/// Runtime lineages separate models and restarts of change tracking.
 static NEXT_LINEAGE: AtomicU64 = AtomicU64::new(1);
 
-/// 영속 레코드 변경 기록의 한 시점(ADR-0172). [`DocumentModel::record_stamp`]가 주고
-/// [`DocumentModel::record_delta_since`]가 받습니다. 같은 기록(같은 모델에서 켠 한 번)의 시점끼리만 비교합니다.
+/// A point in the lifetime of one model's persistent records. Only stamps
+/// from an active change log support [`DocumentModel::record_delta_since`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordStamp {
     lineage: u64,
@@ -210,6 +212,13 @@ pub struct RecordStamp {
 }
 
 impl RecordStamp {
+    fn new() -> Self {
+        Self {
+            lineage: NEXT_LINEAGE.fetch_add(1, Ordering::Relaxed),
+            clock: 0,
+        }
+    }
+
     /// 이 시점을 준 기록. 같은 기록의 시점끼리만 증분을 셀 수 있습니다.
     pub fn lineage(&self) -> u64 {
         self.lineage
@@ -230,23 +239,30 @@ enum ChangeKey {
 /// 바뀐 단위와 그 마지막 시점. 단위마다 항목 하나라 크기는 기록을 켠 뒤 바뀐 서로 다른 단위 수입니다.
 #[derive(Debug, Default)]
 struct RecordChanges {
-    /// 켠 기록. `None`이면 기록하지 않습니다.
-    lineage: Option<u64>,
-    clock: u64,
+    /// A cache may observe a stamp without enabling the autosave journal.
+    stamp: OnceLock<RecordStamp>,
+    tracking: bool,
+    definition_clock: u64,
     stamps: BTreeMap<ChangeKey, u64>,
     by_stamp: BTreeMap<u64, ChangeKey>,
 }
 
 impl RecordChanges {
     fn mark(&mut self, key: ChangeKey) {
-        if self.lineage.is_none() {
+        let Some(stamp) = self.stamp.get_mut() else {
+            return;
+        };
+        stamp.clock += 1;
+        if key == ChangeKey::Definition {
+            self.definition_clock = stamp.clock;
+        }
+        if !self.tracking {
             return;
         }
-        self.clock += 1;
-        if let Some(previous) = self.stamps.insert(key, self.clock) {
+        if let Some(previous) = self.stamps.insert(key, stamp.clock) {
             self.by_stamp.remove(&previous);
         }
-        self.by_stamp.insert(self.clock, key);
+        self.by_stamp.insert(stamp.clock, key);
     }
 }
 
@@ -296,17 +312,30 @@ impl DocumentModel {
     /// 시작하므로, 앞 기록의 시점으로는 더 증분을 셀 수 없습니다.
     pub fn track_record_changes(&mut self) {
         self.changes = RecordChanges {
-            lineage: Some(NEXT_LINEAGE.fetch_add(1, Ordering::Relaxed)),
+            stamp: OnceLock::from(RecordStamp::new()),
+            tracking: true,
             ..RecordChanges::default()
         };
     }
 
+    /// Cache key for persistent records in this model. Reading the key starts
+    /// a clock only. No changes are retained unless tracking was requested.
+    pub fn record_version(&self) -> RecordStamp {
+        *self.changes.stamp.get_or_init(RecordStamp::new)
+    }
+
+    /// Identify changes to shared style resources even if every text node
+    /// retained its local payload and constraints.
+    pub fn definition_version(&self) -> RecordStamp {
+        RecordStamp {
+            lineage: self.record_version().lineage,
+            clock: self.changes.definition_clock,
+        }
+    }
+
     /// 지금 시점. 기록을 켜지 않았으면 `None`입니다.
     pub fn record_stamp(&self) -> Option<RecordStamp> {
-        Some(RecordStamp {
-            lineage: self.changes.lineage?,
-            clock: self.changes.clock,
-        })
+        self.changes.tracking.then(|| self.record_version())
     }
 
     /// `since` 뒤에 바뀐 단위의 지금 값(ADR-0172). `since` 시점의 [`Self::to_records`] 결과에
@@ -319,7 +348,10 @@ impl DocumentModel {
         &self,
         since: RecordStamp,
     ) -> Result<Option<RecordDelta>, ModelError> {
-        if self.changes.lineage != Some(since.lineage) || since.clock > self.changes.clock {
+        let Some(now) = self.record_stamp() else {
+            return Ok(None);
+        };
+        if now.lineage != since.lineage || since.clock > now.clock {
             return Ok(None);
         }
         let mut delta = RecordDelta::default();

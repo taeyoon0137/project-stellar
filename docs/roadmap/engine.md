@@ -187,6 +187,10 @@ Remeasure the slow stages from [prior runs](../design/product-plan.md#stage-5 "L
 | <a id="unit-2c-6"></a>[2C.6 · Variant switching](#task-2c "Scope and verification · Variant switching") | Switching Variant limits reevaluation to affected uses. Binding, layout and scene updates each stay within their budget. | 3 | 2 | Dependencies and incremental layout | Switch back and forth with a warm cache. Compare each result to a full evaluation and record timings by stage. |
 | <a id="unit-2c-7"></a>[2C.7 · Pan render graph](#task-2c "Scope and verification · Pan render graph") | Pan keeps render graph work and command encoding within their combined limit without dropping newly visible elements. | 3 | 2 | Visible candidates and graph updates | Pan across a viewport boundary and back. Compare visible IDs to a full rebuild and isolate graph cost from total Pan time. |
 
+**Local integration evidence** · Unmerged changes based on [0879efca](https://github.com/taeyoon0137/project-stellar/commit/0879efca6911ae82c4b93789e0b4e3f068e6612f "Base for the local checks") · Apple M3 Max · macOS 27.2.1 · Release replay with a warm cache at 1920×1080. CLI and MCP checks used debug builds. Reference hardware and the regular editor input path remain unverified.
+
+- [2C.2 · Incremental layout](#unit-2c-2 "Local integration evidence") · Changing the order of two Slot children also changed the first child’s height from 36 to 44 px. The integrated preview, HTML and SwiftUI agreed on order and height. The text replay compared 1,000 transitions with full layout.
+
 <a id="task-2d"></a>
 
 ### [2D · Explain a design from the saved project](../design/product-plan.md#task-2d "Trace uses and decisions without the editing session")

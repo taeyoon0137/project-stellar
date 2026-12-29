@@ -128,9 +128,10 @@ impl CanvasLayout {
     ) -> Result<CanvasLayout, SourceError> {
         // 그리기 hook과 측정 hook은 같은 [`CanvasTextHook`]입니다.
         let text = inputs.text;
-        let mut hook = move |id, _: &TextPayload, _: Option<&ModifierStack>, locked, width| {
-            text.and_then(|t| t.text_input(id, locked, width))
-        };
+        let mut hook =
+            move |id, payload: &TextPayload, _: Option<&ModifierStack>, locked, width| {
+                text.and_then(|t| t.resolved_input(id, payload, locked, width))
+            };
         let options = SceneSourceOptions {
             library: inputs.library,
             text: text.is_some().then_some(&mut hook),
@@ -171,9 +172,10 @@ impl CanvasLayout {
         inputs: CanvasLayoutInputs<'_>,
     ) -> Result<Vec<SourceEdit>, SourceError> {
         let text = inputs.text;
-        let mut hook = move |id, _: &TextPayload, _: Option<&ModifierStack>, locked, width| {
-            text.and_then(|t| t.text_input(id, locked, width))
-        };
+        let mut hook =
+            move |id, payload: &TextPayload, _: Option<&ModifierStack>, locked, width| {
+                text.and_then(|t| t.resolved_input(id, payload, locked, width))
+            };
         let options = SceneSourceOptions {
             library: inputs.library,
             text: text.is_some().then_some(&mut hook),
@@ -267,9 +269,10 @@ impl CanvasLayout {
         inputs: CanvasLayoutInputs<'_>,
     ) -> Option<FlowPreview> {
         let text = inputs.text;
-        let mut hook = move |id, _: &TextPayload, _: Option<&ModifierStack>, locked, width| {
-            text.and_then(|t| t.text_input(id, locked, width))
-        };
+        let mut hook =
+            move |id, payload: &TextPayload, _: Option<&ModifierStack>, locked, width| {
+                text.and_then(|t| t.resolved_input(id, payload, locked, width))
+            };
         let options = SceneSourceOptions {
             library: inputs.library,
             text: text.is_some().then_some(&mut hook),

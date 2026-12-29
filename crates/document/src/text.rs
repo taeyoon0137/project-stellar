@@ -166,6 +166,16 @@ impl TextPayload {
         self.content.as_str()
     }
 
+    /// Replace the complete string using the paragraph and run inheritance
+    /// rules shared by binding resolution, line layout and detachment.
+    pub fn replacing_content(&self, content: &str) -> Result<TextPayload, TextError> {
+        let all = TextRange {
+            start: TextIndex(0),
+            end: TextIndex(scalar_len(self.content())),
+        };
+        edit_text(self, all, content, &[])
+    }
+
     /// 빈 텍스트 node를 만듭니다(VI.7.4).
     ///
     /// 빈 내용도 **유효한 node**입니다 — 내용을 모두 지워도 node는 남고, 삭제는

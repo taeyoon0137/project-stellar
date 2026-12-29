@@ -22,6 +22,7 @@ use stellar_core_types::typed_value::TypedValue;
 
 use super::definition::{ComponentEntry, ComponentLibrary, DefinitionNode};
 use super::instance::{keys, ComponentInstancePayload, InstancePayloadError, OverrideKey};
+use super::variant_override::SlotProjection;
 use crate::model::DocumentModel;
 use crate::node_columns::{NodeColumns, NodeFields};
 use crate::node_kind::NodeKind;
@@ -144,6 +145,7 @@ impl std::error::Error for ExpansionError {}
 pub struct SceneIndex<'a> {
     columns: &'a NodeColumns,
     source: IndexSource<'a>,
+    slots: Option<&'a SlotProjection>,
 }
 
 /// [`SceneIndex`]의 원천.
@@ -189,6 +191,7 @@ impl<'a> SceneIndex<'a> {
             .collect();
         SceneIndex {
             columns,
+            slots: None,
             source: IndexSource::Built {
                 payloads,
                 by_stable,
@@ -203,6 +206,16 @@ impl<'a> SceneIndex<'a> {
         SceneIndex {
             columns: model.columns(),
             source: IndexSource::Model(model),
+            slots: None,
+        }
+    }
+
+    /// Read the current Slot assignments for the outer instance and every
+    /// nested instance owned by the scene without changing the stored records.
+    pub fn projected_model(model: &'a DocumentModel, slots: &'a SlotProjection) -> Self {
+        Self {
+            slots: Some(slots),
+            ..Self::from_model(model)
         }
     }
 
@@ -263,7 +276,7 @@ impl<'a> SceneIndex<'a> {
                 let bytes = payloads.get(&id)?;
                 decode_payload(kind, bytes).ok().map(Cow::Owned)
             }
-            IndexSource::Model(model) => model.payload(id).map(Cow::Borrowed),
+            IndexSource::Model(_) => self.model_payload(id).map(Cow::Borrowed),
         }
     }
 
@@ -271,7 +284,10 @@ impl<'a> SceneIndex<'a> {
     fn model_payload(&self, id: StableId) -> Option<&'a NodePayload> {
         match &self.source {
             IndexSource::Built { .. } => None,
-            IndexSource::Model(model) => model.payload(id),
+            IndexSource::Model(model) => self
+                .slots
+                .and_then(|slots| slots.payloads.get(&id))
+                .or_else(|| model.payload(id)),
         }
     }
 
@@ -309,7 +325,7 @@ impl<'a> SceneIndex<'a> {
                 ComponentInstancePayload::decode(bytes)
                     .map_err(|error| ExpansionError::Payload { node: id, error })
             }
-            IndexSource::Model(model) => match model.payload(id) {
+            IndexSource::Model(_) => match self.model_payload(id) {
                 Some(NodePayload::ComponentInstance(payload)) => Ok(payload.clone()),
                 _ => Err(missing),
             },

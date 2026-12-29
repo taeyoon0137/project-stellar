@@ -49,7 +49,7 @@ use stellar_document::component::instance::placed_free_frame;
 use stellar_document::css::style_defaults::{resolve, resolve_longhand, FlatSet};
 use stellar_document::frame::keys as frame_keys;
 use stellar_document::layout_record::{payload_size, LayoutLonghand, LayoutValue};
-use stellar_document::model::DocumentModel;
+use stellar_document::model::{DocumentModel, RecordStamp};
 use stellar_document::node_kind::NodeKind;
 use stellar_document::records::NodePayload;
 use stellar_document::shape::ShapeGeometry;
@@ -58,8 +58,8 @@ use stellar_layout::error::LayoutError;
 use stellar_layout::incremental::{IncrementalLayout, LayoutEdit, UpdateStats};
 use stellar_layout::input::{IntrinsicContent, LayoutChild, LayoutContent, LayoutNode};
 use stellar_layout::intrinsic::{
-    ContentMeasurer, DefaultMeasurer, MeasuredContent, TextHookMeasurer, TextIntrinsic,
-    TextLayoutHook,
+    ContentMeasurer, DefaultMeasurer, IntrinsicSize, MeasureError, MeasureRequest, MeasuredContent,
+    TextHookMeasurer, TextIntrinsic, TextLayoutHook,
 };
 use stellar_layout::output::LayoutBox;
 use stellar_layout::style::{Display, LayoutStyle, LengthPercentageAuto, Position};
@@ -122,6 +122,16 @@ pub fn box_size(layout_box: &LayoutBox) -> Option<Size2> {
     .ok()
 }
 
+mod reversal;
+use super::resolved::LayoutValues;
+
+/// Resolved payloads and the boxes that changed outside the persisted change set.
+#[derive(Clone, Copy)]
+pub(super) struct LayoutDelta<'a> {
+    pub values: &'a LayoutValues,
+    pub changed: &'a [(StableId, Option<NodePayload>)],
+}
+
 /// layout 입력을 만들 때 쓰는 scene 변환 값.
 pub struct LayoutInputs<'a> {
     /// View Variant 표시 patch(node → 표시 여부).
@@ -158,6 +168,7 @@ struct DocumentSource<'a> {
     root: StableId,
     set: &'a FlatSet,
     inputs: &'a LayoutInputs<'a>,
+    values: &'a LayoutValues,
     texts: &'a HashMap<StableId, Size2>,
     /// payload 크기(없으면 `None`)·종류·배치 규칙이 같고 record가 없는 node의 style(대부분의 node). 크기가 없는
     /// 종류(Line·Path·Text …)와 0×0 크기는 다른 key입니다.
@@ -193,8 +204,8 @@ impl DocumentSource<'_> {
     }
 
     fn payload(&self, id: StableId) -> Result<&NodePayload, LayoutSourceError> {
-        self.model
-            .payload(id)
+        self.values
+            .payload(self.model, id)
             .ok_or_else(|| Self::error(id, "payload가 없습니다"))
     }
 
@@ -408,7 +419,7 @@ pub struct DocumentLayout {
     root: StableId,
     /// 계산에 쓴 활성 기본값 세트(모델의 평탄화 결과). 풀지 못했으면 `None`이고 [`Self::error`]에 이유가 있습니다.
     set: Option<Arc<FlatSet>>,
-    measured_text: bool,
+    text_revision: Option<(u64, RecordStamp)>,
     session: Option<IncrementalLayout>,
     error: Option<String>,
     /// 결과 상자. scene 변환이 node마다 읽으므로 빠른 hasher를 씁니다(ADR-0168 결정 3).
@@ -419,6 +430,8 @@ pub struct DocumentLayout {
     fragment_hidden: FastSet<StableId>,
     /// 입력에 쓴 View Variant 표시 patch.
     visibility: HashMap<StableId, bool>,
+    version: Option<RecordStamp>,
+    previous_values: Option<reversal::Previous>,
     /// 입력에 쓴 Boolean operand(상자가 없음).
     operands: HashSet<StableId>,
     last: UpdateStats,
@@ -483,13 +496,15 @@ impl Default for DocumentLayout {
         DocumentLayout {
             root: StableId::NIL,
             set: None,
-            measured_text: false,
+            text_revision: None,
             session: None,
             error: None,
             boxes: FastMap::default(),
             parent: FastMap::default(),
             fragment_hidden: FastSet::default(),
             visibility: HashMap::new(),
+            version: None,
+            previous_values: None,
             operands: HashSet::new(),
             last: UpdateStats::default(),
             last_rects: Vec::new(),
@@ -498,10 +513,29 @@ impl Default for DocumentLayout {
     }
 }
 
-fn measurer<'h>(hook: Option<&'h dyn TextLayoutHook>) -> Box<dyn ContentMeasurer + 'h> {
-    match hook {
-        Some(hook) => Box::new(TextHookMeasurer(hook)),
-        None => Box::new(DefaultMeasurer),
+/// A text hook can read stored text by node ID. Provide the resolved string
+/// for the sparse set of overrides, including when measuring a reorder preview.
+struct Measurer<'a>(Option<&'a dyn TextLayoutHook>, &'a LayoutValues);
+
+impl ContentMeasurer for Measurer<'_> {
+    fn measure(
+        &self,
+        request: &MeasureRequest,
+        content: &MeasuredContent,
+    ) -> Result<IntrinsicSize, MeasureError> {
+        let Some(hook) = self.0 else {
+            return DefaultMeasurer.measure(request, content);
+        };
+        if let MeasuredContent::Text(text) = content {
+            if let Some(NodePayload::Text(value)) = self.1.payloads.get(&request.node) {
+                return hook.measure_resolved(request, text, value.content());
+            }
+        }
+        TextHookMeasurer(hook).measure(request, content)
+    }
+
+    fn revision(&self) -> u64 {
+        self.0.map_or(0, TextLayoutHook::revision)
     }
 }
 
@@ -581,9 +615,22 @@ impl DocumentLayout {
         inputs: &LayoutInputs<'_>,
         texts: &mut TextSizes<'_>,
     ) -> DocumentLayout {
+        Self::build_resolved(model, root, inputs, texts, &LayoutValues::default())
+    }
+
+    pub(super) fn build_resolved(
+        model: &DocumentModel,
+        root: StableId,
+        inputs: &LayoutInputs<'_>,
+        texts: &mut TextSizes<'_>,
+        values: &LayoutValues,
+    ) -> DocumentLayout {
         let mut layout = DocumentLayout {
             root,
-            measured_text: inputs.text_measure.is_some(),
+            text_revision: inputs
+                .text_measure
+                .map(|h| (h.revision(), model.definition_version())),
+            version: Some(model.record_version()),
             visibility: inputs.visibility.clone(),
             operands: inputs.operands.clone(),
             ..DocumentLayout::default()
@@ -617,6 +664,7 @@ impl DocumentLayout {
         let set = layout.set.as_deref().expect("방금 넣음");
         let source = DocumentSource {
             model,
+            values,
             root,
             set,
             inputs,
@@ -645,8 +693,8 @@ impl DocumentLayout {
             }
         }
         let ids: Vec<StableId> = input.nodes.iter().map(|n| n.id).collect();
-        let measure = measurer(inputs.text_measure);
-        match IncrementalLayout::new(input, measure.as_ref()) {
+        let measure = Measurer(inputs.text_measure, values);
+        match IncrementalLayout::new(input, &measure) {
             Ok((session, stats)) => {
                 for id in ids {
                     if let Some(layout_box) = session.layout_box(id) {
@@ -768,21 +816,78 @@ impl DocumentLayout {
         inputs: &LayoutInputs<'_>,
         texts: &mut TextSizes<'_>,
     ) -> BTreeSet<StableId> {
+        self.update_resolved(
+            model,
+            changes,
+            inputs,
+            texts,
+            LayoutDelta {
+                values: &LayoutValues::default(),
+                changed: &[],
+            },
+        )
+    }
+
+    pub(super) fn update_resolved(
+        &mut self,
+        model: &DocumentModel,
+        changes: &ChangeSet,
+        inputs: &LayoutInputs<'_>,
+        texts: &mut TextSizes<'_>,
+        delta: LayoutDelta<'_>,
+    ) -> BTreeSet<StableId> {
+        let version = model.record_version();
+        let records_unchanged = self.version.as_ref() == Some(&version);
+        self.version = Some(version);
         // 세트는 이름이 아니라 평탄화한 내용으로 비교합니다(사용자 세트 파일이 바뀌어도 다시 계산).
         let rebuild = self.session.is_none()
             || self.set.as_deref() != model.style_set().ok()
-            || self.measured_text != inputs.text_measure.is_some();
+            || self.text_revision
+                != inputs
+                    .text_measure
+                    .map(|h| (h.revision(), model.definition_version()));
         if rebuild {
-            return self.replace(DocumentLayout::build(model, self.root, inputs, texts));
+            return self.replace(Self::build_resolved(
+                model,
+                self.root,
+                inputs,
+                texts,
+                delta.values,
+            ));
         }
-        match self.update_incremental(model, changes, inputs, texts) {
-            Ok(moved) => moved,
-            Err(_) => self.replace(DocumentLayout::build(model, self.root, inputs, texts)),
+        let previous = self.previous_values.take();
+        if records_unchanged {
+            if let Some(mut next) = reversal::Previous::capture(self, model, inputs, delta, changes)
+            {
+                if let Some(old) = previous.filter(|old| old.matches(inputs, delta, texts)) {
+                    if let Some(moved) = self.restore_values(&old, inputs, delta.values) {
+                        next.moved = old.moved;
+                        self.previous_values = Some(next);
+                        return moved;
+                    }
+                }
+                self.previous_values = Some(next);
+            }
+        }
+        match self.update_incremental(model, changes, inputs, texts, delta, records_unchanged) {
+            Ok(moved) => {
+                if let Some(previous) = &mut self.previous_values {
+                    previous.moved = moved.clone();
+                }
+                moved
+            }
+            Err(_) => self.replace(Self::build_resolved(
+                model,
+                self.root,
+                inputs,
+                texts,
+                delta.values,
+            )),
         }
     }
 
     /// 전체 다시 계산한 결과로 바꾸고 상자가 달라진 node를 돌려줍니다.
-    fn replace(&mut self, next: DocumentLayout) -> BTreeSet<StableId> {
+    pub(super) fn replace(&mut self, next: DocumentLayout) -> BTreeSet<StableId> {
         let mut moved: BTreeSet<StableId> = BTreeSet::new();
         for (id, old) in &self.boxes {
             if !same_place(next.boxes.get(id), Some(old)) {
@@ -838,6 +943,8 @@ impl DocumentLayout {
         changes: &ChangeSet,
         inputs: &LayoutInputs<'_>,
         texts: &mut TextSizes<'_>,
+        delta: LayoutDelta<'_>,
+        records_unchanged: bool,
     ) -> Result<BTreeSet<StableId>, LayoutError> {
         let root = self.root;
         let removed: BTreeSet<StableId> = changes.removed_nodes().into_iter().collect();
@@ -863,8 +970,15 @@ impl DocumentLayout {
                 .symmetric_difference(&self.operands)
                 .copied(),
         );
+        // Values can change without a persisted edit. Scalar payload changes preserve
+        // parentage and the container's child order.
         let paths = changes.changed_properties();
         let mut keys_of: FastMap<StableId, Vec<u32>> = FastMap::default();
+        for &(node, _) in delta.changed {
+            if dirty.insert(node) {
+                keys_of.entry(node).or_default();
+            }
+        }
         for path in &paths {
             if let [key] = path.keys() {
                 keys_of.entry(path.root()).or_default().push(key.0);
@@ -880,8 +994,33 @@ impl DocumentLayout {
         // layout 부모가 바뀐 box. 숨긴 subtree로 옮기면 node 입력은 그대로라 다시 만든 box에 없지만 그 subtree 상자는
         // 사라집니다(반대로 옮겨 나오면 생김).
         let mut reparented: Vec<StableId> = Vec::new();
+        let mut hidden = Vec::new();
+        let same_tree = records_unchanged
+            && inputs.operands == &self.operands
+            && removed.is_empty()
+            && changes.inserted_nodes().is_empty();
         for id in &dirty {
             let id = *id;
+            // A mixed Variant can reflow a few labels while independently
+            // hiding hundreds of existing cards. Preserve each card's exact
+            // box inputs and child list unless the payload also changed.
+            if same_tree
+                && inputs.visibility.get(&id) == Some(&false)
+                && self.visibility.get(&id) != Some(&false)
+                && self.parent.get(&id) == Some(&root)
+                && delta
+                    .changed
+                    .binary_search_by_key(&id, |(node, _)| *node)
+                    .is_err()
+                && matches!(model.payload(id), Some(NodePayload::Frame(_)))
+                && parent_of(model, id) == Some(root)
+                && session
+                    .node(id)
+                    .is_some_and(|node| node.style.display != Display::None)
+            {
+                hidden.push(id);
+                continue;
+            }
             if removed.contains(&id) || !in_layout_tree(model, root, id) {
                 if let Some(parent) = self.parent.get(&id) {
                     hosts.insert(*parent);
@@ -972,6 +1111,7 @@ impl DocumentLayout {
         {
             let source = DocumentSource {
                 model,
+                values: delta.values,
                 root,
                 set,
                 inputs,
@@ -1023,6 +1163,7 @@ impl DocumentLayout {
             }
             let source = DocumentSource {
                 model,
+                values: delta.values,
                 root,
                 set,
                 inputs,
@@ -1053,6 +1194,7 @@ impl DocumentLayout {
         }
         let source = DocumentSource {
             model,
+            values: delta.values,
             root,
             set,
             inputs,
@@ -1068,7 +1210,8 @@ impl DocumentLayout {
             }
         }
         let mut edits = Vec::new();
-        let mut built_nodes: FastMap<StableId, LayoutNode> = FastMap::default();
+        let mut built_nodes = Vec::new();
+        let mut display_changed = Vec::new();
         let mut targets: BTreeSet<StableId> = build.clone();
         targets.extend(flattened.keys().copied());
         for id in &targets {
@@ -1104,11 +1247,19 @@ impl DocumentLayout {
                     .map(|n| n.children.clone())
                     .unwrap_or_default(),
             };
-            if session.node(*id) != Some(&node) {
-                built_nodes.insert(*id, node.clone());
+            let old = session.node(*id);
+            if old != Some(&node) {
+                if old.map(|n| n.style.display == Display::None)
+                    != Some(node.style.display == Display::None)
+                {
+                    display_changed.push(*id);
+                }
+                built_nodes.push(*id);
                 edits.push(LayoutEdit::upsert(node));
             }
         }
+        hidden.retain(|id| !targets.contains(id));
+        display_changed.extend_from_slice(&hidden);
         // View subtree를 벗어난 node와 그 이전 자손을 지웁니다(다른 box로 옮긴 node는 새 부모 자식 목록에 있음).
         let mut gone: Vec<StableId> = Vec::new();
         for (host, flat) in &flattened {
@@ -1138,26 +1289,30 @@ impl DocumentLayout {
         for id in &removed_layout {
             edits.push(LayoutEdit::Remove(*id));
         }
-        if edits.is_empty() {
+        // Text hooks have no words in LayoutNode.content. Invalidate the leaf
+        // and any parent measurements that included its old line breaks.
+        let mut remeasure = Vec::new();
+        if inputs.text_measure.is_some() {
+            remeasure.extend(dirty.iter().copied().filter(|id| {
+                build.contains(id)
+                    && session.node(*id).is_some()
+                    && matches!(model.payload(*id), Some(NodePayload::Text(_)))
+            }));
+        }
+        if edits.is_empty() && remeasure.is_empty() && hidden.is_empty() {
+            self.previous_values = None;
             self.visibility = inputs.visibility.clone();
             self.operands = inputs.operands.clone();
             self.last_rects.clear();
             return Ok(BTreeSet::new());
         }
-        // 표시 여부가 바뀐 box는 자손 상자도 확인합니다(숨김 subtree는 상자가 없음).
-        let mut display_changed: Vec<StableId> = Vec::new();
-        for (id, node) in &built_nodes {
-            let before = session.node(*id).map(|n| n.style.display == Display::None);
-            if before != Some(node.style.display == Display::None) {
-                display_changed.push(*id);
-            }
-        }
-        let measure = measurer(inputs.text_measure);
+        let measure = Measurer(inputs.text_measure, delta.values);
         let session = self
             .session
             .as_mut()
             .ok_or(LayoutError::LayoutUnavailable)?;
-        let stats = session.apply(edits, measure.as_ref())?;
+        let stats = session.apply_resolved(edits, &measure, &remeasure, &hidden)?;
+        build.extend(hidden);
         self.last = stats;
         // 부모 표·Fragment 숨김 표 갱신.
         for id in &removed_layout {
@@ -1187,7 +1342,7 @@ impl DocumentLayout {
             }
         }
         check.extend(session.last_overflow_changed().iter().copied());
-        check.extend(built_nodes.keys().copied());
+        check.extend(built_nodes);
         check.extend(removed_layout.iter().copied());
         let mut stack = display_changed;
         stack.extend(reparented);
@@ -1232,6 +1387,16 @@ impl DocumentLayout {
         order: &[StableId],
         text_measure: Option<&dyn TextLayoutHook>,
     ) -> Result<DocumentLayout, LayoutError> {
+        self.reorder_resolved(container, order, text_measure, &LayoutValues::default())
+    }
+
+    pub(super) fn reorder_resolved(
+        &self,
+        container: StableId,
+        order: &[StableId],
+        text_measure: Option<&dyn TextLayoutHook>,
+        values: &LayoutValues,
+    ) -> Result<DocumentLayout, LayoutError> {
         let session = self
             .session
             .as_ref()
@@ -1251,12 +1416,13 @@ impl DocumentLayout {
             .map(|(id, order_key)| LayoutChild { id: *id, order_key })
             .collect();
         let mut preview = self.clone();
-        let measure = measurer(text_measure);
+        preview.previous_values = None;
+        let measure = Measurer(text_measure, values);
         let session = preview
             .session
             .as_mut()
             .ok_or(LayoutError::LayoutUnavailable)?;
-        session.apply(vec![LayoutEdit::upsert(node)], measure.as_ref())?;
+        session.apply(vec![LayoutEdit::upsert(node)], &measure)?;
         let mut check: Vec<StableId> = Vec::new();
         for id in session.last_arranged() {
             check.push(*id);

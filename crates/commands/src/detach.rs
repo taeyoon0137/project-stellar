@@ -50,7 +50,6 @@ use stellar_document::record_codec::{
     decode_node_record, decode_payload, encode_node_record, encode_payload,
 };
 use stellar_document::records::{NodePayload, NodeRecord};
-use stellar_document::text::{edit_text, scalar_len, TextRange};
 use stellar_document::tree_ops::validate_reparent;
 use stellar_document::validate::{
     can_have_children, can_own_slot_content, validate_document, DocumentValidationError,
@@ -882,8 +881,7 @@ fn write_linked_value(record: &mut NodeRecord, key: PropertyKey, value: &TypedVa
         else {
             return None;
         };
-        let all = TextRange::new(0, scalar_len(text.content()))?;
-        record.payload = NodePayload::Text(edit_text(text, all, content, &[]).ok()?);
+        record.payload = NodePayload::Text(text.replacing_content(content).ok()?);
         return Some(());
     }
     let info = payload_property_info(&record.payload, key)?;

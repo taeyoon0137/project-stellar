@@ -53,6 +53,7 @@ enum Request {
 #[derive(Default)]
 struct State {
     loaded: HashMap<Key, Option<FontFace>>,
+    revision: Option<u64>,
     pending: HashSet<Key>,
 }
 
@@ -101,6 +102,13 @@ impl FaceLoader {
             .name("stellar-font-loader".into())
             .spawn(move || {
                 default_faces();
+                if let Some(loader) = weak.upgrade() {
+                    loader
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .revision = None;
+                }
                 notify();
                 while let Ok(request) = rx.recv() {
                     let job = match request {
@@ -120,6 +128,7 @@ impl FaceLoader {
                     let mut state = loader.state.lock().unwrap_or_else(PoisonError::into_inner);
                     state.pending.remove(&job.key);
                     state.loaded.insert(job.key, face);
+                    state.revision = None;
                     drop(state);
                     drop(loader);
                     notify();
@@ -188,6 +197,7 @@ impl FaceLoader {
         if forgot {
             // 결과를 버린 뒤(같은 lock 안) 올립니다. 새 값을 본 창 cache가 다시 받을 때는 버린 결과가 없습니다.
             self.forgets.fetch_add(1, Ordering::SeqCst);
+            state.revision = None;
         }
         forgot
     }
@@ -196,6 +206,16 @@ impl FaceLoader {
     /// 값이 받을 때와 다르면 정책이 바뀌어 버린 결과의 face일 수 있습니다. 창 cache는 그때 받아 둔 face를 모두 버립니다.
     pub(crate) fn forgets(&self) -> u64 {
         self.forgets.load(Ordering::SeqCst)
+    }
+
+    /// Distinguish both the set of loaded faces and the loader serving this
+    /// document. Resolve once per layout pass, outside individual measurements.
+    pub(crate) fn revision(&self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *state
+            .revision
+            .get_or_insert_with(|| NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
     /// 읽은 기본 chain. background loader가 아직 읽는 중이면 `None`입니다.
@@ -257,6 +277,7 @@ impl FaceLoader {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 state.pending.remove(&job.key);
                 state.loaded.insert(job.key, face.clone());
+                state.revision = None;
                 face
             }
         }

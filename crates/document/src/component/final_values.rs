@@ -22,9 +22,8 @@
 //!
 //! 값을 payload에 쓰는 일은 속성 registry([`ValueRegistry`], 구현은 commands의 속성 registry)가 합니다. 이 모듈은 어떤 값이
 //! 어느 속성에 가는지만 정하고 registry 쓰기 경로를 다시 구현하지 않습니다(쓰기 경로가 둘이 되지 않게, ADR-0163 결정 2).
-//! registry가 쓰지 못하는 값은 [`UnappliedReason::Unwritable`]입니다. layout 입력 속성(크기 등)은 layout 계산이 값을 읽기
-//! 전에 반영해야 하므로, layout이 그 node 값을 읽는 자리(scene node, 인스턴스 정의 root)에서는 아직 반영하지 않고
-//! [`UnappliedReason::LayoutInput`]으로 냅니다.
+//! Scene values are resolved before layout. A linked override on a virtual definition root that supplies the
+//! instance box still reports [`UnappliedReason::LayoutInput`]. Unsupported types report [`UnappliedReason::Unwritable`].
 //!
 //! # 경로가 쓰는 함수
 //!
@@ -733,9 +732,8 @@ pub struct AppliedValues {
     pub unapplied: Vec<UnappliedValue>,
 }
 
-/// scene node 하나(인스턴스 포함)의 값 층(`values`, [`SceneValueIndex::node`])을 `record`에 얹습니다. layout이 scene node
-/// 값을 읽으므로 layout 입력 속성은 얹지 않습니다([`UnappliedReason::LayoutInput`]). 인스턴스 record는 공통 필드(표시
-/// 여부·잠금·이름)만 registry 속성이라 그 밖의 값은 [`UnappliedReason::Unwritable`]입니다. 진단의 `node`는 `record.id`입니다.
+/// Resolve a scene node, including content owned by an instance. Layout, projection, rendering and queries
+/// read the same record. The registry validates every patch, including visibility, dimensions and text.
 pub fn apply_scene_values(
     record: &mut NodeRecord,
     values: Option<&NodeValues>,
@@ -744,7 +742,7 @@ pub fn apply_scene_values(
     let Some(values) = values else {
         return AppliedValues::default();
     };
-    let (applied, refused) = write_patches(record, &values.patches, registry, true);
+    let (applied, refused) = write_patches(record, &values.patches, registry, false);
     let mut unapplied = values.unapplied.clone();
     unapplied.extend(refused_values(record.id, None, refused));
     AppliedValues { applied, unapplied }
@@ -786,7 +784,7 @@ pub fn expanded_record(node: &ExpandedNode<'_>, payload: NodePayload) -> NodeRec
 ///   override가 반영될 곳도 확인합니다([`nested_instance_unapplied`]). 연결이 아닌 정의 node binding은 평가하지 않고
 ///   [`UnappliedReason::NotEvaluated`]로 알립니다([`PropertyLinks::unevaluated`]).
 /// - 인스턴스 소유 scene node(Slot content): scene 값 층([`apply_scene_values`]).
-/// - layout이 이 node 값을 읽으면([`layout_reads`]) layout 입력 속성은 얹지 않습니다.
+/// - Layout inputs on the virtual root stay pending while the instance box uses the definition size.
 ///
 /// 가상 node 진단의 `node`는 바깥 scene 인스턴스, `definition`은 정의 node(nested override면 nested 인스턴스)입니다.
 pub fn apply_expanded_values(

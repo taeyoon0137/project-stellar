@@ -157,12 +157,12 @@ fn compute_validated(
     cache: Option<&mut MeasureCache>,
 ) -> Result<LayoutRun, LayoutError> {
     let nodes = prepare_all(input)?;
-    let subtree = if cache.is_some() {
+    let mut subtree = if cache.is_some() {
         subtree_hashes(input, &tree)
     } else {
         Vec::new()
     };
-    let mut engine = Engine::new(input, &tree, &nodes, &subtree, measurer, cache);
+    let mut engine = Engine::new(input, &tree, &nodes, &mut subtree, measurer, cache);
     let root = engine.tree.root;
     let request = Request::root();
     let layout = engine.layout(root, request)?;
@@ -756,7 +756,9 @@ pub(crate) struct Engine<'a> {
     /// 측정기 결과 in-run memo.
     measure_memo: FastMap<(usize, [Option<LayoutUnit>; 2], IntrinsicMode), IntrinsicSize>,
     /// node별 subtree input hash(입력 순서). cache가 없으면 비어 있을 수 있습니다.
-    pub(crate) subtree: &'a [LayoutInputHash],
+    /// The incremental path refreshes the document root immediately
+    /// before requesting its layout. No descendant reads an ancestor key.
+    pub(crate) subtree: &'a mut [LayoutInputHash],
     /// 계산 간 cache(X.7.2).
     pub(crate) cache: Option<&'a mut MeasureCache>,
     /// 콘텐츠 측정기(X.6.4).
@@ -771,7 +773,7 @@ impl<'a> Engine<'a> {
         input: &'a LayoutInput,
         tree: &'a TreeIndex,
         nodes: &'a [Prepared],
-        subtree: &'a [LayoutInputHash],
+        subtree: &'a mut [LayoutInputHash],
         measurer: &'a dyn ContentMeasurer,
         cache: Option<&'a mut MeasureCache>,
     ) -> Engine<'a> {
@@ -784,7 +786,7 @@ impl<'a> Engine<'a> {
         input: &'a LayoutInput,
         tree: &'a TreeIndex,
         nodes: &'a [Prepared],
-        subtree: &'a [LayoutInputHash],
+        subtree: &'a mut [LayoutInputHash],
         measurer: &'a dyn ContentMeasurer,
         cache: Option<&'a mut MeasureCache>,
     ) -> Engine<'a> {
@@ -796,7 +798,7 @@ impl<'a> Engine<'a> {
         input: &'a LayoutInput,
         tree: &'a TreeIndex,
         nodes: &'a [Prepared],
-        subtree: &'a [LayoutInputHash],
+        subtree: &'a mut [LayoutInputHash],
         measurer: &'a dyn ContentMeasurer,
         cache: Option<&'a mut MeasureCache>,
         memo: Memo,
