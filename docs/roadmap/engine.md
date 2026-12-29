@@ -62,16 +62,29 @@ These observations cover the current paths. We did not run the historical candid
 
 ### [1C · Read the same component in every tool](../design/product-plan.md#task-1c "Establish reader compatibility")
 
-The [component reader](../../crates/project/src/document_io/component_source.rs "Frame root and supported children") admits mixed children, while the [detail query](../../crates/ops/src/component_source.rs "Frame restriction during payload decoding") requires Frames throughout. Use the [component format report](../task-reports/V.10.8.md "Coverage of the component and View codecs") to distinguish file support from query support.
+The [component reader](../../crates/project/src/document_io/component_source.rs "Frame root and supported children") and the [detail query](../../crates/ops/src/component_source.rs "Read each kind of node and its bindings") accept mixed children under a Frame. Commit `426baa67` removed the Frame-only restriction on children. Read the [component format report](../task-reports/V.10.8.md "Coverage of the component and View codecs") alongside the query results below.
 
-- [ ] Start with a Frame-only component. Add Text, Image, a nested instance and a public property one at a time. Include a consuming View, token and asset. Keep the same source revision for each comparison.
-- [ ] Compare the project reader with [CLI and headless MCP component queries](../guides/stellar-cli.md#query-project-components "List components, then fetch a definition by ID"). Fetch every detail page. Compare IDs, kinds, parents, order and values. Repeat with two definitions sharing a name.
+- [x] Start with a Frame-only component. Add Text, Image, a nested instance and a public property one at a time. Include a consuming View, token and asset. Keep the same source revision for each comparison.
+- [x] Compare the project reader with [CLI and headless MCP component queries](../guides/stellar-cli.md#query-project-components "List components, then fetch a definition by ID"). Fetch every detail page. Compare IDs, kinds, parents, order and values. Repeat with two definitions sharing a name.
 
 **Decision** · Record the first input each tool rejects, drops or interprets differently, including the source location and diagnostic. A matching list alone leaves detail support open. Pass this table to [2D · Handoff](#task-2d "Repeat the comparisons after editing"). A reproduced mismatch still needs a fix and a repeat comparison.
 
 | PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
 | --- | --- | --- | --- | --- | --- |
 | <a id="unit-s-reader-audit"></a>[S-reader-audit · Reader comparison](#task-1c "Scope and verification · Reader comparison") | Record the first mismatch or evidence of agreement for each reader on the same revision. | — | — | Compatibility review | Add one child type at a time. Compare all pages by ID and locate the first missing or changed child. |
+
+**Local reader results** · The integration tree based on `0879efca` used a project with a consuming View, a token and a PNG asset. At each step, `component-source check` validated each definition. We compared their hashes and the stored IDs, parents, display order, kinds, values and bindings with the full CLI response and every headless MCP page, one node per page. We normalized Frame units for comparison.
+
+| Change to the saved source | Total MCP detail pages | Differences between source, CLI and MCP |
+| --- | ---: | --- |
+| Card with Frames only | 4 | None |
+| Add Text | 5 | None |
+| Add Image | 6 | None |
+| Add a nested instance | 7 | None |
+| Override a public property | 7 | None |
+| Name both definitions Card | 7 | None. The two IDs returned 2 and 5 nodes respectively. |
+| Keep both names and add the remaining node kinds | 13 | None. The two IDs returned 2 and 11 nodes respectively. |
+| Give each Card ten node kinds and have both reference a separate Badge | 24 | None. Each Card returned 11 pages and Badge returned 2. |
 
 <a id="task-1d"></a>
 
@@ -168,7 +181,7 @@ Remeasure the slow stages from [prior runs](../design/product-plan.md#stage-5 "L
 
 Begin with [reader discrepancies](#task-1c "Reproduce the first mismatch"). Reuse [revision-aware queries](../task-reports/XXIV.4.3.md "Project and component query coverage") and [source locations](../task-reports/V.10.10.md "Existing lookup from node to file and lines"). The [headless MCP reader](../../crates/mcp-core/src/headless/components.rs "Component resource paging and queries") reads saved data.
 
-- [ ] Change one public property, reopen and repeat all three reads. Match IDs, values, definitions, uses and diagnostic locations. Check that unrelated files retain their hashes.
+- [x] Change one public property, reopen and repeat all three reads. Match IDs, values, definitions, uses and diagnostic locations. Check that unrelated files retain their hashes.
 - [ ] In a fresh working tree, answer the opening question for both callers from source alone. The source itself can serve as the handoff. If a separate JSON or YAML handoff is provided, check that it yields the same answers on its own. Compare against the [stored calls](#task-2a "Stable references"), [visit trace](#task-2b "Branch that owns the return") and [resolved values](#task-2c "Why each value applies").
 - [ ] Retrieve the [original expectation](#unit-2a-5 "Recorded before extraction") and the [current visible path](#unit-2b-4 "Derived from the saved Flow") separately by task, Scenario and visit. When the form now clears on cancellation, identify the first difference and cite the Action, call and handler responsible. Check agreement across the reader, CLI and headless MCP.
 
@@ -179,6 +192,8 @@ Begin with [reader discrepancies](#task-1c "Reproduce the first mismatch"). Reus
 | <a id="unit-2d-1"></a>[2D.1 · Component details](#task-2d "Scope and verification · Component details") | The project reader, CLI and headless MCP return all supported children in order, with matching IDs, parents, kinds and values. | 5 | 2 | Comparison across tool processes | Fetch every page of two same-name components by ID. Each result must include its own Text, Image and nested instance. |
 | <a id="unit-2d-2"></a>[2D.2 · Definitions and uses](#task-2d "Scope and verification · Definitions and uses") | A public property edit preserves the link between its definition, uses and diagnostics at the saved revision. | 3 | 2 | Property edits and reference index | Reopen after an edit. Follow the ID both ways, check the saved value and compare unrelated file hashes. |
 | <a id="unit-2d-3"></a>[2D.3 · Source handoff](#task-2d "Scope and verification · Source handoff") | Saved definitions show each caller’s return, retained input, cited sources, unresolved choices and any referenced package version. | 3 | 2 | Call traces and source references | Explain both cancellations in a fresh checkout. Cite expected and actual results separately. Leave gaps open. Compare a separate handoff if available. |
+
+[2D.1 · Component details](#unit-2d-1 "Child order and values") · The [reader comparison](#task-1c "Saved source, CLI and MCP by revision") covered 73 pages across eight revisions. In the last revision we read two definitions named Card by ID and checked each one’s Text, Image and nested instance.
 
 <a id="task-2e"></a>
 
