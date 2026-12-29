@@ -133,11 +133,16 @@ fn project(library: &Library, other: &Library) -> Result<Fields, String> {
                         &[("name", "action.name"), ("kind", "action.kind")]
                     }
                     "routes" => &[("steps", "route.steps")],
-                    _ => &[
-                        ("name", "scenario.name"),
-                        ("route", "scenario.route"),
-                        ("expected", "scenario.expected"),
-                    ],
+                    _ => {
+                        if let Some(task) = record.get("task") {
+                            add(None, None, "scenario.task", Some(&id), task.clone());
+                        }
+                        &[
+                            ("name", "scenario.name"),
+                            ("route", "scenario.route"),
+                            ("expected", "scenario.expected"),
+                        ]
+                    }
                 };
                 for &(key, property) in properties {
                     let source = record.get(key).ok_or("Incomplete design record")?;

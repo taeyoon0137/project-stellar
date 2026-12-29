@@ -37,6 +37,8 @@ In MCP, `document.flow_handoff` returns the same data. Call it without arguments
 
 For verification, distinguish a direct expiry from cancellation, a crash or a failure passed up by a child. Preserve any declared input and result types. Read `handoffs` for allowed successors and `handoff` for the selected route. Look in `events` for the hidden check’s `changes`.
 
+When the sign-up form appears twice, check the task at `task_pointer` and compare `retain` and `retry` on the second visit. Leave an omitted retry expectation unspecified. Preserve `expected` even if a reference breaks.
+
 Report the Flow, the call, the outcome and the file with its hash. Keep these apart: a value that is absent, a value left empty because nobody decided it, and a link that cannot be found.
 
 ## Read a screen

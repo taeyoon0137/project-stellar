@@ -283,6 +283,7 @@ routes:
 scenarios:
   - id: 0195c530-3acd-7bc1-8414-c213f61cb962
     name: Opens the form
+    task: Sign up
     route: 0195c530-3acd-7bc1-8414-c213f61cb961
     expected: [{action: 0195c530-3acd-7bc1-8414-c213f61cb960}]
 ```
@@ -292,6 +293,8 @@ stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd
 ```
 
 - A route step is an Action, a call with its `outcome`, or a final `handoff` to another Flow. A call or handoff names the target’s `route` when the target has more than one Action.
+- Set `task` on the Scenario to keep the task when the Flow is renamed. If omitted, the comparison uses the Flow name. `task_pointer` identifies the source.
+- For a return to the same screen, list its Action again in `expected`. For example, put `retain: [alias]` and `retry: same-call` on the second visit to check that the alias survives and the same call can be retried. Use `retry: none` to expect no retry. Omit it to skip that comparison. Edit expectations only when the intent changes.
 - `expected` comes from the Scenario and never changes with the route. `actual` lists every visible Action on the route, including repeated visits. `events` lists calls, handoffs, relayed failures and System Actions. Nothing is executed.
 - `status` is `match`, `different`, `undecided` or `unresolved`. Start at `first_difference` for `different` and at `problem` for `unresolved`. An empty expectation or an empty notice is undecided.
 - After a handoff, the first Flow’s caller keeps its result. The successor can stay open, hand off again or fail to the same caller.

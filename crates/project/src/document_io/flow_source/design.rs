@@ -158,6 +158,14 @@ fn step(value: &Y, expectation: bool) -> Result<(), Error> {
         text(notice)?;
         keys.push("notice");
     }
+    if expectation {
+        if let Some(retry) = value.get("retry") {
+            if !matches!(text(retry)?, "same-call" | "none") {
+                return Err(invalid("Expected retry to be same-call or none"));
+            }
+            keys.push("retry");
+        }
+    }
     if value.get("retain").is_some() {
         keys.push("retain");
         let mut names = BTreeSet::new();
@@ -257,7 +265,12 @@ pub(super) fn validate(source: &Y, ids: &mut BTreeSet<StableId>) -> Result<Vec<S
                     }
                 }
                 _ => {
-                    fields(item, &["id", "name", "route", "expected"])?;
+                    let mut keys = vec!["id", "name", "route", "expected"];
+                    if item.get("task").is_some() {
+                        nonempty(item, "task")?;
+                        keys.push("task");
+                    }
+                    fields(item, &keys)?;
                     nonempty(item, "name")?;
                     identity(item, "route")?;
                     for item in sequence(item, "expected")? {
