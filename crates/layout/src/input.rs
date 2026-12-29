@@ -636,13 +636,7 @@ const CONTENT_MEASURED: u8 = 2;
 /// node 하나의 **레이아웃 입력** bytes(transform 제외, X.7.2 측정 key용).
 ///
 /// transform은 레이아웃 결과에 영향을 주지 않으므로(X.2.4) cache key에서 뺍니다.
-pub(crate) fn node_layout_bytes(node: &LayoutNode) -> Vec<u8> {
-    let mut w = Writer::new();
-    encode_layout_part(&mut w, node);
-    w.finish()
-}
-
-fn encode_layout_part(w: &mut Writer, node: &LayoutNode) {
+pub(crate) fn encode_layout_part(w: &mut Writer, node: &LayoutNode) {
     w.id(node.id);
     w.len(node.children.len());
     for child in &node.children {

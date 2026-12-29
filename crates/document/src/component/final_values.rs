@@ -547,6 +547,63 @@ impl SceneValueIndex {
         SceneValueIndex { nodes }
     }
 
+    /// Refresh successful, direct bindings on otherwise unchanged nodes.
+    /// The caller supplies the outcomes used to build this index. Validate
+    /// the whole delta before writing, so new targets, diagnostics and
+    /// layered properties can still take the full resolution path.
+    pub fn refresh_bindings(
+        &mut self,
+        previous: &mut BindingValues,
+        next: &BindingValues,
+    ) -> Option<Vec<(StableId, u64)>> {
+        if previous.len() != next.len() {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for ((old_path, old), (path, new)) in previous.iter().zip(next.iter()) {
+            if old_path != path {
+                return None;
+            }
+            if old == new {
+                continue;
+            }
+            let node = self.node(path.root())?;
+            let [patch] = node.patches.as_slice() else {
+                return None;
+            };
+            let Some(Some(value)) = &new.value else {
+                return None;
+            };
+            if path.keys() != [patch.key]
+                || path.tail().is_some()
+                || old.binding != new.binding
+                || old.failure.is_some()
+                || new.failure.is_some()
+                || !node.unapplied.is_empty()
+                || patch.source
+                    != (ValueSource::Binding {
+                        binding: new.binding,
+                    })
+                || old.value.as_ref()?.as_ref()? != &patch.value
+            {
+                return None;
+            }
+            changes.push((path, value));
+        }
+        let mut updated = Vec::with_capacity(changes.len());
+        for (path, value) in changes {
+            let node = self.nodes.get_mut(&path.root()).expect("validated binding");
+            node.patches[0].value = value.clone();
+            previous
+                .outcomes
+                .get_mut(path)
+                .expect("existing outcome")
+                .value = Some(Some(value.clone()));
+            updated.push((path.root(), node.mark()));
+        }
+        Some(updated)
+    }
+
     /// node의 값 층(없으면 `None`).
     pub fn node(&self, node: StableId) -> Option<&NodeValues> {
         self.nodes.get(&node)

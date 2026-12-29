@@ -279,6 +279,15 @@ impl SourceEdit {
     }
 }
 
+/// Reversible fields of an otherwise unchanged Frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FrameAppearance {
+    pub(crate) key: SceneKey,
+    pub(crate) visibility_changed: bool,
+    visible: bool,
+    background: Option<stellar_core_types::color::Color>,
+}
+
 /// 증분 scene build 입력 tree.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneSource {
@@ -343,6 +352,62 @@ impl SceneSource {
             }
         }
         self.parents.remove(&key);
+    }
+
+    /// Validate the full edit before retaining just the changed fields.
+    /// No child vectors or modifier stacks need to survive in the history.
+    pub(crate) fn frame_change(&self, edit: &SourceEdit) -> Option<FrameAppearance> {
+        let SourceEdit::Upsert(key, next) = edit else {
+            return None;
+        };
+        let old = self.get(*key)?;
+        let (SourceKind::Frame(before), SourceKind::Frame(after)) = (&old.kind, &next.kind) else {
+            return None;
+        };
+        let visibility_changed = before.node.visible != after.node.visible;
+        if (!visibility_changed && before.background == after.background)
+            || old.children != next.children
+            || old.boolean.is_some()
+            || next.boolean.is_some()
+        {
+            return None;
+        }
+        let mut reverted = after.clone();
+        reverted.node.visible = before.node.visible;
+        reverted.background = before.background;
+        (&reverted == before).then_some(FrameAppearance {
+            key: *key,
+            visibility_changed,
+            visible: after.node.visible,
+            background: after.background,
+        })
+    }
+
+    /// Reverse validated upserts with identical child membership.
+    pub(crate) fn swap_projection(&mut self, edits: &mut [SourceEdit]) {
+        for edit in edits {
+            let SourceEdit::Upsert(key, next) = edit else {
+                unreachable!("validated projection")
+            };
+            let old = self.nodes.get_mut(key).expect("validated source key");
+            if old.children != next.children {
+                for (position, child) in next.children.iter().enumerate() {
+                    self.parents.insert(*child, (*key, position));
+                }
+            }
+            std::mem::swap(old, next.as_mut());
+        }
+    }
+
+    pub(crate) fn swap_visibility(&mut self, changes: &mut [FrameAppearance]) {
+        for change in changes {
+            let current = self.nodes.get_mut(&change.key).expect("validated frame");
+            let SourceKind::Frame(frame) = &mut current.kind else {
+                unreachable!()
+            };
+            std::mem::swap(&mut frame.node.visible, &mut change.visible);
+            std::mem::swap(&mut frame.background, &mut change.background);
+        }
     }
 
     /// 편집을 차례로 적용하고 바뀐 부분의 불변식을 검사합니다. 실패하면 tree는 편집 전 그대로입니다.

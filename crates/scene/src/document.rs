@@ -231,6 +231,10 @@ pub struct SceneEditStats {
 }
 
 impl SceneDependents for DocumentSceneSource {
+    fn reads_layout(&self, node: StableId) -> bool {
+        !self.operand_hosts.is_empty() || !self.layout_free.contains(&node)
+    }
+
     fn dependents_of(&self, node: StableId) -> Vec<StableId> {
         self.operand_hosts.get(&node).cloned().unwrap_or_default()
     }
@@ -772,11 +776,77 @@ fn variant_visibility(variant: Option<&VariantOverrideSet>) -> HashMap<StableId,
     visibility
 }
 
+impl DocumentSceneSource {
+    /// Reuse converted inputs when a Variant only changes visibility and
+    /// direct background colors. Layout consumers and projections still
+    /// require normal conversion.
+    fn visibility_edits(
+        &self,
+        model: &DocumentModel,
+        visibility: &HashMap<StableId, bool>,
+        changed: &mut Vec<StableId>,
+        bindings: &[StableId],
+    ) -> Option<Vec<SourceEdit>> {
+        if self.layout.style_set() != model.style_set().ok() {
+            return None;
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        let mut edits = Vec::with_capacity(changed.len());
+        for &id in changed.iter() {
+            if !self.layout_free.contains(&id) {
+                return None;
+            }
+            let key = SceneKey::node(id);
+            let mut node = self.source.get(key)?.clone();
+            // Direct outcomes arrive in property-path order (root first).
+            let repaint = bindings.binary_search(&id).is_ok();
+            if repaint {
+                if self.skipped.contains_key(&key) {
+                    return None;
+                }
+                let SourceKind::Frame(frame) = &mut node.kind else {
+                    return None;
+                };
+                let [patch] = self.values.index.node(id)?.patches.as_slice() else {
+                    return None;
+                };
+                let TypedValue::Color(color) = &patch.value else {
+                    return None;
+                };
+                if patch.key != stellar_document::frame::keys::BACKGROUND
+                    || frame.background.is_none()
+                {
+                    return None;
+                }
+                frame.background = Some(*color);
+            }
+            let input = match &mut node.kind {
+                SourceKind::Frame(frame) => &mut frame.node,
+                SourceKind::Shape(shape) => &mut shape.node,
+                SourceKind::Image(image) => &mut image.node,
+                SourceKind::Path(path) => &mut path.node,
+                SourceKind::Text(_) | SourceKind::Fragment(_) => return None,
+            };
+            let visible = match visibility.get(&id) {
+                Some(&value) => value,
+                None if !self.variant_visible.contains_key(&id) => input.visible,
+                None => model.columns().flags(model.runtime_id(id)?)?.0,
+            };
+            if repaint || visible != input.visible {
+                input.visible = visible;
+                edits.push(SourceEdit::upsert(key, node));
+            }
+        }
+        Some(edits)
+    }
+}
+
 /// 최종 값 입력의 사본과 그 결과(ADR-0163 결정 4).
 ///
 /// [`scene_edits`]는 입력이 마지막과 같으면 색인·지문을 다시 만들지 않고, 문서가 바뀐 node의 Variant 셈만 다시 합니다.
 /// 그래서 값 층이 그대로인 편집에서 Variant patch·Binding 수에 비례하는 일은 입력 비교 한 번입니다(교차 검토 보완). 입력이
-/// 바뀌면(Variant 전환, 새 Binding 결과, 연결 변경) 처음부터 만들고 지문이 바뀐 node를 다시 변환합니다. Variant는 이 상태가
+/// 바뀌면 단일 Binding 값은 해당 node만 갱신하고 나머지는 색인을 다시 만듭니다. Variant는 이 상태가
 /// 쓰는 속성 patch만 사본으로 둡니다(표시 여부 Boolean patch는 `variant_visible`이 맡음).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct ValueState {
@@ -887,15 +957,15 @@ impl ValueState {
         state
     }
 
-    /// 입력이 마지막과 같은지(값 비교, 복제 없음).
-    fn same_inputs(&self, model: &DocumentModel, options: &SceneSourceOptions<'_>) -> bool {
+    /// Check the layers other than evaluated binding outcomes.
+    fn same_layers(&self, model: &DocumentModel, options: &SceneSourceOptions<'_>) -> bool {
         self.structural == structural_patches(options.variant)
             && self
                 .patches
                 .iter()
                 .map(|(path, value)| (path, value))
                 .eq(value_patches(options.variant))
-            && self.bindings.as_ref() == options.values.bindings
+            && self.bindings.is_some() == options.values.bindings.is_some()
             && options
                 .values
                 .links
@@ -932,29 +1002,42 @@ impl ValueState {
         self.unapplied_total = self.unapplied_total - old.unwrap_or(0) + count;
     }
 
-    /// 입력과 문서 변경(`touched`: 바뀌거나 삽입·삭제한 node)을 반영하고, 값 층이 바뀌어 다시 변환할 node를 돌려줍니다.
+    /// Return the changed nodes and whether only direct binding values
+    /// changed. A rebuilt index may involve new targets or diagnostics.
     fn update(
         &mut self,
         model: &DocumentModel,
         options: &SceneSourceOptions<'_>,
         touched: impl IntoIterator<Item = StableId>,
         members: &HashSet<StableId>,
-    ) -> Vec<StableId> {
+    ) -> (Vec<StableId>, bool, bool) {
         let slots = SlotProjection::resolve(
             options.variant,
             &SceneIndex::from_model(model),
             options.library,
             members,
         );
-        if self.same_inputs(model, options) {
+        if self.same_layers(model, options) {
             for node in touched {
                 if self.by_node.contains_key(&node) {
                     self.recount(model, node);
                 }
             }
-            let mut changed = Vec::new();
-            self.replace_slots(slots, &mut changed);
-            return changed;
+            if let (Some(previous), Some(next)) = (&mut self.bindings, options.values.bindings) {
+                if let Some(updated) = self.index.refresh_bindings(previous, next) {
+                    let mut changed = Vec::with_capacity(updated.len());
+                    for (id, mark) in updated {
+                        self.marks.insert(id, mark);
+                        changed.push(id);
+                    }
+                    let direct = self.replace_slots(slots, &mut changed);
+                    return (changed, true, direct);
+                }
+            } else {
+                let mut changed = Vec::new();
+                let direct = self.replace_slots(slots, &mut changed);
+                return (changed, true, direct);
+            }
         }
         let fresh = ValueState::with_slots(model, options, slots);
         let mut changed = changed_marks(&self.marks, &fresh.marks);
@@ -967,7 +1050,7 @@ impl ValueState {
             }));
         }
         *self = fresh;
-        changed
+        (changed, false, false)
     }
 
     /// 적용하지 않은 View Variant patch 수: 구조·slot patch와, 표시 여부 Boolean patch 밖의 속성 patch 가운데 node에 얹지
@@ -2268,9 +2351,10 @@ pub fn scene_edits<'a>(
     }
 
     let touched = changed.iter().chain(&inserted).chain(&removed).copied();
-    let value_changed = current
-        .values
-        .update(model, &options, touched.clone(), &current.members);
+    let (mut value_changed, scalar, direct) =
+        current
+            .values
+            .update(model, &options, touched.clone(), &current.members);
     // The binding index includes changes with no corresponding document edit.
     // Revisit the stored record too when a patch becomes writable or loses its target.
     let mut layout_changed = Vec::new();
@@ -2293,7 +2377,68 @@ pub fn scene_edits<'a>(
             variant_changed.push(*id);
         }
     }
-    variant_changed.extend(value_changed);
+    // Only persisted inputs from the same, unmodified model can be reversed.
+    // A revision number or document ID alone cannot distinguish a replacement.
+    let stable = !variant_changed.is_empty()
+        && scalar
+        && !structural
+        && current.layout.version == Some(model.record_version())
+        && current.operand_hosts.is_empty()
+        && changed.iter().all(|id| {
+            keys_of
+                .get(id)
+                .is_some_and(|keys| keys == &[node_keys::VISIBLE.0])
+        });
+    let reusable = stable && direct && layout_changed.is_empty();
+    if stable && !direct {
+        value_changed.sort_unstable();
+        value_changed.dedup();
+    }
+    variant_changed.extend_from_slice(&value_changed);
+    let mut direct_edits = if reusable {
+        current.visibility_edits(model, &visibility, &mut variant_changed, &value_changed)
+    } else {
+        None
+    };
+    // A transition can mix flow layout, nested Slot projection and unrelated
+    // top-level paint. Changing a flow must not force the converter through
+    // every unaffected descendant of an independent, free-positioned card.
+    let mut independent = Vec::new();
+    if stable && direct_edits.is_none() {
+        let mut cards: Vec<_> = variant_changed
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let key = SceneKey::node(id);
+                current.source.parent(key) == Some(SceneKey::node(root))
+                    && current.layout_free.contains(&id)
+                    && matches!(
+                        current.source.get(key).map(|n| &n.kind),
+                        Some(SourceKind::Frame(_))
+                    )
+            })
+            .collect();
+        independent = current
+            .visibility_edits(model, &visibility, &mut cards, &value_changed)
+            .unwrap_or_default();
+    }
+    if direct_edits.is_some()
+        && current.layout.previous_visibility.as_ref() == Some(&visibility)
+        && current
+            .layout
+            .reverse_visibility(&visibility, options.text_measure)
+            .is_some()
+    {
+        let edits = direct_edits.take().expect("checked visibility edits");
+        current.source.apply(&edits)?;
+        current.layout.previous_visibility =
+            Some(std::mem::replace(&mut current.variant_visible, visibility));
+        current.last = SceneEditStats {
+            layout_free: current.layout.rect_changes().len() as u64,
+            ..SceneEditStats::default()
+        };
+        return Ok(edits);
+    }
 
     // 4. layout 증분 갱신.
     let operands: HashSet<StableId> = current.operand_hosts.keys().copied().collect();
@@ -2316,7 +2461,27 @@ pub fn scene_edits<'a>(
     };
     let full = layout.full_rebuilds() != rebuilds;
     current.unapplied_variant_patches = current.values.unapplied_variant_patches();
-    current.variant_visible = visibility;
+    let before = std::mem::replace(&mut current.variant_visible, visibility);
+    // A skipped input may have no conversion record. Check its placement rule
+    // once before retaining this transition, including every affected child.
+    if reusable
+        && !full
+        && layout.rect_changes().iter().all(|r| {
+            current.layout_free.contains(&r.node)
+                || layout.rule(model, r.node) == layout::PlacementRule::Stored
+        })
+    {
+        layout.previous_visibility = Some(before);
+        if let Some(edits) = direct_edits {
+            current.last = SceneEditStats {
+                layout_free: layout.rect_changes().len() as u64,
+                ..SceneEditStats::default()
+            };
+            current.layout = layout;
+            current.source.apply(&edits)?;
+            return Ok(edits);
+        }
+    }
     if full {
         // 배치 입력 전체(기본값 세트 등)가 바뀌었을 수 있어 배치 규칙도 모두 다시 판정합니다.
         current.layout = layout;
@@ -2403,6 +2568,11 @@ pub fn scene_edits<'a>(
     }
 
     // 6. 처리 대상: View 안 node를 깊이 순으로. 인스턴스 소유 node는 가장 바깥 인스턴스 전체로 바꿉니다.
+    for edit in &independent {
+        if let Some(key) = edit.key() {
+            own.remove(&key.id());
+        }
+    }
     let mut work: BTreeMap<(usize, StableId), (bool, bool)> = BTreeMap::new();
     for (id, is_own) in own
         .iter()
@@ -2621,10 +2791,14 @@ pub fn scene_edits<'a>(
         collect_gone(source, key, &kept, &mut gone_set, &mut gone);
     }
     let mut edits = Vec::new();
-    for (key, node) in &upserts {
-        if source.get(*key) != Some(node) {
-            edits.push(SourceEdit::upsert(*key, node.clone()));
+    for (key, node) in upserts {
+        if source.get(key) != Some(&node) {
+            edits.push(SourceEdit::upsert(key, node));
         }
+    }
+    if !independent.is_empty() {
+        edits.append(&mut independent);
+        edits.sort_unstable_by_key(SourceEdit::key);
     }
     // View root가 빠지거나 다시 들어오면 root 목록도 바꿉니다(전체 변환과 같은 결과).
     let root_now = now_present(&present, root);

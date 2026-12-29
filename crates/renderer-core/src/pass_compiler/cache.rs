@@ -807,15 +807,24 @@ impl FrameCompiler {
             });
         let mut recycled = Vec::new();
         if let Some((view, mut last)) = self.alternate.take() {
-            if alternate && last.same_input(input) && view.matches(input, order.as_ref()) {
-                let result = Arc::clone(&last.plan);
-                self.alternate = self.view.replace(view).zip(self.last.replace(last));
-                self.reuse = CompileReuse {
-                    reused_plan: true,
-                    view_changed,
-                    ..CompileReuse::default()
+            if alternate && view.matches(input, order.as_ref()) {
+                let reuse = if last.same_input(input) {
+                    Some(CompileReuse {
+                        reused_plan: true,
+                        view_changed,
+                        ..CompileReuse::default()
+                    })
+                } else if !view_changed {
+                    last.patch(input, order.is_some())
+                } else {
+                    None
                 };
-                return Ok(result);
+                if let Some(reuse) = reuse {
+                    let result = Arc::clone(&last.plan);
+                    self.alternate = self.view.replace(view).zip(self.last.replace(last));
+                    self.reuse = reuse;
+                    return Ok(result);
+                }
             }
             // Consecutive neutral effects depend only on the pass ID and
             // depth. Recover them only after an undo cache miss, and only

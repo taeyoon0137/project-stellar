@@ -430,8 +430,10 @@ pub struct DocumentLayout {
     fragment_hidden: FastSet<StableId>,
     /// 입력에 쓴 View Variant 표시 patch.
     visibility: HashMap<StableId, bool>,
-    version: Option<RecordStamp>,
+    /// The input version and preceding overrides for a reversible Variant.
+    pub(super) version: Option<RecordStamp>,
     previous_values: Option<reversal::Previous>,
+    pub(super) previous_visibility: Option<HashMap<StableId, bool>>,
     /// 입력에 쓴 Boolean operand(상자가 없음).
     operands: HashSet<StableId>,
     last: UpdateStats,
@@ -505,6 +507,7 @@ impl Default for DocumentLayout {
             visibility: HashMap::new(),
             version: None,
             previous_values: None,
+            previous_visibility: None,
             operands: HashSet::new(),
             last: UpdateStats::default(),
             last_rects: Vec::new(),
@@ -839,6 +842,7 @@ impl DocumentLayout {
         let version = model.record_version();
         let records_unchanged = self.version.as_ref() == Some(&version);
         self.version = Some(version);
+        self.previous_visibility = None;
         // 세트는 이름이 아니라 평탄화한 내용으로 비교합니다(사용자 세트 파일이 바뀌어도 다시 계산).
         let rebuild = self.session.is_none()
             || self.set.as_deref() != model.style_set().ok()
@@ -925,6 +929,40 @@ impl DocumentLayout {
         &self.last_rects
     }
 
+    /// A reversed display transition adds and removes the same boxes. Only
+    /// ancestor overflow can change without a corresponding rect change.
+    pub(super) fn reverse_visibility(
+        &mut self,
+        visibility: &HashMap<StableId, bool>,
+        text: Option<&dyn TextLayoutHook>,
+    ) -> Option<()> {
+        if self.last_rects.is_empty()
+            || self.text_revision.map(|(rev, _)| rev) != text.map(TextLayoutHook::revision)
+        {
+            return None;
+        }
+        let session = self.session.as_mut()?;
+        self.last = session.reverse_display(&Measurer(text, &LayoutValues::default()))?;
+        self.previous_values = None;
+        for id in self
+            .last_rects
+            .iter()
+            .map(|rect| rect.node)
+            .chain(session.last_overflow_changed().iter().copied())
+        {
+            match session.layout_box(id) {
+                Some(rect) => {
+                    self.boxes.insert(id, rect);
+                }
+                None => {
+                    self.boxes.remove(&id);
+                }
+            }
+        }
+        self.visibility.clone_from(visibility);
+        Some(())
+    }
+
     /// 마지막 갱신의 scene layout rect 무효화(`SceneInvalidation::LayoutRect`).
     pub fn rect_invalidations(&self) -> Vec<crate::dirty::SceneInvalidation> {
         self.last_rects
@@ -988,6 +1026,32 @@ impl DocumentLayout {
             .session
             .as_ref()
             .ok_or(LayoutError::LayoutUnavailable)?;
+        // Hiding an unchanged Frame only changes display. Let the layout
+        // session validate and update siblings, overflow and subtree hashes,
+        // but skip resolving the same styles and walking each parent chain.
+        if records_unchanged
+            && delta.changed.is_empty()
+            && removed.is_empty()
+            && inputs.operands == &self.operands
+            && !dirty.is_empty()
+            && dirty.iter().all(|id| {
+                *id != root
+                    && inputs.visibility.get(id) == Some(&false)
+                    && matches!(model.payload(*id), Some(NodePayload::Frame(_)))
+                    && session
+                        .node(*id)
+                        .is_some_and(|n| n.style.display != Display::None)
+            })
+        {
+            let session = self
+                .session
+                .as_mut()
+                .ok_or(LayoutError::LayoutUnavailable)?;
+            self.last = session.hide(&dirty, &Measurer(inputs.text_measure, delta.values))?;
+            self.visibility.clone_from(inputs.visibility);
+            let hidden = dirty.iter().copied().collect();
+            return self.refresh_boxes(dirty, Vec::new(), hidden);
+        }
         // 자식 목록을 다시 펼칠 box, 다시 만들 box.
         let mut hosts: BTreeSet<StableId> = BTreeSet::new();
         let mut build: BTreeSet<StableId> = BTreeSet::new();
@@ -1349,10 +1413,25 @@ impl DocumentLayout {
         }
         self.visibility = inputs.visibility.clone();
         self.operands = inputs.operands.clone();
+        let mut check = built_nodes;
+        check.extend(removed_layout);
+        display_changed.extend(reparented);
+        self.refresh_boxes(build, check, display_changed)
+    }
+
+    fn refresh_boxes(
+        &mut self,
+        mut moved: BTreeSet<StableId>,
+        mut check: Vec<StableId>,
+        mut stack: Vec<StableId>,
+    ) -> Result<BTreeSet<StableId>, LayoutError> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or(LayoutError::LayoutUnavailable)?;
         // 상자가 바뀌었을 수 있는 node: 다시 배치한 node와 그 자식, overflow만 다시 합친 조상(ADR-0168 결정 1), 다시
         // 만든 node, 지운 node.
         // node 순으로 봅니다(`rect_changes`의 순서). 모은 뒤 한 번 정렬합니다(ADR-0168 결정 2).
-        let mut check: Vec<StableId> = Vec::new();
         for id in session.last_arranged() {
             check.push(*id);
             if let Some(node) = session.node(*id) {
@@ -1360,10 +1439,6 @@ impl DocumentLayout {
             }
         }
         check.extend(session.last_overflow_changed().iter().copied());
-        check.extend(built_nodes);
-        check.extend(removed_layout.iter().copied());
-        let mut stack = display_changed;
-        stack.extend(reparented);
         while let Some(id) = stack.pop() {
             check.push(id);
             if let Some(node) = session.node(id) {
@@ -1372,7 +1447,6 @@ impl DocumentLayout {
         }
         check.sort_unstable();
         check.dedup();
-        let mut moved: BTreeSet<StableId> = build;
         let mut rects = Vec::new();
         for id in check {
             let now = session.layout_box(id);
@@ -1435,6 +1509,7 @@ impl DocumentLayout {
             .collect();
         let mut preview = self.clone();
         preview.previous_values = None;
+        preview.previous_visibility = None;
         let measure = Measurer(text_measure, values);
         let session = preview
             .session

@@ -27,7 +27,7 @@
 //!
 //! 마지막으로 계산했던 정상 값은 쓰지 않습니다(§14.4와 같은 원칙).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use stellar_core_types::typed_value::TypedValue;
@@ -171,6 +171,15 @@ pub struct UpdateReport {
     pub order: Vec<NodeIndex>,
 }
 
+/// One byte per dense graph index. Only reached entries need clearing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visit {
+    Clear,
+    Pending,
+    Rewritten,
+    Changed,
+}
+
 /// 통합 binding graph 값 저장소와 증분 scheduler (VIII.6.4).
 #[derive(Debug, Clone)]
 pub struct BindingEvaluator {
@@ -180,6 +189,7 @@ pub struct BindingEvaluator {
     programs: Vec<Option<Result<Program, CompileError>>>,
     values: Vec<NodeValue>,
     rank: Vec<u32>,
+    visits: Vec<Visit>,
     topological: Vec<NodeIndex>,
     limits: EvalLimits,
     /// producer별 Context 경로표(XXX.7.3, ADR-0099 결정 3). 없으면 `Context(K)`는 key node입니다.
@@ -378,6 +388,7 @@ impl BindingEvaluator {
             expressions,
             values,
             rank,
+            visits: vec![Visit::Clear; count],
             topological,
             limits,
             routes: node_routes,
@@ -611,63 +622,67 @@ impl BindingEvaluator {
 
     /// 값이 바뀐 node(`changed`)와 표현식이 바뀐 producer(`rewritten`)에서 시작해 영향받는 producer를 재평가합니다.
     ///
-    /// 방문 기록은 영향 범위 크기에 비례하는 집합으로 두어, graph 전체 크기가 아니라 영향 범위에 비례해 동작합니다.
+    /// Use the queue both for discovery and as the list of marks to clear.
+    /// No step scans unrelated nodes or allocates a per-update hash table.
     fn propagate(&mut self, changed: &[NodeIndex], rewritten: &[NodeIndex]) -> UpdateReport {
         let mut report = UpdateReport {
             changed_inputs: changed.len() + rewritten.len(),
             ..UpdateReport::default()
         };
-        let changed_set: HashSet<NodeIndex> = changed.iter().copied().collect();
-        let rewritten_set: HashSet<NodeIndex> = rewritten.iter().copied().collect();
-        // 1. 영향 범위: 역방향 BFS.
-        let mut seen: HashSet<NodeIndex> = HashSet::new();
-        let mut queue: VecDeque<NodeIndex> = VecDeque::new();
-        for &start in changed.iter().chain(rewritten) {
-            if seen.insert(start) {
-                queue.push_back(start);
+        let mut queue = Vec::with_capacity(report.changed_inputs);
+        for (&start, state) in changed
+            .iter()
+            .map(|node| (node, Visit::Changed))
+            .chain(rewritten.iter().map(|node| (node, Visit::Rewritten)))
+        {
+            let mark = &mut self.visits[start.get()];
+            if *mark == Visit::Clear {
+                queue.push(start);
             }
+            *mark = state;
         }
-        let mut affected: Vec<NodeIndex> = Vec::new();
-        while let Some(index) = queue.pop_front() {
+        let mut affected = Vec::new();
+        while report.visited < queue.len() {
+            let index = queue[report.visited];
             report.visited += 1;
-            if self.graph.producer(index).is_some()
-                && (rewritten_set.contains(&index) || !changed_set.contains(&index))
-            {
+            if self.visits[index.get()] != Visit::Changed && self.graph.producer(index).is_some() {
                 affected.push(index);
             }
             for &dependent in self.graph.dependents(index) {
-                if seen.insert(dependent) {
-                    queue.push_back(dependent);
+                let mark = &mut self.visits[dependent.get()];
+                if *mark == Visit::Clear {
+                    *mark = Visit::Pending;
+                    queue.push(dependent);
                 }
             }
         }
         affected.sort_unstable_by_key(|index| self.rank[index.get()]);
         report.affected = affected.len();
-        // 2. 위상 순위 순 평가(early cutoff). dirty = 이번 갱신에서 값이 바뀐 node.
-        let mut dirty: HashSet<NodeIndex> = changed_set;
-        dirty.extend(rewritten.iter().copied());
-        for index in affected {
-            let must = rewritten_set.contains(&index)
-                || self
+        // Predecessors have already run. An unchanged output cuts off
+        // propagation, even when the expression itself was rewritten.
+        affected.retain(|&index| {
+            let at = index.get();
+            if self.visits[at] != Visit::Rewritten
+                && !self
                     .graph
                     .dependencies(index)
                     .iter()
-                    .any(|dep| dirty.contains(dep));
-            if !must {
-                continue;
+                    .any(|dep| self.visits[dep.get()] == Visit::Changed)
+            {
+                return false;
             }
             let value = self.evaluate_with_rule(index);
-            report.evaluated += 1;
-            report.order.push(index);
-            let at = index.get();
-            // 값이 같으면(표현식을 바꾼 producer 포함) 위로 전파하지 않습니다.
             if self.values[at] != value {
-                dirty.insert(index);
-            } else {
-                dirty.remove(&index);
+                self.visits[at] = Visit::Changed;
             }
             self.values[at] = value;
+            true
+        });
+        for index in queue {
+            self.visits[index.get()] = Visit::Clear;
         }
+        report.evaluated = affected.len();
+        report.order = affected;
         report
     }
 

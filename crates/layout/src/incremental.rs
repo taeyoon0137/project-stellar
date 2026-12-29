@@ -59,7 +59,7 @@ use crate::input::{
     validate_in_parent, validate_node_values, LayoutInput, LayoutNode, TreeIndex, MAX_LAYOUT_DEPTH,
 };
 use crate::intrinsic::ContentMeasurer;
-use crate::measure::{combine_subtree, node_hash, subtree_hashes_from, MeasureCache};
+use crate::measure::{combine_subtree, node_hasher, subtree_hashes_from, MeasureCache};
 use crate::output::{LayoutBox, LayoutResult};
 use crate::position::{place_absolute, StaticAlign, StaticRect};
 use crate::property::{DirtyClass, DirtyClassSet};
@@ -203,6 +203,125 @@ struct Staged {
     depths: Vec<(StableId, usize)>,
 }
 
+/// Only the last display transition is reversible. Inset absolute siblings do not
+/// rearrange each other. Their subtrees and the shared path to the root contain
+/// every placement, overflow bound and hash that can change.
+#[derive(Debug, Clone)]
+struct DisplaySwap {
+    inputs: Vec<(usize, Display, LayoutInputHash)>,
+    outputs: Vec<(usize, LayoutInputHash, Option<Final>)>,
+}
+
+impl DisplaySwap {
+    fn capture(layout: &IncrementalLayout, staged: &mut Staged) -> Option<Self> {
+        if staged.structural {
+            return None;
+        }
+        let indices = staged.changed.iter_mut().map(|(index, node, _)| {
+            let before = &layout.input.nodes[*index];
+            let toggled =
+                (node.style.display == Display::None) != (before.style.display == Display::None);
+            (toggled && same_except_display(node, before)).then_some(*index)
+        });
+        Self::siblings(layout, indices)
+    }
+
+    fn siblings(
+        layout: &IncrementalLayout,
+        indices: impl ExactSizeIterator<Item = Option<usize>>,
+    ) -> Option<Self> {
+        // Bound the extra final positions and retained NodeLayout references.
+        const MAX_SAVED: usize = 4096;
+        if !layout.valid || indices.len() > MAX_SAVED {
+            return None;
+        }
+        let mut inputs = Vec::with_capacity(indices.len());
+        let mut parent = None;
+        for index in indices {
+            let index = index?;
+            let host = layout.tree.parent[index]?;
+            if !fixed_absolute(&layout.prepared[index])
+                || parent.replace(host).is_some_and(|p| p != host)
+            {
+                return None;
+            }
+            let display = layout.input.nodes[index].style.display;
+            inputs.push((index, display, layout.own_hash[index]));
+        }
+        let parent = parent?;
+        layout.finals[parent].as_ref()?;
+        if !displayed(&layout.input, &layout.tree, parent) {
+            return None;
+        }
+        let save = |index: usize| (index, layout.subtree[index], layout.finals[index].clone());
+        let mut outputs = Vec::new();
+        let mut pending: Vec<_> = inputs.iter().map(|&(index, ..)| index).collect();
+        while let Some(index) = pending.pop() {
+            outputs.push(save(index));
+            let children = &layout.tree.children[index];
+            if outputs.len() + pending.len() + children.len() >= MAX_SAVED {
+                return None;
+            }
+            pending.extend_from_slice(children);
+        }
+        let mut ancestor = Some(parent);
+        while let Some(index) = ancestor {
+            if outputs.len() >= MAX_SAVED {
+                return None;
+            }
+            outputs.push(save(index));
+            ancestor = layout.tree.parent[index];
+        }
+        Some(Self { inputs, outputs })
+    }
+
+    fn matches(&self, input: &LayoutInput, edits: &mut [LayoutEdit]) -> bool {
+        self.inputs.len() == edits.len()
+            && self
+                .inputs
+                .iter()
+                .zip(edits)
+                .all(|(&(index, display, _), edit)| {
+                    let LayoutEdit::Upsert(node) = edit else {
+                        return false;
+                    };
+                    node.style.display == display && same_except_display(node, &input.nodes[index])
+                })
+    }
+
+    fn swap(&mut self, layout: &mut IncrementalLayout) -> UpdateStats {
+        layout.last_arranged.clear();
+        layout.last_overflow.clear();
+        for (index, display, hash) in &mut self.inputs {
+            layout.prepared[*index].display = *display;
+            std::mem::swap(&mut layout.input.nodes[*index].style.display, display);
+            std::mem::swap(&mut layout.own_hash[*index], hash);
+        }
+        for (index, hash, output) in &mut self.outputs {
+            let before = &mut layout.finals[*index];
+            if let (Some(a), Some(b)) = (before.as_ref(), output.as_ref()) {
+                if a.overflow != b.overflow {
+                    layout.last_overflow.push(layout.input.nodes[*index].id);
+                }
+            }
+            std::mem::swap(&mut layout.subtree[*index], hash);
+            std::mem::swap(before, output);
+        }
+        UpdateStats {
+            layout_dirty: self.inputs.len() as u64,
+            reused: self.inputs.len() as u64,
+            ..UpdateStats::default()
+        }
+    }
+}
+
+fn same_except_display(node: &mut LayoutNode, before: &LayoutNode) -> bool {
+    let display = std::mem::replace(&mut node.style.display, before.style.display);
+    let same = node == before;
+    node.style.display = display;
+    same
+}
+
 /// node별 root로부터의 깊이와 깊이별 node 수.
 #[derive(Debug, Clone)]
 struct DepthIndex {
@@ -269,6 +388,7 @@ pub struct IncrementalLayout {
     // Only a hint. A different parent or child order must revalidate the id.
     placement_hint: usize,
     transition: Option<Transition>,
+    display_swap: Option<DisplaySwap>,
 }
 
 impl IncrementalLayout {
@@ -280,7 +400,7 @@ impl IncrementalLayout {
         let tree = input.tree()?;
         let depths = DepthIndex::new(&tree);
         let prepared = prepare_all(&input)?;
-        let own_hash: Vec<LayoutInputHash> = input.nodes.iter().map(node_hash).collect();
+        let own_hash: Vec<LayoutInputHash> = input.nodes.iter().map(node_hasher()).collect();
         let subtree = subtree_hashes_from(&own_hash, &tree);
         let count = input.nodes.len();
         let mut session = IncrementalLayout {
@@ -301,6 +421,7 @@ impl IncrementalLayout {
             toggled_absolute: FastSet::default(),
             placement_hint: 0,
             transition: None,
+            display_swap: None,
         };
         let stats =
             session.relayout_all(measurer, UpdateStats::default(), FullLayoutReason::Initial)?;
@@ -399,6 +520,74 @@ impl IncrementalLayout {
         self.box_of(index).ok()
     }
 
+    /// Reverse the last display-only edit on absolute siblings, if available.
+    /// The owner must establish that the previous inputs are wanted again.
+    pub fn reverse_display(&mut self, measurer: &dyn ContentMeasurer) -> Option<UpdateStats> {
+        if !self.valid || measurer.revision() != self.measurer_revision {
+            return None;
+        }
+        let mut swap = self.display_swap.take()?;
+        let stats = swap.swap(self);
+        self.display_swap = Some(swap);
+        self.metrics.updates = self.metrics.updates.saturating_add(1);
+        Some(stats)
+    }
+
+    /// Hide existing boxes without duplicating their child lists. For
+    /// inset absolute siblings only the display field can change. None is
+    /// valid on any non-root node and adds no parent or child constraints.
+    /// Other batches follow the regular edit path.
+    pub fn hide(
+        &mut self,
+        ids: &BTreeSet<StableId>,
+        measurer: &dyn ContentMeasurer,
+    ) -> Result<UpdateStats, LayoutError> {
+        let indices = ids.iter().map(|id| {
+            let &index = self.tree.index.get(id)?;
+            (self.prepared[index].display != Display::None).then_some(index)
+        });
+        let Some(swap) = DisplaySwap::siblings(self, indices)
+            .filter(|_| measurer.revision() == self.measurer_revision)
+        else {
+            let edits = ids
+                .iter()
+                .map(|&id| {
+                    let mut node = self
+                        .node(id)
+                        .ok_or(LayoutError::UnknownNode { node: id })?
+                        .clone();
+                    node.style.display = Display::None;
+                    Ok(LayoutEdit::upsert(node))
+                })
+                .collect::<Result<_, LayoutError>>()?;
+            return self.apply(edits, measurer);
+        };
+
+        self.stable_absolute.clear();
+        self.toggled_absolute.clear();
+        let mut stats = UpdateStats::default();
+        let mut dirty = Vec::with_capacity(ids.len());
+        let mut parent = self.tree.parent[swap.inputs[0].0];
+        let mut node_hash = node_hasher();
+        for &(index, ..) in &swap.inputs {
+            let node = &mut self.input.nodes[index];
+            node.style.display = Display::None;
+            self.prepared[index].display = Display::None;
+            dirty.push((node.id, ALL_LAYOUT_CLASSES));
+            self.toggled_absolute.insert(node.id);
+            self.own_hash[index] = node_hash(node);
+            self.rehash(index, &mut stats);
+        }
+        while let Some(index) = parent {
+            self.rehash(index, &mut stats);
+            parent = self.tree.parent[index];
+        }
+        self.transition = None;
+        self.display_swap = Some(swap);
+        self.metrics.updates = self.metrics.updates.saturating_add(1);
+        self.relayout_dirty(&dirty, measurer, stats)
+    }
+
     /// edit batch를 적용하고 영향 범위만 다시 배치합니다.
     pub fn apply(
         &mut self,
@@ -414,7 +603,7 @@ impl IncrementalLayout {
     /// A changed global revision still invalidates the whole layout.
     pub fn apply_resolved(
         &mut self,
-        edits: Vec<LayoutEdit>,
+        mut edits: Vec<LayoutEdit>,
         measurer: &dyn ContentMeasurer,
         remeasure: &[StableId],
         hidden: &[StableId],
@@ -430,8 +619,26 @@ impl IncrementalLayout {
                 return Ok(stats);
             }
         }
-        let staged = self.stage(edits, hidden)?;
-        self.transition = Transition::capture(self, &staged, remeasure);
+        if hidden.is_empty() && remeasure.is_empty() {
+            if let Some(swap) = &self.display_swap {
+                if swap.matches(&self.input, &mut edits) {
+                    if let Some(stats) = self.reverse_display(measurer) {
+                        return Ok(stats);
+                    }
+                }
+            }
+        }
+        let mut staged = self.stage(edits, hidden)?;
+        self.display_swap = if hidden.is_empty() && remeasure.is_empty() {
+            DisplaySwap::capture(self, &mut staged)
+        } else {
+            None
+        };
+        self.transition = if self.display_swap.is_none() {
+            Transition::capture(self, &staged, remeasure)
+        } else {
+            None
+        };
         let mut stats = UpdateStats::default();
         // A move can leave a cached measurement under the old parent too.
         if staged.structural && !remeasure.is_empty() {
@@ -776,6 +983,7 @@ impl IncrementalLayout {
         let mut released: Vec<usize> = Vec::new();
         self.stable_absolute.clear();
         self.toggled_absolute.clear();
+        let mut node_hash = node_hasher();
         for index in staged.hidden {
             let node = &mut self.input.nodes[index];
             node.style.display = Display::None;
@@ -984,6 +1192,7 @@ impl IncrementalLayout {
         mut stats: UpdateStats,
         reason: FullLayoutReason,
     ) -> Result<UpdateStats, LayoutError> {
+        self.display_swap = None;
         self.transition = None;
         if reason != FullLayoutReason::Initial {
             let root = self.tree.root;
