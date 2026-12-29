@@ -28,6 +28,9 @@ pub mod compare;
 /// fixture용 fill tessellator.
 pub mod fill;
 
+/// Retained vertex batches for view translations.
+pub mod pan;
+
 /// 적합성 fixture 모델 (XI.11.1).
 pub mod fixture;
 

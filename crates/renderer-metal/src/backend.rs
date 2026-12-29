@@ -19,6 +19,7 @@ use stellar_renderer_core::backend::{
     GpuTextureDesc, RendererBackend, SkipReason, SubmissionId, SurfaceSize, TextureHandle,
     TextureRegion, TimestampQuery, MAX_FRAMES_IN_FLIGHT,
 };
+use stellar_renderer_core::effects::pan::CanvasCache;
 use stellar_renderer_core::gpu_handle::{BufferKind, HandleTable, TextureKind};
 use stellar_renderer_core::graph_trace::{MonotonicClock, TraceClock};
 use stellar_renderer_core::render_graph::{
@@ -232,6 +233,21 @@ impl MetalBackend {
     /// init이 돌려준 capability(init 전이면 `None`).
     pub fn capabilities(&self) -> Option<DeviceCapabilities> {
         self.capabilities
+    }
+
+    /// Prepare the canvas render states during document loading. This is
+    /// optional and uses the same cache as the first encoded frame.
+    pub fn prepare_canvas(&mut self, format: TextureFormat) -> Result<(), BackendError> {
+        if self.open.is_some() {
+            return Err(invalid("prepare canvas before encoding a frame"));
+        }
+        let device = self.device()?.device().clone();
+        autoreleasepool(|| {
+            for key in CanvasCache::pipeline_keys(format) {
+                self.pipelines.pipeline(&device, &key, None)?;
+            }
+            Ok(())
+        })
     }
 
     fn device(&self) -> Result<&MetalDevice, BackendError> {

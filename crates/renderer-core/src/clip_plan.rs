@@ -161,31 +161,18 @@ pub fn axis_aligned_rect(
     if !preserves_axes {
         return None;
     }
-    let corners = [
-        (x, y),
-        (x + width, y),
-        (x, y + height),
-        (x + width, y + height),
-    ]
-    .map(|(px, py)| (a * px + c * py + tx, b * px + d * py + ty));
-    let min_x = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
-    let max_x = corners
-        .iter()
-        .map(|p| p.0)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let min_y = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
-    let max_y = corners
-        .iter()
-        .map(|p| p.1)
-        .fold(f32::NEG_INFINITY, f32::max);
-    [min_x, min_y, max_x, max_y]
+    // Each output axis depends on just one input axis, even for a quarter turn.
+    let map = |px, py| (a * px + c * py + tx, b * px + d * py + ty);
+    let (x0, y0) = map(x, y);
+    let (x1, y1) = map(x + width, y + height);
+    [x0, y0, x1, y1]
         .iter()
         .all(|v| v.is_finite())
         .then_some(DeviceRect {
-            min_x,
-            min_y,
-            max_x,
-            max_y,
+            min_x: x0.min(x1),
+            min_y: y0.min(y1),
+            max_x: x0.max(x1),
+            max_y: y0.max(y1),
         })
 }
 
@@ -373,23 +360,28 @@ impl ClipAnalysis {
                 radii,
                 transform,
             } => {
-                let device = transform.then(view).ok().and_then(|to_device| {
-                    let components = to_device.components();
-                    axis_aligned_rect(
-                        (
-                            rect.origin().x(),
-                            rect.origin().y(),
-                            rect.size().width(),
-                            rect.size().height(),
-                        ),
-                        components,
-                    )
-                });
-                match device {
-                    _ if !radii.is_zero() => Some(ComplexReason::RoundedCorners),
-                    None => Some(ComplexReason::NotAxisAligned),
-                    Some(rect) if !rect.is_pixel_aligned() => Some(ComplexReason::FractionalEdges),
-                    Some(_) => None,
+                if !radii.is_zero() {
+                    Some(ComplexReason::RoundedCorners)
+                } else {
+                    let device = transform.then(view).ok().and_then(|to_device| {
+                        let components = to_device.components();
+                        axis_aligned_rect(
+                            (
+                                rect.origin().x(),
+                                rect.origin().y(),
+                                rect.size().width(),
+                                rect.size().height(),
+                            ),
+                            components,
+                        )
+                    });
+                    match device {
+                        None => Some(ComplexReason::NotAxisAligned),
+                        Some(rect) if !rect.is_pixel_aligned() => {
+                            Some(ComplexReason::FractionalEdges)
+                        }
+                        Some(_) => None,
+                    }
                 }
             }
             ClipShape::Path { .. } => Some(ComplexReason::Path),
@@ -470,10 +462,18 @@ impl ClipAnalysisMemo {
                 analysis.is_scissor_exact(),
             )
         };
-        if stack.depth() <= from_depth {
+        let depth = stack.depth();
+        if depth <= from_depth {
             return decide(&ClipAnalysis::empty(), &mut self.last_clips);
         }
-        if stack.depth() > MEMO_MAX_DEPTH {
+        if depth - from_depth == 1 {
+            let mut analysis = ClipAnalysis::empty();
+            if let Some(clip) = stack.innermost() {
+                analysis.push_clip(from_depth, clip, viewport);
+            }
+            return decide(&analysis, &mut self.last_clips);
+        }
+        if depth > MEMO_MAX_DEPTH {
             return decide(
                 &analyze_clip(stack, from_depth, viewport),
                 &mut self.last_clips,
@@ -597,6 +597,10 @@ fn decide_with(
             clips
         }
     };
+    complex_clip(scissor, clips, caps)
+}
+
+fn complex_clip(scissor: ScissorRect, clips: Arc<[usize]>, caps: ClipCapabilities) -> ClipPlan {
     let stencil_ok = caps.samples == SampleCount::X4
         && caps.stencil_bits > 0
         && (clips.len() as u64) <= u64::from(caps.max_stencil_depth());
@@ -608,6 +612,156 @@ fn decide_with(
         }
     } else {
         ClipPlan::Mask { scissor, clips }
+    }
+}
+
+/// A translation for which integral rectangle edges can be shifted exactly.
+/// The 1/64 grid is coarser than both the pixel snap tolerance and f32 ULP
+/// throughout the bounded sum of local point, size, object and view offsets.
+pub(crate) fn exact_pan(viewport: &Viewport) -> Option<[f32; 2]> {
+    let (a, b, c, d, x, y) = viewport.view().components();
+    let exact = |t: f32| t.abs() <= 32768.0 && (t * 64.0).fract() == 0.0;
+    (a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0 && exact(x) && exact(y)).then_some([x, y])
+}
+
+/// On an integral rectangle stack, all square edges change pixel alignment
+/// together during a pan. Keep the two possible sets of stencil indices.
+#[derive(Debug)]
+pub(crate) struct PanClip {
+    bounds: DeviceRect,
+    square: Option<[f32; 6]>,
+    rounded: Arc<[usize]>,
+    all: Arc<[usize]>,
+}
+
+impl PanClip {
+    pub(crate) fn new(stack: &ClipStackRef) -> Option<Self> {
+        if stack.is_empty() || stack.depth() > INLINE_COMPLEX {
+            return None;
+        }
+        let mut bounds: Option<DeviceRect> = None;
+        let mut square = None;
+        let mut rounded = Vec::new();
+        for (at, shape) in stack.iter_inner_first().enumerate() {
+            let ClipShape::Rect {
+                rect,
+                radii,
+                transform,
+            } = shape
+            else {
+                return None;
+            };
+            let (a, b, c, d, tx, ty) = transform.components();
+            let (x, y) = (rect.origin().x(), rect.origin().y());
+            let (w, h) = (rect.size().width(), rect.size().height());
+            if a != 1.0
+                || b != 0.0
+                || c != 0.0
+                || d != 1.0
+                || ![tx, ty, x, y, w, h]
+                    .into_iter()
+                    .all(|v| v.abs() <= 32768.0 && v.fract() == 0.0)
+            {
+                return None;
+            }
+            let area = DeviceRect::from_aabb(&clip_shape_world_bounds(shape)?);
+            bounds = Some(match bounds {
+                Some(previous) => previous.intersection(&area)?,
+                None => area,
+            });
+            if !radii.is_zero() {
+                rounded.push(stack.depth() - 1 - at);
+            } else {
+                square = Some([x, y, w, h, tx, ty]);
+            }
+        }
+        rounded.reverse();
+        Some(Self {
+            bounds: bounds?,
+            square,
+            rounded: rounded.into(),
+            all: (0..stack.depth()).collect(),
+        })
+    }
+
+    pub(crate) fn shifted(
+        &self,
+        [x, y]: [f32; 2],
+        width: u32,
+        height: u32,
+        caps: ClipCapabilities,
+    ) -> (ClipPlan, bool) {
+        let bounds = DeviceRect {
+            min_x: self.bounds.min_x + x,
+            min_y: self.bounds.min_y + y,
+            max_x: self.bounds.max_x + x,
+            max_y: self.bounds.max_y + y,
+        };
+        self.decide(
+            bounds,
+            x.fract() == 0.0 && y.fract() == 0.0,
+            width,
+            height,
+            caps,
+        )
+    }
+
+    /// Monotone scaling commutes with intersecting axis-aligned bounds.
+    /// For one square clip, test its edges with the same operation order
+    /// as ClipAnalysis. Multiple squares can become fractional independently.
+    pub(crate) fn scaled(
+        &self,
+        viewport: &Viewport,
+        width: u32,
+        height: u32,
+        caps: ClipCapabilities,
+    ) -> Option<(ClipPlan, bool)> {
+        let (sx, b, c, sy, x, y) = viewport.view().components();
+        // Every input edge is bounded by three 32,768-unit components.
+        // The general path also rejects overflow in an individual clip,
+        // even if the intersection would be finite.
+        if b != 0.0
+            || c != 0.0
+            || sx <= 0.0
+            || sy <= 0.0
+            || sx.max(sy) > f32::MAX / 262_144.0
+            || x.abs().max(y.abs()) > f32::MAX / 2.0
+            || self.all.len() - self.rounded.len() > 1
+        {
+            return None;
+        }
+        let bounds = DeviceRect {
+            min_x: sx * self.bounds.min_x + x,
+            min_y: sy * self.bounds.min_y + y,
+            max_x: sx * self.bounds.max_x + x,
+            max_y: sy * self.bounds.max_y + y,
+        };
+        let aligned = if let Some([u, v, w, h, tx, ty]) = self.square {
+            axis_aligned_rect((u, v, w, h), (sx, 0.0, 0.0, sy, sx * tx + x, sy * ty + y))?
+                .is_pixel_aligned()
+        } else {
+            true
+        };
+        Some(self.decide(bounds, aligned, width, height, caps))
+    }
+
+    fn decide(
+        &self,
+        bounds: DeviceRect,
+        aligned: bool,
+        width: u32,
+        height: u32,
+        caps: ClipCapabilities,
+    ) -> (ClipPlan, bool) {
+        let Some(scissor) = bounds.to_scissor(width, height) else {
+            return (ClipPlan::Culled, false);
+        };
+        let complex = if aligned { &self.rounded } else { &self.all };
+        if complex.is_empty() {
+            (ClipPlan::Scissor(scissor), true)
+        } else {
+            (complex_clip(scissor, Arc::clone(complex), caps), false)
+        }
     }
 }
 

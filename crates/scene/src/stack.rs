@@ -95,6 +95,7 @@ impl ClipStackRef {
     }
 
     /// clip 개수.
+    #[inline]
     pub fn depth(&self) -> usize {
         self.0.as_ref().map_or(0, |entry| entry.depth)
     }
@@ -105,11 +106,13 @@ impl ClipStackRef {
     }
 
     /// 가장 안쪽 clip.
+    #[inline]
     pub fn innermost(&self) -> Option<&ClipShape> {
         self.0.as_ref().map(|entry| &entry.clip)
     }
 
     /// 가장 안쪽 clip을 뺀 바깥 stack(구조 공유). 빈 stack은 `None`입니다.
+    #[inline]
     pub fn outer(&self) -> Option<&ClipStackRef> {
         self.0.as_ref().map(|entry| &entry.parent)
     }
@@ -132,6 +135,7 @@ impl ClipStackRef {
     ///
     /// 값이 살아 있는 동안에만 식별자로 쓸 수 있습니다. 해제된 뒤 같은 주소가 다른 stack에 다시 쓰일 수
     /// 있으므로, 이 값을 key로 쓰는 쪽은 snapshot처럼 stack을 붙잡고 있는 동안만 씁니다.
+    #[inline]
     pub fn storage_addr(&self) -> usize {
         self.0
             .as_ref()

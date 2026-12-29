@@ -248,7 +248,10 @@ impl FrameEncodeRequest<'_> {
 
     /// pass command 목록을 graph에서 찾습니다.
     pub fn commands_for(&self, pass: PassId) -> Option<&PassCommands> {
-        self.passes.iter().find(|commands| commands.pass == pass)
+        self.passes
+            .get(pass.0 as usize)
+            .filter(|commands| commands.pass == pass)
+            .or_else(|| self.passes.iter().find(|commands| commands.pass == pass))
     }
 }
 

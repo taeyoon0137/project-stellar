@@ -64,6 +64,17 @@ pub(crate) type CGColorSpaceRef = *const c_void;
 /// `CFStringRef`.
 pub(crate) type CFStringRef = *const c_void;
 
+#[cfg(stellar_metallib)]
+extern "C" {
+    pub(crate) fn dispatch_data_create(
+        buffer: *const c_void,
+        size: usize,
+        queue: RawId,
+        destructor: RawId,
+    ) -> RawId;
+    pub(crate) fn dispatch_release(object: RawId);
+}
+
 #[link(name = "Metal", kind = "framework")]
 extern "C" {
     /// 시스템 기본 GPU(+1, 없으면 nil).

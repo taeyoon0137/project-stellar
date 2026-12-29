@@ -138,11 +138,7 @@ pub fn encode_plan(
     viewport: &Viewport,
     resources: &dyn FrameResources,
 ) -> Result<Vec<Op>, EncodeError> {
-    let encoder = Encoder {
-        plan,
-        viewport,
-        resources,
-    };
+    let mut encoder = Encoder::new(plan, viewport, resources);
     let mut main: Vec<(&PlannedDraw, crate::render_graph::PassId)> = plan
         .passes
         .iter()
@@ -150,17 +146,21 @@ pub fn encode_plan(
         .flat_map(|pass| pass.draws.iter().map(move |draw| (draw, pass.pass)))
         .collect();
     main.sort_by_key(|(draw, _)| draw.depth);
-    let mut ops = Vec::new();
+    let mut ops = Vec::with_capacity(main.len());
     for (draw, pass) in main {
         ops.extend(encoder.draw(pass, draw)?);
     }
     Ok(ops)
 }
 
-struct Encoder<'a> {
+pub(super) struct Encoder<'a> {
     plan: &'a FramePlan,
     viewport: &'a Viewport,
     resources: &'a dyn FrameResources,
+    // Siblings share immutable clip entries. Keep only a few recent meshes
+    // so a deep scene never retains another copy of every path in the frame.
+    clips: [Option<(&'a ClipShape, Mesh)>; 4],
+    next_clip: usize,
 }
 
 fn unsupported(node: &SceneNode, what: &'static str) -> EncodeError {
@@ -182,12 +182,24 @@ fn tessellation(node: &SceneNode) -> impl Fn(FixtureError) -> EncodeError + '_ {
 
 /// 모서리 둥근 사각형 path(시계 방향, 원호는 cubic 하나).
 pub fn rounded_rect_path(rect: Rect, radii: (f32, f32, f32, f32)) -> Option<PathGeometry> {
+    let mut commands = Vec::new();
+    rounded_rect_commands(rect, radii, &mut commands)?;
+    PathGeometry::new(commands).ok()
+}
+
+pub(super) fn rounded_rect_commands(
+    rect: Rect,
+    radii: (f32, f32, f32, f32),
+    commands: &mut Vec<PathCommand>,
+) -> Option<&[PathCommand]> {
     let (x, y) = (rect.origin().x(), rect.origin().y());
     let (w, h) = (rect.size().width(), rect.size().height());
     let (tl, tr, br, bl) = radii;
     let v = |px: f32, py: f32| Vec2::new(px, py).ok();
     let k = KAPPA;
-    let mut commands = vec![PathCommand::MoveTo(v(x + tl, y)?)];
+    commands.clear();
+    commands.reserve(10);
+    commands.push(PathCommand::MoveTo(v(x + tl, y)?));
     let mut corner = |line: (f32, f32), c1: (f32, f32), c2: (f32, f32), to: (f32, f32), r: f32| {
         commands.push(PathCommand::LineTo(v(line.0, line.1)?));
         if r > 0.0 {
@@ -228,14 +240,17 @@ pub fn rounded_rect_path(rect: Rect, radii: (f32, f32, f32, f32)) -> Option<Path
         tl,
     )?;
     commands.push(PathCommand::Close);
-    PathGeometry::new(commands).ok()
+    Some(commands)
 }
 
 /// path의 모든 점을 `transform`으로 옮깁니다.
 pub fn transform_path(path: &PathGeometry, transform: &Transform2D) -> Option<PathGeometry> {
+    transform_commands(path.commands(), transform)
+}
+
+fn transform_commands(path: &[PathCommand], transform: &Transform2D) -> Option<PathGeometry> {
     let map = |p: Vec2| transform.apply(p).ok();
     let commands = path
-        .commands()
         .iter()
         .map(|command| {
             Some(match *command {
@@ -271,7 +286,21 @@ fn mesh_bounds(mesh: &Mesh) -> Option<[f32; 4]> {
     Some(b)
 }
 
-impl Encoder<'_> {
+impl<'a> Encoder<'a> {
+    pub(super) fn new(
+        plan: &'a FramePlan,
+        viewport: &'a Viewport,
+        resources: &'a dyn FrameResources,
+    ) -> Self {
+        Self {
+            plan,
+            viewport,
+            resources,
+            clips: [const { None }; 4],
+            next_clip: 0,
+        }
+    }
+
     fn to_device(&self, node: &SceneNode) -> Option<Transform2D> {
         node.world_transform().then(&self.viewport.view()).ok()
     }
@@ -280,16 +309,16 @@ impl Encoder<'_> {
         &self,
         pass: crate::render_graph::PassId,
         draw: &PlannedDraw,
-    ) -> Result<&DrawEffects, EncodeError> {
+    ) -> Result<&'a DrawEffects, EncodeError> {
         self.plan
             .draw_effects(pass, draw.depth)
             .ok_or(EncodeError::Plan("draw 효과가 없습니다"))
     }
 
     fn draw(
-        &self,
+        &mut self,
         pass: crate::render_graph::PassId,
-        draw: &PlannedDraw,
+        draw: &'a PlannedDraw,
     ) -> Result<Vec<Op>, EncodeError> {
         if draw.clip == ClipPlan::Culled {
             return Ok(Vec::new());
@@ -344,7 +373,7 @@ impl Encoder<'_> {
     }
 
     /// layer pass의 draw를 painter 순서로 낮춥니다.
-    fn layer(&self, layer: LayerId) -> Result<Vec<Op>, EncodeError> {
+    fn layer(&mut self, layer: LayerId) -> Result<Vec<Op>, EncodeError> {
         let pass = self
             .plan
             .passes
@@ -362,8 +391,8 @@ impl Encoder<'_> {
 
     /// `top`(내용·효과·불투명도·blend)에 clip을 적용합니다(모듈 문서 "clip").
     fn clipped(
-        &self,
-        node: &SceneNode,
+        &mut self,
+        node: &'a SceneNode,
         clip: &ClipPlan,
         mut top: LayerOp,
     ) -> Result<Vec<Op>, EncodeError> {
@@ -384,7 +413,7 @@ impl Encoder<'_> {
             ClipPlan::Culled => return Ok(Vec::new()),
             ClipPlan::Scissor(scissor) => (*scissor, None),
             ClipPlan::Stencil { scissor, clips, .. } | ClipPlan::Mask { scissor, clips } => {
-                (*scissor, Some(clips.clone()))
+                (*scissor, Some(clips))
             }
         };
         let scissor = ClipSpec::Scissor {
@@ -407,38 +436,73 @@ impl Encoder<'_> {
             effects.blur_axis_scale = top.blur_axis_scale;
             inner = vec![Op::Layer(Box::new(effects))];
         }
-        let shapes = node.clip().to_outer_first();
-        let mut stencils = Vec::with_capacity(clips.len());
-        for index in clips.iter() {
-            let shape = shapes
-                .get(*index)
-                .ok_or(EncodeError::Plan("clip index가 clip stack 밖입니다"))?;
-            stencils.push(self.clip_mesh(node, shape)?);
-        }
         inner = vec![Op::Layer(Box::new(
             LayerOp::new(inner, SceneBlendMode::Normal).with_clip(scissor),
         ))];
-        let last = stencils.pop();
-        for mesh in stencils {
-            inner = vec![Op::Layer(Box::new(
-                LayerOp::new(inner, SceneBlendMode::Normal).with_clip(ClipSpec::Stencil(mesh)),
-            ))];
+        let shapes = (clips.len() > 1).then(|| node.clip().to_outer_first());
+        for (i, &index) in clips.iter().enumerate() {
+            let shape = match &shapes {
+                Some(shapes) => shapes.get(index).copied(),
+                None => node
+                    .clip()
+                    .depth()
+                    .checked_sub(index)
+                    .and_then(|depth| depth.checked_sub(1))
+                    .and_then(|depth| node.clip().iter_inner_first().nth(depth)),
+            }
+            .ok_or(EncodeError::Plan("clip index가 clip stack 밖입니다"))?;
+            let mesh = if let Some((_, mesh)) = self
+                .clips
+                .iter()
+                .flatten()
+                .find(|(key, _)| std::ptr::eq(*key, shape))
+            {
+                mesh.clone()
+            } else {
+                let mesh = self.clip_mesh(node, shape)?;
+                self.clips[self.next_clip] = Some((shape, mesh.clone()));
+                self.next_clip = (self.next_clip + 1) % self.clips.len();
+                mesh
+            };
+            if i + 1 == clips.len() {
+                top.clip = Some(ClipSpec::Stencil(mesh));
+            } else {
+                inner = vec![Op::Layer(Box::new(
+                    LayerOp::new(inner, SceneBlendMode::Normal).with_clip(ClipSpec::Stencil(mesh)),
+                ))];
+            }
         }
         top.content = inner;
-        top.clip = last.map(ClipSpec::Stencil);
         Ok(vec![Op::Layer(Box::new(top))])
     }
 
-    fn clip_mesh(&self, node: &SceneNode, shape: &ClipShape) -> Result<Mesh, EncodeError> {
-        let view = self.viewport.view();
-        let (path, rule, transform) = match shape {
+    pub(super) fn clip_mesh(
+        &self,
+        node: &SceneNode,
+        shape: &ClipShape,
+    ) -> Result<Mesh, EncodeError> {
+        let mut commands = Vec::new();
+        let (path, rule, transform) =
+            Self::clip_commands(shape, &mut commands).ok_or(unsupported(node, "clip 사각형 값"))?;
+        let to_device = transform
+            .then(&self.viewport.view())
+            .map_err(|_| unsupported(node, "clip 변환 값"))?;
+        let device =
+            transform_commands(path, &to_device).ok_or(unsupported(node, "clip 변환 값"))?;
+        fill_mesh(&device, rule).map_err(tessellation(node))
+    }
+
+    pub(super) fn clip_commands<'s>(
+        shape: &'s ClipShape,
+        commands: &'s mut Vec<PathCommand>,
+    ) -> Option<(&'s [PathCommand], FillRule, Transform2D)> {
+        Some(match shape {
             ClipShape::Rect {
                 rect,
                 radii,
                 transform,
             } => (
-                rounded_rect_path(*rect, radii.components())
-                    .ok_or(unsupported(node, "clip 사각형 값"))?,
+                rounded_rect_commands(*rect, radii.components(), commands)?,
                 FillRule::NonZero,
                 *transform,
             ),
@@ -446,13 +510,8 @@ impl Encoder<'_> {
                 geometry,
                 fill_rule,
                 transform,
-            } => (geometry.clone(), *fill_rule, *transform),
-        };
-        let to_device = transform
-            .then(&view)
-            .map_err(|_| unsupported(node, "clip 변환 값"))?;
-        let device = transform_path(&path, &to_device).ok_or(unsupported(node, "clip 변환 값"))?;
-        fill_mesh(&device, rule).map_err(tessellation(node))
+            } => (geometry.commands(), *fill_rule, *transform),
+        })
     }
 
     /// Frame 테두리 상자(모서리 반경 포함)의 device fill mesh(CSS `box-shadow` 원본, ADR-0130 결정 1).
@@ -470,7 +529,7 @@ impl Encoder<'_> {
     }
 
     /// node 자기 내용(이미지 pixel·text run 색 → paint layer).
-    fn content(&self, node: &SceneNode) -> Result<Vec<Op>, EncodeError> {
+    pub(super) fn content(&self, node: &SceneNode) -> Result<Vec<Op>, EncodeError> {
         let to_device = self
             .to_device(node)
             .ok_or(unsupported(node, "node 변환 값"))?;
@@ -485,7 +544,7 @@ impl Encoder<'_> {
             SceneContent::Path(path) => (path.geometry.clone(), path.fill_rule),
             SceneContent::Image(image) => {
                 if let Some(op) = self.image(node, image, &to_device)? {
-                    ops.push(op);
+                    ops.push(Op::Image(op));
                 }
                 (
                     rect_path(image.bounds).ok_or(unsupported(node, "이미지 상자 값"))?,
@@ -514,6 +573,14 @@ impl Encoder<'_> {
         }
         let device = transform_path(&geometry, &to_device).ok_or(unsupported(node, "변환 값"))?;
         let fill = fill_mesh(&device, rule).map_err(tessellation(node))?;
+        if let [PaintLayer::Fill(paint)] = paint.layers.as_slice() {
+            ops.push(solid(
+                fill,
+                OutputColor::from_paint(*paint),
+                Coverage::Disjoint,
+            ));
+            return Ok(ops);
+        }
         let (a, b, c, d, _, _) = to_device.components();
         let scale = (a * d - b * c).abs().sqrt().max(1e-6);
         for layer in &paint.layers {
@@ -598,22 +665,51 @@ impl Encoder<'_> {
         fill_mesh(&path, FillRule::EvenOdd).map_err(tessellation(node))
     }
 
-    /// 이미지 quad(축 정렬 변환만).
+    /// Image placement is shared with parallel canvas recording.
     fn image(
         &self,
         node: &SceneNode,
         image: &ImagePrimitive,
         to_device: &Transform2D,
-    ) -> Result<Option<Op>, EncodeError> {
+    ) -> Result<Option<ImageOp>, EncodeError> {
         let Some(data) = self.resources.image(node, image)? else {
             return Ok(None);
         };
+        Ok(
+            ImageQuad::place(node, image, to_device, [data.width, data.height])?.map(|quad| {
+                ImageOp {
+                    rect: quad.rect,
+                    uv: quad.uv,
+                    image: data,
+                    filter: quad.filter,
+                    wrap: TextureWrap::ClampToEdge,
+                    opacity: 1.0,
+                }
+            }),
+        )
+    }
+}
+
+/// Device coordinates and sampling parameters without a texture reference.
+pub(super) struct ImageQuad {
+    pub rect: [f32; 4],
+    pub uv: [f32; 4],
+    pub filter: TextureFilter,
+}
+
+impl ImageQuad {
+    pub(super) fn place(
+        node: &SceneNode,
+        image: &ImagePrimitive,
+        to_device: &Transform2D,
+        [width, height]: [u32; 2],
+    ) -> Result<Option<Self>, EncodeError> {
         let (a, b, c, d, tx, ty) = to_device.components();
         if b != 0.0 || c != 0.0 || a <= 0.0 || d <= 0.0 {
             return Err(unsupported(node, "축 정렬이 아닌 이미지 변환"));
         }
         let (cx, cy, cw, ch) = image.crop.components();
-        let (tw, th) = (data.width as f32, data.height as f32);
+        let (tw, th) = (width as f32, height as f32);
         let (px, py, pw, ph) = (cx * tw, cy * th, cw * tw, ch * th);
         let bounds = image.bounds;
         let (bx, by) = (bounds.origin().x(), bounds.origin().y());
@@ -630,16 +726,13 @@ impl Encoder<'_> {
         }
         let u = |x: f32| (px + (x - dx) * pw / dw) / tw;
         let v = |y: f32| (py + (y - dy) * ph / dh) / th;
-        Ok(Some(Op::Image(ImageOp {
+        Ok(Some(Self {
             rect: [a * vx0 + tx, d * vy0 + ty, a * vx1 + tx, d * vy1 + ty],
             uv: [u(vx0), v(vy0), u(vx1), v(vy1)],
-            image: data,
             filter: match image.sampling {
                 stellar_scene::node::ImageSampling::Nearest => TextureFilter::Nearest,
                 stellar_scene::node::ImageSampling::Linear => TextureFilter::Linear,
             },
-            wrap: TextureWrap::ClampToEdge,
-            opacity: 1.0,
-        })))
+        }))
     }
 }
