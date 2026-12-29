@@ -56,6 +56,12 @@ stellar query . component-uses <component-id>
 ## 변경하기
 
 - 사용자가 요청한 것만 바꿉니다. 공유 정의와 한 곳의 사용 가운데 어느 쪽인지 분명하지 않으면 묻습니다.
+- 선택한 방문을 비교해 `edit.scopes`와 `edit.revision`을 읽습니다. 가입 취소 문구만 고치면 `branch-notice`, 공통 인증 Action 이름을 고치면 `action-name`을 선택합니다. 같은 처리기를 쓰는 모든 방문에 문구가 바뀝니다. 재실행에는 되돌리기 결과의 `undo_args`를 사용합니다.
+
+  ```sh
+  stellar flow-source edit-visit . <flow-id> <scenario-id> <visit> <revision> branch-notice "<text>"
+  ```
+
 - call 하나의 결과 하나가 보여 주는 문구를 바꾸려면 `show`에서 읽은 호출한 Flow의 `hash`를 씁니다. 다른 호출과 Scenario는 그대로입니다. 결과의 `undo_args`로 이전 문구를 되돌립니다.
 
   ```sh

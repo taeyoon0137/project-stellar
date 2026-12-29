@@ -80,7 +80,7 @@ Run `stellar --help` to see command-specific options.
 | `style-defaults` | None | `list <path>`, `show <path> [<set>]`, `set <path> <set> [--base <revision>] [--dry-run]`, `resolve <path> <document-id> <node-id>` | List default sets, show their values, change the active set in `stellar.yaml`, or show where a node's layout values come from |
 | `context` | None | `<path> <document-id> [--node <node-id> [--instances <id,...>]]` | Component Context declarations and diagnostics. `--node` adds the values resolved at that node. |
 | `guides` | None | `<path> <document-id> [--node <Frame-id>]` | Frame guides and layout grids, View variables and Variants. `--node` limits the output to one Frame. |
-| `flow-source` | None | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `notice <project> <caller> <hash> <call> <outcome> <text>`, `put <project> <source> [expected-hash]` | [Read and save a Flow before creating screens](#flow-source "Check the saved hash and preserve undecided copy") |
+| `flow-source` | None | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `compare <project> <id> <scenario>,<scenario>[,...]`, `edit-visit <project> <flow> <scenario> <visit> <revision> <scope> <text>`, `notice <project> <caller> <hash> <call> <outcome> <text>`, `put <project> <source> [expected-hash]` | [Read and save a Flow before creating screens](#flow-source "Check the saved hash and preserve undecided copy") |
 | `component-source` | None | `create <folder> <name> <id> <root-id>`, `check <folder>`, `resize <file> <source-hash> <width> <height>`, `set-fill <file> <source-hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <file> <source-hash> <parent-id> <new-id> <name> <width> <height>`, `delete <file> <source-hash>` | Create per-component files, reassemble the library, change root Frame size or fill, add a nested Free Frame, or delete a definition together with its interface file. See [Component source format](../spec/component-source-v1.md "Component file layout and editing rules"). |
 | `text-source` | None | `export <project> <new-file>`, `check <file>`, `export-project <project> <new-design-folder>`, `check-project <design-folder>`, `adopt <project>` | Create a single-View text source or check it read-only. See [Syntax and coverage](../spec/text-view-source-v1.md "Single-View syntax and limitations"). `export-project` and `check-project` do the same for the multi-file source of a whole project. `adopt` converts a chunk project without a text source to one under `design/`. |
 | `git` | None | `status <path> [--cursor <c>] [--limit <n>]`, `stage\|unstage <path> <target>... [--with <target>]...`, `commit <path> -m <message>` | Git status, staging and commits by semantic unit, in trusted projects only. Required companion changes are reported, not added automatically. There is no push. |
@@ -304,6 +304,23 @@ stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd
 - Select an actual visit to find each property in its Flow under `selection.properties`. For a form → verification → form route, visit `2` points `notice` to `/calls/0/on/cancelled/notice` after cancellation and `/calls/0/on/expired/notice` after expiry. A first visit without a notice has no such key.
 - `entered_by` identifies the call or handoff that started this execution. `returned_from` identifies the original call that supplied the return handler. Use `call_execution` to distinguish retries at the same call site. `selection.state` gives the last observed value and source of each named state per Flow up to this visit, including hidden steps.
 - `show` also reports `missing-action`, `missing-call`, `missing-route` and `missing-target` in `issues`, with a JSON pointer in `source_field`.
+
+<a id="flow-edit-visit"></a>
+
+#### Choose what to edit at a visit
+
+For a form → verification → form route, the return is visit `2`. Compare it first. Choose a scope from `result.edit.scopes` and set `revision` below to `result.edit.revision`. If the intended scope is unclear, wait for a choice before saving.
+
+```sh
+stellar flow-source --help
+stellar flow-source compare . "$flow" "$scenario" 2
+stellar flow-source edit-visit . "$flow" "$scenario" 2 "$revision" branch-notice "Sign-up verification cancelled."
+```
+
+- `branch-notice` updates an existing notice for this call and outcome. All visits using that handler see the change. Other callers, the expiry handler and Scenario expectations stay intact.
+- `action-name` renames the shared Action. Selecting the verification screen and renaming it affects both sign-up and recovery when they use that definition.
+- Only a resolved actual visit has `edit`. Saving refuses a different visit number or a change in any Flow on the route. Compare again and check the scope.
+- Pass each item in `undo_args` to `stellar` as a separate argument to undo. Use the undo result’s `undo_args` to redo. Headless MCP can read the scope and revision. Saving requires the CLI.
 
 #### Flow source compatibility
 

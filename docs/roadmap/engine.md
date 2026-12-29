@@ -160,6 +160,8 @@ Start from the [reopened Flow](#task-2a "Known caller and destination"). The [si
 
 [2B.2 · Visit resolution](#unit-2b-2 "Sources and state for repeated visits") · In a local build based on `0879efca`, we selected the [second visit to the sign-up form](../guides/stellar-cli.md#flow-compare "Compare cancellation and expiry notices"). Both routes returned to the same Action. Each recorded only its own handler and notice location. Expiry copy remained undecided. CLI and headless MCP agreed. The integrated build with state changes showed a pending request followed by a checked state after the hidden step. A retry at the same call site had a distinct execution number. Reselecting visits in the app remains unverified.
 
+[2B.3 · Scoped edits](#unit-2b-3 "Shared definitions and individual handlers") · In a local build based on `0879efca`, a [visit edit](../guides/stellar-cli.md#flow-edit-visit "Choose a scope and undo the change") changed one line of sign-up cancellation copy. The initial visit, expiry, recovery and expectations stayed intact. After reopening, undo and redo restored all three files byte for byte. Renaming the shared verification Action affected both callers. Missing and invalid scopes, a different visit’s revision and undo after a shared definition change were refused. App edit history remains unverified.
+
 <a id="task-2c"></a>
 
 ### [2C · Match what people see, select and inspect](../design/product-plan.md#task-2c "Resolve final screen values consistently")

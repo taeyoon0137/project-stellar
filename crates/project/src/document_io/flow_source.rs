@@ -179,6 +179,16 @@ fn read_call(v: &Y) -> Result<Call, Error> {
     })
 }
 
+fn child<'a>(value: &'a mut Y, key: &str) -> Option<&'a mut Y> {
+    let Y::Mapping(pairs) = value else {
+        return None;
+    };
+    pairs
+        .iter_mut()
+        .find(|(name, _)| name.as_scalar() == Some(key))
+        .map(|(_, value)| value)
+}
+
 impl Flow {
     /// Parse the restricted YAML before exposing or saving any field.
     pub fn decode(input: &str) -> Result<Self, Error> {
@@ -291,15 +301,6 @@ impl Flow {
         outcome: &str,
         notice: &str,
     ) -> Result<String, Error> {
-        fn child<'a>(value: &'a mut Y, key: &str) -> Option<&'a mut Y> {
-            let Y::Mapping(pairs) = value else {
-                return None;
-            };
-            pairs
-                .iter_mut()
-                .find(|(name, _)| name.as_scalar() == Some(key))
-                .map(|(_, value)| value)
-        }
         let index = self
             .calls
             .iter()
@@ -317,6 +318,23 @@ impl Flow {
                 "Call {call} has no notice for {outcome:?}. Add one with put first"
             ))),
         }
+    }
+
+    /// Rename the shared Action without changing any route or handler.
+    pub fn replace_action_name(&mut self, action: StableId, name: &str) -> Result<String, Error> {
+        if name.trim().is_empty() {
+            return Err(invalid("Action name cannot be empty"));
+        }
+        if let Some(Y::Sequence(actions)) = child(&mut self.source, "actions") {
+            for item in actions {
+                if identity(item, "id")? == action {
+                    if let Some(Y::Scalar(saved)) = child(item, "name") {
+                        return Ok(std::mem::replace(saved, name.to_owned()));
+                    }
+                }
+            }
+        }
+        Err(invalid(format!("Missing Action {action}")))
     }
 
     /// Stable design identity.

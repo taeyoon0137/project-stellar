@@ -81,7 +81,7 @@ cargo run -q -p stellar-cli -- --help
 | `style-defaults` | 없음 | `list <경로>`, `show <경로> [<세트>]`, `set <경로> <세트> [--base <revision>] [--dry-run]`, `resolve <경로> <문서 id> <node id>` | 기본값 세트 목록·값 조회, `stellar.yaml`의 활성 세트 변경, node layout 값의 출처 조회 |
 | `context` | 없음 | `<경로> <문서 id> [--node <node id> [--instances <id,…>]]` | Component Context 선언과 진단. `--node`를 주면 그 node에서 해석한 값도 출력 |
 | `guides` | 없음 | `<경로> <문서 id> [--node <Frame id>]` | Frame 가이드·레이아웃 그리드와 View 변수·Variant. `--node`는 Frame 하나만 출력 |
-| `flow-source` | 없음 | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `notice <project> <caller> <hash> <call> <outcome> <text>`, `put <project> <source> [expected-hash]` | [화면 없이 Flow 저장과 조회](#flow-source "기존 정의의 해시와 미정 상태") |
+| `flow-source` | 없음 | `list <project>`, `show <project> <id>`, `compare <project> <id> <scenario> [visit]`, `compare <project> <id> <scenario>,<scenario>[,...]`, `edit-visit <project> <flow> <scenario> <visit> <revision> <scope> <text>`, `notice <project> <caller> <hash> <call> <outcome> <text>`, `put <project> <source> [expected-hash]` | [화면 없이 Flow 저장과 조회](#flow-source "기존 정의의 해시와 미정 상태") |
 | `component-source` | 없음 | `create <폴더> <이름> <id> <root-id>`, `check <폴더>`, `resize <파일> <원본 hash> <너비> <높이>`, `set-fill <파일> <원본 hash> none \| <srgb\|display-p3> <r> <g> <b> <a>`, `add-frame <파일> <원본 hash> <parent-id> <새-id> <이름> <너비> <높이>`, `delete <파일> <원본 hash>` | 컴포넌트별 파일 생성·라이브러리 재조립·root Frame 크기 수정·root Frame 채우기 수정·중첩 Free Frame 추가·정의와 그 interface 파일 삭제. [컴포넌트 원본 형식](../spec/component-source-v1.md "컴포넌트 파일의 구조와 편집 규칙") |
 | `text-source` | 없음 | `export <프로젝트> <새 파일>`, `check <파일>`, `export-project <프로젝트> <새 design 폴더>`, `check-project <design 폴더>`, `adopt <프로젝트>` | 단일 View 텍스트 원본 생성·읽기 전용 검사. [문법과 지원 범위](../spec/text-view-source-v1.md "단일 View 텍스트 형식과 제한"). `export-project`와 `check-project`는 프로젝트 전체의 다중 파일 원본에 같은 일을 함. `adopt`는 텍스트 원본이 없는 chunk 프로젝트를 `design/` 텍스트 원본으로 변환 |
 | `git` | 없음 | `status <경로> [--cursor <c>] [--limit <n>]`, `stage\|unstage <경로> <대상>... [--with <대상>]...`, `commit <경로> -m <메시지>` | 신뢰한 프로젝트에서만 의미 단위 Git 상태 조회·stage·commit. 필수 동반 변경은 자동으로 넣지 않고 알림. push 없음 |
@@ -305,6 +305,23 @@ stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd
 - 실제 방문을 지정하면 `selection.properties`에서 해당 Flow의 속성별 원본 위치를 찾을 수 있습니다. 가입 양식 → 인증 → 가입 양식 경로에서 방문 `2`의 `notice`는 취소라면 `/calls/0/on/cancelled/notice`, 만료라면 `/calls/0/on/expired/notice`를 가리킵니다. 첫 방문에 안내가 없으면 이 키도 없습니다.
 - `entered_by`는 현재 실행을 시작한 호출 또는 인계이고 `returned_from`은 복귀 처리기를 고른 원래 호출입니다. `call_execution`으로 같은 호출의 재시도를 구별합니다. `selection.state`에는 그 방문까지 관찰한 이름별 마지막 상태와 원본 위치가 Flow별로 나옵니다. 숨은 단계도 포함합니다.
 - `show`의 `issues`에는 `missing-action`, `missing-call`, `missing-route`, `missing-target`도 나옵니다. `source_field`에 JSON 포인터로 위치를 적습니다.
+
+<a id="flow-edit-visit"></a>
+
+#### 방문에서 수정 범위 고르기
+
+가입 양식 → 인증 → 가입 양식 순서로 돌아온 경우, 마지막 양식은 방문 `2`입니다. 먼저 이 방문을 비교합니다. `result.edit.scopes`에 나온 범위 중 하나를 선택하고 `result.edit.revision`을 아래 `revision`에 넣습니다. 원하는 범위가 불분명하면 선택할 때까지 저장하지 않습니다.
+
+```sh
+stellar flow-source --help
+stellar flow-source compare . "$flow" "$scenario" 2
+stellar flow-source edit-visit . "$flow" "$scenario" 2 "$revision" branch-notice "회원가입 인증을 취소했습니다."
+```
+
+- `branch-notice`는 이 호출과 결과가 함께 쓰는 기존 안내를 고칩니다. 같은 처리기를 거치는 방문에는 모두 반영됩니다. 다른 호출자와 만료 처리기, Scenario 기대는 그대로입니다.
+- `action-name`은 공통 Action 이름을 바꿉니다. 인증 화면을 선택해 이름을 고치면 이 정의를 쓰는 가입과 계정 복구 양쪽에 반영됩니다.
+- `edit`는 해석한 실제 방문에만 나옵니다. 방문 번호가 다르거나 경로에 쓰인 Flow가 바뀌면 저장을 거부합니다. 다시 비교해 범위를 확인합니다.
+- 결과의 `undo_args`를 각각 별도 인자로 `stellar`에 주면 되돌립니다. 되돌린 결과의 `undo_args`로 다시 실행합니다. 헤드리스 MCP에서는 범위와 버전만 읽을 수 있고 저장은 CLI로 합니다.
 
 #### Flow 원본 호환성
 

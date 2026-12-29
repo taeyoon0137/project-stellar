@@ -59,6 +59,12 @@ Check `component-uses` before you suggest a change to a shared component, becaus
 ## Make a change
 
 - Change only what the user asked for. If a shared definition and a single use could both be meant, ask which one.
+- Compare the selected visit and read `edit.scopes` and `edit.revision`. Choose `branch-notice` for the sign-up cancellation message or `action-name` for the shared verification Action. A notice changes for every visit using the same handler. Use the undo result’s `undo_args` to redo.
+
+  ```sh
+  stellar flow-source edit-visit . <flow-id> <scenario-id> <visit> <revision> branch-notice "<text>"
+  ```
+
 - To change the message that one outcome of one call shows, use the caller's `hash` from `show`. Other callers and the Scenarios stay as they are. The result has `undo_args`, which restore the earlier text.
 
   ```sh
