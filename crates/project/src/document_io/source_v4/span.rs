@@ -40,6 +40,89 @@ pub struct SourceSpan {
 /// 프로젝트 전체의 node 위치 표.
 pub type SpanTable = BTreeMap<StableId, SourceSpan>;
 
+/// Locate the declarations used by a saved property query, including references
+/// inside a node and View. Never reinterpret an ID mentioned in a scalar value
+/// as the location that owns that declaration. Ambiguous IDs have no location.
+pub fn declaration_spans(
+    files: &BTreeMap<String, String>,
+    wanted: &std::collections::BTreeSet<StableId>,
+) -> SpanTable {
+    let mut spans = BTreeMap::new();
+    for (file, text) in files {
+        // Avoid building a YAML location tree for unrelated Views. An escaped
+        // ID may have no literal spelling in the file, so parse it normally.
+        if !text.contains('\\')
+            && !text
+                .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+                .any(|word| {
+                    word.len() == 36
+                        && word
+                            .parse::<StableId>()
+                            .is_ok_and(|id| wanted.contains(&id))
+                })
+        {
+            continue;
+        }
+        let Ok((value, located)) = load_restricted_located(text) else {
+            continue;
+        };
+        let lines = Lines::new(text);
+        let mut pending = vec![(&value, &located)];
+        while let Some((value, at)) = pending.pop() {
+            let (YamlValue::Mapping(pairs), Located::Mapping { entries, .. }) = (value, at) else {
+                continue;
+            };
+            for ((key, child), (_, location)) in pairs.iter().zip(entries) {
+                match (key.as_scalar(), child, location) {
+                    (
+                        Some(
+                            "nodes" | "bindings" | "tokens" | "variants" | "keys" | "provisions"
+                            | "properties" | "slots" | "local-tokens",
+                        ),
+                        YamlValue::Sequence(items),
+                        Located::Sequence {
+                            items: positions, ..
+                        },
+                    ) => {
+                        for (item, position) in items.iter().zip(positions) {
+                            if item.get("$ref").is_some() {
+                                continue;
+                            }
+                            if let Some(id) = item
+                                .get("id")
+                                .and_then(YamlValue::as_scalar)
+                                .and_then(|id| id.parse::<StableId>().ok())
+                                .filter(|id| wanted.contains(id))
+                            {
+                                let (start, end) = lines.item_lines(position);
+                                spans
+                                    .entry(id)
+                                    .and_modify(|span| *span = None)
+                                    .or_insert_with(|| {
+                                        Some(SourceSpan {
+                                            file: file.clone(),
+                                            start_line: u32::try_from(start).unwrap_or(u32::MAX),
+                                            end_line: u32::try_from(end).unwrap_or(u32::MAX),
+                                        })
+                                    });
+                            }
+                            if item.get("bindings").is_some() {
+                                pending.push((item, position));
+                            }
+                        }
+                    }
+                    (_, YamlValue::Mapping(_), _) => pending.push((child, location)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    spans
+        .into_iter()
+        .filter_map(|(id, span)| span.map(|s| (id, s)))
+        .collect()
+}
+
 /// 원본 파일의 줄(맨 앞 BOM은 loader처럼 뗌).
 struct Lines<'a>(Vec<&'a str>);
 

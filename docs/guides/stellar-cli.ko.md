@@ -103,6 +103,23 @@ cargo run -q -p stellar-cli -- --help
 
 <a id="query-source-span"></a>
 
+저장된 화면의 속성이 왜 그 값인지 확인하려면 같은 문서·View·노드 ID로 기본 상태와 Variant를 비교합니다.
+
+```sh
+stellar query . values DOCUMENT_UUID VIEW_UUID NODE_UUID
+stellar query . values DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID
+```
+
+`rows`에서 속성 경로와 최종 값을 찾고, 토큰·바인딩·컴포넌트 정의·재정의의 출처를 확인합니다. 같은 정의가 여러 번 나타나면 `chain`으로 사용처를 구분합니다. `kind`가 `diagnostic`이면 변경이 적용되지 않은 이유와 원본 위치를 확인합니다. 위치를 확인할 수 없을 때는 줄 번호를 추측하지 않습니다.
+
+앱 없이 실행한 MCP에서 `document.source_span`에 `node`만 주면 기존처럼 위치를 읽습니다. 값의 출처까지 읽을 때는 다음 인자를 사용합니다. ID를 실제 UUID로 바꾸고 기본 상태에서는 `variant`를 생략합니다.
+
+```json
+{"document":"DOCUMENT_UUID","view":"VIEW_UUID","node":"NODE_UUID","variant":"VARIANT_UUID","limit":20}
+```
+
+다음 페이지는 같은 인자에 `next_cursor` 값을 `cursor`로 추가해 요청합니다. 원본이 바뀌어 커서가 거부되면 첫 페이지부터 다시 읽습니다.
+
 텍스트 원본에서 node가 적힌 위치를 찾으려면 프로젝트의 `design` 폴더와 node ID를 지정합니다.
 
 ```sh

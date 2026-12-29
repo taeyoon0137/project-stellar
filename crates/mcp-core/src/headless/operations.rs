@@ -36,7 +36,7 @@ use crate::proposal::parse_transaction;
 /// CSS 선언 블록 최대 byte 수(`stellar css paste` 입력 상한과 같은 ops 공용 상수).
 pub const MAX_DECLARATION_BYTES: usize = stellar_ops::css::MAX_DECLARATION_BYTES;
 
-fn arg_id(args: &J, key: &str) -> Result<StableId, RpcError> {
+pub(super) fn arg_id(args: &J, key: &str) -> Result<StableId, RpcError> {
     args.get(key)
         .and_then(J::as_str)
         .and_then(|text| text.parse().ok())
@@ -48,7 +48,7 @@ fn arg_id(args: &J, key: &str) -> Result<StableId, RpcError> {
         })
 }
 
-fn opt_arg_id(args: &J, key: &str) -> Result<Option<StableId>, RpcError> {
+pub(super) fn opt_arg_id(args: &J, key: &str) -> Result<Option<StableId>, RpcError> {
     match args.get(key) {
         None => Ok(None),
         Some(_) => arg_id(args, key).map(Some),

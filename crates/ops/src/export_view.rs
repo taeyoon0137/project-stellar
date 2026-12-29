@@ -56,6 +56,7 @@ use crate::core_types::reference::AssetRef;
 use crate::core_types::revision::DocumentRevision;
 use stellar_assets::record::AssetRecord;
 use stellar_assets::store::AssetStore;
+use stellar_document::component::variant_override::VariantOverrideSet;
 use stellar_document::context::overrides::{variant_values, with_overrides};
 use stellar_document::context::set::ContextKeys;
 use stellar_document::model::DocumentModel;
@@ -373,6 +374,34 @@ fn resolve_variant(
     Ok(resolution)
 }
 
+/// Resolve the same conditions and Context overrides for preview, export and saved queries.
+pub(crate) fn apply_variant(
+    model: &mut DocumentModel,
+    view: StableId,
+    variant: Option<StableId>,
+) -> Result<(VariantResolution, VariantOverrideSet), ViewExportError> {
+    let resolution = match variant {
+        Some(variant) => resolve_variant(model, view, variant)?,
+        None => VariantResolution::default(),
+    };
+    let mut overrides = resolution.effective_overrides();
+    // Context values of the Variant reach the elements through their bindings, not as element patches.
+    let provided = variant_values(&resolution);
+    if !provided.is_empty() {
+        let context = with_overrides(
+            model.context(),
+            &ContextKeys::new(model.context()),
+            provided.iter().map(|(path, (_, value))| (path, value)),
+        )
+        .map_err(|error| ViewExportError::Rejected(error.to_string()))?;
+        for path in provided.keys() {
+            overrides.remove_property(path);
+        }
+        model.replace_context(context);
+    }
+    Ok((resolution, overrides))
+}
+
 /// Builds the scene of a saved View, with `variant` applied when one is named.
 fn view_scene(
     snapshot: &ProjectSnapshot,
@@ -402,25 +431,7 @@ fn view_scene(
         .find(|candidate| candidate.id == view)
         .map(|view| view.root_frame)
         .ok_or(ViewExportError::UnknownView(view))?;
-    let resolution = match variant {
-        Some(variant) => resolve_variant(&model, view, variant)?,
-        None => VariantResolution::default(),
-    };
-    let mut overrides = resolution.effective_overrides();
-    // Context values of the Variant reach the elements through their bindings, not as element patches.
-    let provided = variant_values(&resolution);
-    if !provided.is_empty() {
-        let context = with_overrides(
-            model.context(),
-            &ContextKeys::new(model.context()),
-            provided.iter().map(|(path, (_, value))| (path, value)),
-        )
-        .map_err(|error| ViewExportError::Rejected(error.to_string()))?;
-        for path in provided.keys() {
-            overrides.remove_property(path);
-        }
-        model.replace_context(context);
-    }
+    let (resolution, overrides) = apply_variant(&mut model, view, variant)?;
     // 컴포넌트 원본을 읽지 못하면 instance는 변환이 skip으로 남깁니다(빠진 node 보고).
     let library = crate::component_source::resolved_library(snapshot)
         .ok()

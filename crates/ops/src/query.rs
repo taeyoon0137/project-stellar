@@ -798,107 +798,11 @@ pub fn node_values(
     document: StableId,
     node: StableId,
 ) -> Result<NodeFinalValues, QueryError> {
-    use stellar_commands::change::node_keys;
-    use stellar_commands::detach::RegistryValues;
-    use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
-    use stellar_document::component::final_values::{
-        apply_expanded_values, apply_scene_values, expanded_record, instance_unapplied,
-        SceneValueIndex,
-    };
-    let model = snapshot.document_model(document)?;
-    let record = model
-        .record(node)
-        .ok_or(QueryError::UnknownNode { document, node })?;
-    let mut root = node;
-    while let Some(parent) = model.record(root).and_then(|r| r.parent) {
-        root = parent;
-    }
-    let (profile, profile_issue) = match crate::node_values::project_profile(snapshot) {
-        Ok(profile) => (profile, None),
-        Err(issue) => (None, Some(issue.to_string())),
-    };
-    let library = crate::component_source::resolved_library(snapshot)
-        .ok()
-        .map(|(library, _)| library);
-    let inputs = crate::node_values::snapshot_values(
-        snapshot,
-        &model,
-        library.as_ref(),
-        root,
-        profile.as_ref(),
-    )
-    .map_err(QueryError::Projection)?;
-    let scene = SceneValueIndex::build(
-        std::iter::empty(),
-        Some(&inputs.bindings),
-        std::iter::empty(),
-        Some(node_keys::VISIBLE),
-    );
-    let mut values = Vec::new();
-    let mut unapplied = Vec::new();
-    let mut own = record.clone();
-    let applied = apply_scene_values(&mut own, scene.node(node), &RegistryValues);
-    values.extend(
-        applied
-            .applied
-            .iter()
-            .map(|patch| final_value(node, &[], None, patch)),
-    );
-    unapplied.extend(applied.unapplied);
-    // render·web이 같은 code로 내는 읽지 못한 binding(그 node가 target)입니다.
-    unapplied.extend(inputs.unreadable_on(&model, node));
-    if matches!(record.payload, NodePayload::ComponentInstance(_)) {
-        let index = SceneIndex::from_model(&model);
-        let expansion = library
-            .as_ref()
-            .and_then(|library| InstanceExpansion::new(library, &index, node).ok());
-        if let Some(expansion) = expansion {
-            unapplied.extend(instance_unapplied(
-                expansion.entry(),
-                node,
-                expansion.payload(),
-                &inputs.links,
-                node,
-            ));
-            for id in expansion.walk().unwrap_or_default() {
-                let ExpandedNodeId::Virtual { instances, source } = &id else {
-                    continue;
-                };
-                let Some(mut value) = expansion.node(&id).ok().and_then(|expanded| {
-                    expanded
-                        .payload_value()
-                        .map(|payload| expanded_record(&expanded, payload.into_owned()))
-                }) else {
-                    continue;
-                };
-                let applied = apply_expanded_values(
-                    &expansion,
-                    &id,
-                    &mut value,
-                    &inputs.links,
-                    Some(&scene),
-                    &RegistryValues,
-                );
-                values.extend(
-                    applied
-                        .applied
-                        .iter()
-                        .map(|patch| final_value(node, instances, Some(*source), patch)),
-                );
-                unapplied.extend(applied.unapplied);
-            }
-        }
-    }
-    Ok(NodeFinalValues {
-        revision: snapshot.revision(),
-        document,
-        node,
-        profile: profile.map(|p| p.id.as_str().to_owned()),
-        profile_issue,
-        values,
-        unapplied,
-    })
+    origins::resolve(snapshot, document, node, None).map(|report| report.summary)
 }
+
+mod origins;
+pub use origins::{value_origins, ValueOrigin, ValueOrigins};
 
 /// 문서 정의의 페이지·View 개요.
 #[derive(Debug, Clone, PartialEq, Eq)]

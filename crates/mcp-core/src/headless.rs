@@ -18,6 +18,7 @@ mod integrity;
 mod operations;
 mod resources_extra;
 mod validation;
+mod values;
 use std::cell::RefCell;
 
 use stellar_ops::component_uses::{component_uses, ComponentUses};
@@ -55,6 +56,7 @@ struct CachedRead {
     comparison: Option<comparison::DiffPage>,
     components: Option<stellar_ops::component_source::ProjectComponents>,
     component: Option<stellar_ops::component_source::ComponentDetail>,
+    values: Option<values::Page>,
     component_uses: Option<ComponentUses>,
 }
 
@@ -134,7 +136,18 @@ impl Headless {
                     operations::propose_commands(cached, args)?
                 }
                 n if n == tools::FLOW_HANDOFF.name => flows::read(cached, args, &request)?,
-                n if n == tools::SOURCE_SPAN.name => operations::node_source_span(cached, args)?,
+                n if n == tools::SOURCE_SPAN.name => {
+                    if args.get("document").is_some()
+                        || args.get("view").is_some()
+                        || args.get("variant").is_some()
+                        || args.get("cursor").is_some()
+                        || args.get("limit").is_some()
+                    {
+                        values::read(cached, args, &request)?
+                    } else {
+                        operations::node_source_span(cached, args)?
+                    }
+                }
                 n if n == tools::EXPORT_WEB_FRAME.name => {
                     operations::export_web_frame(cached, args)?
                 }
@@ -190,6 +203,7 @@ impl Headless {
                 comparison: None,
                 components: None,
                 component: None,
+                values: None,
                 component_uses: None,
             });
         }

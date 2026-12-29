@@ -102,6 +102,23 @@ Content that differs from the locked hash is not added to the cache. If a downlo
 
 <a id="query-source-span"></a>
 
+To find out why a saved element has a particular value, compare the same node in the default View and in a Variant.
+
+```sh
+stellar query . values DOCUMENT_UUID VIEW_UUID NODE_UUID
+stellar query . values DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID
+```
+
+Find the property path and final value in `rows`. Follow the token, binding, component definition or override that supplied it. Use `chain` to distinguish repeated uses of a definition. Rows with `kind` set to `diagnostic` explain rejected changes. Use the source location when available and leave unknown line numbers unset.
+
+In a headless MCP session, `document.source_span` still accepts just `node` for a location. For value origins, supply these arguments with real UUIDs. Omit `variant` for the default View.
+
+```json
+{"document":"DOCUMENT_UUID","view":"VIEW_UUID","node":"NODE_UUID","variant":"VARIANT_UUID","limit":20}
+```
+
+Pass `next_cursor` as `cursor` with the same arguments for the next page. If a source change invalidates the cursor, restart from the first page.
+
 To find where a node is written in the text source, pass the project's `design` folder and the node ID.
 
 ```sh

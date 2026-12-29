@@ -182,6 +182,12 @@ enum QueryPlan {
         document: StableId,
         node: StableId,
     },
+    Values {
+        document: StableId,
+        view: StableId,
+        node: StableId,
+        variant: Option<StableId>,
+    },
     Preview {
         document: StableId,
         view: StableId,
@@ -295,7 +301,7 @@ fn query_plan(target: &str, rest: &[String]) -> Result<QueryPlan, CliError> {
                 "query node에는 <문서 id> <node id>가 필요합니다",
             )),
         },
-        "preview" => {
+        "preview" | "values" => {
             let (ids, variant) = match rest {
                 [ids @ .., flag, id] if flag == "--variant" => {
                     (ids, Some(parse_id(id, "Variant")?))
@@ -304,16 +310,18 @@ fn query_plan(target: &str, rest: &[String]) -> Result<QueryPlan, CliError> {
             };
             match ids {
                 [document, view, node] if !ids.iter().any(|id| is_option(id)) => {
-                    Ok(QueryPlan::Preview {
-                        document: parse_id(document, "문서")?,
-                        view: parse_id(view, "View")?,
-                        node: parse_id(node, "node")?,
-                        variant,
+                    let document = parse_id(document, "문서")?;
+                    let view = parse_id(view, "View")?;
+                    let node = parse_id(node, "node")?;
+                    Ok(if target == "values" {
+                        QueryPlan::Values { document, view, node, variant }
+                    } else {
+                        QueryPlan::Preview { document, view, node, variant }
                     })
                 }
-                _ => Err(CliError::usage(
-                    "query preview에는 <문서 id> <View id> <node id> [--variant <Variant id>]가 필요합니다",
-                )),
+                _ => Err(CliError::usage(format!(
+                    "query {target}에는 <문서 id> <View id> <node id> [--variant <Variant id>]가 필요합니다"
+                ))),
             }
         }
         "tree" => tree_plan(rest),
@@ -414,6 +422,17 @@ pub fn query(args: &[String]) -> Result<Success, CliError> {
                 ("issues", strings(&shown.issues)),
                 ("skipped", skipped_json(&shown.skipped)),
             ])
+        }
+        QueryPlan::Values {
+            document,
+            view,
+            node,
+            variant,
+        } => {
+            let report =
+                stellar_ops::query::value_origins(&snapshot, document, view, node, variant)
+                    .map_err(|e| views::query_error(&e).with_context(context.clone()))?;
+            views::value_origins(&report, view, variant)
         }
         QueryPlan::Node { document, node } => {
             let detail = node_detail(&snapshot, document, node)

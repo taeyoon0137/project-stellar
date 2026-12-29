@@ -173,13 +173,16 @@ pub const FLOW_HANDOFF: ToolDef = ToolDef {
     grant: Permission::Read,
 };
 
-/// 다중 파일 텍스트 원본에서 node의 파일·줄 범위(`stellar query --source-span`).
+/// A saved node's source location, optionally with its resolved inputs in a View.
 pub const SOURCE_SPAN: ToolDef = ToolDef {
     name: "document.source_span",
-    title: "Source span",
-    description:
-        "프로젝트 design 폴더의 다중 파일 텍스트 원본에서 node의 파일과 줄 범위를 찾습니다",
-    input_schema: r#"{"type":"object","additionalProperties":false,"required":["node"],"properties":{"node":{"type":"string"}}}"#,
+    title: "Node source and value origins",
+    description: "node의 파일과 줄 범위를 찾습니다. document와 view를 함께 주면 저장한 View의 최종 속성값, 토큰·바인딩·정의·재정의 출처, 미적용 변경도 페이지별로 읽습니다. variant는 이때만 지정합니다",
+    input_schema: concat!(
+        r#"{"type":"object","additionalProperties":false,"required":["node"],"properties":{"node":{"type":"string"},"document":{"type":"string"},"view":{"type":"string"},"variant":{"type":"string"},"#,
+        page_args!(),
+        r#"},"dependentRequired":{"document":["view"],"view":["document"],"variant":["document","view"],"cursor":["document","view"],"limit":["document","view"]}}"#
+    ),
     read_only: true,
     destructive: false,
     idempotent: true,

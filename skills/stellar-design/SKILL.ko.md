@@ -55,6 +55,8 @@ stellar query . component-uses <component-id>
 
 공유 컴포넌트 변경을 제안하기 전에 `component-uses`를 확인합니다. 쓰는 곳이 모두 함께 바뀝니다. 중첩 인스턴스에 `private-property`가 나오면 `owner_component`, `file`, `line`으로 재정의 위치를 알려 줍니다. 수정 후 원본을 다시 검증합니다.
 
+저장된 속성의 출처는 `stellar query . values DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID`로 확인합니다. 앱 없이 실행한 MCP에서는 `document.source_span`에 `document`, `view`, `node`, 선택 항목인 `variant`를 함께 전달합니다. 모든 페이지에서 미적용 진단과 원본 위치를 확인합니다.
+
 ## 변경하기
 
 - 사용자가 요청한 것만 바꿉니다. 공유 정의와 한 곳의 사용 가운데 어느 쪽인지 분명하지 않으면 묻습니다.
