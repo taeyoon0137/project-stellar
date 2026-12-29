@@ -162,6 +162,8 @@ Start from the [reopened Flow](#task-2a "Known caller and destination"). The [si
 
 [2B.3 · Scoped edits](#unit-2b-3 "Shared definitions and individual handlers") · In a local build based on `0879efca`, a [visit edit](../guides/stellar-cli.md#flow-edit-visit "Choose a scope and undo the change") changed one line of sign-up cancellation copy. The initial visit, expiry, recovery and expectations stayed intact. After reopening, undo and redo restored all three files byte for byte. Renaming the shared verification Action affected both callers. Missing and invalid scopes, a different visit’s revision and undo after a shared definition change were refused. App edit history remains unverified.
 
+[2B.4 · Resolve visible paths](#unit-2b-4 "Shared steps and selected branches") · In a local build based on `0879efca`, we [overlaid sign-up cancellation and expiry](../guides/stellar-cli.md#flow-overlay "Follow visible visits and branches") and added success. Removing and reordering selections, renaming shared verification and restoring it produced the same results in headless MCP and a fresh CLI projection. The integrated build kept payment → fingerprint → payment while excluding hidden biometrics. Removing retry left it only in the expectation. Mixed tasks and duplicate selections were refused. App display remains unverified.
+
 <a id="task-2c"></a>
 
 ### [2C · Match what people see, select and inspect](../design/product-plan.md#task-2c "Resolve final screen values consistently")

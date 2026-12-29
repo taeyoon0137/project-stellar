@@ -40,6 +40,8 @@ MCP에서는 `document.flow_handoff`가 같은 내용을 돌려줍니다. 인자
 
 인증 후 같은 양식으로 돌아왔다면 `visit`를 지정합니다. `selection.properties.notice`로 취소와 만료 안내의 원본을 구별합니다. 재시도는 `call_execution`으로 구분하고 해당 방문의 상태는 `selection.state`에서 읽습니다. `branches`에는 선택한 경로의 다른 방문도 들어 있습니다.
 
+가입 취소와 만료를 겹칠 때는 같은 과업의 두 Scenario ID를 쉼표로 이어 `scenario`로 전달합니다. CLI에서는 `stellar flow-source compare . <flow-id> <cancel-id>,<expiry-id>`를 씁니다. 각 경로에서 `visits`의 `node`로 같은 응답의 `nodes`를 찾습니다. 다른 과업인 계정 복구는 별도로 읽습니다.
+
 Flow, call, 결과, 파일과 hash를 함께 보고합니다. 값이 없는 것, 아무도 정하지 않아 비워 둔 것, 찾을 수 없는 연결을 구분합니다.
 
 ## 화면 읽기

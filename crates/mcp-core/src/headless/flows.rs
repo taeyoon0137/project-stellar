@@ -100,6 +100,10 @@ fn check_sources(
             )
         })
         .unwrap_or_default();
+    check_hashes(current, expected)
+}
+
+fn check_hashes(current: Sources, expected: &Sources) -> Result<(), RpcError> {
     if current == *expected {
         return Ok(());
     }
@@ -114,7 +118,11 @@ fn check_sources(
     .with_detail("changed", J::Array(changed.map(|flow| id(*flow)).collect())))
 }
 
-pub(super) fn read(cached: &CachedRead, args: &J, request: &PageRequest) -> Result<J, RpcError> {
+pub(super) fn read(
+    cached: &mut CachedRead,
+    args: &J,
+    request: &PageRequest,
+) -> Result<J, RpcError> {
     let key = |name: &str| {
         args.get(name)
             .map(|value| {
@@ -125,7 +133,17 @@ pub(super) fn read(cached: &CachedRead, args: &J, request: &PageRequest) -> Resu
             })
             .transpose()
     };
-    let (flow, scenario) = (key("flow")?, key("scenario")?);
+    let flow = key("flow")?;
+    let selection = args
+        .get("scenario")
+        .and_then(J::as_str)
+        .filter(|s| s.contains(','));
+    let scenario = if selection.is_none() {
+        key("scenario")?
+    } else {
+        None
+    };
+    let has_scenario = scenario.is_some() || selection.is_some();
     let visit = args
         .get("visit")
         .map(|value| {
@@ -135,13 +153,13 @@ pub(super) fn read(cached: &CachedRead, args: &J, request: &PageRequest) -> Resu
                 .ok_or_else(|| invalid("visit는 0부터 세는 방문 번호입니다"))
         })
         .transpose()?;
-    if scenario.is_some() && flow.is_none() || visit.is_some() && scenario.is_none() {
+    if has_scenario && flow.is_none() || visit.is_some() && scenario.is_none() {
         return Err(invalid(
             "scenario에는 flow가, visit에는 scenario가 필요합니다",
         ));
     }
     let expected = expected_sources(args)?;
-    if expected.is_some() && scenario.is_none() {
+    if expected.is_some() && !has_scenario {
         return Err(invalid("expected_sources에는 scenario가 필요합니다"));
     }
     if flow.is_some() && *request != PageRequest::default() {
@@ -162,12 +180,36 @@ pub(super) fn read(cached: &CachedRead, args: &J, request: &PageRequest) -> Resu
     let entry = library
         .get(&flow)
         .ok_or_else(|| fail(Kind::NotFound, "저장된 Flow가 없습니다"))?;
-    let body = match scenario {
-        Some(scenario) => J::from(
+    let body = match (scenario, selection) {
+        (_, Some(selection)) => {
+            let ids = selection
+                .split(',')
+                .map(str::parse)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| invalid("Expected comma-separated Scenario StableIds"))?;
+            let result = cached.user_flow.overlay(&library, flow, &ids);
+            if let Some(expected) = &expected {
+                let current = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|value| value.get("sources"))
+                    .and_then(|items| items.as_sequence())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|row| {
+                        let id = row.get("flow")?.as_scalar()?.parse::<StableId>().ok()?;
+                        Some((id, library.get(&id)?.hash.to_string()))
+                    })
+                    .collect();
+                check_hashes(current, expected)?;
+            }
+            J::from(&result.map_err(|e| invalid(e.to_string()))?)
+        }
+        (Some(scenario), None) => J::from(
             &trace::compare(&library, flow, scenario, visit)
                 .map_err(|_| fail(Kind::NotFound, "Flow에 Scenario나 그 방문이 없습니다"))?,
         ),
-        None => {
+        (None, None) => {
             let mut fields = summary(entry);
             fields.push(("source", J::from(entry.flow.source())));
             J::object(fields)

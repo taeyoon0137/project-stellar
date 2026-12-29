@@ -83,7 +83,7 @@ fn detail(library: &Library, id: StableId) -> Result<J, CliError> {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
-    const USAGE: &str = "flow-source list <project> | show <project> <id> | compare <project> <id> <scenario> [visit] | edit-visit <project> <flow> <scenario> <visit> <revision> <action-name|branch-notice> <text> | notice <project> <caller> <hash> <call> <outcome> <text> | put <project> <source> [expected-hash]";
+    const USAGE: &str = "flow-source list <project> | show <project> <id> | compare <project> <id> <scenario> [visit] | compare <project> <id> <scenario>,<scenario>[,...] | edit-visit <project> <flow> <scenario> <visit> <revision> <action-name|branch-notice> <text> | notice <project> <caller> <hash> <call> <outcome> <text> | put <project> <source> [expected-hash]";
     let usage = || CliError::usage(USAGE);
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
         return Ok(Success {
@@ -116,6 +116,22 @@ pub(crate) fn run(args: &[String]) -> Result<Success, CliError> {
                 .map_err(|_| CliError::usage("Expected a Flow StableId"))?;
             let library = flow_source::read(root).map_err(|e| operation_error(&e))?;
             detail(&library, id)?
+        }
+        ("compare", [id, selection]) if selection.contains(',') => {
+            let flow = id
+                .parse()
+                .map_err(|_| CliError::usage("Expected a Flow StableId"))?;
+            let scenarios = selection
+                .split(',')
+                .map(str::parse)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| CliError::usage("Expected comma-separated Scenario StableIds"))?;
+            let library = flow_source::read(root).map_err(|e| operation_error(&e))?;
+            J::from(
+                &flow_source::trace::UserFlow::default()
+                    .overlay(&library, flow, &scenarios)
+                    .map_err(|e| operation_error(&e.into()))?,
+            )
         }
         ("compare", [id, scenario, visit @ ..]) if visit.len() <= 1 => {
             let id = id

@@ -609,6 +609,191 @@ fn source_rows(library: &Library, sources: &BTreeSet<StableId>) -> Y {
     )
 }
 
+#[derive(Debug)]
+struct VisibleVisit {
+    node: Y,
+    key: String,
+    execution: Y,
+    pointer: Y,
+}
+
+#[derive(Debug)]
+struct VisiblePath {
+    route: StableId,
+    sources: BTreeMap<StableId, ContentHash>,
+    steps: usize,
+    bytes: usize,
+    visits: Vec<VisibleVisit>,
+}
+
+/// One reader's selected paths. Reuse requires the saved hash of every
+/// Flow on the individual path, including the Scenario owner.
+#[derive(Debug, Default)]
+pub struct UserFlow {
+    paths: BTreeMap<StableId, VisiblePath>,
+}
+
+impl Trace {
+    fn visible_path(
+        &mut self,
+        library: &Library,
+        flow: StableId,
+        design: &Y,
+    ) -> Result<VisiblePath, Error> {
+        self.sources.clear();
+        self.events.clear();
+        self.branches.clear();
+        self.steps = 0;
+        self.bytes = 0;
+        match self.walk(library, flow, design, 0, &mut |_, _, _| Ok(false))? {
+            Exit::End => {}
+            Exit::Failure(code, _) => {
+                return Err(invalid(format!("Unhandled application failure {code}")))
+            }
+            Exit::Handoff(..) => return Err(invalid("The application has no parent for handoff")),
+        }
+        let mut visits = Vec::new();
+        for row in self.actual.drain(..) {
+            let execution = field(&row, "execution")?;
+            let mut visible = Vec::new();
+            for key in [
+                "flow",
+                "action",
+                "name",
+                "screen",
+                "interaction",
+                "changes",
+                "call",
+                "outcome",
+                "value",
+                "retain",
+                "notice",
+                "retry",
+            ] {
+                if let Some(value) = row.get(key) {
+                    visible.push((scalar(key), value.clone()));
+                }
+            }
+            // A shared definition reached from different call sites is not
+            // the same visit. Ignore route offsets and local execution numbers.
+            let number = text(execution)?
+                .parse::<usize>()
+                .map_err(|_| invalid("Invalid execution"))?;
+            if let Some(event) = number.checked_sub(1).and_then(|i| self.events.get(i)) {
+                visible.push((scalar("entered_by"), field(event, "call")?.clone()));
+            }
+            let node = Y::Mapping(visible);
+            visits.push(VisibleVisit {
+                key: crate::yaml::write_canonical(&node),
+                node,
+                execution: execution.clone(),
+                pointer: field(&row, "pointer")?.clone(),
+            });
+        }
+        Ok(VisiblePath {
+            route: identity(design, "route")?,
+            sources: self
+                .sources
+                .iter()
+                .map(|id| (*id, library[id].hash))
+                .collect(),
+            steps: self.steps,
+            bytes: self.bytes,
+            visits,
+        })
+    }
+}
+
+impl UserFlow {
+    /// Project only the selected Scenarios. Keep the previous selection
+    /// intact if an incomplete route or a mixed task prevents an update.
+    pub fn overlay(
+        &mut self,
+        library: &Library,
+        flow: StableId,
+        scenarios: &[StableId],
+    ) -> Result<Y, Error> {
+        let source = &library
+            .get(&flow)
+            .ok_or_else(|| invalid("Missing task Flow"))?
+            .flow;
+        let mut trace = Trace::default();
+        let mut selected = BTreeSet::new();
+        let mut task = None;
+        let mut refreshed = BTreeMap::new();
+        let mut steps = 0;
+        let mut bytes = 0;
+        for &scenario in scenarios {
+            if !selected.insert(scenario) {
+                return Err(invalid("Select each Scenario only once"));
+            }
+            let (_, design) = trace.find(source, "scenarios", scenario)?;
+            let name = design
+                .get("task")
+                .and_then(Y::as_scalar)
+                .unwrap_or(source.name());
+            if task.replace(name).is_some_and(|previous| previous != name) {
+                return Err(invalid("Select Scenarios for the same task"));
+            }
+            let path = match self.paths.get(&scenario) {
+                Some(path)
+                    if path.sources.iter().all(|(id, hash)| {
+                        library.get(id).is_some_and(|entry| entry.hash == *hash)
+                    }) =>
+                {
+                    path
+                }
+                _ => refreshed
+                    .entry(scenario)
+                    .or_insert(trace.visible_path(library, flow, design)?),
+            };
+            steps += path.steps;
+            bytes += path.bytes;
+            if steps > MAX_ROUTE_STEPS || bytes > project::SPLIT_FILE_BYTES {
+                return Err(invalid("Selected routes exceed the evidence limit"));
+            }
+        }
+        let task = task.ok_or_else(|| invalid("Select a Scenario"))?;
+        self.paths.retain(|id, _| selected.contains(id));
+        self.paths.append(&mut refreshed);
+        let mut sources = BTreeSet::new();
+        let mut nodes = Vec::new();
+        let mut paths = Vec::new();
+        let mut prefixes = BTreeMap::new();
+        for scenario in scenarios {
+            let path = &self.paths[scenario];
+            sources.extend(path.sources.keys().copied());
+            let mut parent = None;
+            let mut visits = Vec::with_capacity(path.visits.len());
+            for visit in &path.visits {
+                let id = *prefixes.entry((parent, &visit.key)).or_insert_with(|| {
+                    let index = nodes.len();
+                    nodes.push(visit.node.clone());
+                    index
+                });
+                visits.push(object([
+                    ("node", scalar(id)),
+                    ("execution", visit.execution.clone()),
+                    ("pointer", visit.pointer.clone()),
+                ]));
+                parent = Some(id);
+            }
+            paths.push(object([
+                ("scenario", scalar(scenario)),
+                ("route", scalar(path.route)),
+                ("visits", Y::Sequence(visits)),
+            ]));
+        }
+        Ok(object([
+            ("flow", scalar(flow)),
+            ("task", scalar(task)),
+            ("nodes", Y::Sequence(nodes)),
+            ("paths", Y::Sequence(paths)),
+            ("sources", source_rows(library, &sources)),
+        ]))
+    }
+}
+
 /// Compare a saved Scenario against its selected route. A visit filter narrows
 /// the visible rows only. The verdict always covers the complete selection.
 pub fn compare(

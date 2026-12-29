@@ -306,6 +306,20 @@ stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd
 - `entered_by`는 현재 실행을 시작한 호출 또는 인계이고 `returned_from`은 복귀 처리기를 고른 원래 호출입니다. `call_execution`으로 같은 호출의 재시도를 구별합니다. `selection.state`에는 그 방문까지 관찰한 이름별 마지막 상태와 원본 위치가 Flow별로 나옵니다. 숨은 단계도 포함합니다.
 - `show`의 `issues`에는 `missing-action`, `missing-call`, `missing-route`, `missing-target`도 나옵니다. `source_field`에 JSON 포인터로 위치를 적습니다.
 
+<a id="flow-overlay"></a>
+
+#### 같은 과업에서 선택한 경로 겹치기
+
+가입 취소와 만료 경로를 비교하려면 같은 Flow에 저장한 두 Scenario ID를 쉼표로 이어 하나의 인자로 줍니다. 아래 예는 두 경로가 모두 저장된 경우입니다. `visit`는 개별 경로에서만 사용합니다. 헤드리스 MCP의 `document.flow_handoff`도 `scenario`에 같은 문자열을 받습니다.
+
+```sh
+stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd-7bc1-8414-c213f61cb962,0195c530-3acd-7bc1-8414-c213f61cb965
+```
+
+각 `paths`의 `visits`를 차례로 읽습니다. `node`는 이번 응답의 `nodes`에서 0부터 센 위치입니다. 가입 양식과 인증이 같으면 앞의 두 위치를 공유합니다. 같은 양식으로 돌아와도 취소와 만료는 서로 다른 위치를 가리킵니다. 결과 사이에서 위치 번호를 재사용하지 않습니다.
+
+현재 Flow에서 보이는 방문만 겹칩니다. 숨은 단계는 경로에 영향을 줄 수 있지만 화면으로 세지 않습니다. 기대에만 남은 재시도도 표시하지 않습니다. 같은 Scenario를 중복 선택하거나 과업이 다르거나 경로를 해석할 수 없으면 거부합니다. 원인을 찾을 때는 해당 Scenario만 비교해 `events`와 `problem`을 확인합니다.
+
 <a id="flow-edit-visit"></a>
 
 #### 방문에서 수정 범위 고르기
@@ -567,6 +581,7 @@ Flow를 스테이징하려면 `units`에 있는 원본 단위를 고릅니다. F
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"limit":100}}}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952"}}}
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952","scenario":"0195c530-3acd-7bc1-8414-c213f61cb962"}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952","scenario":"0195c530-3acd-7bc1-8414-c213f61cb962,0195c530-3acd-7bc1-8414-c213f61cb965"}}}
 ```
 
 - `flow`가 없으면 `flows`에 Flow별 ID, 이름, 파일, 해시가 나옵니다. 다음 페이지는 `next_cursor`를 `cursor`로 전달합니다. 목록의 Flow가 바뀌면 첫 페이지부터 다시 읽습니다.
