@@ -4,7 +4,7 @@
 
 **Start with a question.** Where does someone go after cancelling identity verification during sign-up, and what happens to their entries? Ask again for account recovery. A single verification Flow should support both answers. Use the [shared design example](../design/product-plan.md#acceptance "Expected outcomes for sign-up and recovery") throughout.
 
-The starting points below come from source and records at [develop · 94b7dce5](https://github.com/taeyoon0137/project-stellar/commit/94b7dce505b5859e0f3fb437467ee121daf576f5 "Revision reviewed before starting the engine work"). All checks remain open. Use synthetic data in disposable projects. Keep the expected path separate from the output being assessed. See the [draft review](draft-review.md#summary "Which parts of the unmerged work can be carried forward") for reuse decisions. The [additional release rows](weights.md#revision "Scope and prerequisites") are part of the revised baseline.
+The starting points below come from source and records at [develop · 94b7dce5](https://github.com/taeyoon0137/project-stellar/commit/94b7dce505b5859e0f3fb437467ee121daf576f5 "Revision reviewed before starting the engine work"). Local results below identify the inputs checked so far. Use synthetic data in disposable projects. Keep the expected path separate from the output being assessed. See the [draft review](draft-review.md#summary "Which parts of the unmerged work can be carried forward") for reuse decisions. The [additional release rows](weights.md#revision "Scope and prerequisites") are part of the revised baseline.
 
 Each row maps to one PR, and only rows with [workload and difficulty estimates](weights.md#scale "How to calculate points for implementation work") count toward product progress.
 
@@ -46,6 +46,17 @@ The [local integration history](../design/product-plan.md#branches "Integration 
 | PR unit | Acceptance condition | [W](weights.md#scale "Workload scale") | [D](weights.md#scale "Difficulty scale") | Estimate basis | Verification |
 | --- | --- | --- | --- | --- | --- |
 | <a id="unit-s-storage-review"></a>[S-storage-review · Branch comparison](#task-1b "Scope and verification · Branch comparison") | Record the evidence for keeping, revising or excluding each candidate. Mark missing comparisons explicitly. | — | — | Review of unmerged work | Compare saves, recovery, writes and queries against the same base. Flag data loss or unauthorized writes before adoption. |
+
+**Local review** · Keep the current implementations. The four original branch names were unavailable locally and on the remote. Each candidate below shares ancestor `58976e04` with `72e0ade8`. The file counts are changes from that ancestor. The linked commits identify related work on `develop`. We did not establish that the candidates were the original branch tips or that every change was integrated.
+
+| Candidate and changed files | Current code to keep | Verification on the local integration tree based on `0879efca` |
+| --- | --- | --- |
+| Source I/O `f4437c75` · 34 | [Split source and merge handling](https://github.com/taeyoon0137/project-stellar/commit/cc78a855ad9db0d6d05a0f201afd27e9de5534d7 "Source limits and merge corrections") | The merge driver kept both edits to a separate Frame file and both property names in a component interface. After saving, the small Frame moved back into the View. Changing the width binding from 178 to 192 px then changed only the value line in the View. |
+| Cache `63a4dac0` · 20 | [Reading from source](https://github.com/taeyoon0137/project-stellar/commit/255550e5dc1766a99f5c2380206e8b256979e134 "Opening a project without cache") | With one of the two files replaced, opening before the journal commit marker restored both originals. Opening with the marker restored both merged files byte for byte. Removing the cache changed only the preview revision. A write based on the old revision failed after external edits to both files. The 196 px width and renamed property survived. |
+| Edit inputs `e592a849` · 40 | [Shared binding edits](https://github.com/taeyoon0137/project-stellar/commit/2f598d857f7eb6f70f993e29cb7817b2e77020c2 "Binding commands and input validation") | The [command parser](../../crates/ops/src/mcp_command_input.rs "Binding commands and the external snapshot guard") maps the field input to `EditBinding`. The CLI write and both CLI and MCP dry runs reported the same property change. Both public inputs refused `apply-external-snapshot`. |
+| Final values `11c6b542` · 30 | [Resolved bindings](https://github.com/taeyoon0137/project-stellar/commit/cb9a2163c8eb95216ead4c90b6c0617552c8bc77 "Bindings and overrides in queries and exports") | Value lookup, preview bounds and SVG agreed at 178 and 192 px. The full HTML export rejected Text, which it does not support. |
+
+These observations cover the current paths. We did not run the historical candidates or repeat the binding edit in an attached editor session.
 
 <a id="task-1c"></a>
 
