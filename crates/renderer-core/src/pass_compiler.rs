@@ -90,7 +90,7 @@ pub enum PassClass {
 pub struct LayerId(pub u32);
 
 /// draw가 그리는 것.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DrawSource {
     /// node 자기 내용(paint layer·shadow·image·text).
     Content(Arc<SceneNode>),
@@ -113,7 +113,7 @@ impl DrawSource {
 }
 
 /// draw 하나.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlannedDraw {
     /// scene paint 순서 key.
     pub z: ZOrder,
@@ -132,7 +132,7 @@ pub struct PlannedDraw {
 }
 
 /// pass와 그 draw 목록.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PassPlan {
     /// graph pass.
     pub pass: PassId,
@@ -145,7 +145,7 @@ pub struct PassPlan {
 }
 
 /// offscreen layer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EffectLayer {
     /// 식별자.
     pub id: LayerId,
@@ -158,7 +158,7 @@ pub struct EffectLayer {
 }
 
 /// compile된 frame.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FramePlan {
     /// 검증된 graph.
     pub graph: CompiledRenderGraph,

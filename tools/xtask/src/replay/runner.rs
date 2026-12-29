@@ -67,6 +67,12 @@
 //! 측정 구간의 scene build마다 hit(`shared`)·miss(`rebuilt`)와 첫 render graph compile의 재사용을 모아
 //! [`check_cache_setup`]으로 선언과 맞는지 판정합니다.
 
+mod bindings;
+mod compare;
+
+pub use compare::HitCounts;
+use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Instant;
 
 use stellar_bench_fixtures::error::FixtureError;
@@ -90,7 +96,7 @@ use stellar_core_types::typed_value::TypedValue;
 use stellar_core_types::value::{Size2, Transform2D, Vec2};
 use stellar_diagnostics::interaction::{
     CacheState, CompletedTrace, DocumentSizeBucket, InteractionTrace, InteractionTraceIds, Stage,
-    TraceDimensions, VisibleNodeBucket,
+    StageSpan, TraceDimensions, VisibleNodeBucket,
 };
 use stellar_diagnostics::latency_scenario::{
     check_cache_setup, CacheBuild, CacheObservation, CompileBuild, CoreReplay,
@@ -102,16 +108,18 @@ use stellar_document::frame::keys as frame_keys;
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier_metadata::InvalidationSet;
 use stellar_history::history::History;
-use stellar_renderer_core::batching::TargetInfo;
+use stellar_renderer_core::batching::{batch_frame, TargetInfo};
 use stellar_renderer_core::clip_plan::ClipCapabilities;
 use stellar_renderer_core::graph_trace::{
     compile_frame_traced_with_index, RenderGraphCompileTrace, TraceClock,
 };
-use stellar_renderer_core::pass_compiler::{CompileInput, EffectBoundaries, FrameCompiler};
+use stellar_renderer_core::pass_compiler::{
+    compile_frame, CompileInput, EffectBoundaries, FrameCompiler, FramePlan,
+};
 use stellar_renderer_core::render_graph::{ClearColor, SampleCount, TextureFormat};
 use stellar_runtime::canvas::scene_source::{
-    document_scene_source, scene_edits, scene_invalidations, DocumentSceneSource,
-    SceneSourceOptions,
+    document_scene_source, scene_edits_observed, scene_invalidations, DocumentSceneSource,
+    SceneEditPhase, SceneSourceOptions,
 };
 use stellar_runtime::worker_pool::{WorkerPool, WorkerPoolConfig};
 use stellar_scene::dirty::{SceneDirtySet, SceneInvalidation};
@@ -250,6 +258,8 @@ pub struct ReplayRun {
     pub cull_candidates: usize,
     /// 마지막 frame의 가시 후보 계산: render graph에 넘긴 가시 node 수.
     pub cull_visible: usize,
+    /// Selection comparisons, when requested.
+    pub hit_counts: HitCounts,
 }
 
 /// fixture마다 `--size`를 주지 않았을 때의 규모(ADR-0158).
@@ -618,6 +628,25 @@ impl PropertyTargets {
     }
 }
 
+/// Subspans of the interaction trace. The layout and values columns are
+/// children of source, and index is included in scene_update.
+#[derive(Default)]
+pub(super) struct FrameTiming {
+    variant: u64,
+    pub(super) binding: u64,
+    pub(super) targets: usize,
+    pub(super) evaluated: usize,
+    affected: usize,
+    visited: usize,
+    source: u64,
+    values: u64,
+    layout: u64,
+    conversion: u64,
+    scene_update: u64,
+    index: u64,
+    indexed: usize,
+}
+
 /// 재생 상태.
 struct Pipeline {
     scenario: ReplayScenario,
@@ -628,6 +657,7 @@ struct Pipeline {
     source: DocumentSceneSource,
     scene: IncrementalScene,
     index: SceneSpatialIndex,
+    reference: Option<SceneSpatialIndex>,
     camera: Transform2D,
     size: Size2,
     controller: InteractionController,
@@ -638,6 +668,7 @@ struct Pipeline {
     layer: TransientLayer,
     variants: [VariantOverrideSet; 2],
     variant: Option<usize>,
+    bindings: Option<bindings::Bindings>,
     /// Property Edit 편집 대상과 첫 card의 원래 배경색.
     property: Option<(PropertyTargets, Option<Color>)>,
     /// 마지막 frame 가시 후보 (후보 수, 가시 node 수).
@@ -704,8 +735,12 @@ impl Pipeline {
         cards: &[StableId],
         viewport: (f32, f32),
         scenario: ReplayScenario,
+        bindings: Option<bindings::Bindings>,
     ) -> Result<Pipeline, String> {
-        let variants = variant_sets(cards);
+        let mut variants = variant_sets(cards);
+        if let Some(rows) = bindings.as_ref().and_then(|b| b.layout.as_ref()) {
+            rows.project(&mut variants[0])?;
+        }
         let property = PropertyTargets::of(&model, root, cards).map(|targets| {
             let background = match model.payload(targets.card) {
                 Some(stellar_document::records::NodePayload::Frame(frame)) => frame.background,
@@ -715,13 +750,10 @@ impl Pipeline {
         });
         let state = DocumentState::new(model);
         let wall = WallClock::new();
-        let (source, scene, first, index, open) = open_document(
-            state.model(),
-            root,
-            SceneSourceOptions::default(),
-            state.revision(),
-            &wall,
-        )?;
+        let (source, scene, first, index, open) =
+            bindings::with_options(state.model(), &bindings, None, false, |model, options| {
+                open_document(model, root, options, state.revision(), &wall)
+            })?;
         let size = Size2::new(viewport.0, viewport.1).map_err(|_| "viewport 크기".to_owned())?;
         let tool = match scenario {
             ReplayScenario::Pan => InteractionTool::Hand,
@@ -738,6 +770,7 @@ impl Pipeline {
             source,
             scene,
             index,
+            reference: None,
             camera: Transform2D::identity(),
             size,
             controller: InteractionController::new(InteractionConfig::default()),
@@ -748,6 +781,7 @@ impl Pipeline {
             layer: TransientLayer::new(),
             variants,
             variant: None,
+            bindings,
             property,
             cull: (0, 0),
             cull_nanos: Vec::new(),
@@ -813,16 +847,14 @@ impl Pipeline {
     /// source(layout 포함)·scene·공간 인덱스를 처음부터 만들고 render graph compiler를 비웁니다. setup event가 남긴 scene
     /// 결과와 preview는 버립니다. 선택은 UI 상태라 그대로 두고 선택 상자만 새 source로 다시 만듭니다.
     fn reopen(&mut self) -> Result<(), String> {
-        let options = SceneSourceOptions {
-            variant: self.variant.map(|i| &self.variants[i]),
-            ..SceneSourceOptions::default()
-        };
-        let (source, scene, first, index, open) = open_document(
+        let (source, scene, first, index, open) = bindings::with_options(
             self.state.model(),
-            self.root,
-            options,
-            self.state.revision(),
-            &self.wall,
+            &self.bindings,
+            self.variant.map(|i| &self.variants[i]),
+            false,
+            |model, options| {
+                open_document(model, self.root, options, self.state.revision(), &self.wall)
+            },
         )?;
         self.source = source;
         self.scene = scene;
@@ -868,7 +900,77 @@ impl Pipeline {
         ))
     }
 
-    fn render(&mut self) -> Result<(), String> {
+    /// Recreate layout and scene from the current document, including live previews.
+    fn full_index(&self) -> Result<SceneSpatialIndex, String> {
+        if let Some(bindings) = &self.bindings {
+            bindings.verify(self.variant.map(|i| &self.variants[i]), &self.source)?;
+        }
+        let mut fresh = bindings::with_options(
+            self.state.model(),
+            &self.bindings,
+            self.variant.map(|i| &self.variants[i]),
+            true,
+            |model, options| document_scene_source(model, self.root, options),
+        )
+        .map_err(|e| format!("full scene source: {e}"))?;
+        if let Some(id) = fresh.layout().changed_boxes(self.source.layout()).first() {
+            return Err(format!("layout differs at {id}"));
+        }
+        if fresh.skipped != self.source.skipped
+            || fresh.unapplied_variant_patches != self.source.unapplied_variant_patches
+        {
+            return Err("scene conversion diagnostics differ".into());
+        }
+        let preview = self.scene.preview();
+        for key in preview.keys() {
+            let mut node = fresh
+                .source
+                .get(key)
+                .ok_or("preview target missing")?
+                .clone();
+            node.kind = preview.get(key).ok_or("preview input missing")?.clone();
+            fresh
+                .source
+                .apply(&[SourceEdit::upsert(key, node)])
+                .map_err(|e| e.to_string())?;
+        }
+        let (full, _) = IncrementalScene::build(fresh.source, self.state.revision(), &self.wall)
+            .map_err(|e| format!("full scene: {e}"))?;
+        if !full.snapshot().roots().eq(self.scene.snapshot().roots()) {
+            return Err("scene nodes or paint order differ".into());
+        }
+        // A reordered Slot can move an entire shared subtree without changing
+        // its geometry. Check the position used for selection as well as pixels.
+        if self.bindings.as_ref().is_some_and(|b| b.layout.is_some()) {
+            let mut pending = full
+                .source()
+                .roots()
+                .iter()
+                .rev()
+                .copied()
+                .collect::<Vec<_>>();
+            let mut position = 0u64;
+            while let Some(key) = pending.pop() {
+                let node = full.source().get(key).ok_or("missing full source key")?;
+                pending.extend(node.children.iter().rev().copied());
+                let expected = node.kind.node_input().map(|_| {
+                    position += 1;
+                    stellar_scene::node::ZOrder(position)
+                });
+                let z = self.scene.node_z(key);
+                if z != expected {
+                    return Err(format!(
+                        "selection position at {key:?}: {z:?}, expected {expected:?}"
+                    ));
+                }
+            }
+        }
+        let reference = SceneSpatialIndex::build(full.snapshot());
+        compare::check_index(&self.index, &reference, full.snapshot().node_count())?;
+        Ok(reference)
+    }
+
+    fn render(&mut self) -> Result<Arc<FramePlan>, String> {
         let viewport = self.viewport()?;
         // culling(XI.3.2): 공간 인덱스로 viewport 가시 후보를 고르고 그 node만 그립니다.
         let started = MonotonicClock::now_nanos(&self.wall);
@@ -893,7 +995,7 @@ impl Pipeline {
             format: TextureFormat::Bgra8Unorm,
             samples: SampleCount::X4,
         };
-        compile_frame_traced_with_index(
+        let compiled = compile_frame_traced_with_index(
             &mut self.compiler,
             &input,
             Some(&indexed),
@@ -902,6 +1004,39 @@ impl Pipeline {
             &mut self.graph_traces,
         )
         .map_err(|e| format!("render graph: {e:?}"))?;
+        if let Some(index) = &self.reference {
+            let expected = stellar_scene::visibility::visible_candidates(index, &viewport);
+            if visible.stats != expected.stats || visible.items.len() != expected.items.len() {
+                return Err(format!(
+                    "visibility differs: {} {:?}, expected {} {:?}",
+                    visible.items.len(),
+                    visible.stats,
+                    expected.items.len(),
+                    expected.stats
+                ));
+            }
+            for (actual, full) in visible.items.iter().zip(&expected.items) {
+                if actual.z != full.z
+                    || actual.node.source() != full.node.source()
+                    || actual.visible_bounds != full.visible_bounds
+                {
+                    return Err(format!("visible element differs at z {}", full.z.0));
+                }
+            }
+            // Scene contents were compared separately. Reuse node identity to
+            // avoid walking the descendants again for every draw.
+            let one_shot = compile_frame(&CompileInput {
+                visible: Some(&expected),
+                ..input
+            })
+            .map_err(|e| format!("full render graph: {e}"))?;
+            if one_shot != *compiled.plan {
+                return Err("render plan differs from full compilation".into());
+            }
+            if batch_frame(&one_shot, surface).as_slice() != compiled.batches.as_ref() {
+                return Err("render batches differ from full compilation".into());
+            }
+        }
         if self.measuring {
             // 그리기 경로 cache 관측(ADR-0170 결정 3): 측정 구간 첫 compile이 이전 frame 조각을 썼는지.
             let reuse = self.compiler.last_reuse();
@@ -912,7 +1047,7 @@ impl Pipeline {
                 full: reuse.context_changed,
             });
         }
-        Ok(())
+        Ok(compiled.plan)
     }
 
     /// scene build trace를 남기고, 측정 구간이면 cache 관측에 더합니다.
@@ -1118,7 +1253,9 @@ impl Pipeline {
         dims: TraceDimensions,
         at: u64,
         input: &ReplayInput,
-    ) -> Result<CompletedTrace, String> {
+    ) -> Result<(CompletedTrace, Arc<FramePlan>, FrameTiming), String> {
+        let mut timing = FrameTiming::default();
+        let now = |clock: &WallClock| MonotonicClock::now_nanos(clock);
         let start = MonotonicClock::now_nanos(&self.wall);
         let elapsed = |wall: &WallClock| at + MonotonicClock::now_nanos(wall).saturating_sub(start);
         let mut trace = InteractionTrace::begin(ids.issue(), dims, at);
@@ -1267,7 +1404,9 @@ impl Pipeline {
             }
         }
         if let Some(step) = variant_step {
+            let before = now(&self.wall);
             change = Some(self.switch_variant(step));
+            timing.variant = now(&self.wall).saturating_sub(before);
         }
         if let Some(step) = property_step {
             let commands = self.property_commands(step)?;
@@ -1285,12 +1424,41 @@ impl Pipeline {
             let model = self.state.model();
             let mut invalidations = scene_invalidations(model, changes);
             invalidations.extend(extra.iter().copied());
-            let options = SceneSourceOptions {
-                variant: self.variant.map(|i| &self.variants[i]),
-                ..SceneSourceOptions::default()
-            };
-            let edits = scene_edits(model, &mut self.source, changes, options)
-                .map_err(|e| format!("scene edits: {e}"))?;
+            if let Some(bindings) = &mut self.bindings {
+                let before = now(&self.wall);
+                let report = bindings.switch(self.variant.map(|i| &self.variants[i]))?;
+                timing.visited = report.visited;
+                timing.affected = report.affected;
+                timing.evaluated = report.evaluated;
+                timing.binding = now(&self.wall).saturating_sub(before);
+            }
+            let before = now(&self.wall);
+            let mut last = before;
+            let mut phase = None;
+            let edits = bindings::with_options(
+                model,
+                &self.bindings,
+                self.variant.map(|i| &self.variants[i]),
+                false,
+                |model, options| {
+                    scene_edits_observed(model, &mut self.source, changes, options, |next| {
+                        let at = now(&self.wall);
+                        let duration = at.saturating_sub(last);
+                        match phase.replace(next) {
+                            Some(SceneEditPhase::Values) => timing.values += duration,
+                            Some(SceneEditPhase::Layout) => timing.layout += duration,
+                            _ => {}
+                        }
+                        last = at;
+                    })
+                },
+            )
+            .map_err(|e| format!("scene edits: {e}"))?;
+            let after = now(&self.wall);
+            timing.source = after.saturating_sub(before);
+            if phase == Some(SceneEditPhase::Conversion) {
+                timing.conversion = after.saturating_sub(last);
+            }
             // 증분 layout은 scene_edits가 같은 change set으로 갱신했습니다(ADR-0125 결정 6).
             invalidations.extend(super::layout::invalidations(&self.source));
             let dirty = SceneDirtySet::from_invalidations(&invalidations, &self.source);
@@ -1301,39 +1469,54 @@ impl Pipeline {
         let refresh_selection = commit.is_some()
             || preview.is_some()
             || (outcome.is_some() && !self.scene.preview().is_empty());
-        if let Some((edits, dirty)) = commit {
-            let built = self
-                .scene
-                .commit(self.state.revision(), &edits, &dirty, &self.wall)
-                .map_err(|e| format!("scene commit: {e}"))?;
-            self.record_build(built);
-            self.index.refresh(self.scene.snapshot());
+        let start = now(&self.wall);
+        let update = if let Some((edits, dirty)) = commit {
+            Some(
+                self.scene
+                    .commit(self.state.revision(), &edits, &dirty, &self.wall)
+                    .map_err(|e| format!("scene commit: {e}"))?,
+            )
         } else if let Some(preview) = preview {
-            let built = self
-                .scene
-                .set_preview(preview, &self.wall)
-                .map_err(|e| format!("scene preview: {e}"))?;
-            self.record_build(built);
-            // 가시 후보는 지금 scene(preview 포함)의 bounds로 고릅니다.
-            self.index.refresh(self.scene.snapshot());
+            Some(
+                self.scene
+                    .set_preview(preview, &self.wall)
+                    .map_err(|e| format!("scene preview: {e}"))?,
+            )
         } else if outcome.is_some() && !self.scene.preview().is_empty() {
-            let built = self
-                .scene
-                .clear_preview(&self.wall)
-                .map_err(|e| format!("scene: {e}"))?;
+            Some(
+                self.scene
+                    .clear_preview(&self.wall)
+                    .map_err(|e| format!("scene: {e}"))?,
+            )
+        } else {
+            None
+        };
+        if let Some(built) = update {
+            let indexed_at = now(&self.wall);
+            timing.indexed = self.index.refresh(self.scene.snapshot());
+            let after = now(&self.wall);
+            timing.index = after.saturating_sub(indexed_at);
+            timing.scene_update = after.saturating_sub(start);
             self.record_build(built);
-            self.index.refresh(self.scene.snapshot());
         }
         if refresh_selection && !self.selection.is_empty() {
             self.refresh_selection()?;
         }
-        self.render()?;
+        if self.reference.is_some()
+            && !matches!(
+                self.scenario,
+                ReplayScenario::Pan | ReplayScenario::Zoom | ReplayScenario::Hover
+            )
+        {
+            self.reference = Some(self.full_index()?);
+        }
+        let plan = self.render()?;
         let t4 = elapsed(&self.wall);
         trace.mark(Stage::T4, t4).map_err(err)?;
         // T5: core에는 GPU 제출이 없습니다.
         trace.mark(Stage::T5, t4).map_err(err)?;
         trace.set_queue_depth(0);
-        trace.validate().map_err(err)
+        Ok((trace.validate().map_err(err)?, plan, timing))
     }
 }
 
@@ -1354,6 +1537,44 @@ fn resized_box(quad: [Vec2; 4], transform: Transform2D) -> Result<(Vec2, Size2),
 
 /// 재생 파일을 실행합니다. fixture content hash가 파일과 다르면 거부합니다.
 pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayRun, String> {
+    run_diagnostic(file, fixture, None, Diagnostic::Run, None)
+}
+
+/// Consumes the actual compiled plan outside core latency measurements.
+pub(super) trait FrameObserver {
+    fn begin_input(&mut self, _index: usize) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn workers(&self) -> Option<Arc<WorkerPool>>;
+
+    fn draw(
+        &mut self,
+        plan: &FramePlan,
+        viewport: &Viewport,
+        sample: Option<usize>,
+        core_ns: u64,
+        graph_ns: u64,
+        timing: &FrameTiming,
+    ) -> Result<(), String>;
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Diagnostic {
+    Run,
+    Compare,
+    Bindings,
+    CompareBindings,
+    Layout { typeset: bool, compare: bool },
+}
+
+pub(super) fn run_diagnostic(
+    file: &ReplayFile,
+    fixture: &VisibleFixture,
+    mut frames: Option<&mut String>,
+    mode: Diagnostic,
+    mut observer: Option<&mut dyn FrameObserver>,
+) -> Result<ReplayRun, String> {
     if *fixture.content_hash.digest() != file.fixture_hash {
         return Err("fixture content hash가 재생 파일과 다릅니다".to_owned());
     }
@@ -1363,7 +1584,20 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
             file.scenario.name()
         ));
     }
-    let model = copy_model(&fixture.built.model)?;
+    let mut model = copy_model(&fixture.built.model)?;
+    let layout = matches!(mode, Diagnostic::Layout { .. });
+    let typeset = matches!(mode, Diagnostic::Layout { typeset: true, .. });
+    let bindings = if layout || matches!(mode, Diagnostic::Bindings | Diagnostic::CompareBindings) {
+        if file.scenario != ReplayScenario::VariantChange {
+            return Err("binding replay requires variant-change".into());
+        }
+        Some(bindings::Bindings::new(
+            &fixture.cards,
+            layout.then_some((&mut model, fixture.root, typeset)),
+        )?)
+    } else {
+        None
+    };
     let nodes = model.node_count() as u64;
     let mut pipeline = Pipeline::new(
         model,
@@ -1371,13 +1605,36 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
         &fixture.cards,
         file.viewport,
         file.scenario,
+        bindings,
     )?;
-    if let Some(worker) = WorkerPoolConfig::new(1)
-        .ok()
-        .and_then(|config| WorkerPool::new(config).ok())
-    {
-        pipeline.compiler.set_reclaimer(std::sync::Arc::new(worker));
+    let workers = observer
+        .as_ref()
+        .and_then(|probe| probe.workers())
+        .or_else(|| {
+            WorkerPoolConfig::new(1)
+                .ok()
+                .and_then(|config| WorkerPool::new(config).ok())
+                .map(Arc::new)
+        });
+    if let Some(workers) = workers {
+        pipeline.compiler.set_reclaimer(workers);
     }
+    let mut hit_counts = HitCounts::default();
+    let mut observed = [false; 2];
+    let probes = if matches!(
+        mode,
+        Diagnostic::Compare
+            | Diagnostic::CompareBindings
+            | Diagnostic::Layout { compare: true, .. }
+    ) {
+        pipeline.reference = Some(pipeline.full_index()?);
+        Some(compare::Probes::new(
+            &pipeline,
+            fixture.cards.first().copied(),
+        )?)
+    } else {
+        None
+    };
     let dims = TraceDimensions {
         kind: file.scenario.kind(),
         document: DocumentSizeBucket::of(nodes),
@@ -1390,10 +1647,23 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
     // 시나리오는 측정 전에 frame 하나를 그리고 그 단계 기록은 버립니다. 그러지 않으면 첫 compile 비용이 측정 첫 sample에
     // 들어갔습니다(20만 node에서 그 sample 하나가 10 ms를 넘음).
     if file.cache == CacheState::Warm && file.measure_from == 0 {
-        pipeline.render()?;
+        let plan = pipeline.render()?;
+        if let Some(probe) = observer.as_deref_mut() {
+            probe.draw(
+                &plan,
+                &pipeline.viewport()?,
+                None,
+                0,
+                0,
+                &FrameTiming::default(),
+            )?;
+        }
         pipeline.graph_traces.clear();
         pipeline.cull_nanos.clear();
     }
+    // Validate all traces, but summarize only work in the declared sample.
+    // Setup can contain arbitrary commands and even reopen the document.
+    let mut first = (0, 0, 0);
     for (index, event) in file.events.iter().enumerate() {
         if index == file.measure_from {
             // cold(ADR-0170 결정 3): setup 뒤면 측정 직전에 문서를 다시 엽니다(측정 밖). setup이 없으면 방금 연 상태이고
@@ -1401,10 +1671,101 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
             if file.cache == CacheState::Cold && index > 0 {
                 pipeline.reopen()?;
             }
+            first = (
+                pipeline.scene_traces.len(),
+                pipeline.graph_traces.len(),
+                pipeline.cull_nanos.len(),
+            );
             pipeline.measuring = true;
         }
-        let trace = pipeline.event(&mut ids, dims, event.at_nanos, &event.input)?;
+        if pipeline.measuring || file.cache == CacheState::Warm {
+            if let Some(probe) = observer.as_deref_mut() {
+                probe.begin_input(index)?;
+            }
+        }
+        let before = pipeline.scene_traces.len();
+        let (trace, plan, mut timing) = pipeline
+            .event(&mut ids, dims, event.at_nanos, &event.input)
+            .map_err(|e| format!("event {index}: {e}"))?;
+        if let Some(points) = &probes {
+            points
+                .check(&pipeline, &event.input, &plan, &mut hit_counts)
+                .map_err(|e| format!("event {index}: {e}"))?;
+        }
+        if matches!(mode, Diagnostic::Layout { compare: true, .. }) {
+            let state = usize::from(pipeline.variant.is_some());
+            if !observed[state] {
+                if let Some(rows) = pipeline.bindings.as_ref().and_then(|b| b.layout.as_ref()) {
+                    println!(
+                        "event {index}, variant {state}, {}",
+                        rows.describe(&pipeline.source)?
+                    );
+                }
+                observed[state] = true;
+            }
+        }
+        timing.targets = bindings::values(&pipeline.bindings)
+            .bindings
+            .map_or(0, |v| v.len());
+        if let Some(probe) = observer.as_deref_mut() {
+            if pipeline.measuring || file.cache == CacheState::Warm {
+                let graph = pipeline.graph_traces.last().ok_or("missing graph trace")?;
+                probe
+                    .draw(
+                        &plan,
+                        &pipeline.viewport()?,
+                        pipeline.measuring.then_some(index),
+                        trace.logical_latency_nanos(),
+                        graph.cpu_nanos,
+                        &timing,
+                    )
+                    .map_err(|e| format!("event {index}: {e}"))?;
+            }
+        }
         if index >= file.measure_from {
+            if let Some(csv) = frames.as_deref_mut() {
+                let graph = pipeline.graph_traces.last().ok_or("missing graph trace")?;
+                let cull = pipeline
+                    .cull_nanos
+                    .last()
+                    .ok_or("missing visibility trace")?;
+                let updates = &pipeline.scene_traces[before..];
+                let build: u64 = updates
+                    .iter()
+                    .map(|t| t.end_nanos.saturating_sub(t.start_nanos))
+                    .sum();
+                let rebuilt: u64 = updates.iter().map(|t| t.stats.rebuilt).sum();
+                let [input, command, layout, scene, present] =
+                    StageSpan::ALL.map(|span| trace.span_nanos(span));
+                let invalidation = layout
+                    .saturating_sub(timing.source)
+                    .saturating_sub(timing.binding);
+                let FrameTiming {
+                    targets,
+                    variant,
+                    source,
+                    values,
+                    layout: layout_ns,
+                    conversion,
+                    scene_update,
+                    index: index_ns,
+                    indexed,
+                    binding,
+                    visited,
+                    affected,
+                    evaluated,
+                } = timing;
+                let (candidates, visible) = pipeline.cull;
+                writeln!(csv,
+                    "{},{},{index},{},{nodes},{candidates},{visible},{},{rebuilt},{},{},{},{},\
+                     {input},{command},{layout},{scene},{present},{build},{cull},{},{variant},{source},\
+                     {values},{layout_ns},{conversion},{invalidation},{scene_update},{index_ns},{indexed},\
+                     {binding},{visited},{affected},{evaluated},{targets}",
+                    file.scenario.name(), file.cache.name(), trace.logical_latency_nanos(),
+                    updates.len(), graph.pass_count, graph.draw_count, graph.batch_count, graph.layer_count,
+                    graph.cpu_nanos,
+                ).map_err(|e| e.to_string())?;
+            }
             traces.push(trace);
         }
     }
@@ -1429,19 +1790,23 @@ pub fn run_replay(file: &ReplayFile, fixture: &VisibleFixture) -> Result<ReplayR
         values.sort_unstable();
         stellar_diagnostics::analyzer::percentile(&values, 99)
     };
-    let scene_build_p99_nanos = p99(pipeline
-        .scene_traces
+    let (scene, graph, cull) = first;
+    let scene_build_p99_nanos = p99(pipeline.scene_traces[scene..]
         .iter()
         .filter(|t| !t.stats.full)
         .map(|t| t.end_nanos.saturating_sub(t.start_nanos))
         .collect());
-    let graph_compile_p99_nanos = p99(pipeline.graph_traces.iter().map(|t| t.cpu_nanos).collect());
+    let graph_compile_p99_nanos = p99(pipeline.graph_traces[graph..]
+        .iter()
+        .map(|t| t.cpu_nanos)
+        .collect());
     let cache_observation = pipeline.observation;
     Ok(ReplayRun {
+        hit_counts,
         open: pipeline.open,
         scene_build_p99_nanos,
         graph_compile_p99_nanos,
-        cull_p99_nanos: p99(pipeline.cull_nanos.clone()),
+        cull_p99_nanos: p99(pipeline.cull_nanos[cull..].to_vec()),
         cull_candidates: pipeline.cull.0,
         cull_visible: pipeline.cull.1,
         scenario: file.scenario,

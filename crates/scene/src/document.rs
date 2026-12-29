@@ -2253,7 +2253,30 @@ pub fn scene_edits<'a>(
     model: &'a DocumentModel,
     current: &mut DocumentSceneSource,
     changes: &ChangeSet,
+    options: SceneSourceOptions<'a>,
+) -> Result<Vec<SourceEdit>, SourceError> {
+    scene_edits_observed(model, current, changes, options, |_| {})
+}
+
+/// Boundaries inside a scene source update. A rejected fast path may revisit
+/// a phase. Binding results are caller inputs, not evaluated by this module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneEditPhase {
+    /// Resolve visibility and effective property inputs.
+    Values,
+    /// Update layout boxes, including text measurement if required.
+    Layout,
+    /// Project affected nodes into the scene source.
+    Conversion,
+}
+
+/// Like [`scene_edits`], reporting the start of each phase to a caller-owned clock.
+pub fn scene_edits_observed<'a>(
+    model: &'a DocumentModel,
+    current: &mut DocumentSceneSource,
+    changes: &ChangeSet,
     mut options: SceneSourceOptions<'a>,
+    mut enter: impl FnMut(SceneEditPhase),
 ) -> Result<Vec<SourceEdit>, SourceError> {
     #[cfg(debug_assertions)]
     debug_assert!(
@@ -2350,6 +2373,7 @@ pub fn scene_edits<'a>(
         operands_changed = before != current.operand_hosts;
     }
 
+    enter(SceneEditPhase::Values);
     let touched = changed.iter().chain(&inserted).chain(&removed).copied();
     let (mut value_changed, scalar, direct) =
         current
@@ -2422,6 +2446,7 @@ pub fn scene_edits<'a>(
             .visibility_edits(model, &visibility, &mut cards, &value_changed)
             .unwrap_or_default();
     }
+    enter(SceneEditPhase::Layout);
     if direct_edits.is_some()
         && current.layout.previous_visibility.as_ref() == Some(&visibility)
         && current
@@ -2429,6 +2454,7 @@ pub fn scene_edits<'a>(
             .reverse_visibility(&visibility, options.text_measure)
             .is_some()
     {
+        enter(SceneEditPhase::Conversion);
         let edits = direct_edits.take().expect("checked visibility edits");
         current.source.apply(&edits)?;
         current.layout.previous_visibility =
@@ -2459,6 +2485,7 @@ pub fn scene_edits<'a>(
         let mut texts = |id| measure_text(model, delta.values, &mut options, id, &mut measured);
         layout.update_resolved(model, changes, &inputs, &mut texts, delta)
     };
+    enter(SceneEditPhase::Conversion);
     let full = layout.full_rebuilds() != rebuilds;
     current.unapplied_variant_patches = current.values.unapplied_variant_patches();
     let before = std::mem::replace(&mut current.variant_visible, visibility);
