@@ -145,7 +145,7 @@ pub fn clip_stack_contains(clip: &ClipStackRef, point: Vec2) -> bool {
 
 /// world 점 `point`의 broad-phase hit test.
 pub fn hit_test_broad(index: &SceneSpatialIndex, point: Vec2) -> HitResult {
-    broad_phase(index, point, 0.0)
+    broad_phase(index, point, 0.0, HitMode::All, |_, _, _| true)
 }
 
 /// 변환의 선형부 평균 축척 `√|det|`. 0·비유한이면 `None`.
@@ -154,11 +154,24 @@ pub(crate) fn linear_scale(transform: &Transform2D) -> Option<f32> {
     (scale.is_finite() && scale > 0.0).then_some(scale)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HitMode {
+    All,
+    Topmost,
+    LayerList,
+}
+
 /// broad-phase 본체. `tolerance`(world 단위, 비음수)만큼 점 주변을 넓혀 후보와 node bounds를 봅니다.
 ///
 /// `tolerance`가 0이면 [`hit_test_broad`]와 같습니다. 넓힐 때 local bounds는 node world transform의
 /// 평균 축척(`√|det|`)으로 나눈 거리만큼 넓힙니다(비균일 축척에서는 근사). clip은 넓히지 않습니다.
-pub(crate) fn broad_phase(index: &SceneSpatialIndex, point: Vec2, tolerance: f32) -> HitResult {
+pub(crate) fn broad_phase(
+    index: &SceneSpatialIndex,
+    point: Vec2,
+    tolerance: f32,
+    mode: HitMode,
+    accept: impl Fn(&SceneNode, Vec2, &mut HitStats) -> bool,
+) -> HitResult {
     let tolerance = if tolerance.is_finite() && tolerance > 0.0 {
         tolerance
     } else {
@@ -170,14 +183,21 @@ pub(crate) fn broad_phase(index: &SceneSpatialIndex, point: Vec2, tolerance: f32
     } else {
         index.query_point(point, &mut candidates);
     }
+    // Order small keys before resolving geometry. A canvas click can stop
+    // as soon as one candidate survives both clip and content checks.
+    candidates.sort_unstable();
     let mut result = HitResult {
-        hits: Vec::with_capacity(candidates.len()),
+        hits: Vec::with_capacity(if mode == HitMode::Topmost {
+            candidates.len().min(1)
+        } else {
+            candidates.len()
+        }),
         stats: HitStats {
             candidates: candidates.len(),
             ..HitStats::default()
         },
     };
-    for z in candidates {
+    for z in candidates.into_iter().rev() {
         let Some(node) = index.node(z) else {
             continue;
         };
@@ -186,11 +206,23 @@ pub(crate) fn broad_phase(index: &SceneSpatialIndex, point: Vec2, tolerance: f32
             result.stats.hidden += 1;
             continue;
         }
-        if hit.pointer_events == PointerEvents::None {
+        let locked = hit.pointer_events == PointerEvents::None;
+        if locked && mode != HitMode::LayerList {
             result.stats.pass_through += 1;
             continue;
         }
-        let local_tolerance = if tolerance > 0.0 {
+        // Locked layers use the exact point, even when the active tool
+        // widens its search for interactive nodes.
+        if locked
+            && tolerance > 0.0
+            && !node
+                .world_render_bounds()
+                .is_some_and(|b| b.contains_point(point))
+        {
+            result.stats.outside += 1;
+            continue;
+        }
+        let local_tolerance = if !locked && tolerance > 0.0 {
             linear_scale(&node.world_transform()).map_or(0.0, |scale| tolerance / scale)
         } else {
             0.0
@@ -207,16 +239,19 @@ pub(crate) fn broad_phase(index: &SceneSpatialIndex, point: Vec2, tolerance: f32
             result.stats.clipped += 1;
             continue;
         }
+        if !locked && !accept(node, local, &mut result.stats) {
+            continue;
+        }
         result.hits.push(HitCandidate {
             z,
             source: node.source(),
             node: Arc::clone(node),
             local_point: local,
         });
+        if mode == HitMode::Topmost {
+            break;
+        }
     }
-    result
-        .hits
-        .sort_unstable_by_key(|hit| std::cmp::Reverse(hit.z));
     result
 }
 

@@ -50,7 +50,7 @@ use crate::boolean::{evaluate_boolean, BooleanOperand};
 use crate::builder::{PathInput, SceneBuildError, SceneBuilder, SceneScope};
 use crate::dirty::{SceneDirtyKind, SceneDirtySet};
 use crate::geometry::FillRule;
-use crate::node::{SceneNode, SceneTreeError};
+use crate::node::{SceneNode, SceneTreeError, ZOrder};
 use crate::revision::{SceneRevisionError, SceneRevisionMap};
 use crate::snapshot::SceneSnapshot;
 use crate::source::{
@@ -400,6 +400,34 @@ impl IncrementalScene {
         clock: &dyn MonotonicClock,
     ) -> Result<SceneBuildTrace, IncrementalError> {
         self.set_preview(ScenePreview::new(), clock)
+    }
+
+    /// Paint position of the current scene node for this key, including
+    /// previews. Fragments have no position of their own. Use the position
+    /// with the spatial index for this snapshot, never across a scene update.
+    pub fn node_z(&self, key: SceneKey) -> Option<ZOrder> {
+        self.source.get(key)?.kind.node_input()?;
+        // A clean subtree may have been renumbered as a unit. Its individual
+        // records still describe the original z range, but relative positions
+        // inside that subtree are unchanged.
+        let mut current = key;
+        let mut offset = 0;
+        while let Some((parent, position)) = self.source.position(current) {
+            let built = self.built.get(&parent)?;
+            if built.direct {
+                let frame = built.output.as_slice().first()?;
+                offset += frame.child(position)?.z().0 - frame.z().0;
+            } else {
+                // Fragments can contribute any number of flat children.
+                let node = self.source.get(parent)?;
+                offset += u64::from(node.kind.node_input().is_some());
+                for sibling in &node.children[..position] {
+                    offset += self.built.get(sibling)?.count;
+                }
+            }
+            current = parent;
+        }
+        Some(ZOrder(self.built.get(&current)?.first_z + offset))
     }
 
     /// 마지막 snapshot.

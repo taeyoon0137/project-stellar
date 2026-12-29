@@ -190,6 +190,7 @@ Remeasure the slow stages from [prior runs](../design/product-plan.md#stage-5 "L
 **Local integration evidence** · Unmerged changes based on [0879efca](https://github.com/taeyoon0137/project-stellar/commit/0879efca6911ae82c4b93789e0b4e3f068e6612f "Base for the local checks") · Apple M3 Max · macOS 27.2.1 · Release replay with a warm cache at 1920×1080. CLI and MCP checks used debug builds. Reference hardware and the regular editor input path remain unverified.
 
 - [2C.2 · Incremental layout](#unit-2c-2 "Local integration evidence") · Changing the order of two Slot children also changed the first child’s height from 36 to 44 px. The integrated preview, HTML and SwiftUI agreed on order and height. The text replay compared 1,000 transitions with full layout.
+- [2C.3 · Drawing and selection](#unit-2c-3 "Local integration evidence") · The move and hide replay matched full computation for 11 frames and 85 ordered hit stacks. This checks engine selection. AppKit pointer handling remains open.
 
 <a id="task-2d"></a>
 

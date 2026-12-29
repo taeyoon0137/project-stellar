@@ -43,7 +43,9 @@ use stellar_core_types::value::{FiniteF32, Rect, Transform2D, Vec2};
 
 use crate::bounds::Aabb;
 use crate::geometry::{FillRule, PathCommand, PathGeometry};
-use crate::hit_test::{broad_phase, linear_scale, rounded_rect_contains, to_local, HitResult};
+use crate::hit_test::{
+    broad_phase, linear_scale, rounded_rect_contains, to_local, HitMode, HitResult,
+};
 use crate::node::{
     non_negative, CornerRadii, SceneContent, SceneNode, SceneValueError, TextLayoutKey,
     TextPrimitive,
@@ -579,26 +581,36 @@ pub fn hit_test(
     options: &NarrowPhaseOptions,
     text: &dyn TextHitGeometry,
 ) -> HitResult {
-    let mut result = broad_phase(index, point, options.tolerance());
-    let mut stats = result.stats;
-    result.hits.retain(|hit| {
-        let has_path_clip = hit
-            .node
-            .clip()
-            .iter_inner_first()
-            .any(|clip| matches!(clip, ClipShape::Path { .. }));
-        if has_path_clip && !clip_stack_contains_precise(hit.node.clip(), point) {
-            stats.path_clipped += 1;
-            return false;
-        }
-        if !content_contains(&hit.node, hit.local_point, options, text) {
-            stats.content_missed += 1;
-            return false;
-        }
-        true
-    });
-    result.stats = stats;
-    result
+    hit_test_mode(index, point, options, text, HitMode::All)
+}
+
+fn hit_test_mode(
+    index: &SceneSpatialIndex,
+    point: Vec2,
+    options: &NarrowPhaseOptions,
+    text: &dyn TextHitGeometry,
+    mode: HitMode,
+) -> HitResult {
+    broad_phase(
+        index,
+        point,
+        options.tolerance(),
+        mode,
+        |node, local, stats| {
+            // Rect clips have already been evaluated exactly by the broad phase.
+            if node.clip().iter_inner_first().any(|clip| {
+                matches!(clip, ClipShape::Path { .. }) && !clip_contains_precise(clip, point)
+            }) {
+                stats.path_clipped += 1;
+                return false;
+            }
+            if !content_contains(node, local, options, text) {
+                stats.content_missed += 1;
+                return false;
+            }
+            true
+        },
+    )
 }
 
 /// view(화면) 좌표 점의 [`hit_test`]. `options.tolerance`는 **view 단위**로 보고 viewport 평균
@@ -610,13 +622,43 @@ pub fn hit_test_view_narrow(
     options: &NarrowPhaseOptions,
     text: &dyn TextHitGeometry,
 ) -> HitResult {
+    hit_test_view_mode(index, viewport, view_point, options, text, HitMode::All)
+}
+
+/// Paint-ordered hits for a layer list. Locked layers are included at
+/// broad-phase precision and do not acquire the active tool's tolerance.
+pub fn hit_test_view_layers(
+    index: &SceneSpatialIndex,
+    viewport: &Viewport,
+    view_point: Vec2,
+    options: &NarrowPhaseOptions,
+    text: &dyn TextHitGeometry,
+) -> HitResult {
+    hit_test_view_mode(
+        index,
+        viewport,
+        view_point,
+        options,
+        text,
+        HitMode::LayerList,
+    )
+}
+
+pub(crate) fn hit_test_view_mode(
+    index: &SceneSpatialIndex,
+    viewport: &Viewport,
+    view_point: Vec2,
+    options: &NarrowPhaseOptions,
+    text: &dyn TextHitGeometry,
+    mode: HitMode,
+) -> HitResult {
     let view = viewport.view();
     let (Some(world), Some(scale)) = (to_local(&view, view_point), linear_scale(&view)) else {
         return HitResult::default();
     };
     let world_options = NarrowPhaseOptions::with_tolerance(options.tolerance() / scale)
         .unwrap_or(NarrowPhaseOptions::EXACT);
-    hit_test(index, world, &world_options, text)
+    hit_test_mode(index, world, &world_options, text, mode)
 }
 
 #[cfg(test)]

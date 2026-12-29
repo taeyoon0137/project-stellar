@@ -12,8 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use stellar_core_types::ids::StableId;
 use stellar_core_types::value::{Rect, Transform2D, Vec2};
 use stellar_scene::bounds::Aabb;
-use stellar_scene::hit_test::clip_stack_contains;
-use stellar_scene::narrow_phase::{hit_test_view_narrow, NarrowPhaseOptions, TextHitGeometry};
+use stellar_scene::narrow_phase::{hit_test_view_layers, NarrowPhaseOptions, TextHitGeometry};
 use stellar_scene::node::{PointerEvents, Visibility};
 use stellar_scene::snapshot::SceneSnapshot;
 use stellar_scene::spatial::SceneSpatialIndex;
@@ -80,53 +79,11 @@ pub fn point_stack(
     options: &NarrowPhaseOptions,
     text: &dyn TextHitGeometry,
 ) -> PointStack {
-    let mut entries: Vec<(u64, StackEntry)> =
-        hit_test_view_narrow(index, viewport, view_point, options, text)
-            .hits
-            .iter()
-            .map(|hit| {
-                (
-                    hit.z.0,
-                    StackEntry {
-                        node: hit.source,
-                        locked: false,
-                    },
-                )
-            })
-            .collect();
-    if let Some(world) = viewport
-        .view()
-        .inverse()
-        .and_then(|inverse| inverse.apply(view_point).ok())
-    {
-        let mut candidates = Vec::new();
-        index.query_point(world, &mut candidates);
-        for z in candidates {
-            let Some(node) = index.node(z) else {
-                continue;
-            };
-            let hit = node.hit();
-            if hit.visibility == Visibility::Hidden || hit.pointer_events != PointerEvents::None {
-                continue;
-            }
-            let inside = node
-                .world_transform()
-                .inverse()
-                .and_then(|inverse| inverse.apply(world).ok())
-                .is_some_and(|local| node.local_hit_bounds().contains_point(local));
-            if inside && clip_stack_contains(node.clip(), world) {
-                entries.push((
-                    z.0,
-                    StackEntry {
-                        node: node.source(),
-                        locked: true,
-                    },
-                ));
-            }
-        }
-    }
-    entries.sort_by_key(|(z, _)| std::cmp::Reverse(*z));
-    PointStack::new(entries.into_iter().map(|(_, entry)| entry))
+    let hits = hit_test_view_layers(index, viewport, view_point, options, text);
+    PointStack::new(hits.hits.into_iter().map(|hit| StackEntry {
+        node: hit.source,
+        locked: hit.node.hit().pointer_events == PointerEvents::None,
+    }))
 }
 
 /// scene node 하나의 world 상자.
@@ -141,19 +98,7 @@ pub struct NodeBox {
 impl NodeBox {
     /// world 꼭짓점 `[top_left, top_right, bottom_right, bottom_left]`. 비유한이면 `None`.
     pub fn quad(&self) -> Option<[Vec2; 4]> {
-        let (x, y) = (self.rect.origin().x(), self.rect.origin().y());
-        let (w, h) = (self.rect.size().width(), self.rect.size().height());
-        let corner = |cx: f32, cy: f32| {
-            Vec2::new(cx, cy)
-                .ok()
-                .and_then(|p| self.world.apply(p).ok())
-        };
-        Some([
-            corner(x, y)?,
-            corner(x + w, y)?,
-            corner(x + w, y + h)?,
-            corner(x, y + h)?,
-        ])
+        stellar_scene::overlay::world_quad(&self.world, self.rect)
     }
 
     /// world 축 정렬 bounds.

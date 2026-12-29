@@ -48,6 +48,8 @@
 //! 주소가 다른 node에 다시 쓰이지 않습니다. 그래서 frame이 이어져도 계속 늘지 않고, 상태는 draw 후보 수에
 //! 비례합니다.
 
+mod patch;
+
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
@@ -730,6 +732,14 @@ impl FrameCompiler {
             self.epoch = self.epoch.wrapping_add(1);
             // 효과 경계 결정은 viewport·가시 후보에 따라 달라집니다.
             self.boundaries.clear();
+        }
+        if !context_changed && !view_changed {
+            if let Some(last) = &mut self.last {
+                if let Some(reuse) = last.patch(input) {
+                    self.reuse = reuse;
+                    return Ok(Arc::clone(&last.plan));
+                }
+            }
         }
         self.frame = self.frame.wrapping_add(1);
         // 가시 후보 목록 없이 viewport가 바뀌었고 화면 밖 후보가 대부분이면 구간을 쓰지 않고 scene을 한 번 걷습니다.
