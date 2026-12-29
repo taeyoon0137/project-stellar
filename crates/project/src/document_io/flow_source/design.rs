@@ -143,14 +143,22 @@ fn sequence<'a>(value: &'a Y, key: &str) -> Result<&'a [Y], Error> {
 }
 
 fn step(value: &Y, expectation: bool) -> Result<(), Error> {
+    if !expectation && value.get("complete").is_some() {
+        nonempty(value, "complete")?;
+        let mut keys = vec!["complete"];
+        if let Some(payload) = value.get("value") {
+            text(payload)?;
+            keys.push("value");
+        }
+        return fields(value, &keys);
+    }
     if !expectation && value.get("handoff").is_some() {
         identity(value, "handoff")?;
-        return route_choice(value, vec!["handoff"]);
+        return route_choice(value, "handoff");
     }
     if !expectation && value.get("call").is_some() {
         identity(value, "call")?;
-        nonempty(value, "outcome")?;
-        return route_choice(value, vec!["call", "outcome"]);
+        return route_choice(value, "call");
     }
     let mut keys = vec!["action"];
     identity(value, "action")?;
@@ -179,7 +187,20 @@ fn step(value: &Y, expectation: bool) -> Result<(), Error> {
     fields(value, &keys)
 }
 
-fn route_choice(value: &Y, mut keys: Vec<&str>) -> Result<(), Error> {
+fn route_choice(value: &Y, kind: &str) -> Result<(), Error> {
+    let mut keys = vec![kind];
+    if kind == "call" || value.get("outcome").is_some() {
+        nonempty(value, "outcome")?;
+        keys.push("outcome");
+        if let Some(payload) = value.get("value") {
+            text(payload)?;
+            keys.push("value");
+        }
+    }
+    if kind == "handoff" && value.get("forward").is_some() {
+        nonempty(value, "forward")?;
+        keys.push("forward");
+    }
     if value.get("route").is_some() {
         identity(value, "route")?;
         keys.push("route");

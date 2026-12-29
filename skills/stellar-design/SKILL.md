@@ -39,6 +39,8 @@ For verification, distinguish a direct expiry from cancellation, a crash or a fa
 
 When the sign-up form appears twice, check the task at `task_pointer` and compare `retain` and `retry` on the second visit. Leave an omitted retry expectation unspecified. Preserve `expected` even if a reference breaks.
 
+For an address submitted twice, check the `execution` on both visits and the `completion` event. Follow a failed call’s code and value through `propagation`. After a handoff, end the trace at the parent marked `stopped`. Check `forward` before attributing a successor completion to the caller.
+
 Report the Flow, the call, the outcome and the file with its hash. Keep these apart: a value that is absent, a value left empty because nobody decided it, and a link that cannot be found.
 
 ## Read a screen

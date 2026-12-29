@@ -292,12 +292,14 @@ scenarios:
 stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd-7bc1-8414-c213f61cb962
 ```
 
-- A route step is an Action, a call with its `outcome`, or a final `handoff` to another Flow. A call or handoff names the target’s `route` when the target has more than one Action.
+- A route step is an Action, an intermediate `complete`, a call with its `outcome`, or a final `handoff` to another Flow. A call or handoff names the target’s `route` when the target has more than one Action.
 - Set `task` on the Scenario to keep the task when the Flow is renamed. If omitted, the comparison uses the Flow name. `task_pointer` identifies the source.
 - For a return to the same screen, list its Action again in `expected`. For example, put `retain: [alias]` and `retry: same-call` on the second visit to check that the alias survives and the same call can be retried. Use `retry: none` to expect no retry. Omit it to skip that comparison. Edit expectations only when the intent changes.
 - `expected` comes from the Scenario and never changes with the route. `actual` lists every visible Action on the route, including repeated visits. `events` lists calls, handoffs, relayed failures and System Actions. Nothing is executed.
 - `status` is `match`, `different`, `undecided` or `unresolved`. Start at `first_difference` for `different` and at `problem` for `unresolved`. An empty expectation or an empty notice is undecided.
-- After a handoff, the first Flow’s caller keeps its result. The successor can stay open, hand off again or fail to the same caller.
+- To correct an address in one execution, place `{complete: submitted, value: original}` between the two visits to the address form in the called Flow. Put `outcome: submitted` and `value: corrected` on the call step. Declare `submitted` as a completion and give it an `on` handler on the call. An intermediate completion cannot be the last step.
+- On handoff, the original caller receives the first Flow’s completion. Omit `outcome` on the `handoff` step to leave the successor open. To pass a successor completion back, put `outcome: verified` and `forward: verified` on that step and define a handler of that name on the original call.
+- An unhandled call failure travels up with its code and optional string `value` intact (`propagation`). After a handoff, the shared parent checks the original call’s handlers. If none matches, the failure stops there (`stopped`).
 - The optional visit number starts at 0 and narrows the listed rows only. `sources` gives the path and hash of every Flow on the route.
 - `show` also reports `missing-action`, `missing-call`, `missing-route` and `missing-target` in `issues`, with a JSON pointer in `source_field`.
 
