@@ -47,6 +47,7 @@ pub struct Headless {
 /// 연결별 snapshot, 최근 문서 트리, 최근 검증 진단과 HEAD 비교 결과를 각 하나씩 보관합니다.
 #[derive(Debug)]
 struct CachedRead {
+    user_flow: stellar_ops::flow_source::trace::UserFlow,
     snapshot: ProjectSnapshot,
     tree: Option<(StableId, DocumentTree)>,
     validation: Option<validation::FindingsPage>,
@@ -181,6 +182,7 @@ impl Headless {
         }
         if cache.is_none() {
             cache = Some(CachedRead {
+                user_flow: Default::default(),
                 snapshot: self.project.snapshot().map_err(read_error)?,
                 tree: None,
                 validation: None,

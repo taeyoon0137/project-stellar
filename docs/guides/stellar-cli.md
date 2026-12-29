@@ -305,6 +305,20 @@ stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd
 - `entered_by` identifies the call or handoff that started this execution. `returned_from` identifies the original call that supplied the return handler. Use `call_execution` to distinguish retries at the same call site. `selection.state` gives the last observed value and source of each named state per Flow up to this visit, including hidden steps.
 - `show` also reports `missing-action`, `missing-call`, `missing-route` and `missing-target` in `issues`, with a JSON pointer in `source_field`.
 
+<a id="flow-overlay"></a>
+
+#### Overlay selected paths for one task
+
+To compare cancellation and expiry during sign-up, pass two Scenario IDs from the same Flow as one comma-separated argument. This example assumes both paths are saved. Select a `visit` only when reading a single Scenario. Headless MCP accepts the same string in the `scenario` field of `document.flow_handoff`.
+
+```sh
+stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd-7bc1-8414-c213f61cb962,0195c530-3acd-7bc1-8414-c213f61cb965
+```
+
+Read each path’s `visits` in order. Each `node` indexes the current response’s `nodes` from zero. A shared form and verification step use the same first two nodes. Returns to the same form through cancellation and expiry use distinct nodes. Do not reuse node numbers across responses.
+
+The overlay uses visible visits from the current Flow. Hidden steps can affect the route without adding screens. A retry kept only in the expectation stays out of the overlay. Duplicate Scenarios, mixed tasks and unresolved routes are refused. Compare an individual Scenario to inspect its `events` and `problem`.
+
 <a id="flow-edit-visit"></a>
 
 #### Choose what to edit at a visit
@@ -545,6 +559,7 @@ In the same headless session, `document.flow_handoff` reads the files that `stel
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"limit":100}}}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952"}}}
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952","scenario":"0195c530-3acd-7bc1-8414-c213f61cb962"}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"document.flow_handoff","arguments":{"flow":"0195c530-3acd-7bc1-8414-c213f61cb952","scenario":"0195c530-3acd-7bc1-8414-c213f61cb962,0195c530-3acd-7bc1-8414-c213f61cb965"}}}
 ```
 
 - Without `flow`, `flows` lists the ID, name, path and hash of each Flow. Pass `next_cursor` as `cursor` for the next page. If any Flow in the list changes, start over from the first page.

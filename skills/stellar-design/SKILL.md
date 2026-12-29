@@ -43,6 +43,8 @@ For an address submitted twice, check the `execution` on both visits and the `co
 
 When verification returns to the same form, select the `visit`. Use `selection.properties.notice` to distinguish cancellation from expiry, `call_execution` to separate retries and `selection.state` for the state at that visit. The full `branches` list can include later visits.
 
+For sign-up cancellation and expiry, pass two Scenario IDs from the same task in `scenario`, separated by a comma. In the CLI use `stellar flow-source compare . <flow-id> <cancel-id>,<expiry-id>`. Follow each visit’s `node` into the same response’s `nodes`. Read account recovery as a separate task.
+
 Report the Flow, the call, the outcome and the file with its hash. Keep these apart: a value that is absent, a value left empty because nobody decided it, and a link that cannot be found.
 
 ## Read a screen
