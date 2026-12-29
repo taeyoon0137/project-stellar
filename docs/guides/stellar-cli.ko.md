@@ -284,6 +284,7 @@ routes:
 scenarios:
   - id: 0195c530-3acd-7bc1-8414-c213f61cb962
     name: 가입 화면 열기
+    task: 가입하기
     route: 0195c530-3acd-7bc1-8414-c213f61cb961
     expected: [{action: 0195c530-3acd-7bc1-8414-c213f61cb960}]
 ```
@@ -293,6 +294,8 @@ stellar flow-source compare . 0195c530-3acd-7bc1-8414-c213f61cb952 0195c530-3acd
 ```
 
 - 경로의 단계는 Action, `outcome`을 정한 호출, 다른 Flow로 넘기는 마지막 `handoff` 중 하나입니다. 대상 Flow의 Action이 둘 이상이면 호출과 인계에 대상의 `route`를 적습니다.
+- Scenario의 `task`에 과업을 적으면 Flow 이름이 바뀌어도 유지됩니다. 생략하면 Flow 이름을 사용합니다. `task_pointer`에서 어느 값을 읽었는지 확인합니다.
+- 같은 화면으로 돌아올 때는 `expected`에 같은 Action을 한 번 더 적습니다. 예를 들어 두 번째 방문에 `retain: [alias]`와 `retry: same-call`을 적으면 별칭 유지와 같은 호출의 재시도를 확인합니다. 재시도를 막으려면 `retry: none`을 기대값으로 적습니다. 생략하면 재시도 여부는 비교하지 않습니다. 설계 의도가 바뀔 때만 기대값을 고칩니다.
 - `expected`는 Scenario에 적은 기대이며 경로가 바뀌어도 그대로입니다. `actual`에는 반복 방문을 포함해 경로에서 보이는 Action이 모두 나옵니다. `events`에는 호출, 인계, 전파된 실패와 System Action이 나옵니다. 실제로 실행하는 것은 없습니다.
 - `status`는 `match`, `different`, `undecided`, `unresolved` 중 하나입니다. `different`는 `first_difference`부터, `unresolved`는 `problem`부터 봅니다. 기대가 비었거나 안내 문구가 빈 값이면 미정입니다.
 - 인계한 뒤에도 처음 Flow의 결과는 원래 호출자가 받습니다. 이어지는 Flow는 열린 채로 있거나, 다시 인계하거나, 같은 호출자에게 실패를 전달할 수 있습니다.

@@ -384,6 +384,13 @@ fn difference(expected: &[Y], actual: &[Y]) -> Option<(usize, &'static str)> {
         if want.get("notice") != got.get("notice") {
             return Some((i, "notice"));
         }
+        // Older Scenarios recorded no retry expectation. Do not infer one
+        // from the current handler when comparing an earlier observation.
+        if let Some(retry) = want.get("retry") {
+            if got.get("retry") != Some(retry) {
+                return Some((i, "retry"));
+            }
+        }
     }
     (expected.len() != actual.len()).then_some((expected.len().min(actual.len()), "visit"))
 }
@@ -435,7 +442,20 @@ pub fn compare(
     };
     let mut output = vec![
         (scalar("flow"), scalar(flow)),
-        (scalar("task"), scalar(source.name())),
+        (
+            scalar("task"),
+            design
+                .get("task")
+                .cloned()
+                .unwrap_or_else(|| scalar(source.name())),
+        ),
+        (
+            scalar("task_pointer"),
+            match design.get("task") {
+                Some(_) => scalar(format!("/scenarios/{index}/task")),
+                None => scalar("/name"),
+            },
+        ),
         (scalar("scenario"), scalar(scenario)),
         (scalar("scenario_name"), field(design, "name")?.clone()),
         (scalar("route"), field(design, "route")?.clone()),
