@@ -56,7 +56,7 @@ stellar query . node <document-id> <node-id>
 stellar query . component-uses <component-id>
 ```
 
-Check `component-uses` before you suggest a change to a shared component, because every use changes with it.
+Check `component-uses` before you suggest a change to a shared component, because every use changes with it. For a nested instance with `private-property`, report the override’s `owner_component`, `file` and `line`. Validate the source again after the correction.
 
 ## Make a change
 

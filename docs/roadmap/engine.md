@@ -207,6 +207,8 @@ Begin with [reader discrepancies](#task-1c "Reproduce the first mismatch"). Reus
 
 [2D.1 · Component details](#unit-2d-1 "Child order and values") · The [reader comparison](#task-1c "Saved source, CLI and MCP by revision") covered 73 pages across eight revisions. In the last revision we read two definitions named Card by ID and checked each one’s Text, Image and nested instance.
 
+[2D.2 · Definitions and uses](#unit-2d-2 "Compare uses and source locations") · With local changes based on `0879efca`, we changed the default of Badge’s public `enabled` property from `true` to `false` and reopened the project. Only the interface file changed. The CLI and headless MCP linked the declaration on line 6 to the nested instance on line 71 of Card by ID and kept its explicit `true` override. Making the property private produced `private-property` at line 71 in both queries. Source validation, edit validation and HTML export rejected the invalid project. The existing session also rejected the old page cursor.
+
 <a id="task-2e"></a>
 
 ### [2E · Recover one edit across files](../design/product-plan.md#task-2e "Protect design consistency through interruptions")

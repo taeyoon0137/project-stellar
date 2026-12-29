@@ -622,6 +622,7 @@ stellar query . component-uses 0195c530-3acd-7bc1-8414-c213f61cb965
 
 - `file` and `line` give the place in `design/`. `line` is text.
 - An override that no longer fits has a `diagnostic`: `unknown-property`, `private-property`, `value-type-mismatch` or `nested-access`. It stays in the list so you can fix it.
+- For example, if a public property of Badge becomes private, query the Badge ID. If an instance in Card overrides it, the result shows `private-property` and the instance’s `owner_component`, `file` and `line`. Correct that override and validate the source again. This diagnostic read does not authorize saving or exporting an invalid project.
 - Instances created by expanding another component are not listed.
 - The query needs text sources that match the saved project. If the local cache is newer than the sources, the query is refused.
 - The CLI returns every entry. MCP returns pages, and only in a headless session.

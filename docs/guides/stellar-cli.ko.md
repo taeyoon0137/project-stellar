@@ -634,6 +634,7 @@ stellar query . component-uses 0195c530-3acd-7bc1-8414-c213f61cb965
 
 - `file`과 `line`은 `design/` 안의 위치입니다. `line`은 문자열입니다.
 - 더 이상 맞지 않는 override에는 `diagnostic`이 붙습니다. 값은 `unknown-property`, `private-property`, `value-type-mismatch`, `nested-access` 중 하나입니다. 고칠 수 있도록 목록에 남깁니다.
+- 예를 들어 Badge의 공개 속성을 비공개로 바꿨다면 Badge ID로 조회합니다. Card 안에서 이 속성을 재정의한 인스턴스의 `owner_component`, `file`, `line`과 `private-property`가 함께 나옵니다. 해당 재정의를 고친 뒤 원본을 다시 검증합니다. 이 진단 조회로 저장이나 내보내기가 허용되지는 않습니다.
 - 다른 컴포넌트를 펼쳐서 생긴 인스턴스는 나오지 않습니다.
 - 저장된 프로젝트와 일치하는 텍스트 원본이 필요합니다. 로컬 cache가 원본보다 새것이면 조회를 거부합니다.
 - CLI는 항목을 모두 반환합니다. MCP는 headless 세션에서만 페이지로 나누어 반환합니다.

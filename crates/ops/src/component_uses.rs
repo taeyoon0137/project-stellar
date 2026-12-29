@@ -5,7 +5,9 @@ use crate::core_types::reference::ComponentRef;
 use crate::revision::ProjectRevision;
 use crate::snapshot::ProjectSnapshot;
 use crate::text_source::TextSourceOperationError as Error;
-use stellar_document::component::definition::ComponentEntry;
+use stellar_document::component::definition::{
+    ComponentDefinitionError, ComponentEntry, ComponentLibrary,
+};
 use stellar_document::component::instance::ComponentInstancePayload;
 use stellar_document::component::override_rules::{check_override, PropertyOverrideError};
 use stellar_document::node_kind::NodeKind;
@@ -145,6 +147,16 @@ fn public_properties(
     Ok(())
 }
 
+fn override_diagnostic(error: &PropertyOverrideError) -> Option<&'static str> {
+    match error {
+        PropertyOverrideError::NestedAccess { .. } => Some("nested-access"),
+        PropertyOverrideError::UnknownProperty { .. } => Some("unknown-property"),
+        PropertyOverrideError::PrivateProperty { .. } => Some("private-property"),
+        PropertyOverrideError::ValueTypeMismatch { .. } => Some("value-type-mismatch"),
+        _ => None,
+    }
+}
+
 // Keep an orphan override at its recorded site. Never resolve it by property name.
 fn collect_instance(
     entry: &ComponentEntry,
@@ -169,13 +181,8 @@ fn collect_instance(
             ("value", Value::scalar(saved)),
         ];
         if let Err(error) = check_override(entry, node, key, value) {
-            let code = match error {
-                PropertyOverrideError::NestedAccess { .. } => "nested-access",
-                PropertyOverrideError::UnknownProperty { .. } => "unknown-property",
-                PropertyOverrideError::PrivateProperty { .. } => "private-property",
-                PropertyOverrideError::ValueTypeMismatch { .. } => "value-type-mismatch",
-                other => return Err(Error::Invalid(other.to_string())),
-            };
+            let code =
+                override_diagnostic(&error).ok_or_else(|| Error::Invalid(error.to_string()))?;
             fields.push(("diagnostic", Value::scalar(code)));
         }
         if !key.is_direct() {
@@ -203,19 +210,60 @@ fn collect_instance(
     Ok(())
 }
 
+// A property can become private or disappear while a saved nested
+// instance still references it. Keep this projection local to inspection.
+// Never hand it to the editor, renderer, or snapshot cache.
+fn inspect_broken_overrides(source: &SourceFiles) -> Option<project::TextProject> {
+    // The document and catalog do not depend on interface declarations.
+    // Parse those declarations separately from the very same pinned bytes.
+    let files = source
+        .files
+        .iter()
+        .filter(|(path, _)| !interface::is_interface_path(path))
+        .map(|(path, text)| (path.clone(), text.clone()))
+        .collect();
+    let mut project = project::decode(&files).ok()?;
+    drop(files);
+    let library = &mut project.components;
+    for (path, text) in &source.files {
+        if interface::is_interface_path(path) {
+            interface::apply(library, path, text).ok()?;
+        }
+    }
+    // Only recover errors that collect_instance can report at the use site.
+    // The strict decoder checks state encapsulation after nested overrides.
+    let Err(ComponentDefinitionError::PropertyOverride(error)) =
+        ComponentLibrary::decode(&library.encode())
+    else {
+        return None;
+    };
+    override_diagnostic(&error)?;
+    for entry in library.iter() {
+        for transition in entry.state_machine().transitions() {
+            library
+                .check_state_encapsulation(entry.definition().reference(), &transition.to_spec())
+                .ok()?;
+        }
+    }
+    Some(project)
+}
+
 /// Read declaration sites and direct reverse references from one saved text snapshot.
 /// A newer cache cannot safely supply uses for an older interface file.
 pub fn component_uses(
     snapshot: &ProjectSnapshot,
     component: StableId,
 ) -> Result<Option<ComponentUses>, Error> {
-    if let Some(problem) = snapshot.source_diagnostic() {
-        return Err(Error::Invalid(problem.to_string()));
-    }
     if snapshot.open_plan() == OpenPlan::Forward {
         return Err(Error::Unsupported(
             "The saved source is behind the cache".into(),
         ));
+    }
+    let diagnostic = snapshot.source_diagnostic();
+    if let Some(problem) = diagnostic {
+        if problem.code != "invalid-source" || snapshot.source_files().is_none() {
+            return Err(Error::Invalid(problem.to_string()));
+        }
     }
     let source = snapshot
         .source_files()
@@ -223,7 +271,13 @@ pub fn component_uses(
     // A FromText snapshot exposes only its primary document. Reuse that model
     // and library, but still include every extra root from the pinned files.
     let decoded;
-    let (library, primary, extras) = if let Some(existing) = snapshot.decoded_library() {
+    let (library, primary, extras) = if let Some(problem) = diagnostic {
+        let project =
+            inspect_broken_overrides(source).ok_or_else(|| Error::Invalid(problem.to_string()))?;
+        let extras = decode_extra_documents(source, project.document.document_id())?;
+        decoded = project.components;
+        (&decoded, project.document, extras)
+    } else if let Some(existing) = snapshot.decoded_library() {
         let document = snapshot
             .documents()
             .first()
