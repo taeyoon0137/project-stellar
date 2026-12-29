@@ -158,20 +158,44 @@ impl BindingEvaluator {
         let mut expressions = vec![None; count];
         let mut routes = vec![None; count];
         let mut values: Vec<NodeValue> = vec![Err(NodeEvalError::MissingSource); count];
+        let mut programs = vec![None; count];
+        let mut fallbacks = vec![None; count];
+        let mut bases = vec![None; count];
+        let mut failures = BTreeMap::new();
         for index in graph.indices() {
             let node = graph.node(index);
             let at = index.get();
-            if let Some((spec, route)) = specs.get(node) {
+            if let Some((spec, route)) = specs.remove(node) {
                 types[at] = spec.value_type;
-                expressions[at] = Some(spec.expression.clone());
-                routes[at] = route.clone();
+                expressions[at] = Some(spec.expression);
+                routes[at] = route;
             }
             // 값은 같은 node면 그대로 둡니다(바뀐 producer는 아래 propagate가 다시 평가).
             if let Some(old) = self.graph.index_of(node) {
-                values[at] = self.values[old.get()].clone();
+                values[at] = std::mem::replace(
+                    &mut self.values[old.get()],
+                    Err(NodeEvalError::MissingSource),
+                );
+                programs[at] = self.programs[old.get()].take();
+                // A route change can renumber even unrelated bindings. Move
+                // their fallback and failure state with the target, never
+                // with its previous dense index.
+                if let Some(Producer::Binding(binding)) = graph.producer(index) {
+                    fallbacks[at] = self.fallbacks[old.get()].take();
+                    if self.graph.producer(old) == Some(Producer::Binding(binding)) {
+                        bases[at] = self.bases[old.get()].take();
+                        if let Some(failure) = self.failures.remove(&old) {
+                            failures.insert(index, failure);
+                        }
+                    } else {
+                        bases[at] = sources.source_value(node);
+                    }
+                }
                 if graph.producer(index).is_none() {
                     types[at] = self.types[old.get()];
                 }
+            } else if matches!(graph.producer(index), Some(Producer::Binding(_))) {
+                bases[at] = sources.source_value(node);
             } else if graph.producer(index).is_none() {
                 types[at] = sources.source_type(node);
                 if let Some(value) = sources.source_value(node) {
@@ -180,16 +204,6 @@ impl BindingEvaluator {
             }
         }
         let (rank, topological) = topological_ranks(&graph);
-        let old_programs: BTreeMap<DependencyNode, _> = self
-            .graph
-            .indices()
-            .map(|index| {
-                (
-                    self.graph.node(index).clone(),
-                    self.programs[index.get()].clone(),
-                )
-            })
-            .collect();
         self.graph = graph;
         self.types = types;
         self.expressions = expressions;
@@ -197,7 +211,11 @@ impl BindingEvaluator {
         self.values = values;
         self.rank = rank;
         self.topological = topological;
-        self.programs = vec![None; count];
+        self.programs = programs;
+        self.fallbacks = fallbacks;
+        self.bases = bases;
+        self.failures = failures;
+        self.visits.resize(count, super::Visit::Clear);
         let mut starts: Vec<NodeIndex> = Vec::new();
         for index in self.graph.indices() {
             let node = self.graph.node(index).clone();
@@ -206,13 +224,8 @@ impl BindingEvaluator {
                 if self.graph.producer(index).is_some() {
                     starts.push(index);
                 }
-            } else {
-                match old_programs.get(&node) {
-                    Some(program) if program.is_some() => {
-                        self.programs[index.get()] = program.clone();
-                    }
-                    _ => self.compile(index),
-                }
+            } else if self.programs[index.get()].is_none() {
+                self.compile(index);
             }
         }
         // 지운 producer를 읽던 node는 이제 source node입니다. 그 값이 사라졌으니 읽는 쪽을 다시 평가합니다.

@@ -86,7 +86,8 @@ impl MotionPath {
                         .built
                         .get_mut(&id)
                         .expect("unchanged motion path")
-                        .output[0] = node;
+                        .output
+                        .as_mut_slice()[0] = node;
                 }
             }
         }

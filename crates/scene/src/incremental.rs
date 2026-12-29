@@ -241,11 +241,42 @@ impl SceneBuildTrace {
     }
 }
 
+/// Frames and leaves have one output. Keep that reference inline, including
+/// when saving a prior builder record. Only flattened fragments may need a list.
+#[derive(Debug, Clone)]
+enum BuiltNodes {
+    One(Arc<SceneNode>),
+    Many(Box<[Arc<SceneNode>]>),
+}
+
+impl BuiltNodes {
+    fn from_slice(nodes: &[Arc<SceneNode>]) -> Self {
+        match nodes {
+            [node] => Self::One(Arc::clone(node)),
+            _ => Self::Many(nodes.into()),
+        }
+    }
+
+    fn as_slice(&self) -> &[Arc<SceneNode>] {
+        match self {
+            Self::One(node) => std::slice::from_ref(node),
+            Self::Many(nodes) => nodes,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Arc<SceneNode>] {
+        match self {
+            Self::One(node) => std::slice::from_mut(node),
+            Self::Many(nodes) => nodes,
+        }
+    }
+}
+
 /// 이전 build 결과.
 #[derive(Debug, Clone)]
 struct Built {
     /// 만든 scene node(Fragment는 펼친 자식들, 그 밖은 하나).
-    output: Vec<Arc<SceneNode>>,
+    output: BuiltNodes,
     /// 받은 부모 scope.
     scope: ScopeKey,
     /// 첫 node의 z-order.
@@ -277,8 +308,27 @@ impl ScopeKey {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BuildMode<'a> {
+    Full,
+    Incremental,
+    Visibility,
+    Projection(&'a FastSet<SceneKey>),
+}
+
+impl BuildMode<'_> {
+    fn appearance_only(self, key: SceneKey) -> bool {
+        match self {
+            Self::Visibility => true,
+            Self::Projection(keys) => keys.contains(&key),
+            _ => false,
+        }
+    }
+}
+
 /// 한 build의 상태.
 struct Pass<'a> {
+    mode: BuildMode<'a>,
     dirty: &'a SceneDirtySet,
     /// dirty·preview node의 조상(자손이 바뀐 node).
     ancestors: FastSet<SceneKey>,
@@ -288,6 +338,12 @@ struct Pass<'a> {
     translated: Option<SceneKey>,
     stats: SceneBuildStats,
 }
+
+mod projection_swap;
+use projection_swap::ProjectionSwap;
+
+mod visibility_swap;
+use visibility_swap::VisibilitySwap;
 
 mod motion;
 use motion::MotionPath;
@@ -301,6 +357,8 @@ pub struct IncrementalScene {
     snapshot: SceneSnapshot,
     preview: ScenePreview,
     motion: Option<MotionPath>,
+    visibility_swap: Option<VisibilitySwap>,
+    projection_swap: Option<ProjectionSwap>,
 }
 
 impl IncrementalScene {
@@ -320,8 +378,16 @@ impl IncrementalScene {
             snapshot: empty,
             preview: ScenePreview::new(),
             motion: None,
+            visibility_swap: None,
+            projection_swap: None,
         };
-        let trace = scene.run(document, &SceneDirtySet::new(), true, None, clock)?;
+        let trace = scene.run(
+            document,
+            &SceneDirtySet::new(),
+            BuildMode::Full,
+            None,
+            clock,
+        )?;
         Ok((scene, trace))
     }
 
@@ -395,7 +461,7 @@ impl IncrementalScene {
                 SourceEdit::SetRoots(_) => {}
             }
         }
-        self.run(document, &dirty, false, translated, clock)
+        self.run(document, &dirty, BuildMode::Incremental, translated, clock)
     }
 
     /// pointer up 확정: preview를 지우고 확정한 command의 source 편집을 한 build로 반영합니다(XII.3.7).
@@ -408,6 +474,22 @@ impl IncrementalScene {
         dirty: &SceneDirtySet,
         clock: &dyn MonotonicClock,
     ) -> Result<SceneBuildTrace, IncrementalError> {
+        let cache = self.visibility_swap.take();
+        let previous_projection = self.projection_swap.take();
+        if self.preview.is_empty() && document == self.snapshot.document_revision() {
+            if let Some(previous) = cache.filter(|v| v.matches(self, edits, dirty)) {
+                return previous.restore(self, document, clock);
+            }
+            if let Some(swap) = previous_projection.filter(|old| old.matches(edits, dirty)) {
+                return swap.restore(self, document, clock);
+            }
+            if let Some(swap) = VisibilitySwap::capture(self, edits, dirty) {
+                return swap.apply(self, document, clock);
+            }
+            if let Some(swap) = ProjectionSwap::capture(self, edits, dirty) {
+                return swap.apply(self, document, clock);
+            }
+        }
         let mut dirty = dirty.clone();
         for key in self.preview.keys() {
             dirty.insert(key.id(), SceneDirtyKind::Geometry);
@@ -443,7 +525,7 @@ impl IncrementalScene {
         }
         self.preview = preview;
         let document = self.snapshot.document_revision();
-        self.run(document, &dirty, false, None, clock)
+        self.run(document, &dirty, BuildMode::Incremental, None, clock)
     }
 
     /// preview를 지운 snapshot을 만듭니다(취소 또는 확정 뒤).
@@ -501,10 +583,12 @@ impl IncrementalScene {
         &mut self,
         document: DocumentRevision,
         dirty: &SceneDirtySet,
-        full: bool,
+        mode: BuildMode<'_>,
         translated: Option<SceneKey>,
         clock: &dyn MonotonicClock,
     ) -> Result<SceneBuildTrace, IncrementalError> {
+        self.visibility_swap = None;
+        self.projection_swap = None;
         let start_nanos = clock.now_nanos();
         let last_motion = self.motion.take();
         let motion = translated.and_then(|key| MotionPath::capture(self, key, dirty));
@@ -528,6 +612,7 @@ impl IncrementalScene {
             }
         }
         let mut pass = Pass {
+            mode,
             dirty,
             ancestors,
             dirty_children,
@@ -535,7 +620,7 @@ impl IncrementalScene {
             translated,
             stats: SceneBuildStats {
                 dirty: dirty.counts(),
-                full,
+                full: mode == BuildMode::Full,
                 ..SceneBuildStats::default()
             },
         };
@@ -544,20 +629,7 @@ impl IncrementalScene {
         self.preview = preview;
         let mut roots = result?;
         let motion = motion.and_then(|path| path.finish(self, last_motion, &mut roots));
-        let snapshot = self
-            .revisions
-            .generate(document, roots)
-            .map_err(|error| match error {
-                crate::revision::SceneGenerateError::Revision(e) => IncrementalError::Revision(e),
-                crate::revision::SceneGenerateError::Tree(e) => IncrementalError::Tree(e),
-                crate::revision::SceneGenerateError::Edit(e) => match e {
-                    crate::node::SceneEditError::Tree(t) => IncrementalError::Tree(t),
-                    _ => IncrementalError::Tree(SceneTreeError::ZOrderNotIncreasing {
-                        previous: crate::node::ZOrder(0),
-                        next: crate::node::ZOrder(0),
-                    }),
-                },
-            })?;
+        let snapshot = self.generate(document, roots)?;
         let mut stats = stats;
         self.motion = motion;
         stats.nodes = snapshot.node_count();
@@ -569,6 +641,26 @@ impl IncrementalScene {
             end_nanos: clock.now_nanos(),
             stats,
         })
+    }
+
+    fn generate(
+        &mut self,
+        document: DocumentRevision,
+        roots: Vec<Arc<SceneNode>>,
+    ) -> Result<SceneSnapshot, IncrementalError> {
+        self.revisions
+            .generate(document, roots)
+            .map_err(|error| match error {
+                crate::revision::SceneGenerateError::Revision(e) => IncrementalError::Revision(e),
+                crate::revision::SceneGenerateError::Tree(e) => IncrementalError::Tree(e),
+                crate::revision::SceneGenerateError::Edit(e) => match e {
+                    crate::node::SceneEditError::Tree(t) => IncrementalError::Tree(t),
+                    _ => IncrementalError::Tree(SceneTreeError::ZOrderNotIncreasing {
+                        previous: crate::node::ZOrder(0),
+                        next: crate::node::ZOrder(0),
+                    }),
+                },
+            })
     }
 
     fn build_roots(
@@ -620,19 +712,19 @@ impl IncrementalScene {
         if clean {
             if let Some(previous) = self.built.get(&key).filter(|b| b.scope == scope) {
                 if previous.first_z == first_z {
-                    parent.nodes.extend(previous.output.iter().cloned());
+                    parent.nodes.extend_from_slice(previous.output.as_slice());
                     builder.skip(previous.count)?;
                     pass.stats.shared += previous.count;
                     pass.stats.shared_subtrees += 1;
                     return Ok(());
                 }
-                let mut output = Vec::with_capacity(previous.output.len());
-                for node in &previous.output {
-                    output.push(renumber(node, builder)?);
+                let start = parent.nodes.len();
+                for node in previous.output.as_slice() {
+                    parent.nodes.push(renumber(node, builder)?);
                 }
                 let count = previous.count;
                 pass.stats.renumbered += count;
-                parent.nodes.extend(output.iter().cloned());
+                let output = BuiltNodes::from_slice(&parent.nodes[start..]);
                 let direct = previous.direct;
                 self.built.insert(
                     key,
@@ -662,6 +754,15 @@ impl IncrementalScene {
                 }
             }
         }
+        // A validated appearance change preserves layout, child order
+        // and transforms. Nested edits still visit their shared paths.
+        if dirty.is_some()
+            && pass.mode.appearance_only(key)
+            && !pass.ancestors.contains(&key)
+            && self.refresh_appearance(key, parent, builder, pass, &scope)?
+        {
+            return Ok(());
+        }
         let evaluated = forced
             || dirty.is_some()
             || previewed
@@ -674,7 +775,7 @@ impl IncrementalScene {
             if let Some((previous, next)) = self.translated_frame(key, &scope, first_z) {
                 builder.skip(previous.count)?;
                 parent.nodes.push(Arc::clone(&next));
-                previous.output[0] = next;
+                previous.output.as_mut_slice()[0] = next;
                 pass.stats.rebuilt += 1;
                 pass.stats.copied += previous.count - 1;
                 return Ok(());
@@ -757,7 +858,7 @@ impl IncrementalScene {
                 pass.stats.copied += 1;
             }
         }
-        let output = parent.nodes[start..].to_vec();
+        let output = BuiltNodes::from_slice(&parent.nodes[start..]);
         self.built.insert(
             key,
             Built {
@@ -789,7 +890,7 @@ impl IncrementalScene {
         };
         if previous.first_z != first_z
             || !previous.direct
-            || previous.output.len() != 1
+            || previous.output.as_slice().len() != 1
             || previous.scope != *scope
         {
             return Ok(false);
@@ -800,7 +901,7 @@ impl IncrementalScene {
         let SourceKind::Frame(input) = &source.kind else {
             return Ok(false);
         };
-        let previous_node = Arc::clone(&previous.output[0]);
+        let previous_node = Arc::clone(&previous.output.as_slice()[0]);
         let previous_count = previous.count;
         let child_count = source.children.len();
         if previous_node.child_count() != child_count {
@@ -840,19 +941,19 @@ impl IncrementalScene {
             pass.stats.shared_subtrees += (index - next) as u64;
             builder.skip(shared)?;
             self.visit(*child, frame.scope_mut(), builder, false, pass)?;
-            let produced = std::mem::take(&mut frame.scope_mut().nodes);
-            let same = produced.len() == 1 && builder.next_z() == old_z + old_count;
-            if same {
-                if let Ok(next_node) = node.with_child_replaced(*index, Arc::clone(&produced[0])) {
-                    node = next_node;
-                    next = index + 1;
-                    continue;
-                }
+            let produced = &mut frame.scope_mut().nodes;
+            if produced.len() == 1
+                && builder.next_z() == old_z + old_count
+                && node.replace_child(*index, Arc::clone(&produced[0])).is_ok()
+            {
+                produced.clear();
+                next = index + 1;
+                continue;
             }
             // 뒤 형제의 z-order가 바뀝니다. 앞 자식과 이 자식 결과를 두고 그 뒤는 일반 경로로 만듭니다.
             direct &= produced.len() == 1;
             let mut nodes: Vec<Arc<SceneNode>> = node.children().take(*index).cloned().collect();
-            nodes.extend(produced);
+            nodes.append(produced);
             frame.scope_mut().nodes = nodes;
             tail = Some(index + 1);
             break;
@@ -869,7 +970,7 @@ impl IncrementalScene {
                 self.built.insert(
                     key,
                     Built {
-                        output: vec![node],
+                        output: BuiltNodes::One(node),
                         scope: scope.clone(),
                         first_z,
                         count: previous_count,
@@ -892,7 +993,7 @@ impl IncrementalScene {
                 self.built.insert(
                     key,
                     Built {
-                        output: vec![node],
+                        output: BuiltNodes::One(node),
                         scope: scope.clone(),
                         first_z,
                         count: builder.next_z() - first_z,

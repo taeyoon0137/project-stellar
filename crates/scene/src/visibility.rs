@@ -258,6 +258,246 @@ impl DrawList {
     }
 }
 
+/// One spatial query in paint order, including hidden and clipped nodes for exact counts.
+#[derive(Debug, Clone)]
+pub(crate) struct VisibleRegion {
+    area: Aabb,
+    entries: Vec<(ZOrder, Aabb, Candidate)>,
+    last: Option<Aabb>,
+    pub(crate) list: DrawList,
+    pub(crate) paint: Option<Vec<u32>>,
+    pub(crate) order: Arc<()>,
+}
+
+#[derive(Debug, Clone)]
+struct Candidate {
+    node: Arc<SceneNode>,
+    coverage: Coverage,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Coverage {
+    Hidden,
+    Clipped,
+    Visible(Aabb),
+}
+
+impl Candidate {
+    // None means the grid would not return this entry at all. Hidden and
+    // clipped candidates still contribute to the per-frame counts.
+    fn in_view(&self, bounds: Aabb, view: &Aabb) -> Option<Coverage> {
+        if !bounds.intersects(view) {
+            return None;
+        }
+        Some(match self.coverage {
+            Coverage::Visible(b) => b
+                .intersection(view)
+                .map_or(Coverage::Clipped, Coverage::Visible),
+            other => other,
+        })
+    }
+
+    fn new(node: &Arc<SceneNode>, bounds: Aabb, clip: impl FnOnce() -> ClipBounds) -> Self {
+        let coverage = if node.hit().visibility == Visibility::Hidden {
+            Coverage::Hidden
+        } else {
+            match clip() {
+                ClipBounds::Unclipped => Coverage::Visible(bounds),
+                ClipBounds::Bounded(clip) => bounds
+                    .intersection(&clip)
+                    .map_or(Coverage::Clipped, Coverage::Visible),
+                ClipBounds::Empty => Coverage::Clipped,
+            }
+        };
+        Self {
+            node: Arc::clone(node),
+            coverage,
+        }
+    }
+}
+
+impl VisibleRegion {
+    pub(crate) fn exact(area: Aabb, (list, paint): (DrawList, Vec<u32>)) -> Self {
+        Self {
+            area,
+            entries: Vec::new(),
+            last: Some(area),
+            paint: Some(paint),
+            order: Arc::new(()),
+            list,
+        }
+    }
+
+    pub(crate) fn new(index: &SceneSpatialIndex, view: Aabb) -> Self {
+        // A quarter of the short side bounds the extra area on long, thin views.
+        let area = view.expanded(view.width().min(view.height()) * 0.25);
+        let mut keys = Vec::new();
+        index.query_rect(&area, &mut keys);
+        let mut clips = ClipBoundsMemo::with_capacity(keys.len() / 4);
+        let mut entries = Vec::with_capacity(keys.len());
+        let excluded = index.clipped_motion(&area);
+        for z in keys {
+            let clipped = excluded.as_ref().is_some_and(|range| range.contains(&z));
+            let node = if clipped {
+                index.base_node(z)
+            } else {
+                index.node(z)
+            };
+            if let (Some(bounds), Some(node)) = (index.bounds_of(z), node) {
+                let candidate = Candidate::new(node, bounds, || {
+                    if clipped {
+                        ClipBounds::Empty
+                    } else {
+                        clips.bounds(node.clip())
+                    }
+                });
+                entries.push((z, bounds, candidate));
+            }
+        }
+        sort_by_z(&mut entries);
+        Self {
+            area,
+            entries,
+            last: None,
+            order: Arc::new(()),
+            list: DrawList::default(),
+            paint: None,
+        }
+    }
+
+    pub(crate) fn covers(&self, view: Aabb) -> bool {
+        if self.entries.is_empty() {
+            return self.area == view;
+        }
+        self.area.min_x() <= view.min_x()
+            && self.area.min_y() <= view.min_y()
+            && self.area.max_x() >= view.max_x()
+            && self.area.max_y() >= view.max_y()
+            // Requery after a large zoom-in. Otherwise a previous overview
+            // keeps the entire document in the hot loop for a tiny viewport.
+            && self.area.width() <= view.width() * 3.0
+            && self.area.height() <= view.height() * 3.0
+    }
+
+    /// A projected subtree can enter or leave the query without individual index updates.
+    pub(crate) fn overlaps_motion(&self, node: &SceneNode) -> bool {
+        node.translation().is_some_and(|(_, bounds, dx, dy)| {
+            self.area.intersects(&bounds) || self.area.intersects(&bounds.translated(dx, dy))
+        })
+    }
+
+    /// Clone the sorted candidates once when alternating between scenes
+    /// with identical indexed bounds. Entries outside this area cannot enter.
+    pub(crate) fn with_same_bounds<'a>(
+        &self,
+        changes: impl Iterator<Item = &'a Arc<SceneNode>>,
+    ) -> Option<Self> {
+        if self.entries.is_empty() || self.entries.len() > 65_536 {
+            return None;
+        }
+        let mut entries = self.entries.clone();
+        for node in changes {
+            if let Ok(i) = entries.binary_search_by_key(&node.z(), |e| e.0) {
+                let (_, bounds, candidate) = &mut entries[i];
+                *candidate = Candidate::new(node, *bounds, || clip_world_bounds(node.clip()));
+            }
+        }
+        Some(Self {
+            area: self.area,
+            entries,
+            last: None,
+            order: Arc::new(()),
+            list: DrawList::default(),
+            paint: None,
+        })
+    }
+
+    /// A newly entering node or a lost index entry requires a fresh query.
+    pub(crate) fn refresh(&mut self, node: &Arc<SceneNode>, bounds: Option<Aabb>) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        let Ok(i) = self.entries.binary_search_by_key(&node.z(), |e| e.0) else {
+            return bounds.is_none_or(|b| !self.area.intersects(&b));
+        };
+        let Some(bounds) = bounds else { return false };
+        let candidate = Candidate::new(node, bounds, || clip_world_bounds(node.clip()));
+        if let Some(view) = self.last {
+            let (z, old_bounds, previous) = &self.entries[i];
+            match (
+                previous.in_view(*old_bounds, &view),
+                candidate.in_view(bounds, &view),
+            ) {
+                (Some(Coverage::Visible(_)), Some(Coverage::Visible(visible_bounds))) => {
+                    // Membership and counters are unchanged. Replace exactly
+                    // this draw item, including the scene identity.
+                    let Ok(slot) = self.list.items.binary_search_by_key(z, |item| item.z) else {
+                        return false;
+                    };
+                    let item = &mut self.list.items[slot];
+                    item.node = Arc::clone(node);
+                    item.visible_bounds = visible_bounds;
+                }
+                (None, None)
+                | (Some(Coverage::Hidden), Some(Coverage::Hidden))
+                | (Some(Coverage::Clipped), Some(Coverage::Clipped)) => {}
+                _ => self.last = None,
+            }
+        }
+        self.entries[i] = (node.z(), bounds, candidate);
+        true
+    }
+
+    pub(crate) fn draw(&mut self, view: Aabb) -> &DrawList {
+        if self.last == Some(view) {
+            return &self.list;
+        }
+        // A full redraw may change membership. Keep an issued order key
+        // alive only across refreshes that preserved every slot.
+        if Arc::get_mut(&mut self.order).is_none() {
+            self.order = Arc::new(());
+        }
+        let mut stats = CullStats::default();
+        let items = &mut self.list.items;
+        let mut count = 0;
+        for (z, bounds, candidate) in &self.entries {
+            let Some(coverage) = candidate.in_view(*bounds, &view) else {
+                continue;
+            };
+            stats.candidates += 1;
+            let visible_bounds = match coverage {
+                Coverage::Hidden => {
+                    stats.hidden += 1;
+                    continue;
+                }
+                Coverage::Clipped => {
+                    stats.clipped += 1;
+                    continue;
+                }
+                Coverage::Visible(bounds) => bounds,
+            };
+            if let Some(item) = items.get_mut(count) {
+                if !Arc::ptr_eq(&item.node, &candidate.node) {
+                    item.node = Arc::clone(&candidate.node);
+                    item.z = *z;
+                }
+                item.visible_bounds = visible_bounds;
+            } else {
+                items.push(DrawItem {
+                    z: *z,
+                    node: Arc::clone(&candidate.node),
+                    visible_bounds,
+                });
+            }
+            count += 1;
+        }
+        items.truncate(count);
+        self.list.stats = stats;
+        self.last = Some(view);
+        &self.list
+    }
+}
+
 /// viewport와 clip bounds로 가시 후보를 계산합니다.
 ///
 /// node world 그리기 영역은 공간 인덱스가 담은 bounds(build·refresh 때 [`SceneNode::world_render_bounds`])를 쓰고,

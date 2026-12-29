@@ -21,17 +21,25 @@ use std::sync::Arc;
 use stellar_core_types::ids::StableId;
 
 use crate::cache::{LayoutCacheStats, LayoutInputHash, LayoutInputHasher};
+use crate::codec::Writer;
 use crate::engine::{NodeLayout, Request};
 use crate::fast_hash::FastMap;
-use crate::input::{node_layout_bytes, LayoutInput, LayoutNode, TreeIndex};
+use crate::input::{encode_layout_part, LayoutInput, LayoutNode, TreeIndex};
 
 /// node 자신의 레이아웃 입력 hash(자식 subtree·transform과 무관). 입력 bytes를 8바이트 단어로 섞습니다(ADR-0168
 /// 결정 3). 문서를 처음 열거나 layout을 처음부터 계산할 때 모든 node에서 부르므로 바이트 단위로 섞던 비용이 전체 배치
 /// 계산보다 컸습니다.
-pub(crate) fn node_hash(node: &LayoutNode) -> LayoutInputHash {
-    let mut hasher = LayoutInputHasher::new();
-    hasher.write_bytes_by_word(&node_layout_bytes(node));
-    hasher.finish()
+pub(crate) fn node_hasher() -> impl FnMut(&LayoutNode) -> LayoutInputHash {
+    // Reuse one serialization buffer per batch, with no capacity retained
+    // in the document after a large subtree is hashed.
+    let mut writer = Writer::new();
+    move |node| {
+        writer.clear();
+        encode_layout_part(&mut writer, node);
+        let mut hasher = LayoutInputHasher::new();
+        hasher.write_bytes_by_word(writer.as_slice());
+        hasher.finish()
+    }
 }
 
 /// node 자신의 hash와 visual order 자식 subtree hash를 합성한 subtree hash(단어 단위, ADR-0168 결정 3).
@@ -50,7 +58,7 @@ pub(crate) fn combine_subtree(
 
 /// 모든 node의 subtree input hash(입력 `nodes` 순서).
 pub(crate) fn subtree_hashes(input: &LayoutInput, tree: &TreeIndex) -> Vec<LayoutInputHash> {
-    let own: Vec<LayoutInputHash> = input.nodes.iter().map(node_hash).collect();
+    let own: Vec<LayoutInputHash> = input.nodes.iter().map(node_hasher()).collect();
     subtree_hashes_from(&own, tree)
 }
 

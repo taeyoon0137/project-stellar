@@ -177,6 +177,14 @@ impl Aabb {
 
     /// 네 꼭짓점을 `transform`으로 옮긴 AABB. 결과가 비유한이면 `None`.
     pub fn transformed(&self, transform: &Transform2D) -> Option<Aabb> {
+        let (a, b, c, d, tx, ty) = transform.components();
+        if b == 0.0 && c == 0.0 {
+            // Pan, zoom and reflection preserve both axes. Opposite corners
+            // give both extrema, including when a scale is negative or zero.
+            let (x0, x1) = (a * self.min_x + tx, a * self.max_x + tx);
+            let (y0, y1) = (d * self.min_y + ty, d * self.max_y + ty);
+            return Aabb::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        }
         let corners = [
             (self.min_x, self.min_y),
             (self.max_x, self.min_y),

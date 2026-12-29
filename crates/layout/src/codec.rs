@@ -80,6 +80,14 @@ impl Writer {
         }
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.buf.clear();
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.buf
+    }
+
     pub(crate) fn finish(self) -> Vec<u8> {
         self.buf
     }

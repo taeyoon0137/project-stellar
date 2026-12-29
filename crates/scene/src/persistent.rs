@@ -24,6 +24,7 @@ enum Chunk<T> {
     Deferred(Arc<Deferred<T>>),
 }
 
+#[derive(Clone)]
 enum Data<T> {
     Leaf(Arc<Vec<T>>),
     Branch(Arc<Vec<Chunk<T>>>),
@@ -318,36 +319,37 @@ impl<T: Clone> PersistentVec<T> {
     ///
     /// 범위 밖이면 `None`.
     pub fn set(&self, index: usize, value: T) -> Option<PersistentVec<T>> {
+        let mut next = self.clone();
+        next.set_mut(index, value)?;
+        Some(next)
+    }
+
+    /// A builder may edit several siblings in a private version. Detach
+    /// a shared chunk only on the first write, retaining all other versions.
+    pub(crate) fn set_mut(&mut self, index: usize, value: T) -> Option<()> {
         if index >= self.len {
             return None;
         }
-        fn replace<T: Clone>(
-            chunk: &Chunk<T>,
-            shift: u32,
-            index: usize,
-            value: T,
-        ) -> Option<Chunk<T>> {
-            match chunk.read() {
+        let mut chunk = self.root.as_mut()?;
+        let mut shift = self.shift;
+        loop {
+            if let Chunk::Deferred(_) = chunk {
+                *chunk = Chunk::Ready(chunk.read().clone());
+            }
+            let Chunk::Ready(data) = chunk else {
+                unreachable!()
+            };
+            match data {
                 Data::Leaf(leaf) => {
-                    let mut items: Vec<T> = leaf.to_vec();
-                    *items.get_mut(index & MASK)? = value;
-                    Some(Chunk::Ready(Data::Leaf(Arc::new(items))))
+                    *Arc::make_mut(leaf).get_mut(index & MASK)? = value;
+                    return Some(());
                 }
                 Data::Branch(branch) => {
-                    let slot = (index >> shift) & MASK;
-                    let child = replace(branch.get(slot)?, shift.checked_sub(BITS)?, index, value)?;
-                    let mut chunks: Vec<Chunk<T>> = branch.to_vec();
-                    *chunks.get_mut(slot)? = child;
-                    Some(Chunk::Ready(Data::Branch(Arc::new(chunks))))
+                    chunk = Arc::make_mut(branch).get_mut((index >> shift) & MASK)?;
+                    shift = shift.checked_sub(BITS)?;
                 }
             }
         }
-        let root = replace(self.root.as_ref()?, self.shift, index, value)?;
-        Some(PersistentVec {
-            len: self.len,
-            shift: self.shift,
-            root: Some(root),
-        })
     }
 
     /// 모든 원소를 `Vec`으로 복사합니다.

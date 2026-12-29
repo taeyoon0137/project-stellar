@@ -27,23 +27,7 @@ use crate::bounds::Aabb;
 use crate::node::{SceneNode, ZOrder};
 use crate::snapshot::SceneSnapshot;
 use crate::source::{FastMap, FastSet};
-use crate::visibility::{visible_candidates, DrawList, Viewport};
-
-#[derive(Debug, Clone)]
-struct VisibleRegion {
-    area: Aabb,
-    list: DrawList,
-    paint: Option<Vec<u32>>,
-    order: Arc<()>,
-}
-
-impl VisibleRegion {
-    fn overlaps_motion(&self, node: &SceneNode) -> bool {
-        node.translation().is_some_and(|(_, bounds, dx, dy)| {
-            self.area.intersects(&bounds) || self.area.intersects(&bounds.translated(dx, dy))
-        })
-    }
-}
+use crate::visibility::{DrawList, Viewport, VisibleRegion};
 
 /// 공간 인덱스 갱신 오류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +253,10 @@ impl<K: Copy + Eq + Hash> SpatialIndex<K> for GridIndex<K> {
 
     fn update(&mut self, key: K, bounds: Aabb) -> Result<(), SpatialError> {
         let old = *self.entries.get(&key).ok_or(SpatialError::MissingKey)?;
+        // Visibility and solid fill changes leave the grid untouched.
+        if old.bounds == bounds {
+            return Ok(());
+        }
         // 같은 cell이면 bounds만 바꿉니다.
         if let (Place::Cell { level, cell, slot }, Some((new_level, new_cell))) =
             (old.place, self.locate(&bounds))
@@ -349,6 +337,9 @@ pub struct SceneSpatialIndex {
     unindexed: FastSet<ZOrder>,
     /// 마지막 snapshot의 가장 큰 z-order(z-order는 1부터 연속이라 node 수와 같음).
     max_z: u64,
+    recent_root: std::sync::Weak<SceneNode>,
+    alternate: Vec<Arc<SceneNode>>,
+    alternate_bounds: Vec<(ZOrder, Aabb)>,
     region: Option<VisibleRegion>,
     previous: Option<(Arc<SceneNode>, VisibleRegion)>,
     motion_window: Option<MotionWindow>,
@@ -469,7 +460,11 @@ impl SceneSpatialIndex {
     // A single previous view for reversible moves. Root identity includes
     // every descendant, clip, visibility flag and z key. The view itself
     // still has to cover the requested viewport before it can be reused.
-    fn previous_view(&mut self, snapshot: &SceneSnapshot) -> Option<VisibleRegion> {
+    fn previous_view(
+        &mut self,
+        snapshot: &SceneSnapshot,
+        returning: bool,
+    ) -> Option<VisibleRegion> {
         let previous = self.previous.take();
         if snapshot.root_count() != 1 || self.max_z > 262_144 {
             return None;
@@ -478,7 +473,8 @@ impl SceneSpatialIndex {
         let restore = previous
             .filter(|(old, _)| Arc::ptr_eq(old, root))
             .map(|(_, view)| view);
-        if restore.is_some()
+        if returning
+            || restore.is_some()
             || (self.moved.len() == 1
                 && self.moved.values().any(|group| {
                     self.region
@@ -497,6 +493,71 @@ impl SceneSpatialIndex {
         restore
     }
 
+    // On a return to an exact immutable root, remember which nodes changed
+    // and which of those also moved cells. Keep nothing for one-way edits.
+    fn returning_root(&mut self, snapshot: &SceneSnapshot) -> bool {
+        let recent = std::mem::take(&mut self.recent_root);
+        let Some(current) = self.nodes.get(&ZOrder(1)) else {
+            return false;
+        };
+        if self.max_z > 262_144
+            || snapshot.root_count() != 1
+            || snapshot.node_count() != self.max_z
+            || current.last_z().0 != self.max_z
+            || self.nodes.len() as u64 != self.max_z
+            || !self.unindexed.is_empty()
+            || !self.moved.is_empty()
+        {
+            return false;
+        }
+        self.recent_root = Arc::downgrade(current);
+        snapshot
+            .roots()
+            .next()
+            .is_some_and(|root| !Arc::ptr_eq(current, root) && recent.ptr_eq(&Arc::downgrade(root)))
+    }
+
+    fn swap_nodes(&mut self, snapshot: &SceneSnapshot) -> Option<usize> {
+        let mut replacements = std::mem::take(&mut self.alternate);
+        let mut bounds = std::mem::take(&mut self.alternate_bounds);
+        if replacements.is_empty() {
+            let mut stack = vec![snapshot.roots().next()?];
+            while let Some(node) = stack.pop() {
+                let old = self.nodes.get(&node.z())?;
+                if Arc::ptr_eq(old, node) {
+                    continue;
+                }
+                if replacements.len() == 4096 {
+                    return None;
+                }
+                let next = node.world_render_bounds()?;
+                if self.index.bounds_of(node.z())? != next {
+                    bounds.push((node.z(), next));
+                }
+                replacements.push(Arc::clone(node));
+                node.child_list()
+                    .for_each_unshared(old.child_list(), |child| stack.push(child));
+            }
+        }
+        // No mutation until the entire replacement set has been validated.
+        // On later round trips the two roots and the set of z keys are fixed.
+        for (z, next) in &mut bounds {
+            let current = self.index.bounds_of(*z).expect("validated grid entry");
+            self.index.update(*z, *next).expect("validated grid entry");
+            *next = current;
+        }
+        self.alternate_bounds = bounds;
+        for node in &mut replacements {
+            let current = self
+                .nodes
+                .get_mut(&node.z())
+                .expect("validated index entry");
+            std::mem::swap(current, node);
+        }
+        self.alternate = replacements;
+        Some(self.alternate.len())
+    }
+
     /// 새 snapshot으로 인덱스를 갱신합니다(XI.2.5 증분 build의 하류, ADR-0084 결정 3).
     ///
     /// 같은 z-order에 같은 `Arc`가 있는 subtree는 내려가지 않습니다(증분 build가 공유한 subtree). 바뀐 node의 자식은
@@ -504,8 +565,31 @@ impl SceneSpatialIndex {
     /// 자식은 같은 `Arc`, ADR-0155 결정 5). 나머지 node는 bounds를 다시 넣고, 새 snapshot에 없는 z-order는 지웁니다.
     /// 결과는 [`SceneSpatialIndex::build`]와 같습니다. 갱신한 node 수를 돌려줍니다.
     pub fn refresh(&mut self, snapshot: &SceneSnapshot) -> usize {
-        let previous = self.previous_view(snapshot);
-        self.region = previous;
+        let returning = self.returning_root(snapshot);
+        let previous = self.previous_view(snapshot, returning);
+        if returning {
+            if let Some(touched) = self.swap_nodes(snapshot) {
+                self.motion_window = None;
+                self.region = previous.or_else(|| {
+                    if !self.alternate_bounds.is_empty() {
+                        return None;
+                    }
+                    let (_, region) = self.previous.as_ref()?;
+                    region.with_same_bounds(self.alternate.iter().map(|old| &self.nodes[&old.z()]))
+                });
+                return touched;
+            }
+        }
+        self.alternate.clear();
+        self.alternate_bounds.clear();
+        let touched = self.refresh_nodes(snapshot);
+        if let Some(view) = previous {
+            self.region = Some(view);
+        }
+        touched
+    }
+
+    fn refresh_nodes(&mut self, snapshot: &SceneSnapshot) -> usize {
         self.flat_grid.take();
         let mut touched = 0usize;
         let mut seen_max = 0u64;
@@ -521,16 +605,29 @@ impl SceneSpatialIndex {
                         .get(&z)
                         .is_some_and(|previous| Arc::ptr_eq(previous, node))
                     {
-                        self.moved.insert(z, Arc::clone(node));
+                        let previous = self.moved.insert(z, Arc::clone(node));
+                        if self.region.as_ref().is_some_and(|region| {
+                            region.overlaps_motion(node)
+                                || previous
+                                    .as_ref()
+                                    .is_some_and(|old| region.overlaps_motion(old))
+                        }) {
+                            self.region = None;
+                        }
                         touched += 1;
                     }
                     continue;
                 }
             }
-            let was_moved = self.moved.remove(&z).is_some();
+            let previous = self.moved.remove(&z);
+            if let (Some(region), Some(group)) = (&self.region, &previous) {
+                if region.overlaps_motion(group) {
+                    self.region = None;
+                }
+            }
             match old {
                 Some(old) if Arc::ptr_eq(old, node) => {
-                    touched += usize::from(was_moved);
+                    touched += usize::from(previous.is_some());
                     continue;
                 }
                 Some(old) => node
@@ -546,13 +643,19 @@ impl SceneSpatialIndex {
             {
                 self.motion_window = None;
             }
-            let had = self.nodes.remove(&z).is_some();
-            self.unindexed.remove(&z);
-            match node.world_render_bounds() {
+            let had = old.is_some();
+            let bounds = node.world_render_bounds();
+            if let Some(region) = &mut self.region {
+                if !region.refresh(node, bounds) {
+                    self.region = None;
+                }
+            }
+            match bounds {
                 Some(bounds) => {
                     let placed = if had {
                         self.index.update(z, bounds)
                     } else {
+                        self.unindexed.remove(&z);
                         self.index.insert(z, bounds)
                     };
                     if placed.is_ok() {
@@ -560,6 +663,7 @@ impl SceneSpatialIndex {
                     }
                 }
                 None => {
+                    self.nodes.remove(&z);
                     self.index.remove(z);
                     self.unindexed.insert(z);
                 }
@@ -571,6 +675,7 @@ impl SceneSpatialIndex {
         if seen_max >= previous_max {
             return touched;
         }
+        self.region = None;
         self.motion_window = None;
         let stale: Vec<ZOrder> = self
             .nodes
@@ -630,23 +735,19 @@ impl SceneSpatialIndex {
         }
     }
 
-    /// Return a borrowed draw list, including the previous position when
-    /// undo restores its exact immutable root and view.
+    /// Returns the exact paint list for this viewport, retaining a neighborhood for later frames.
     pub fn visible_candidates(&mut self, viewport: &Viewport) -> &DrawList {
         let area = viewport.world_bounds();
-        if !self.region.as_ref().is_some_and(|v| v.area == area) {
-            let (list, paint) = match self.motion_list(area) {
-                Some((list, paint)) => (list, Some(paint)),
-                None => (visible_candidates(self, viewport), None),
-            };
-            self.region = Some(VisibleRegion {
-                area,
-                order: Arc::new(()),
-                list,
-                paint,
+        if !self.region.as_ref().is_some_and(|r| r.covers(area)) {
+            self.region = Some(match self.motion_list(area) {
+                Some(list) => VisibleRegion::exact(area, list),
+                None => VisibleRegion::new(self, area),
             });
         }
-        &self.region.as_ref().expect("prepared view").list
+        self.region
+            .as_mut()
+            .expect("region covers the viewport")
+            .draw(area)
     }
 
     fn motion_list(&mut self, area: Aabb) -> Option<(DrawList, Vec<u32>)> {

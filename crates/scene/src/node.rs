@@ -699,6 +699,16 @@ impl SceneNode {
         index: usize,
         child: Arc<SceneNode>,
     ) -> Result<SceneNode, SceneEditError> {
+        let mut next = self.clone();
+        next.replace_child(index, child)?;
+        Ok(next)
+    }
+
+    pub(crate) fn replace_child(
+        &mut self,
+        index: usize,
+        child: Arc<SceneNode>,
+    ) -> Result<(), SceneEditError> {
         let old = self
             .children
             .get(index)
@@ -724,17 +734,13 @@ impl SceneNode {
             .saturating_sub(old.subtree_len)
             .saturating_add(child.subtree_len);
         let motion = self.motion.with_replacement(&child.motion);
-        let children = self
-            .children
-            .set(index, child)
+        self.children
+            .set_mut(index, child)
             .ok_or(SceneEditError::PathOutOfRange { level: 0, index })?;
-        // 자식 목록 복제는 root 참조만 늘리는 O(1)이고, 바로 새 목록으로 바꿉니다.
-        let mut node = self.clone();
-        node.children = children;
-        node.motion = motion;
-        node.subtree_len = subtree_len;
-        node.last_z = last_z;
-        Ok(node)
+        self.motion = motion;
+        self.subtree_len = subtree_len;
+        self.last_z = last_z;
+        Ok(())
     }
 
     /// 자식을 제외한 field가 모두 같으면 참입니다(자식 수·subtree 요약값 포함).

@@ -164,6 +164,11 @@ impl SceneInvalidation {
 
 /// 다른 node의 geometry를 입력으로 쓰는 node 조회(Boolean 결과 등).
 pub trait SceneDependents {
+    /// Whether a layout rect change can affect the converted scene input.
+    fn reads_layout(&self, _node: StableId) -> bool {
+        true
+    }
+
     /// `node`의 geometry를 읽는 node들.
     fn dependents_of(&self, node: StableId) -> Vec<StableId>;
 
@@ -208,12 +213,24 @@ impl SceneDirtySet {
     ) -> SceneDirtySet {
         let mut set = SceneDirtySet::new();
         for invalidation in invalidations {
+            if matches!(invalidation, SceneInvalidation::LayoutRect { node, .. }
+                if !dependents.reads_layout(*node))
+            {
+                continue;
+            }
             if let Some((node, kind)) = invalidation.classify() {
                 set.insert(node, kind);
             }
         }
         set.propagate_dependents(dependents);
         set
+    }
+
+    /// Bulk construction for the validated, strictly sorted edit stream.
+    pub(crate) fn from_unique(edits: impl Iterator<Item = (StableId, SceneDirtyKind)>) -> Self {
+        Self {
+            nodes: edits.collect(),
+        }
     }
 
     /// `node`를 `kind`로 표시합니다. 이미 더 큰 종류면 그대로 둡니다.
