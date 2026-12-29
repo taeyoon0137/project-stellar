@@ -89,8 +89,8 @@ Run `stellar --help` to see command-specific options.
 | `assets` | None | `gc <project> [--dry-run]`, `attributes <project>` | Remove unreferenced image records and expired asset files, or add the `.gitattributes` line that turns off line-ending conversion for assets |
 | `diagnostics` | None | `preview`, `export --output <file>`, `scan <file>`, `consent [show\|grant\|decline\|revoke]`, `enqueue`, `schema`, with optional `[--data-dir <directory>] [--project <path>]...` | Preview, export or scan local diagnostics, view or change telemetry consent, and queue a preview after consent. `schema` takes no options, `scan` rejects `--data-dir` and `consent` rejects `--project`. Nothing is sent over the network. |
 | `merge-driver` | None | `<%O> <%A> <%B> <%P>`, `install <project>`, `resolve <project> [--resolve <number>=<action>]... [--apply]` | Run as a Git merge driver, register the driver for a trusted project, or show and resolve semantic conflicts. When the driver finds semantic conflicts, it also writes a JSON record under `.stellar/merge/`, outside Git, and removes it after a later successful merge of the same file. `resolve` writes only with `--apply` and never continues the merge or commits. |
-| `export-web` | `export web` | `<path> <document-id> <View-id> [--frame <Frame-id>]` | HTML and CSS for fixed Free Frames and Rectangles, revision and diagnostics. `--frame` limits the export to one Frame subtree in the View. |
-| `export-styles` | `export styles` | `<path> <document-id> <View-id> [--frame <Frame-id>] [--target web\|react-native]` | Layout styles as CSS rules and declarations for `web`, or a StyleSheet module for `react-native` |
+| `export-web` | `export web` | `<path> <document-id> <View-id> [--frame <Frame-id>] [--variant <Variant-id>]` | HTML and CSS for fixed Free Frames and Rectangles, revision and diagnostics. `--frame` limits the export to one Frame subtree in the View. |
+| `export-styles` | `export styles` | `<path> <document-id> <View-id> [--frame <Frame-id>] [--variant <Variant-id>] [--target web\|react-native]` | Layout styles as CSS rules and declarations for `web`, or a StyleSheet module for `react-native` |
 | `render` | `export png`, `export svg` | `<path> <document-id> <View-id> --output <file> [--format png\|svg] [options]` | Write a saved View to a PNG or SVG file. See [Render images and export files](#render-images-and-export-files "Render formats and output options"). |
 | `export` | None | `png\|svg\|web\|styles\|swiftui\|appkit\|compose <path> <document-id> <View-id> [options]` | Export subcommands. Use `--out-dir` to write generated code to files. |
 
@@ -653,12 +653,16 @@ Read one element as a saved View shows it, then export the same Variant.
 ```sh
 stellar query . preview DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID
 stellar render . DOCUMENT_UUID VIEW_UUID --variant VARIANT_UUID --output /tmp/variant.png
+stellar export web . DOCUMENT_UUID VIEW_UUID --frame FRAME_UUID --variant VARIANT_UUID
 ```
 
 - The result has `visible`, `paint_order` (a higher number is drawn later) and `bounds` as left, top, right and bottom in View coordinates, before clipping. Without `--variant` it describes the base View.
 - The equality conditions of the Variant choose the variables. Other variables keep their defaults. Every Variant that then matches applies, and `matched_variants` lists them.
 - If equally specific Variants set the same item to different values, or the ID is not in the View, the command fails.
 - `issues` lists values that the screen could not show. An export with such values needs `--accept-issues`.
+- For a text node, `text` and `line_count` report the resolved content and line count. PNG and SVG use the preview’s fonts and line layout. SVG stores glyph outlines as paths.
+- `web`, `styles`, `swiftui`, `appkit` and `compose` also accept `--variant`. They export one static state. Selecting a subtree with `--frame` preserves inherited visibility, including hiding from the Slot host and its ancestors in the component definition. A target that cannot represent a hidden root returns a diagnostic.
+- In headless MCP, call `document.export_web_frame` with `{"document":"DOCUMENT_UUID","view":"VIEW_UUID","frame":"FRAME_UUID","variant":"VARIANT_UUID"}`. Omit `frame` for the entire View. HTML rejects unsupported Text nodes. Compare text and line breaks in the PNG.
 - `query preview` reads saved files only. MCP has no equivalent yet.
 - In a headless MCP session, `document.export_png` accepts the same Variant ID as `variant` and follows the same rules. The result repeats it, or has `null` for the base View.
 
@@ -743,7 +747,7 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
 - PNG and SVG share `stellar_ops::export_view::prepare_view` for preparation. It uses the app’s scene conversion, fixes the inputs and runs preflight diagnostics.
   PNG renders to a CPU target. SVG uses the export crate’s SVG writer. Both output formats use atomic writes by renaming a temporary file in the same directory.
   Identical saved generations and options produce identical bytes. `render_writes_the_golden_svg_and_png` in `tools/stellar-cli/src/render/tests.rs` compares both formats with golden files.
-- Skipped nodes, such as Text without headless layout, cause failure unless you pass `--omit-skipped`.
+- Skipped nodes, such as text with unavailable fonts, cause failure unless you pass `--omit-skipped`.
   Preflight issues that require review cause failure unless you pass `--accept-issues`. Error codes differ only by the format prefix, as in `png-skipped-nodes` and `svg-skipped-nodes`.
 - The headless tool lacks a rasterizer for raster boundaries. A View with shadows, blur or a blend mode other than Normal fails with `png-unsupported` for PNG or `svg-rejected` for SVG.
   The tool writes no file and never approximates or silently omits these effects.

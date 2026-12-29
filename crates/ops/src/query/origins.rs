@@ -196,14 +196,16 @@ pub(super) fn resolve(
         )?;
         return Ok(result);
     }
-    let mut rejected = std::collections::BTreeMap::new();
-    for (instance, _, _) in overrides.slot_changes() {
-        rejected.insert(
-            instance,
-            "Slot changes are unavailable in this scene".to_string(),
-        );
+    let slots = crate::node_values::slot_projection(&model, library.as_ref(), root, &overrides);
+    let rejected: std::collections::BTreeMap<_, _> = slots
+        .rejected()
+        .iter()
+        .map(|group| (group.instance, group.reason.clone()))
+        .collect();
+    let index = SceneIndex::projected_model(&model, &slots);
+    if let Some(payload) = index.payload_value(node) {
+        record.payload = payload.into_owned();
     }
-    let index = SceneIndex::from_model(&model);
     let expansion = match InstanceExpansion::new(sources.library, &index, node) {
         Ok(expansion) => expansion,
         Err(error) => {

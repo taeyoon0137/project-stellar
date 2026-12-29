@@ -22,7 +22,7 @@ use crate::output::{CliError, Diagnostic, Severity, Success};
 use crate::views;
 use crate::web_frame::html_error;
 
-const USAGE: &str = "export-styles에는 <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--target web|react-native]가 필요합니다";
+const USAGE: &str = "export-styles에는 <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>] [--target web|react-native]가 필요합니다";
 
 /// 출력 대상.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +93,7 @@ fn diagnostic(d: HtmlDiagnostic) -> Diagnostic {
     }
 }
 
-/// `export-styles <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--target web|react-native]`.
+/// `export-styles <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>] [--target web|react-native]`.
 pub fn run(args: &[String]) -> Result<Success, CliError> {
     let parsed = parse_view_args(
         args,
@@ -135,6 +135,7 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         ("document", views::id(web.document)),
         ("view", views::id(web.view)),
         ("root_frame", views::id(web.root_frame)),
+        ("variant", views::opt_id(frame.variant)),
         ("target", JsonValue::string(target.name())),
         (
             "style_defaults",

@@ -130,6 +130,22 @@ fn in_view(scene: &SceneIndex<'_>, root: StableId, mut node: StableId) -> bool {
     false
 }
 
+pub(crate) fn slot_projection(
+    model: &DocumentModel,
+    library: Option<&ComponentLibrary>,
+    root: StableId,
+    overrides: &stellar_document::component::variant_override::VariantOverrideSet,
+) -> stellar_document::component::variant_override::SlotProjection {
+    use stellar_document::component::variant_override::SlotProjection;
+    let scene = SceneIndex::from_model(model);
+    let members = overrides
+        .slot_changes()
+        .map(|(instance, _, _)| instance)
+        .filter(|&id| in_view(&scene, root, id))
+        .collect();
+    SlotProjection::resolve(Some(overrides), &scene, library, &members)
+}
+
 /// View 하나의 최종 값 입력.
 #[derive(Debug, Clone, Default)]
 pub struct ViewValues {

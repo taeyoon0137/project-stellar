@@ -12,8 +12,8 @@
 //! - **입력은 저장 generation뿐입니다.** 앱의 미저장 편집·활성 View Variant는 입력이 아닙니다. 텍스트 원본이 있는
 //!   프로젝트를 cache 없이(또는 손상·뒤처진 cache 대신) 원본에서 연 snapshot(FromText)은 원본의 문서와 원본 catalog의
 //!   이미지 record를 입력으로 씁니다. 같은 원본이면 cache가 있을 때와 같은 결과입니다(ADR-0152 개정).
-//! - **scene 변환**: 앱과 같은 [`document_scene_source`]입니다(ADR-0116 결정 1). 변환이 넣지 못한 node([`SkipReason`],
-//!   예: headless Text layout 없음)는 기본 거부([`ViewExportError::SkippedNodes`])이고 `omit_skipped`로 확인합니다.
+//! - **scene 변환**: 앱과 같은 [`document_scene_with_values`]입니다(ADR-0116 결정 1). 변환이 넣지 못한 node([`SkipReason`],
+//!   예: Text에 사용한 스타일·글꼴을 해석할 수 없음)는 기본 거부([`ViewExportError::SkippedNodes`])이고 `omit_skipped`로 확인합니다.
 //! - **노드 최종 값(ADR-0163)**: scene 변환에 프로젝트 기본 Target Profile 환경으로 평가한 Binding 결과와 정의 node 속성
 //!   연결을 넘깁니다([`crate::node_values`]). 반영하지 못한 값(연결 없는 인스턴스 override, 평가가 실패한 Binding, layout
 //!   입력 값 등)은 그 값 없이 그리고, 확인이 필요한 사전 진단([`ViewExportError::ConfirmationRequired`])으로 냅니다. 같은
@@ -42,8 +42,7 @@
 //! - **래스터 경계(SVG)**: headless 도구에는 offscreen rasterizer가 없습니다([`NoRasterizer`]). 래스터 경계가 필요한
 //!   기능(shadow·blur·Normal이 아닌 blend)은 사전 진단이 형식 차단으로 거부합니다([`ViewExportError::Rejected`]).
 //!   CPU target도 그 효과를 그리지 않으므로 근사하지 않습니다(ADR-0142 결정 1).
-//! - asset·font revision은 generation 번호(원본에서 읽고 cache generation이 없으면 0)로 고정합니다. 저장된 font는
-//!   headless Text layout이 없어 쓰지 않습니다.
+//! - asset·font revision은 generation 번호(원본에서 읽고 cache generation이 없으면 0)로 고정합니다. 글꼴은 캔버스와 같은 문단 배치에 쓰고 그 결과와 face를 함께 고정합니다.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -78,13 +77,12 @@ use stellar_export::request::{
     TargetProfileKey,
 };
 use stellar_export::svg::NoRasterizer;
-use stellar_export::text::NoText;
-use stellar_scene::document::{
-    document_scene_source, unapplied_values, SceneSourceOptions, SkipReason,
-};
+mod text;
+use stellar_scene::document::{document_scene_with_values, SceneSourceOptions, SkipReason};
 use stellar_scene::handle::SnapshotHandle;
 use stellar_scene::incremental::IncrementalScene;
-use stellar_scene::node::Visibility;
+use stellar_scene::node::{SceneNode, Visibility};
+use stellar_scene::source::SceneKey;
 use stellar_scene::SceneResourceRef;
 use stellar_storage::chunk::kinds::KIND_ASSET_METADATA;
 use stellar_storage::chunk::store::ChunkStore;
@@ -311,6 +309,7 @@ pub(crate) struct PreparedView {
     pub export: ConfirmedExport,
     /// 고정 asset 내용.
     pub assets: Arc<GenerationAssets>,
+    pub text: Arc<text::CapturedText>,
     /// 빠진 node(확인함).
     pub skipped: Vec<SkippedNode>,
     /// 확인한 사전 진단(표시 문장). 반영하지 못한 값이 앞에 옵니다.
@@ -322,6 +321,9 @@ pub(crate) struct PreparedView {
 /// The scene that a saved View shows, before any image format is involved.
 struct ViewScene {
     snapshot: SnapshotHandle,
+    selected: Option<Arc<SceneNode>>,
+    selected_text: Option<(String, usize)>,
+    text: text::CapturedText,
     /// Variants that apply, in resolution order.
     matched: Vec<StableId>,
     skipped: Vec<SkippedNode>,
@@ -403,6 +405,11 @@ pub(crate) fn apply_variant(
 }
 
 /// Builds the scene of a saved View, with `variant` applied when one is named.
+enum Output<'a> {
+    Preview(StableId),
+    Export(&'a ParserIsolation),
+}
+
 fn view_scene(
     snapshot: &ProjectSnapshot,
     document: StableId,
@@ -410,6 +417,7 @@ fn view_scene(
     variant: Option<StableId>,
     profile: Option<&stellar_target_profile::spec::TargetProfile>,
     generation_number: u64,
+    output: Output<'_>,
 ) -> Result<ViewScene, ViewExportError> {
     let mut model = snapshot
         .document_model(document)
@@ -439,14 +447,27 @@ fn view_scene(
     let values =
         crate::node_values::snapshot_values(snapshot, &model, library.as_ref(), root, profile)
             .map_err(ViewExportError::Rejected)?;
-    let options = || SceneSourceOptions {
-        library: library.as_ref(),
-        values: values.inputs(),
-        variant: variant.map(|_| &overrides),
-        ..SceneSourceOptions::default()
+    let (inspect, policy) = match output {
+        Output::Preview(id) => (
+            Some(id),
+            crate::parser_isolation::snapshot_parser_isolation(snapshot),
+        ),
+        Output::Export(parsers) => (None, parsers.clone()),
     };
-    let built = document_scene_source(&model, root, options())
-        .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
+    let layout = text::Layout::new(snapshot.root(), &model, &policy);
+    let mut drawing = text::Drawing::default();
+    let (built, unapplied) = {
+        let mut text = drawing.hook(&layout, inspect);
+        let options = SceneSourceOptions {
+            library: library.as_ref(),
+            values: values.inputs(),
+            variant: variant.map(|_| &overrides),
+            text: Some(&mut text),
+            text_measure: Some(&layout),
+        };
+        document_scene_with_values(&model, root, options)
+            .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?
+    };
     // 반영하지 못한 값만 있는 기록(그린 node)은 빠진 node가 아니라 확인이 필요한 진단입니다(ADR-0163).
     let skipped: Vec<SkippedNode> = built
         .skipped
@@ -457,11 +478,6 @@ fn view_scene(
             reason: *reason,
         })
         .collect();
-    let unapplied = if built.skipped.values().any(|reason| reason.drawn()) {
-        unapplied_values(&model, root, options())
-    } else {
-        Vec::new()
-    };
     let mut issues: Vec<String> = unapplied
         .iter()
         .map(|value| format!("{}: {value}", value.reason.code()))
@@ -477,6 +493,8 @@ fn view_scene(
             "variant-patch-unapplied: 선택한 Variant의 변경 {unapplied_variant_patches}개를 반영하지 못해 기본 값으로 그립니다"
         ));
     }
+    let selected_text = drawing.selected.take();
+    let text = drawing.finish(layout, FontRevision(generation_number), &mut issues);
     let (scene, _) = IncrementalScene::build(
         built.source,
         DocumentRevision(generation_number),
@@ -484,7 +502,15 @@ fn view_scene(
     )
     .map_err(|error| ViewExportError::Scene(format!("{error:?}")))?;
     Ok(ViewScene {
+        text,
+        selected_text,
         snapshot: SnapshotHandle::new(scene.snapshot().clone()),
+        selected: inspect.and_then(|id| {
+            scene
+                .projected_node(SceneKey::node(id))
+                .filter(|node| node.source() == id)
+                .cloned()
+        }),
         matched: resolution.matched.iter().map(|id| id.stable_id()).collect(),
         skipped,
         issues,
@@ -501,6 +527,8 @@ pub struct PreviewNode {
     pub visible: bool,
     /// Paint order. A higher number is drawn later.
     pub paint_order: u64,
+    /// Resolved content and wrapped line count, only for Text.
+    pub text: Option<(String, usize)>,
     /// Left, top, right and bottom of the layout box in View coordinates, before clipping.
     pub bounds: [f32; 4],
     /// Values of the View that could not be applied.
@@ -519,13 +547,16 @@ pub fn preview_node(
 ) -> Result<PreviewNode, ViewExportError> {
     let profile = crate::node_values::project_profile(snapshot)
         .map_err(|issue| ViewExportError::Rejected(issue.to_string()))?;
-    let scene = view_scene(snapshot, document, view, variant, profile.as_ref(), 0)?;
-    let mut found = scene
-        .snapshot
-        .snapshot()
-        .iter_preorder()
-        .filter(|candidate| candidate.source() == node);
-    let Some(current) = found.next() else {
+    let scene = view_scene(
+        snapshot,
+        document,
+        view,
+        variant,
+        profile.as_ref(),
+        0,
+        Output::Preview(node),
+    )?;
+    let Some(current) = scene.selected else {
         if let Some(skipped) = scene.skipped.iter().find(|skipped| skipped.node == node) {
             return Err(ViewExportError::SkippedNodes(vec![*skipped]));
         }
@@ -533,11 +564,6 @@ pub fn preview_node(
             "View {view}의 화면에 node {node}가 없습니다"
         )));
     };
-    if found.next().is_some() {
-        return Err(ViewExportError::Rejected(format!(
-            "node {node}가 View {view}에 두 번 이상 나옵니다"
-        )));
-    }
     let bounds = stellar_scene::bounds::Aabb::from_rect(current.layout_rect())
         .transformed(&current.world_transform())
         .ok_or_else(|| {
@@ -546,6 +572,7 @@ pub fn preview_node(
     Ok(PreviewNode {
         visible: current.hit().visibility == Visibility::Visible,
         paint_order: current.z().0,
+        text: scene.selected_text,
         bounds: [
             bounds.min_x(),
             bounds.min_y(),
@@ -604,6 +631,7 @@ pub(crate) fn prepare_view(
 
     let ViewScene {
         snapshot: scene,
+        text,
         skipped,
         issues: value_issues,
         unapplied_variant_patches,
@@ -615,6 +643,7 @@ pub(crate) fn prepare_view(
         request.variant,
         resolved.as_ref().ok().and_then(Option::as_ref),
         generation_number,
+        Output::Export(parsers),
     )?;
     if !skipped.is_empty() && !request.omit_skipped {
         return Err(ViewExportError::SkippedNodes(skipped));
@@ -691,7 +720,7 @@ pub(crate) fn prepare_view(
             capabilities: &capabilities,
             font_fallbacks: &[],
             assets: &assets,
-            text: &NoText,
+            text: &text,
             rasterizer: &NoRasterizer,
         },
     )
@@ -710,6 +739,7 @@ pub(crate) fn prepare_view(
     Ok(PreparedView {
         export,
         assets: Arc::new(assets),
+        text: Arc::new(text),
         skipped,
         accepted,
         unapplied_variant_patches,

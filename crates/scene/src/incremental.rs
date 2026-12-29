@@ -564,6 +564,47 @@ impl IncrementalScene {
         Some(ZOrder(self.built.get(&current)?.first_z + offset))
     }
 
+    /// Find the current draw node for a source key, including after translation
+    /// and z-order changes. A fragment with a single output (for example an
+    /// instance wrapper) projects to that output. Groups of several return None.
+    pub fn projected_node(&self, key: SceneKey) -> Option<&Arc<SceneNode>> {
+        let count = |key: &SceneKey| Some(self.built.get(key)?.output.as_slice().len());
+        if count(&key)? != 1 {
+            return None;
+        }
+        // A clean child can still have a new world transform or z position.
+        // Address it through this snapshot, not through an earlier build.
+        let mut current = key;
+        let mut path = Vec::new();
+        let mut offset = 0;
+        while let Some((parent, position)) = self.source.position(current) {
+            let built = self.built.get(&parent)?;
+            if built.direct {
+                offset += position;
+            } else {
+                for sibling in &self.source.get(parent)?.children[..position] {
+                    offset += count(sibling)?;
+                }
+            }
+            if built.direct || self.source.get(parent)?.kind.node_input().is_some() {
+                path.push(offset);
+                offset = 0;
+            }
+            current = parent;
+        }
+        for root in self.source.roots() {
+            if *root == current {
+                let mut node = self.snapshot.root(offset)?;
+                for slot in path.into_iter().rev() {
+                    node = node.child(slot)?;
+                }
+                return Some(node);
+            }
+            offset += count(root)?;
+        }
+        None
+    }
+
     /// 마지막 snapshot.
     pub const fn snapshot(&self) -> &SceneSnapshot {
         &self.snapshot

@@ -550,7 +550,7 @@ pub(super) fn export_png(cached: &CachedRead, args: &J) -> Result<J, RpcError> {
     ]))
 }
 
-/// `document.export_web_frame`: `stellar export-web [--frame]`과 같은 [`export_web_frame_node`]. 파일을 쓰지
+/// `document.export_web_frame`: `stellar export-web [--frame] [--variant]`과 같은 [`export_web_frame_node`]. 파일을 쓰지
 /// 않습니다. 오류 진단이 있으면 `exported`가 거짓이고 HTML은 `null`입니다.
 ///
 /// `target: "react-native"`이면 `stellar export-styles --target react-native`와 같은 [`export_react_native`]
@@ -569,7 +569,10 @@ pub(super) fn export_web_frame(cached: &CachedRead, args: &J) -> Result<J, RpcEr
     let (document, view, frame) = (
         arg_id(args, "document")?,
         arg_id(args, "view")?,
-        opt_arg_id(args, "frame")?,
+        stellar_ops::web_frame::FrameSelection {
+            frame: opt_arg_id(args, "frame")?,
+            variant: opt_arg_id(args, "variant")?,
+        },
     );
     let html_failure = |e| match e {
         HtmlError::Unsaved => fail(Kind::NotFound, "저장된 generation이 없습니다"),
@@ -637,6 +640,7 @@ pub(super) fn export_web_frame(cached: &CachedRead, args: &J) -> Result<J, RpcEr
         ("document", id(report.document)),
         ("view", id(report.view)),
         ("root_frame", id(report.root_frame)),
+        ("variant", opt_id(frame.variant)),
         ("format", J::string(report.format)),
         ("exported", J::Bool(report.html.is_some())),
         ("html", report.html.as_ref().map_or(J::Null, J::string)),

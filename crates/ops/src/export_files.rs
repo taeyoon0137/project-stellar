@@ -114,7 +114,7 @@ pub fn code_files(
     snapshot: &ProjectSnapshot,
     document: StableId,
     view: StableId,
-    frame: Option<StableId>,
+    frame: impl Into<crate::web_frame::FrameSelection>,
     target: CodeTarget,
 ) -> Result<CodeFiles, CodeFilesError> {
     let (revision, root_frame, source, diagnostics) = match target {

@@ -416,6 +416,19 @@ pub fn query(args: &[String]) -> Result<Success, CliError> {
                 ("visible", JsonValue::Bool(shown.visible)),
                 ("paint_order", views::uint(shown.paint_order)),
                 (
+                    "text",
+                    shown.text.as_ref().map_or(JsonValue::Null, |(content, _)| {
+                        JsonValue::string(content.clone())
+                    }),
+                ),
+                (
+                    "line_count",
+                    shown
+                        .text
+                        .as_ref()
+                        .map_or(JsonValue::Null, |(_, count)| views::uint(*count as u64)),
+                ),
+                (
                     "bounds",
                     JsonValue::Array(shown.bounds.into_iter().map(views::float).collect()),
                 ),

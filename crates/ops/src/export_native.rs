@@ -19,7 +19,6 @@ use stellar_codegen::android::{compose_file_path, export_compose, ComposeOptions
 use stellar_codegen::apple::native_input::{build_native_ir, NativeNodeInput};
 use stellar_codegen::apple::{apple_file_path, export_apple_ui, AppleDialect, AppleOptions};
 use stellar_document::css::value::format_length;
-use stellar_document::records::NodePayload;
 use stellar_target_profile::capability::ElementKind;
 use stellar_target_profile::profile::TargetProfileId;
 use stellar_target_profile::registry::ProfileRegistryVersion;
@@ -138,16 +137,17 @@ pub fn export_native(
     snapshot: &ProjectSnapshot,
     document: StableId,
     view: StableId,
-    frame: Option<StableId>,
+    frame: impl Into<crate::web_frame::FrameSelection>,
     target: NativeTarget,
 ) -> Result<NativeExport, HtmlError> {
     let profile = target.profile();
+    let mut projected = Vec::new();
     let web = project_frame(
         snapshot,
         document,
         view,
         frame,
-        ProfileChoice::Fixed(profile.clone()),
+        ProfileChoice::Native(&profile, &mut projected),
     )?;
     let mut result = NativeExport {
         revision: web.revision,
@@ -167,9 +167,6 @@ pub fn export_native(
     if web.diagnostics.iter().any(|d| d.error) {
         return Ok(result);
     }
-    let model = snapshot
-        .document_model(document)
-        .map_err(HtmlError::Document)?;
     let styles: std::collections::BTreeMap<StableId, &crate::export_css::ElementStyle> =
         web.styles.iter().map(|s| (s.node, s)).collect();
     let mut note = |error: bool, code: &'static str, node: StableId, message: String| {
@@ -184,35 +181,11 @@ pub fn export_native(
         false,
         "native-scope",
         web.root_frame,
-        "저장 구조·layout·기본 접근성만 냅니다. paint(배경·테두리·반경·clip), control contract·상태·token·Variant·Context·Motion은 문서에서 IR로 아직 잇지 못해 내지 않습니다".to_string(),
+        "선택한 상태의 구조·layout·기본 접근성을 출력합니다. 배경·테두리·반경·clip, control contract, 실행 중 상태 전환과 Motion은 출력하지 않습니다".to_string(),
     );
-    // 문서 preorder(형제는 OrderKey 순).
-    let mut inputs = Vec::new();
-    let mut stack = vec![(web.root_frame, None)];
-    while let Some((id, parent)) = stack.pop() {
-        let Some(payload) = model.payload(id) else {
-            note(
-                true,
-                "unsupported-component-instance",
-                id,
-                "펼친 컴포넌트 node는 native 출력에서 아직 받지 않습니다".to_string(),
-            );
-            return Ok(result);
-        };
-        let element = match payload {
-            NodePayload::Frame(_) => ElementKind::FRAME,
-            NodePayload::Fragment(_) => ElementKind::FRAGMENT,
-            NodePayload::Shape(_) => ElementKind::SHAPE,
-            _ => {
-                note(
-                    true,
-                    "unsupported-node",
-                    id,
-                    "이 node 종류는 native 출력에서 아직 받지 않습니다".to_string(),
-                );
-                return Ok(result);
-            }
-        };
+    let mut inputs = Vec::with_capacity(projected.len());
+    for node in projected {
+        let (id, parent, element) = (node.id, node.parent, node.element);
         let mut declarations = Vec::new();
         let mut translation = (0.0, 0.0);
         let mut hidden = false;
@@ -278,8 +251,6 @@ pub fn export_native(
             text: None,
             hidden,
         });
-        let children = model.children_in_order(id);
-        stack.extend(children.into_iter().rev().map(|child| (child, Some(id))));
     }
     let ir = match build_native_ir(&inputs, &profile) {
         Ok(ir) => ir,

@@ -39,37 +39,15 @@ pub(crate) fn html_error(e: HtmlError, document: StableId, view: StableId) -> Cl
     }
 }
 
-/// `export-web <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>]`.
+/// `export-web <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>]`.
 pub fn run(args: &[String]) -> Result<Success, CliError> {
-    let (positional, frame) = match args {
-        [path, document, view, flag, frame] if flag == "--frame" => {
-            ([path, document, view], Some(frame))
-        }
-        [path, document, view] => ([path, document, view], None),
-        _ => {
-            if let Some(option) = args
-                .iter()
-                .find(|s| s.starts_with('-') && s.as_str() != "--frame")
-            {
-                return Err(CliError::usage(format!("알 수 없는 옵션: {option}")));
-            }
-            return Err(CliError::usage(
-                "export-web에는 <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>]가 필요합니다",
-            ));
-        }
-    };
-    let [path, document, view] = positional;
-    if let Some(option) = positional.iter().find(|s| s.starts_with('-')) {
-        return Err(CliError::usage(format!("알 수 없는 옵션: {option}")));
-    }
-    let parse_id = |value: &str, kind: &str| -> Result<StableId, CliError> {
-        value
-            .parse()
-            .map_err(|_| CliError::usage(format!("{kind}는 UUID 형식이어야 합니다: {value}")))
-    };
-    let document = parse_id(document, "문서 id")?;
-    let view = parse_id(view, "View id")?;
-    let frame = frame.map(|frame| parse_id(frame, "Frame id")).transpose()?;
+    let parsed = crate::export::parse_view_args(
+        args,
+        crate::export::Allowed::default(),
+        "export-web에는 <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>]가 필요합니다",
+    )?;
+    let path = parsed.path.as_str();
+    let (document, view, frame) = (parsed.document(), parsed.view(), parsed.frame);
     let snapshot =
         open_snapshot(Path::new(path)).map_err(|e| views::open_error(&e).with_context(path))?;
     let report = export_web_frame_node(&snapshot, document, view, frame)
@@ -79,6 +57,7 @@ pub fn run(args: &[String]) -> Result<Success, CliError> {
         ("document", views::id(report.document)),
         ("view", views::id(report.view)),
         ("root_frame", views::id(report.root_frame)),
+        ("variant", views::opt_id(frame.variant)),
         ("format", JsonValue::string(report.format)),
         (
             "html",

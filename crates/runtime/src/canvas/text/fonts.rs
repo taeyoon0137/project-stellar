@@ -17,22 +17,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex, OnceLock, PoisonError, Weak,
+        mpsc, Arc, Mutex, PoisonError, Weak,
     },
 };
-use stellar_core_types::font::{FontFaceRef, FontFileHash, FontSource};
+use stellar_core_types::font::FontFaceRef;
 use stellar_document::text_styles::DocumentTextStyles;
 use stellar_ops::parser_isolation::{root_parser_isolation, ParserFontCheck, ParserIsolation};
+use stellar_project::fonts::defaults::{default_faces, loaded_faces};
 use stellar_text::{registry::FontFaceKey, shaping::FontFace};
-
-/// macOS 기본 chain(PostScript 이름, 순서대로 시도). Latin, 한글, 일본어 가나·한자를 덮습니다.
-#[cfg(target_os = "macos")]
-const DEFAULT_CHAIN: [&str; 3] = ["Helvetica", "AppleGothic", "HiraginoSans-W3"];
-
-/// 기본 chain 파일 하나의 상한. 이보다 큰 파일은 건너뜁니다.
-const MAX_DEFAULT_FILE_BYTES: u64 = 64 * 1024 * 1024;
-
-static DEFAULT_FACES: OnceLock<Vec<(FontFaceRef, FontFace)>> = OnceLock::new();
 
 /// project 루트, face, 그 face를 등록한 글꼴·asset record. record가 바뀌면 다시 검증해 읽습니다.
 type Key = (PathBuf, FontFaceKey, Vec<u8>, Vec<u8>);
@@ -226,11 +218,13 @@ impl FaceLoader {
             .revision
             .get_or_insert_with(|| NEXT.fetch_add(1, Ordering::Relaxed))
     }
+}
 
+impl stellar_project::fonts::layout::FaceProvider for FaceLoader {
     /// 읽은 기본 chain. background loader가 아직 읽는 중이면 `None`입니다.
-    pub(crate) fn defaults(&self) -> Option<&'static [(FontFaceRef, FontFace)]> {
+    fn defaults(&self) -> Option<&'static [(FontFaceRef, FontFace)]> {
         if self.background() {
-            DEFAULT_FACES.get().map(Vec::as_slice)
+            loaded_faces()
         } else {
             Some(default_faces())
         }
@@ -238,7 +232,7 @@ impl FaceLoader {
 
     /// style 표에 등록된 project face. 처음이면 loader에 요청하고 `None`을 돌려줍니다. 읽기에 실패한 face도
     /// `None`입니다.
-    pub(crate) fn project_face(
+    fn project_face(
         &self,
         root: &Path,
         styles: &DocumentTextStyles,
@@ -298,54 +292,4 @@ fn load_project(job: &Job, parsers: &ParserPolicy) -> Option<FontFace> {
     let root = &job.key.0;
     let check = ParserFontCheck::new(parsers(root));
     stellar_project::fonts::document::load_document_face(root, &job.styles, &job.face, &check).ok()
-}
-
-/// 기본 chain을 한 번만 읽습니다. 다른 thread가 읽는 중이면 끝날 때까지 기다립니다.
-fn default_faces() -> &'static [(FontFaceRef, FontFace)] {
-    DEFAULT_FACES.get_or_init(load_default_faces)
-}
-
-#[cfg(target_os = "macos")]
-fn load_default_faces() -> Vec<(FontFaceRef, FontFace)> {
-    let locator = stellar_project::fonts::system_macos::CoreTextFontLocator::new();
-    DEFAULT_CHAIN
-        .iter()
-        .filter_map(|name| {
-            let path = locator.locate_postscript_name(name)?;
-            load_system_face(&path, name)
-        })
-        .collect()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn load_default_faces() -> Vec<(FontFaceRef, FontFace)> {
-    Vec::new()
-}
-
-/// 파일을 한 번 읽어 hash·face index·shaping face를 같은 bytes에서 구합니다.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn load_system_face(path: &Path, postscript: &str) -> Option<(FontFaceRef, FontFace)> {
-    if std::fs::metadata(path).ok()?.len() > MAX_DEFAULT_FILE_BYTES {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    let info = stellar_project::fonts::sfnt::read_font_file(
-        &mut std::io::Cursor::new(&bytes),
-        bytes.len() as u64,
-    )
-    .ok()?;
-    let index = info
-        .faces
-        .iter()
-        .position(|f| f.names.postscript() == Some(postscript))?;
-    let index = u32::try_from(index).ok()?;
-    let hash = stellar_storage::hash::ContentHash::compute(&bytes);
-    let reference = FontFaceRef::new(
-        FontSource::System,
-        FontFileHash::from_sha256_digest(*hash.digest()),
-        index,
-        Vec::new(),
-    );
-    let face = FontFace::from_bytes(bytes, index).ok()?;
-    Some((reference, face))
 }

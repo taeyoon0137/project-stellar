@@ -2,21 +2,19 @@
 //! 입력 face·크기·style은 shaping이 확정한 값입니다. 누락된 문서 typography를 대체하지 않습니다.
 
 use stellar_core_types::value::{FiniteF32, Rect, Size2, Vec2};
-use stellar_document::path::quadratic_to_cubic;
+use stellar_project::fonts::glyph;
 use stellar_renderer_core::glyph::{
     AxisTag, FontHash, GlyphError, GlyphId, GlyphImage, GlyphKey, GlyphRasterizer, GlyphRenderMode,
     GlyphSize, VariationCoords,
 };
-use stellar_scene::geometry::{PathCommand, PathGeometry};
+use stellar_scene::geometry::PathGeometry;
 use stellar_scene::narrow_phase::TextHitGeometry;
 use stellar_scene::node::TextLayoutKey;
 use stellar_text::font::{FontFileHash, FontVariation, OpenTypeTag};
 use stellar_text::font_runs::FaceSource;
-use stellar_text::outline::OutlineElement;
 use stellar_text::registry::{FontFaceKey, FontRegistry};
-use stellar_text::shaping;
 use stellar_text::text_layout::{PlacedRun, TextLayout};
-use stellar_text::units::{FontSize, TextUnit, SUBPIXELS_PER_PX};
+use stellar_text::units::{TextUnit, SUBPIXELS_PER_PX};
 
 const fn failure(reason: &'static str) -> GlyphError {
     GlyphError::Rasterize { reason }
@@ -57,64 +55,24 @@ impl<R: FontRegistry + Sync, S: FaceSource + Sync> GlyphRasterizer
                 })
             })
             .collect::<Result<Vec<_>, GlyphError>>()?;
-        let instance;
-        let face = if face.variations() == axes {
-            face
-        } else {
-            instance = face.with_variations(&axes);
-            &instance
-        };
-        let size = FontSize::from_raw(key.size.sixty_fourths() as i32)
-            .map_err(|_| GlyphError::InvalidSize)?;
-        let outline = face
-            .glyph_outline(shaping::GlyphId::new(key.glyph.0), size)
-            .map_err(|err| match err {
-                stellar_text::outline::OutlineError::Unavailable => failure("glyph outline 누락"),
-                stellar_text::outline::OutlineError::Invalid => failure("잘못된 glyph outline"),
-                stellar_text::outline::OutlineError::TooComplex => {
-                    failure("glyph outline 예산 초과")
+        let path =
+            glyph::outline(face, &axes, key.glyph.0, key.size.sixty_fourths()).map_err(|err| {
+                match err {
+                    glyph::OutlineError::Unavailable => failure("glyph outline 누락"),
+                    glyph::OutlineError::Invalid => failure("잘못된 glyph outline"),
+                    glyph::OutlineError::TooComplex => failure("glyph outline 예산 초과"),
                 }
             })?;
-        if outline.is_empty() {
+        if path.is_empty() {
             return Ok(GlyphImage::Empty);
         }
-        let mut pen = None;
-        let mut path = Vec::with_capacity(outline.len());
-        for element in outline {
-            let cmd = match element {
-                OutlineElement::Move(to) => {
-                    pen = Some(to);
-                    PathCommand::MoveTo(to)
-                }
-                OutlineElement::Line(to) => {
-                    pen = Some(to);
-                    PathCommand::LineTo(to)
-                }
-                OutlineElement::Quad(control, to) => {
-                    let from = pen.replace(to).ok_or(failure("시작점 없는 glyph 곡선"))?;
-                    match quadratic_to_cubic(from, control, to)
-                        .map_err(|_| failure("glyph 좌표 범위 초과"))?
-                    {
-                        stellar_document::path::PathCommand::CubicTo { c1, c2, to } => {
-                            PathCommand::CubicTo { c1, c2, to }
-                        }
-                        _ => return Err(failure("glyph 곡선 변환 실패")),
-                    }
-                }
-                OutlineElement::Cubic(c1, c2, to) => {
-                    pen = Some(to);
-                    PathCommand::CubicTo { c1, c2, to }
-                }
-                OutlineElement::Close => {
-                    pen = None;
-                    PathCommand::Close
-                }
-            };
-            path.push(cmd);
-        }
-        PathGeometry::new(path)
-            .map(GlyphImage::Outline)
-            .map_err(|_| failure("잘못된 glyph contour"))
+        PathGeometry::new(
+            path.into_iter()
+                .map(stellar_scene::document::inputs::scene_command)
+                .collect(),
+        )
+        .map(GlyphImage::Outline)
+        .map_err(|_| failure("잘못된 glyph contour"))
     }
 }
 
