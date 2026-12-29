@@ -156,7 +156,8 @@ fn selected_nodes<'a>(
     nodes
 }
 
-fn quad_of(transform: &Transform2D, rect: Rect) -> Option<[Vec2; 4]> {
+/// Corners of a layout box in world space, in handle order.
+pub fn world_quad(transform: &Transform2D, rect: Rect) -> Option<[Vec2; 4]> {
     let (x, y) = (rect.origin().x(), rect.origin().y());
     let (w, h) = (rect.size().width(), rect.size().height());
     let corner = |px: f32, py: f32| Vec2::new(px, py).ok().and_then(|p| transform.apply(p).ok());
@@ -204,7 +205,7 @@ pub fn build_selection_overlay(
         let Some(node) = nodes.remove(&id) else {
             continue;
         };
-        let world_quad = quad_of(&node.world_transform(), node.layout_rect())
+        let world_quad = world_quad(&node.world_transform(), node.layout_rect())
             .ok_or(OverlayError::NonFinite { node: id })?;
         let view_quad = match world_quad.map(|p| view.apply(p).ok()) {
             [Some(a), Some(b), Some(c), Some(d)] => [a, b, c, d],

@@ -775,28 +775,36 @@ impl Pipeline {
     }
 
     fn select(&mut self, node: StableId) -> Result<(), String> {
-        self.selection = vec![node];
-        let key = SceneKey::node(node);
-        let world = world_of(&self.source.source, key).ok_or("선택 node world 변환")?;
-        let Some(SourceKind::Frame(input)) = self.source.source.get(key).map(|n| &n.kind) else {
-            return Err("선택 node가 Frame이 아닙니다".to_owned());
-        };
-        let (w, h) = (input.size.width(), input.size.height());
-        let corner = |x: f32, y: f32| {
-            world
-                .apply(Vec2::new(x, y).map_err(|_| "좌표")?)
-                .map_err(|_| "좌표")
-        };
-        let quad = [
-            corner(0.0, 0.0)?,
-            corner(w, 0.0)?,
-            corner(w, h)?,
-            corner(0.0, h)?,
-        ];
-        self.selection_box = Some(quad);
+        self.selection.clear();
+        self.selection.push(node);
+        self.refresh_selection()
+    }
+
+    fn refresh_selection(&mut self) -> Result<(), String> {
         self.layer.clear();
-        let metrics = HandleMetrics::new(4.0, 3.0, 8.0).map_err(|e| e.to_string())?;
-        self.layer.push_selection_box(node, quad, metrics);
+        let mut quad = None;
+        if let Some(&id) = self.selection.first() {
+            let z = self.scene.node_z(SceneKey::node(id));
+            if let Some(node) = z.and_then(|z| self.index.node(z)) {
+                if node.source() != id {
+                    return Err("selection index and scene disagree".into());
+                }
+                if node.hit().is_hit_target() {
+                    let current = stellar_scene::overlay::world_quad(
+                        &node.world_transform(),
+                        node.layout_rect(),
+                    )
+                    .ok_or("invalid selection corners")?;
+                    let metrics = HandleMetrics::new(4.0, 3.0, 8.0).map_err(|e| e.to_string())?;
+                    self.layer.push_selection_box(id, current, metrics);
+                    quad = Some(current);
+                }
+            }
+        }
+        // Resize deltas are relative to the press, even while handles follow the preview.
+        if self.scene.preview().is_empty() {
+            self.selection_box = quad;
+        }
         Ok(())
     }
 
@@ -821,10 +829,7 @@ impl Pipeline {
         self.open = open;
         self.scene_traces.push(first);
         self.compiler = FrameCompiler::new();
-        if let Some(node) = self.selection.first().copied() {
-            self.select(node)?;
-        }
-        Ok(())
+        self.refresh_selection()
     }
 
     fn clear_selection(&mut self) {
@@ -838,15 +843,16 @@ impl Pipeline {
     }
 
     /// 누른 node를 View root의 직계 자식(편집 범위)으로 올립니다.
-    fn edit_scope(&self, node: StableId) -> StableId {
+    fn edit_scope(&self, node: StableId) -> Option<StableId> {
         let mut current = SceneKey::node(node);
         while let Some(parent) = self.source.source.parent(current) {
             if parent.id() == self.root {
-                return current.id();
+                return Some(current.id());
             }
             current = parent;
         }
-        node
+        // The view root is empty canvas, not a draggable card.
+        None
     }
 
     fn hit(&self, view: Vec2) -> Result<CanvasHit, String> {
@@ -921,12 +927,22 @@ impl Pipeline {
     /// 대상 node의 preview 입력.
     fn preview_for(
         &self,
+        targets: &[StableId],
         kind: GestureKind,
         transform: Transform2D,
     ) -> Result<ScenePreview, String> {
         let mut preview = ScenePreview::new();
-        for target in &self.selection {
-            let key = SceneKey::node(*target);
+        for &target in targets {
+            let key = SceneKey::node(target);
+            // A gesture may outlive its target's visibility.
+            if !self
+                .scene
+                .node_z(key)
+                .and_then(|z| self.index.node(z))
+                .is_some_and(|node| node.source() == target && node.hit().is_hit_target())
+            {
+                continue;
+            }
             let Some(node) = self.source.source.get(key) else {
                 continue;
             };
@@ -961,13 +977,19 @@ impl Pipeline {
     /// 확정 command(뗌).
     fn commit_commands(&self, outcome: &InteractionOutcome) -> Result<Vec<Command>, String> {
         let mut commands = Vec::new();
-        let kind = match outcome {
-            InteractionOutcome::Drag { transform, .. } => (GestureKind::Drag, *transform),
-            InteractionOutcome::Resize { transform, .. } => (GestureKind::Resize, *transform),
-            InteractionOutcome::Rotate { transform, .. } => (GestureKind::Rotate, *transform),
+        let (targets, kind, transform) = match outcome {
+            InteractionOutcome::Drag {
+                targets, transform, ..
+            } => (targets, GestureKind::Drag, *transform),
+            InteractionOutcome::Resize {
+                targets, transform, ..
+            } => (targets, GestureKind::Resize, *transform),
+            InteractionOutcome::Rotate {
+                targets, transform, ..
+            } => (targets, GestureKind::Rotate, *transform),
             _ => return Ok(commands),
         };
-        let preview = self.preview_for(kind.0, kind.1)?;
+        let preview = self.preview_for(targets, kind, transform)?;
         for key in preview.keys() {
             let Some(SourceKind::Frame(input)) = preview.get(key) else {
                 continue;
@@ -977,7 +999,7 @@ impl Pipeline {
                 key: frame_keys::TRANSFORM,
                 value: PropertyValue::Transform(input.node.transform),
             }));
-            if kind.0 == GestureKind::Resize {
+            if kind == GestureKind::Resize {
                 commands.extend(
                     SetProperty::frame_dimensions(key.id(), input.size)
                         .into_iter()
@@ -1109,14 +1131,20 @@ impl Pipeline {
                 let view = Vec2::new(x, y).map_err(|_| "좌표")?;
                 let target = match self.hit(view)? {
                     CanvasHit::Handle(hit) => PressTarget::Handle(hit.handle.kind),
-                    CanvasHit::Node(node) => PressTarget::Node(self.edit_scope(node.source)),
+                    CanvasHit::Node(node) => self
+                        .edit_scope(node.source)
+                        .map_or(PressTarget::Empty, PressTarget::Node),
                     CanvasHit::Empty => PressTarget::Empty,
                 };
                 let context = PressContext {
                     tool: self.tool,
                     camera: self.camera,
                     target,
-                    selection: &self.selection,
+                    selection: if self.selection_box.is_some() {
+                        &self.selection
+                    } else {
+                        &[]
+                    },
                     selection_box: self.selection_box,
                 };
                 self.controller
@@ -1138,14 +1166,19 @@ impl Pipeline {
                             kind,
                             transform,
                         }) => {
-                            preview = Some(self.preview_for(kind, transform)?);
+                            let targets = self.controller.targets();
+                            preview = Some(self.preview_for(targets, kind, transform)?);
+                            if kind == GestureKind::Drag && targets != self.selection {
+                                self.selection.clear();
+                                self.selection.extend_from_slice(targets);
+                            }
                         }
                         _ => {}
                     }
                 } else {
                     // hover: 누르지 않은 이동은 hit test로 가리킨 node를 정합니다.
                     self.hovered = match self.hit(view)? {
-                        CanvasHit::Node(node) => Some(self.edit_scope(node.source)),
+                        CanvasHit::Node(node) => self.edit_scope(node.source),
                         CanvasHit::Handle(hit) => Some(hit.handle.target),
                         CanvasHit::Empty => None,
                     };
@@ -1262,7 +1295,9 @@ impl Pipeline {
         }
         trace.mark(Stage::T3, elapsed(&self.wall)).map_err(err)?;
         // T4: scene·render graph.
-        let reselect = commit.is_some();
+        let refresh_selection = commit.is_some()
+            || preview.is_some()
+            || (outcome.is_some() && !self.scene.preview().is_empty());
         if let Some((edits, dirty)) = commit {
             let built = self
                 .scene
@@ -1286,10 +1321,8 @@ impl Pipeline {
             self.record_build(built);
             self.index.refresh(self.scene.snapshot());
         }
-        if reselect {
-            if let Some(node) = self.selection.first().copied() {
-                self.select(node)?;
-            }
+        if refresh_selection && !self.selection.is_empty() {
+            self.refresh_selection()?;
         }
         self.render()?;
         let t4 = elapsed(&self.wall);

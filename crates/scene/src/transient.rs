@@ -16,8 +16,8 @@
 use stellar_core_types::ids::StableId;
 use stellar_core_types::value::{FiniteF32, Vec2};
 
-use crate::hit_test::HitCandidate;
-use crate::narrow_phase::{hit_test_view_narrow, NarrowPhaseOptions, TextHitGeometry};
+use crate::hit_test::{HitCandidate, HitMode};
+use crate::narrow_phase::{hit_test_view_mode, NarrowPhaseOptions, TextHitGeometry};
 use crate::node::{non_negative, SceneValueError};
 use crate::spatial::SceneSpatialIndex;
 use crate::visibility::Viewport;
@@ -492,7 +492,7 @@ pub fn hit_test_canvas(
     if let Some(hit) = layer.hit(viewport, view_point) {
         return CanvasHit::Handle(hit);
     }
-    match hit_test_view_narrow(index, viewport, view_point, options, text)
+    match hit_test_view_mode(index, viewport, view_point, options, text, HitMode::Topmost)
         .hits
         .into_iter()
         .next()
