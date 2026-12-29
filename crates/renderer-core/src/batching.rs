@@ -213,7 +213,7 @@ fn joinable(
 /// pass draw 목록을 순서를 바꾸지 않고 batch로 나눕니다.
 pub fn batch_pass(pass: &PassPlan, surface: TargetInfo) -> Vec<Batch> {
     let target = target_for(pass.class, surface);
-    let mut batches: Vec<Batch> = Vec::new();
+    let mut batches: Vec<Batch> = Vec::with_capacity(pass.draws.len().min(32_768));
     for (index, draw) in pass.draws.iter().enumerate() {
         let key = batch_key(draw, pass.class, target);
         if let Some(last) = batches.last_mut() {

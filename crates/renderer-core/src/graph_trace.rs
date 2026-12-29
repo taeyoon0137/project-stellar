@@ -153,8 +153,21 @@ pub fn compile_frame_traced_with(
     clock: &dyn TraceClock,
     sink: &mut dyn TraceSink,
 ) -> Result<CompiledFrame, FrameCompileError> {
+    compile_frame_traced_with_index(compiler, input, None, surface, clock, sink)
+}
+
+/// Compile an indexed frame. When the index cannot attest to the list and
+/// snapshot, the compiler treats the list solely as a selection of z keys.
+pub fn compile_frame_traced_with_index(
+    compiler: &mut FrameCompiler,
+    input: &CompileInput<'_>,
+    index: Option<&stellar_scene::spatial::IndexedVisibility<'_>>,
+    surface: TargetInfo,
+    clock: &dyn TraceClock,
+    sink: &mut dyn TraceSink,
+) -> Result<CompiledFrame, FrameCompileError> {
     let start_nanos = clock.now_nanos();
-    let plan = compiler.compile(input)?;
+    let plan = compiler.compile_with_index(input, index)?;
     let batches = match compiler.cached_batches(&plan, surface) {
         Some(batches) => batches,
         None => {

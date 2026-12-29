@@ -255,7 +255,9 @@ impl SceneNode {
 
     /// world 좌표의 그리기 영역. world transform 적용이 오버플로하면 `None`.
     pub fn world_render_bounds(&self) -> Option<Aabb> {
-        self.local_render_bounds()
-            .transformed(&self.world_transform())
+        self.exact_leaf_bounds().or_else(|| {
+            self.local_render_bounds()
+                .transformed(&self.world_transform())
+        })
     }
 }

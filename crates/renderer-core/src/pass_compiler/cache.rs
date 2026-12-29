@@ -54,6 +54,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
+use stellar_scene::spatial::VisibleOrder;
 use stellar_scene::stack::{Opacity, SceneBlendMode};
 use stellar_scene::visibility::Viewport;
 use stellar_scene::{SceneNode, ZOrder};
@@ -258,6 +259,7 @@ struct ViewState {
     size: [u32; 2],
     view: [u32; 6],
     visible: Option<Vec<ZOrder>>,
+    order: Option<VisibleOrder>,
 }
 
 impl ViewState {
@@ -266,15 +268,17 @@ impl ViewState {
             size: viewport_size_bits(input.viewport),
             view: view_bits(input.viewport),
             visible: input.visible.map(|list| list.z_orders()),
+            order: None,
         }
     }
 
     /// `input`의 보기 상태와 같으면 참입니다(목록을 복사하지 않고 비교).
-    fn matches(&self, input: &CompileInput<'_>) -> bool {
+    fn matches(&self, input: &CompileInput<'_>, order: Option<&VisibleOrder>) -> bool {
         self.size == viewport_size_bits(input.viewport)
             && self.view == view_bits(input.viewport)
             && match (&self.visible, input.visible) {
                 (None, None) => true,
+                (Some(_), Some(_)) if order.is_some() && self.order.as_ref() == order => true,
                 (Some(z), Some(list)) => {
                     z.len() == list.items.len()
                         && z.iter().zip(&list.items).all(|(z, item)| *z == item.z)
@@ -315,6 +319,7 @@ struct LastPlan {
     surface_format: TextureFormat,
     clear: ClearColor,
     plan: Arc<FramePlan>,
+    plain_effects: bool,
     /// 이 plan의 batch(graph trace가 남김).
     batches: Option<(TargetInfo, Arc<[PassBatches]>)>,
 }
@@ -374,6 +379,8 @@ pub(crate) struct FrameWork<'c> {
     pub(crate) reuse: CompileReuse,
     /// 직전 compile의 plan(graph compile 재사용 기준).
     previous: Option<Arc<FramePlan>>,
+    pub(super) recycled: Vec<super::effects::DrawEffects>,
+    pub(super) plain_effects: bool,
     /// main target 항목 저장소(frame 사이에 다시 씀).
     scratch_items: Vec<Item>,
     /// 이번 frame에 viewport 값을 정한 draw 후보 수(새로 만난 후보와 구간에서 다시 정한 후보). 화면 밖 후보 비율
@@ -651,6 +658,14 @@ impl FrameWork<'_> {
     }
 }
 
+/// Optional background release of an evicted CPU plan. The value contains
+/// only owned scene and command data, never handles requiring backend calls.
+/// A queue that cannot accept the value should drop it immediately.
+pub trait FrameReclaimer: std::fmt::Debug + Send + Sync {
+    /// Transfer ownership without waiting for an available worker.
+    fn retire(&self, frame: Box<dyn Send>);
+}
+
 /// frame마다 바뀐 scene 부분만 다시 compile하는 compiler (ADR-0090, ADR-0156).
 ///
 /// 결과는 같은 입력의 [`compile_frame`](super::compile_frame)과 항상 같습니다. 재사용은 계산을 줄일 뿐 plan을 바꾸지
@@ -671,6 +686,9 @@ pub struct FrameCompiler {
     roots: Vec<PieceId>,
     boundaries: HashMap<usize, SubtreeBoundaries, AddrBuild>,
     last: Option<LastPlan>,
+    alternate: Option<(ViewState, LastPlan)>,
+    reclaimer: Option<Arc<dyn FrameReclaimer>>,
+    retirement: Arc<()>,
     frame: u64,
     record: bool,
     reuse: CompileReuse,
@@ -696,6 +714,22 @@ impl FrameCompiler {
         }
     }
 
+    /// Keep at most one evicted plan in the background. This is optional
+    /// and does not affect which frames can be reused.
+    pub fn set_reclaimer(&mut self, reclaimer: Arc<dyn FrameReclaimer>) {
+        self.reclaimer = Some(reclaimer);
+    }
+
+    fn retire(&self, last: LastPlan) {
+        if last.plan.draw_count() >= 1024 && Arc::strong_count(&self.retirement) == 1 {
+            if let Some(worker) = &self.reclaimer {
+                // Fields drop in order. Keep the second reference until the
+                // old snapshot, plan and batches are all released.
+                worker.retire(Box::new((last, Arc::clone(&self.retirement))));
+            }
+        }
+    }
+
     /// 다음 frame용 상태를 남기지 않는 compiler(한 번짜리 compile).
     pub(crate) fn one_shot() -> FrameCompiler {
         FrameCompiler::default()
@@ -708,12 +742,26 @@ impl FrameCompiler {
         &mut self,
         input: &CompileInput<'_>,
     ) -> Result<Arc<FramePlan>, FrameCompileError> {
+        self.compile_with_index(input, None)
+    }
+
+    /// Reuse ordered, effect-free draws if the spatial index proves they
+    /// come from exactly this snapshot. Other inputs take the regular walk.
+    pub fn compile_with_index(
+        &mut self,
+        input: &CompileInput<'_>,
+        index: Option<&stellar_scene::spatial::IndexedVisibility<'_>>,
+    ) -> Result<Arc<FramePlan>, FrameCompileError> {
         if !self.record {
             return self.compile_owned(input).map(Arc::new);
         }
         let context = FrameContext::of(input);
         let context_changed = self.context != Some(context);
-        let view_changed = !self.view.as_ref().is_some_and(|view| view.matches(input));
+        let order = index.and_then(|i| i.order_for(input.visible?));
+        let view_changed = !self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.matches(input, order.as_ref()));
         if !context_changed && !view_changed {
             if let Some(last) = self.last.as_ref().filter(|last| last.same_input(input)) {
                 self.reuse = CompileReuse {
@@ -735,16 +783,64 @@ impl FrameCompiler {
         }
         if !context_changed && !view_changed {
             if let Some(last) = &mut self.last {
-                if let Some(reuse) = last.patch(input) {
+                if let Some(reuse) = last.patch(input, order.is_some()) {
                     self.reuse = reuse;
                     return Ok(Arc::clone(&last.plan));
                 }
             }
         }
+        // A fixed camera can alternate between two immutable roots during
+        // undo. Keep only small main-pass plans. Never use a revision number
+        // as evidence of equality: require the root Arcs and visible z keys.
+        let alternate = !context_changed
+            && input.visible.is_some()
+            && self.view.as_ref().is_some_and(|view| {
+                view.size == viewport_size_bits(input.viewport)
+                    && view.view == view_bits(input.viewport)
+                    && view.visible.as_ref().is_some_and(|z| z.len() <= 65_536)
+            })
+            && self.last.as_ref().is_some_and(|last| {
+                last.plan.passes.len() <= 2
+                    && last.plan.draw_count() <= 32_768
+                    && last.roots.len() <= 4_096
+                    && !last.same_input(input)
+            });
+        let mut recycled = Vec::new();
+        if let Some((view, mut last)) = self.alternate.take() {
+            if alternate && last.same_input(input) && view.matches(input, order.as_ref()) {
+                let result = Arc::clone(&last.plan);
+                self.alternate = self.view.replace(view).zip(self.last.replace(last));
+                self.reuse = CompileReuse {
+                    reused_plan: true,
+                    view_changed,
+                    ..CompileReuse::default()
+                };
+                return Ok(result);
+            }
+            // Consecutive neutral effects depend only on the pass ID and
+            // depth. Recover them only after an undo cache miss, and only
+            // if no consumer is holding this plan.
+            if alternate && last.plain_effects {
+                if let Some(plan) = Arc::get_mut(&mut last.plan) {
+                    recycled = std::mem::take(&mut plan.draw_effects);
+                }
+            }
+            self.retire(last);
+        }
         self.frame = self.frame.wrapping_add(1);
         // 가시 후보 목록 없이 viewport가 바뀌었고 화면 밖 후보가 대부분이면 구간을 쓰지 않고 scene을 한 번 걷습니다.
         // 남은 구간은 건드리지 않으므로(세대만 지남) 다음에 viewport가 그대로인 frame이 다시 씁니다.
         let walk = !context_changed && view_changed && input.visible.is_none() && self.sparse;
+        // When a pose or the set of visible nodes changes, the index
+        // already holds every draw in order. Keep the ordinary piece
+        // cache when the edit preserves visibility and previous pieces
+        // still exist. The first move back to the base pose has none.
+        let flat = input.visible.filter(|list| {
+            index.is_some_and(|i| {
+                (i.has_translations() || (alternate && (view_changed || self.roots.is_empty())))
+                    && i.is_flat_for(input.snapshot, list)
+            })
+        });
         let mut walk_pieces = Pieces::default();
         let mut walk_boundaries = HashMap::default();
         let (pieces, boundaries) = if walk {
@@ -766,17 +862,43 @@ impl FrameCompiler {
                 full_walk: walk,
                 ..CompileReuse::default()
             },
+            recycled,
+            plain_effects: false,
             previous: self.last.as_ref().map(|last| Arc::clone(&last.plan)),
             scratch_items: std::mem::take(&mut self.scratch_items),
             resolved: 0,
         };
-        let result = compile_with(input, &mut work);
+        let result = if let Some(list) = flat {
+            // With the same camera and context, an immutable node has
+            // the same clip and class if neither frame has layer boundaries.
+            let prior = self
+                .last
+                .as_ref()
+                .filter(|last| {
+                    alternate
+                        && last.plan.effect_passes.is_empty()
+                        && matches!(last.roots.as_slice(), [root] if root.known_effect_free())
+                })
+                .and_then(|last| last.plan.passes.last())
+                .filter(|pass| pass.class == super::PassClass::Transparent)
+                .map_or(&[][..], |pass| &pass.draws[..]);
+            super::compile_visible(
+                input,
+                &mut work,
+                list,
+                prior,
+                index.and_then(|i| i.paint_indices()),
+            )
+        } else {
+            compile_with(input, &mut work)
+        };
         let FrameWork {
             reuse,
             roots,
             stored,
             scratch_items,
             resolved,
+            plain_effects,
             ..
         } = work;
         self.reuse = reuse;
@@ -801,11 +923,17 @@ impl FrameCompiler {
                         && resolved > SPARSE_RATIO.saturating_mul(plan.draw_count() as u64);
                 }
                 self.context = Some(context);
-                if view_changed {
+                if alternate {
+                    self.alternate = self.view.take().zip(self.last.take());
+                }
+                if view_changed || alternate {
                     match &mut self.view {
                         Some(view) => view.assign(input),
                         None => self.view = Some(ViewState::of(input)),
                     }
+                }
+                if let Some(view) = &mut self.view {
+                    view.order = order;
                 }
                 let plan = Arc::new(plan);
                 self.last = Some(LastPlan {
@@ -813,6 +941,7 @@ impl FrameCompiler {
                     surface_format: input.surface_format,
                     clear: input.clear,
                     plan: Arc::clone(&plan),
+                    plain_effects,
                     batches: None,
                 });
                 Ok(plan)
@@ -844,6 +973,8 @@ impl FrameCompiler {
                 view_changed: true,
                 ..CompileReuse::default()
             },
+            recycled: Vec::new(),
+            plain_effects: false,
             previous: None,
             scratch_items: Vec::new(),
             resolved: 0,
@@ -894,5 +1025,6 @@ impl FrameCompiler {
         self.roots.clear();
         self.boundaries.clear();
         self.last = None;
+        self.alternate = None;
     }
 }

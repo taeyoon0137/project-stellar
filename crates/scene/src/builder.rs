@@ -606,7 +606,7 @@ impl SceneBuilder {
         input: &NodeInput,
         previous: &SceneNode,
     ) -> Result<Arc<SceneNode>, SceneBuildError> {
-        let leaf = Arc::new(SceneNode::leaf(SceneNodeSpec {
+        let mut leaf = SceneNode::leaf(SceneNodeSpec {
             source: input.source,
             content: previous.content().clone(),
             world_transform: world_of(parent, input)?,
@@ -615,7 +615,9 @@ impl SceneBuilder {
             paint: previous.paint().clone(),
             z: self.allocate_z()?,
             hit: hit_of(parent, input),
-        }));
+        });
+        leaf.prepare_motion(input.transform);
+        let leaf = Arc::new(leaf);
         parent.nodes.push(Arc::clone(&leaf));
         Ok(leaf)
     }

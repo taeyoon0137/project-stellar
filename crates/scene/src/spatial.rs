@@ -16,10 +16,10 @@
 //! 질의 결과는 경계를 포함한 교차(닿기만 해도 포함)이고 **순서는 정하지 않습니다**. 순서가 필요한
 //! 소비자(paint 순서, topmost hit)가 정렬합니다.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::Hash;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use stellar_core_types::value::Vec2;
 
@@ -27,6 +27,23 @@ use crate::bounds::Aabb;
 use crate::node::{SceneNode, ZOrder};
 use crate::snapshot::SceneSnapshot;
 use crate::source::{FastMap, FastSet};
+use crate::visibility::{visible_candidates, DrawList, Viewport};
+
+#[derive(Debug, Clone)]
+struct VisibleRegion {
+    area: Aabb,
+    list: DrawList,
+    paint: Option<Vec<u32>>,
+    order: Arc<()>,
+}
+
+impl VisibleRegion {
+    fn overlaps_motion(&self, node: &SceneNode) -> bool {
+        node.translation().is_some_and(|(_, bounds, dx, dy)| {
+            self.area.intersects(&bounds) || self.area.intersects(&bounds.translated(dx, dy))
+        })
+    }
+}
 
 /// 공간 인덱스 갱신 오류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,6 +337,9 @@ impl<K: Copy + Eq + Hash> SpatialIndex<K> for GridIndex<K> {
     }
 }
 
+mod motion;
+use motion::MotionWindow;
+
 /// snapshot node를 world 그리기 영역([`SceneNode::world_render_bounds`])으로 색인한 scene 공간
 /// 인덱스. key는 snapshot 안에서 유일한 [`ZOrder`]입니다(XI.1.2 불변식).
 #[derive(Debug, Clone, Default)]
@@ -329,15 +349,106 @@ pub struct SceneSpatialIndex {
     unindexed: FastSet<ZOrder>,
     /// 마지막 snapshot의 가장 큰 z-order(z-order는 1부터 연속이라 node 수와 같음).
     max_z: u64,
+    region: Option<VisibleRegion>,
+    previous: Option<(Arc<SceneNode>, VisibleRegion)>,
+    motion_window: Option<MotionWindow>,
+    // Keep the grid at the base pose for these disjoint z ranges. Most
+    // queries touch no moved range, including edits outside the viewport.
+    moved: BTreeMap<ZOrder, Arc<SceneNode>>,
+    flat_grid: OnceLock<GridIndex<ZOrder>>,
+}
+
+/// Equality proves that two indexed lists have the same ordered z keys.
+/// It says nothing about node identities, positions or clip bounds.
+#[derive(Clone, Debug)]
+pub struct VisibleOrder(Arc<()>);
+
+impl PartialEq for VisibleOrder {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for VisibleOrder {}
+
+/// A read-only view of a draw list and the root it was culled from.
+/// Arbitrary draw lists carry only z selections. This borrow can also
+/// establish that the item nodes themselves belong to a given snapshot.
+#[derive(Debug)]
+pub struct IndexedVisibility<'a> {
+    list: &'a DrawList,
+    order: &'a Arc<()>,
+    flat_root: Option<Arc<SceneNode>>,
+    moving: bool,
+    paint: Option<&'a [u32]>,
+}
+
+impl<'a> IndexedVisibility<'a> {
+    /// The exact culling result, in paint order.
+    pub fn list(&self) -> &'a DrawList {
+        self.list
+    }
+
+    /// The order proof is valid only for this borrow's actual list.
+    pub fn order_for(&self, list: &DrawList) -> Option<VisibleOrder> {
+        std::ptr::eq(list, self.list).then(|| VisibleOrder(Arc::clone(self.order)))
+    }
+
+    /// Indices of items with paint of their own, when already known during culling.
+    pub fn paint_indices(&self) -> Option<&[u32]> {
+        self.paint
+    }
+
+    /// A projected root or subtree requires resolving its visible pose.
+    pub fn has_translations(&self) -> bool {
+        self.moving
+    }
+
+    /// A single immutable root covers all candidates. Neither a revision
+    /// number nor matching z values alone proves the identity of its nodes.
+    pub fn is_flat_for(&self, snapshot: &SceneSnapshot, list: &DrawList) -> bool {
+        std::ptr::eq(list, self.list)
+            && snapshot.root_count() == 1
+            && self.flat_root.as_ref().is_some_and(|root| {
+                snapshot
+                    .roots()
+                    .next()
+                    .is_some_and(|node| Arc::ptr_eq(root, node))
+            })
+    }
 }
 
 impl SceneSpatialIndex {
+    /// Use this when the renderer can consume the ordered nodes directly.
+    /// The borrow prevents refreshing the index while a frame is compiled.
+    pub fn indexed_visibility(&mut self, viewport: &Viewport) -> IndexedVisibility<'_> {
+        let flat_root = self
+            .node(ZOrder(1))
+            .filter(|node| node.last_z().0 == self.max_z && node.known_effect_free())
+            .cloned();
+        self.visible_candidates(viewport);
+        let region = self.region.as_ref().expect("prepared view");
+        IndexedVisibility {
+            moving: !self.moved.is_empty(),
+            paint: region.paint.as_deref(),
+            list: &region.list,
+            order: &region.order,
+            flat_root,
+        }
+    }
+
     /// snapshot의 모든 node를 색인합니다. world bounds가 비유한(transform 오버플로)인 node는
     /// 그릴 수 없으므로 색인하지 않고 [`SceneSpatialIndex::unindexed_count`]로 셉니다.
     pub fn build(snapshot: &SceneSnapshot) -> SceneSpatialIndex {
         let mut out = SceneSpatialIndex::default();
         let mut stack: Vec<&Arc<SceneNode>> = snapshot.roots().collect();
         while let Some(node) = stack.pop() {
+            let node = if let Some((base, ..)) = node.translation() {
+                out.moved.insert(node.z(), Arc::clone(node));
+                base
+            } else {
+                node
+            };
             out.max_z = out.max_z.max(node.last_z().0);
             stack.extend(node.children());
             match node.world_render_bounds() {
@@ -355,6 +466,37 @@ impl SceneSpatialIndex {
         out
     }
 
+    // A single previous view for reversible moves. Root identity includes
+    // every descendant, clip, visibility flag and z key. The view itself
+    // still has to cover the requested viewport before it can be reused.
+    fn previous_view(&mut self, snapshot: &SceneSnapshot) -> Option<VisibleRegion> {
+        let previous = self.previous.take();
+        if snapshot.root_count() != 1 || self.max_z > 262_144 {
+            return None;
+        }
+        let root = snapshot.roots().next()?;
+        let restore = previous
+            .filter(|(old, _)| Arc::ptr_eq(old, root))
+            .map(|(_, view)| view);
+        if restore.is_some()
+            || (self.moved.len() == 1
+                && self.moved.values().any(|group| {
+                    self.region
+                        .as_ref()
+                        .is_some_and(|view| view.overlaps_motion(group))
+                }))
+        {
+            if let Some(current) = self
+                .node(ZOrder(1))
+                .filter(|node| node.last_z().0 == self.max_z && !Arc::ptr_eq(node, root))
+                .cloned()
+            {
+                self.previous = self.region.take().map(|view| (current, view));
+            }
+        }
+        restore
+    }
+
     /// 새 snapshot으로 인덱스를 갱신합니다(XI.2.5 증분 build의 하류, ADR-0084 결정 3).
     ///
     /// 같은 z-order에 같은 `Arc`가 있는 subtree는 내려가지 않습니다(증분 build가 공유한 subtree). 바뀐 node의 자식은
@@ -362,20 +504,48 @@ impl SceneSpatialIndex {
     /// 자식은 같은 `Arc`, ADR-0155 결정 5). 나머지 node는 bounds를 다시 넣고, 새 snapshot에 없는 z-order는 지웁니다.
     /// 결과는 [`SceneSpatialIndex::build`]와 같습니다. 갱신한 node 수를 돌려줍니다.
     pub fn refresh(&mut self, snapshot: &SceneSnapshot) -> usize {
+        let previous = self.previous_view(snapshot);
+        self.region = previous;
+        self.flat_grid.take();
         let mut touched = 0usize;
         let mut seen_max = 0u64;
         let mut stack: Vec<&Arc<SceneNode>> = snapshot.roots().collect();
         while let Some(node) = stack.pop() {
             let z = node.z();
             seen_max = seen_max.max(node.last_z().0);
-            match self.nodes.get(&z) {
-                Some(old) if Arc::ptr_eq(old, node) => continue,
+            let old = self.nodes.get(&z);
+            if let Some((base, ..)) = node.translation() {
+                if old.is_some_and(|old| Arc::ptr_eq(old, base)) {
+                    if !self
+                        .moved
+                        .get(&z)
+                        .is_some_and(|previous| Arc::ptr_eq(previous, node))
+                    {
+                        self.moved.insert(z, Arc::clone(node));
+                        touched += 1;
+                    }
+                    continue;
+                }
+            }
+            let was_moved = self.moved.remove(&z).is_some();
+            match old {
+                Some(old) if Arc::ptr_eq(old, node) => {
+                    touched += usize::from(was_moved);
+                    continue;
+                }
                 Some(old) => node
                     .child_list()
                     .for_each_unshared(old.child_list(), |child| stack.push(child)),
                 None => stack.extend(node.children()),
             }
             touched += 1;
+            if self
+                .motion_window
+                .as_mut()
+                .is_some_and(|view| !view.refresh(old, node))
+            {
+                self.motion_window = None;
+            }
             let had = self.nodes.remove(&z).is_some();
             self.unindexed.remove(&z);
             match node.world_render_bounds() {
@@ -401,6 +571,7 @@ impl SceneSpatialIndex {
         if seen_max >= previous_max {
             return touched;
         }
+        self.motion_window = None;
         let stale: Vec<ZOrder> = self
             .nodes
             .keys()
@@ -409,6 +580,7 @@ impl SceneSpatialIndex {
             .filter(|z| z.0 > seen_max)
             .collect();
         for z in stale {
+            self.moved.remove(&z);
             self.nodes.remove(&z);
             self.index.remove(z);
             self.unindexed.remove(&z);
@@ -417,14 +589,102 @@ impl SceneSpatialIndex {
         touched
     }
 
-    /// 아래 공간 인덱스.
-    pub const fn index(&self) -> &GridIndex<ZOrder> {
-        &self.index
+    /// The complete world-space grid. Prefer the direct queries below
+    /// to avoid flattening a moved group.
+    pub fn index(&self) -> &GridIndex<ZOrder> {
+        if self.moved.is_empty() {
+            return &self.index;
+        }
+        self.flat_grid.get_or_init(|| {
+            let mut grid = self.index.clone();
+            for group in self.moved.values() {
+                for key in group.z().0..=group.last_z().0 {
+                    let z = ZOrder(key);
+                    if let Some(bounds) = self.bounds_of(z) {
+                        let _ = grid.update(z, bounds);
+                    }
+                }
+            }
+            grid
+        })
+    }
+
+    fn group(&self, z: ZOrder) -> Option<&Arc<SceneNode>> {
+        let (first, group) = self.moved.first_key_value()?;
+        if z < *first {
+            return None;
+        }
+        if self.moved.len() == 1 {
+            return (z <= group.last_z()).then_some(group);
+        }
+        let (_, node) = self.moved.range(..=z).next_back()?;
+        (z <= node.last_z()).then_some(node)
+    }
+
+    /// The current world render bounds of an indexed node.
+    pub fn bounds_of(&self, z: ZOrder) -> Option<Aabb> {
+        let bounds = self.index.bounds_of(z)?;
+        match self.group(z).and_then(|group| group.translation()) {
+            Some((_, _, dx, dy)) => Some(bounds.translated(dx, dy)),
+            None => Some(bounds),
+        }
+    }
+
+    /// Return a borrowed draw list, including the previous position when
+    /// undo restores its exact immutable root and view.
+    pub fn visible_candidates(&mut self, viewport: &Viewport) -> &DrawList {
+        let area = viewport.world_bounds();
+        if !self.region.as_ref().is_some_and(|v| v.area == area) {
+            let (list, paint) = match self.motion_list(area) {
+                Some((list, paint)) => (list, Some(paint)),
+                None => (visible_candidates(self, viewport), None),
+            };
+            self.region = Some(VisibleRegion {
+                area,
+                order: Arc::new(()),
+                list,
+                paint,
+            });
+        }
+        &self.region.as_ref().expect("prepared view").list
+    }
+
+    fn motion_list(&mut self, area: Aabb) -> Option<(DrawList, Vec<u32>)> {
+        let mut window = self.motion_window.take();
+        let list = MotionWindow::draw(&mut window, self, area)?;
+        self.motion_window = window;
+        Some(list)
+    }
+
+    // An inherited clip stays fixed while the whole branch moves. A
+    // rejected group still contributes to hidden/clipped counts, but its
+    // projected nodes need not be materialized for a visibility query.
+    pub(crate) fn clipped_motion(&self, area: &Aabb) -> Option<std::ops::RangeInclusive<ZOrder>> {
+        use crate::visibility::{clip_world_bounds, ClipBounds};
+        if self.moved.len() != 1 {
+            return None;
+        }
+        let group = self.moved.values().next()?;
+        match clip_world_bounds(group.clip()) {
+            ClipBounds::Unclipped => None,
+            ClipBounds::Bounded(bounds) if bounds.intersects(area) => None,
+            _ => Some(group.z()..=group.last_z()),
+        }
+    }
+
+    pub(crate) fn base_node(&self, z: ZOrder) -> Option<&Arc<SceneNode>> {
+        self.nodes.get(&z)
     }
 
     /// z-order key의 node.
     pub fn node(&self, z: ZOrder) -> Option<&Arc<SceneNode>> {
-        self.nodes.get(&z)
+        let Some(mut node) = self.group(z) else {
+            return self.nodes.get(&z);
+        };
+        while node.z() != z {
+            node = node.child_covering(z)?;
+        }
+        Some(node)
     }
 
     /// 색인한 node 수.
@@ -444,11 +704,47 @@ impl SceneSpatialIndex {
 
     /// `area`와 교차하는 node의 z-order를 `out`에 덧붙입니다(순서 미정).
     pub fn query_rect(&self, area: &Aabb, out: &mut Vec<ZOrder>) {
+        let start = out.len();
         self.index.query_rect(area, out);
+        // Remove stale base hits in one pass even after multiple sibling
+        // groups have moved. Never inspect the caller's existing output.
+        if self.moved.values().any(|group| {
+            group
+                .translation()
+                .is_some_and(|(_, bounds, ..)| bounds.intersects(area))
+        }) {
+            for i in (start..out.len()).rev() {
+                if self.group(out[i]).is_some() {
+                    out.swap_remove(i);
+                }
+            }
+        }
+        for group in self.moved.values() {
+            let Some((_, bounds, dx, dy)) = group.translation() else {
+                continue;
+            };
+            let range = group.z()..=group.last_z();
+            if let Some(overlap) = bounds.translated(dx, dy).intersection(area) {
+                let projected = out.len();
+                self.index.query_rect(&overlap.translated(-dx, -dy), out);
+                for i in (projected..out.len()).rev() {
+                    let z = out[i];
+                    // Inverse translation can round the query edge outward.
+                    if !range.contains(&z)
+                        || !self
+                            .index
+                            .bounds_of(z)
+                            .is_some_and(|bounds| bounds.translated(dx, dy).intersects(area))
+                    {
+                        out.swap_remove(i);
+                    }
+                }
+            }
+        }
     }
 
     /// `point`를 포함하는 node의 z-order를 `out`에 덧붙입니다(순서 미정).
     pub fn query_point(&self, point: Vec2, out: &mut Vec<ZOrder>) {
-        self.index.query_point(point, out);
+        self.query_rect(&Aabb::point(point), out);
     }
 }

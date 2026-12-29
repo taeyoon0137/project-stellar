@@ -47,7 +47,11 @@ fn draw_at(plan: &FramePlan, z: ZOrder) -> Option<(usize, usize)> {
 
 impl LastPlan {
     /// The caller has matched the camera, visibility keys and compiler context.
-    pub(super) fn patch(&mut self, input: &CompileInput<'_>) -> Option<CompileReuse> {
+    pub(super) fn patch(
+        &mut self,
+        input: &CompileInput<'_>,
+        ordered: bool,
+    ) -> Option<CompileReuse> {
         let [root] = self.roots.as_mut_slice() else {
             return None;
         };
@@ -90,6 +94,19 @@ impl LastPlan {
                 || draws_content(old) != draws_content(node)
             {
                 return None;
+            }
+            if old.has_projected_children() || node.has_projected_children() {
+                // Never walk the children of a shifted container just to
+                // establish that the whole z range is absent in both views.
+                if !ordered || !old.known_effect_free() || !node.known_effect_free() {
+                    return None;
+                }
+                let items = &input.visible?.items;
+                let first = items.partition_point(|item| item.z < node.z());
+                if items.get(first).is_some_and(|item| item.z <= node.last_z()) {
+                    return None;
+                }
+                continue;
             }
             // Every changed child must correspond to the same ordered slot.
             // Shared chunks need neither a lookup nor a visit.

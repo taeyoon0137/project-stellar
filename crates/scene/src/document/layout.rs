@@ -1242,10 +1242,28 @@ impl DocumentLayout {
                         order_key,
                     })
                     .collect(),
-                None => session
-                    .node(*id)
-                    .map(|n| n.children.clone())
-                    .unwrap_or_default(),
+                None => {
+                    // A transform or paint edit may leave every layout input
+                    // unchanged. Compare the box before cloning all child keys.
+                    let Some(previous) = session.node(*id) else {
+                        return Err(LayoutError::LayoutUnavailable);
+                    };
+                    let LayoutNode {
+                        id,
+                        style,
+                        content,
+                        transform,
+                        children,
+                    } = previous;
+                    if *id == node.id
+                        && *style == node.style
+                        && *content == node.content
+                        && *transform == node.transform
+                    {
+                        continue;
+                    }
+                    children.clone()
+                }
             };
             let old = session.node(*id);
             if old != Some(&node) {
