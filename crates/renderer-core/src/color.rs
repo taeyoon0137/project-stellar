@@ -7,9 +7,8 @@
 //!
 //! - **값**: surface 색공간(협상 결과 [`OutputColorPlan::surface`])의 primaries를 쓰는 **선형광** RGB와 alpha를
 //!   곱한 **premultiplied** RGBA `f32`입니다([`WorkingColor`]).
-//! - **입력 변환**: 문서·scene 색(비연관 alpha, 인코딩 값, sRGB 또는 Display P3)은
-//!   [`OutputColorPlan::convert`](XI.10.5)로 transfer decode → D65 primaries 행렬 → gamut 판정·자르기를 거친 뒤
-//!   alpha를 곱합니다([`to_working`]). 같은 변환을 따로 구현하지 않습니다.
+//! - **Input conversion**: [`to_working`] shares transfer decoding, the D65 matrix and clipping
+//!   with [`OutputColorPlan::convert`], then premultiplies by alpha.
 //! - **이미지 texel**: decoded 이미지(straight alpha, 비선형 8-bit, XI.7.1)도 같은 경로로 working 값이 됩니다
 //!   ([`image_texel`]). 그래서 이미지와 단색 fill은 같은 색 규칙을 따릅니다.
 //! - shader는 working 값만 주고받습니다. vertex color·uniform tint·texture sampling 결과·blend 입력이 모두
@@ -102,8 +101,7 @@ impl WorkingColor {
 
 /// 문서·scene 색을 working 값으로 바꿉니다(모듈 문서 "입력 변환").
 pub fn to_working(plan: &OutputColorPlan, color: OutputColor) -> WorkingColor {
-    let surface = plan.convert(color);
-    WorkingColor::from_straight(surface.linear, surface.alpha)
+    WorkingColor::from_straight(plan.working_rgb(color), color.alpha)
 }
 
 /// decoded 이미지 texel(straight alpha, 비선형 8-bit)을 working 값으로 바꿉니다.

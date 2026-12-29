@@ -152,16 +152,51 @@ impl ShaderLibraryCache {
         let index = match bucket.iter().position(|entry| entry.source == source) {
             Some(index) => index,
             None => {
-                self.compiles += 1;
+                let result = match embedded_library(device, source) {
+                    Some(library) => Ok(library),
+                    None => {
+                        self.compiles += 1;
+                        compile_library(device, source)
+                    }
+                };
                 bucket.push(LibraryEntry {
                     source: source.to_owned(),
-                    result: compile_library(device, source),
+                    result,
                 });
                 bucket.len() - 1
             }
         };
         bucket[index].result.as_ref().map_err(Clone::clone)
     }
+}
+
+#[cfg(stellar_metallib)]
+fn embedded_library(device: &Id, source: &str) -> Option<Id> {
+    if source != BUILTIN_SOURCE {
+        return None;
+    }
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/stellar.metallib"));
+    let nil = std::ptr::null_mut::<c_void>();
+    // SAFETY: dispatch_data_create copies the static bytes with the default
+    // (null) destructor. The queue is ignored. Release the single owned
+    // reference after -newLibraryWithData:error: returns (+1 or nil).
+    unsafe {
+        let data = crate::sys::dispatch_data_create(bytes.as_ptr().cast(), bytes.len(), nil, nil);
+        if data.is_null() {
+            return None;
+        }
+        let library: RawId = device.send(
+            sel!("newLibraryWithData:error:"),
+            (data, std::ptr::null_mut::<RawId>()),
+        );
+        crate::sys::dispatch_release(data);
+        Id::from_owned(library)
+    }
+}
+
+#[cfg(not(stellar_metallib))]
+fn embedded_library(_: &Id, _: &str) -> Option<Id> {
+    None
 }
 
 /// MSL 소스를 compile합니다.
@@ -411,20 +446,17 @@ fn create_state(
             BlendState::Replace => {
                 let _: () = send(color, sel!("setBlendingEnabled:"), (false,));
             }
-            BlendState::PremultipliedOver => {
+            BlendState::PremultipliedOver | BlendState::Add => {
+                let dst = if key.blend == BlendState::Add {
+                    BLEND_ONE
+                } else {
+                    BLEND_ONE_MINUS_SOURCE_ALPHA
+                };
                 let _: () = send(color, sel!("setBlendingEnabled:"), (true,));
                 let _: () = send(color, sel!("setSourceRGBBlendFactor:"), (BLEND_ONE,));
                 let _: () = send(color, sel!("setSourceAlphaBlendFactor:"), (BLEND_ONE,));
-                let _: () = send(
-                    color,
-                    sel!("setDestinationRGBBlendFactor:"),
-                    (BLEND_ONE_MINUS_SOURCE_ALPHA,),
-                );
-                let _: () = send(
-                    color,
-                    sel!("setDestinationAlphaBlendFactor:"),
-                    (BLEND_ONE_MINUS_SOURCE_ALPHA,),
-                );
+                let _: () = send(color, sel!("setDestinationRGBBlendFactor:"), (dst,));
+                let _: () = send(color, sel!("setDestinationAlphaBlendFactor:"), (dst,));
             }
         }
         let mut error: RawId = std::ptr::null_mut();

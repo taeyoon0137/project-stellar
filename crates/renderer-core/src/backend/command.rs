@@ -17,6 +17,12 @@ pub enum ShaderProgram {
     SolidFill,
     /// texture sampling(이미지·placeholder).
     Texture,
+    /// Painter-ordered solids and images with a separate clip texture.
+    Canvas,
+    /// Device-space canvas geometry for one fixed view.
+    CanvasDevice,
+    /// Coverage IDs in independent channel pairs.
+    CanvasCoverage,
     /// glyph atlas coverage mask × 색.
     GlyphMask,
     /// offscreen layer 합성(opacity 적용, Normal blend).
@@ -38,6 +44,8 @@ pub enum BlendState {
     Replace,
     /// premultiplied source-over: `src + dst × (1 − src.a)`.
     PremultipliedOver,
+    /// Component-wise sum, including alpha. Used for independent clip channels.
+    Add,
 }
 
 /// depth test·write 상태.

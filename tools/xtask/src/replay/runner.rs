@@ -11,7 +11,7 @@
 //! | T4 | scene 갱신(preview 주입 또는 확정 반영), 바뀐 scene의 공간 인덱스 갱신, viewport 가시 후보(culling), render graph compile·batching |
 //! | T5 | core에는 GPU 제출이 없어 T4와 같습니다 |
 //!
-//! render graph는 공간 인덱스로 고른 가시 후보([`visible_candidates`])만 그립니다(ADR-0158). 그래서 화면 밖 node는
+//! render graph는 공간 인덱스로 고른 가시 후보([`SceneSpatialIndex::visible_candidates`])만 그립니다(ADR-0158). 그래서 화면 밖 node는
 //! draw에 들지 않고, 가시 후보 계산 비용이 T4에 들어갑니다. 지금 앱의 그리기 경로는 culling을 하지 않으므로
 //! (`visible: None`) 이 몫은 앱이 지금 내는 비용이 아닙니다. culling을 넣기 전 build의 결과와 섞어 비교하지 말고, 진단
 //! 줄의 가시 후보 계산 p99로 따로 봅니다.

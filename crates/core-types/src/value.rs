@@ -37,6 +37,7 @@ impl FiniteF32 {
     pub const ONE: FiniteF32 = FiniteF32(1.0);
 
     /// 유한 값이면 `FiniteF32`를, 아니면 오류를 반환합니다. `-0.0`은 `0.0`으로 정규화합니다.
+    #[inline]
     pub fn new(value: f32) -> Result<FiniteF32, NonFiniteError> {
         if !value.is_finite() {
             return Err(NonFiniteError);
@@ -211,6 +212,7 @@ impl Vec2 {
     };
 
     /// finite 성분으로 벡터를 만듭니다.
+    #[inline]
     pub fn new(x: f32, y: f32) -> Result<Vec2, NonFiniteError> {
         Ok(Vec2 {
             x: FiniteF32::new(x)?,
@@ -362,12 +364,14 @@ pub struct Transform2D {
 
 impl Transform2D {
     /// 항등 변환.
+    #[inline]
     pub fn identity() -> Transform2D {
         Transform2D::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).expect("identity는 finite")
     }
 
     /// finite 성분으로 변환을 만듭니다.
     #[allow(clippy::too_many_arguments)]
+    #[inline]
     pub fn new(
         a: f32,
         b: f32,
@@ -404,6 +408,7 @@ impl Transform2D {
     }
 
     /// 점을 변환합니다.
+    #[inline]
     pub fn apply(&self, point: Vec2) -> Result<Vec2, NonFiniteError> {
         let x = self.a.get() * point.x() + self.c.get() * point.y() + self.tx.get();
         let y = self.b.get() * point.x() + self.d.get() * point.y() + self.ty.get();
@@ -429,6 +434,7 @@ impl Transform2D {
 
     /// 합성: `self`를 먼저 적용한 뒤 `next`를 적용하는 변환(`next ∘ self`).
     /// 결과가 비유한이면(오버플로) 오류입니다.
+    #[inline]
     pub fn then(&self, next: &Transform2D) -> Result<Transform2D, NonFiniteError> {
         let (sa, sb, sc, sd, stx, sty) = self.components();
         let (na, nb, nc, nd, ntx, nty) = next.components();

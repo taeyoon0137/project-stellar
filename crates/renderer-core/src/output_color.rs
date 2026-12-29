@@ -197,6 +197,12 @@ fn in_unit_range(values: &[f32; 3]) -> bool {
         .all(|c| (-GAMUT_EPSILON..=1.0 + GAMUT_EPSILON).contains(c))
 }
 
+struct LinearRgb {
+    source: [f32; 3],
+    surface: [f32; 3],
+    clipped: [f32; 3],
+}
+
 impl OutputColorPlan {
     /// SDR 요청 색공간과 device capability로 surface 색공간을 정합니다.
     pub fn negotiate(requested: ColorSpace, caps: &DeviceCapabilities) -> OutputColorPlan {
@@ -272,13 +278,31 @@ impl OutputColorPlan {
         warnings
     }
 
+    fn linear_rgb(&self, color: OutputColor) -> LinearRgb {
+        let source = color.rgb.map(|c| color.space.decode_channel(c));
+        let surface = to_space(source, color.space, self.surface);
+        LinearRgb {
+            source,
+            surface,
+            clipped: surface.map(|c| c.clamp(0.0, 1.0)),
+        }
+    }
+
+    // Painting consumes only linear light. Defer transfer encoding and
+    // gamut diagnostics to callers requesting a full surface color.
+    pub(crate) fn working_rgb(&self, color: OutputColor) -> [f32; 3] {
+        self.linear_rgb(color).clipped
+    }
+
     /// 색을 surface 색공간으로 변환합니다(모듈 문서 변환식).
     pub fn convert(&self, color: OutputColor) -> SurfaceColor {
-        let source = color.space;
-        let linear = color.rgb.map(|c| source.decode_channel(c));
-        let converted = to_space(linear, source, self.surface);
+        let LinearRgb {
+            source: linear,
+            surface: converted,
+            clipped,
+        } = self.linear_rgb(color);
         // 확장 값: 가장 넓은 지원 SDR gamut(Display P3)에서도 범위 밖(XI.10.6).
-        let extended = !in_unit_range(&to_space(linear, source, ColorSpace::DisplayP3));
+        let extended = !in_unit_range(&to_space(linear, color.space, ColorSpace::DisplayP3));
         let gamut = if extended {
             GamutStatus::ExtendedRange
         } else if in_unit_range(&converted) {
@@ -286,7 +310,6 @@ impl OutputColorPlan {
         } else {
             GamutStatus::Clipped
         };
-        let clipped = converted.map(|c| c.clamp(0.0, 1.0));
         SurfaceColor {
             linear: clipped,
             unclamped_linear: converted,

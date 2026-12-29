@@ -26,7 +26,9 @@
 //!   tint입니다.
 //! - 정점·uniform byte 배치는 [`super::abi`]입니다.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::backend::{
     BackendError, BlendState, BufferDesc, BufferHandle, BufferUsage, DepthMode, DrawCommand,
@@ -45,11 +47,11 @@ use crate::render_graph::{
 
 use super::abi::{
     blur_uniforms, draw_uniforms, push_solid_vertex, push_textured_vertex, DEFAULT_DEPTH,
-    DRAW_UNIFORMS_SIZE, MODE_MASKED, MODE_PLAIN, UNIFORM_ALIGNMENT,
+    DRAW_UNIFORMS_SIZE, MODE_LAYER_SAMPLE, MODE_MASKED, MODE_PLAIN, UNIFORM_ALIGNMENT,
 };
 use super::fixture::{
-    ClipSpec, Coverage, CoverageShape, FillOp, Fixture, FixtureError, GlyphOp, ImageOp, LayerOp,
-    Mesh, Op, Paint, ShadowSource, IMAGE_TEXTURE_FORMAT,
+    ClipSpec, Coverage, CoverageShape, FillOp, Fixture, FixtureError, GlyphOp, ImageData, ImageOp,
+    LayerOp, Mesh, Op, Paint, ShadowSource, IMAGE_TEXTURE_FORMAT,
 };
 use super::gradient::{GradientRamp, RAMP_WIDTH};
 use super::window::{plan_layer, EffectSpace, Window};
@@ -217,7 +219,10 @@ pub(crate) struct Recorder {
     pub(crate) solid: Vec<u8>,
     pub(crate) textured: Vec<u8>,
     pub(crate) uniforms: Vec<u8>,
+    white: [Option<(u64, u32)>; 2],
     pub(crate) uploads: Vec<Upload>,
+    // Keep one strong reference until recording finishes so an address cannot be reused.
+    images: HashMap<*const ImageData, (Arc<ImageData>, usize)>,
     /// ops 공간(효과 window 계획, ADR-0136).
     pub(crate) space: EffectSpace,
     pub(crate) builder: RenderGraphBuilder,
@@ -265,7 +270,9 @@ impl Recorder {
             solid: Vec::new(),
             textured: Vec::new(),
             uniforms: Vec::new(),
+            white: [None; 2],
             uploads: Vec::new(),
+            images: HashMap::new(),
             space,
             builder: RenderGraphBuilder::new(),
             records: Vec::new(),
@@ -285,12 +292,32 @@ impl Recorder {
 
     /// 기본 tint uniform.
     pub(crate) fn tint(&mut self, tint: [f32; 4]) -> (u64, u32) {
-        self.uniform(draw_uniforms(tint, DEFAULT_DEPTH, MODE_PLAIN, [0.0; 2]))
+        self.draw_tint(tint, false)
+    }
+
+    fn draw_tint(&mut self, tint: [f32; 4], isolated: bool) -> (u64, u32) {
+        let index = usize::from(isolated);
+        if tint == [1.0; 4] {
+            if let Some(block) = self.white[index] {
+                return block;
+            }
+        }
+        let mode = if isolated {
+            MODE_LAYER_SAMPLE
+        } else {
+            MODE_PLAIN
+        };
+        let block = self.uniform(draw_uniforms(tint, DEFAULT_DEPTH, mode, [0.0; 2]));
+        if tint == [1.0; 4] {
+            self.white[index] = Some(block);
+        }
+        block
     }
 
     /// 단색 정점 삼각형 목록을 덧붙이고 (첫 정점, 수)를 돌려줍니다.
     pub(crate) fn solid_vertices(&mut self, positions: &[[f32; 2]], color: [f32; 4]) -> (u32, u32) {
         let first = (self.solid.len() / 24) as u32;
+        self.solid.reserve(positions.len() * 24);
         for p in positions {
             push_solid_vertex(&mut self.solid, *p, color);
         }
@@ -348,13 +375,117 @@ impl Recorder {
     ) -> Result<(), LowerError> {
         for op in ops {
             match op {
-                Op::Fill(fill) => self.record_fill(pass, fill)?,
-                Op::Image(image) => self.record_image(pass, image),
+                Op::Fill(fill) => self.record_fill(pass, fill, None)?,
+                Op::Image(image) => self.record_image(pass, image, None),
                 Op::Glyphs(glyph) => self.record_glyph(pass, glyph),
                 Op::Layer(layer) => self.record_layer(pass, layer)?,
             }
         }
         Ok(())
+    }
+
+    // A single disjoint draw on a transparent layer has no internal blending.
+    // Its only observable intermediate operation is rounding to RGBA16Float.
+    // Keep the same pixel grid, scissor and stencil, and skip both full-size
+    // attachments for the common nested stencil + scissor case.
+    fn direct_clip(
+        &mut self,
+        pass: &mut PassRecord,
+        mut layer: &LayerOp,
+    ) -> Result<bool, LowerError> {
+        let mut stencils = Vec::new();
+        let mut scissor = None;
+        let op = loop {
+            if layer.blend != SceneBlendMode::Normal
+                || layer.opacity != 1.0
+                || !layer.shadows.is_empty()
+                || layer.blur != 0.0
+                || !layer.mask.is_empty()
+            {
+                return Ok(false);
+            }
+            match &layer.clip {
+                Some(ClipSpec::Stencil(mesh)) if stencils.len() < usize::from(u8::MAX) => {
+                    if mesh.positions.is_empty() {
+                        return Ok(true);
+                    }
+                    stencils.push(mesh);
+                }
+                Some(ClipSpec::Scissor {
+                    x,
+                    y,
+                    width,
+                    height,
+                }) if scissor.is_none() => {
+                    let Some([x, y, width, height]) =
+                        pass.window.map_scissor(*x, *y, *width, *height)
+                    else {
+                        return Ok(true);
+                    };
+                    scissor = Some(ScissorRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
+                }
+                _ => return Ok(false),
+            }
+            match layer.content.as_slice() {
+                [Op::Layer(child)] => layer = child,
+                [item @ (Op::Image(_)
+                | Op::Fill(FillOp {
+                    paint: Paint::Solid(_),
+                    coverage: Coverage::Disjoint,
+                    ..
+                }))] => break item,
+                [] => return Ok(true),
+                _ => return Ok(false),
+            }
+        };
+        if scissor.is_some() {
+            pass.steps.push(Step::Scissor(scissor));
+        }
+        let draws: Vec<_> = stencils
+            .into_iter()
+            .enumerate()
+            .map(|(level, mesh)| {
+                let mapped;
+                let mesh = if pass.window.x == 0 && pass.window.y == 0 && pass.window.step == 1 {
+                    mesh
+                } else {
+                    mapped = pass.window.map_mesh(mesh);
+                    &mapped
+                };
+                self.stencil_mesh(pass, mesh, StencilMode::IncrementWhereEqual, level as u8)
+            })
+            .collect();
+        let mode = if draws.is_empty() {
+            StencilMode::Disabled
+        } else {
+            pass.steps.push(Step::StencilReference(draws.len() as u8));
+            StencilMode::TestEqual
+        };
+        match op {
+            Op::Image(image) => self.record_image(pass, image, Some(mode)),
+            Op::Fill(fill) => self.record_fill(pass, fill, Some(mode))?,
+            _ => unreachable!("only a disjoint fill or image is eligible"),
+        }
+        // Draw the same triangle ranges in reverse nesting order.
+        for (level, draw) in draws.into_iter().enumerate().rev() {
+            pass.steps.push(Step::StencilReference(level as u8));
+            pass.steps.push(Step::Pipeline(key(
+                ShaderProgram::ClipStencil,
+                BlendState::Replace,
+                StencilMode::DecrementWhereEqual,
+                pass.format,
+            )));
+            pass.steps.push(draw);
+        }
+        if scissor.is_some() {
+            pass.steps.push(Step::Scissor(None));
+        }
+        Ok(true)
     }
 
     /// layer를 효과 순서(ADR-0102 결정 5)대로 offscreen pass에 그리고 부모 pass에 합성합니다. pass마다 window는
@@ -363,6 +494,9 @@ impl Recorder {
     /// 내용 pass → (shadow마다 원본 → 줄이기 → alpha blur 가로·색 blur 세로 pass) → shadow·내용 쌓기 pass → (layer blur
     /// 줄이기·가로·세로 pass → 부모 window로 되돌리기) → (mask coverage pass) → 부모에 clip·mask·opacity·blend 합성.
     fn record_layer(&mut self, parent: &mut PassRecord, layer: &LayerOp) -> Result<(), LowerError> {
+        if self.direct_clip(parent, layer)? {
+            return Ok(());
+        }
         let parent_window = parent.window;
         let Some(windows) = plan_layer(layer, &parent_window, &self.space)
             .map_err(|error| LowerError::Fixture(FixtureError::Window(error)))?
@@ -449,7 +583,7 @@ impl Recorder {
                     match knockout {
                         // 상자 shadow: 상자를 stencil 1로 표시하고 0인 곳(상자 밖)에만 그린 뒤 되돌립니다.
                         Some(mesh) => {
-                            rec.stencil_mesh(pass, mesh, StencilMode::IncrementWhereEqual);
+                            rec.stencil_mesh(pass, mesh, StencilMode::IncrementWhereEqual, 0);
                             pass.steps.push(Step::StencilReference(0));
                             rec.draw_graph_texture(
                                 pass,
@@ -458,7 +592,7 @@ impl Recorder {
                                 TextureFilter::Linear,
                                 StencilMode::TestEqual,
                             )?;
-                            rec.stencil_mesh(pass, mesh, StencilMode::DecrementWhereEqual);
+                            rec.stencil_mesh(pass, mesh, StencilMode::DecrementWhereEqual, 0);
                         }
                         None => rec.draw_graph_texture(
                             pass,
@@ -660,8 +794,14 @@ impl Recorder {
         Ok(())
     }
 
-    /// mesh를 stencil에 그립니다(`ClipStencil`, reference 0). pass에 stencil attachment를 붙입니다.
-    fn stencil_mesh(&mut self, pass: &mut PassRecord, mesh: &Mesh, mode: StencilMode) {
+    /// Return the draw so a clip can restore the same stencil samples without a second vertex copy.
+    fn stencil_mesh(
+        &mut self,
+        pass: &mut PassRecord,
+        mesh: &Mesh,
+        mode: StencilMode,
+        reference: u8,
+    ) -> Step {
         pass.stencil = true;
         let (first, count) = self.solid_vertices(&mesh.positions, [0.0; 4]);
         let (uniform_offset, uniform_size) = self.tint([1.0; 4]);
@@ -671,14 +811,16 @@ impl Recorder {
             mode,
             pass.format,
         )));
-        pass.steps.push(Step::StencilReference(0));
-        pass.steps.push(Step::Draw {
+        pass.steps.push(Step::StencilReference(reference));
+        let draw = Step::Draw {
             stream: Stream::Solid,
             first,
             count,
             uniform_offset,
             uniform_size,
-        });
+        };
+        pass.steps.push(draw);
+        draw
     }
 
     /// 상자 shadow 원본: mesh를 불투명 흰색으로 칠한 `window` layer(ADR-0130 결정 1).
@@ -901,13 +1043,24 @@ impl Recorder {
         Ok(())
     }
 
-    fn record_fill(&mut self, pass: &mut PassRecord, fill: &FillOp) -> Result<(), LowerError> {
+    fn record_fill(
+        &mut self,
+        pass: &mut PassRecord,
+        fill: &FillOp,
+        clip: Option<StencilMode>,
+    ) -> Result<(), LowerError> {
         if fill.mesh.positions.is_empty() {
             return Ok(());
         }
         let window = pass.window;
-        let mesh = window.map_mesh(&fill.mesh);
-        let (uniform_offset, uniform_size) = self.tint([1.0; 4]);
+        let mapped;
+        let mesh = if window.x == 0 && window.y == 0 && window.step == 1 {
+            &fill.mesh
+        } else {
+            mapped = window.map_mesh(&fill.mesh);
+            &mapped
+        };
+        let (uniform_offset, uniform_size) = self.draw_tint([1.0; 4], clip.is_some());
         let solid_draw = |first, count| Step::Draw {
             stream: Stream::Solid,
             first,
@@ -973,7 +1126,7 @@ impl Recorder {
             }
         };
         let stencil = match fill.coverage {
-            Coverage::Disjoint => StencilMode::Disabled,
+            Coverage::Disjoint => clip.unwrap_or(StencilMode::Disabled),
             Coverage::Union => StencilMode::IncrementWhereEqual,
         };
         pass.steps.push(Step::Pipeline(key(
@@ -1009,20 +1162,27 @@ impl Recorder {
         (first, vertices.len() as u32)
     }
 
-    fn record_image(&mut self, pass: &mut PassRecord, image: &ImageOp) {
+    fn record_image(&mut self, pass: &mut PassRecord, image: &ImageOp, clip: Option<StencilMode>) {
         let data = &image.image;
-        let upload = self.upload(
-            data.width,
-            data.height,
-            IMAGE_TEXTURE_FORMAT,
-            data.texture_bytes(&self.plan),
-        );
+        let ptr = Arc::as_ptr(data);
+        let upload = if let Some((_, index)) = self.images.get(&ptr) {
+            *index
+        } else {
+            let index = self.upload(
+                data.width,
+                data.height,
+                IMAGE_TEXTURE_FORMAT,
+                data.texture_bytes(&self.plan),
+            );
+            self.images.insert(ptr, (Arc::clone(data), index));
+            index
+        };
         let (first, count) = self.textured_quad(pass.window.map_rect(image.rect), image.uv);
-        let (uniform_offset, uniform_size) = self.tint([image.opacity; 4]);
+        let (uniform_offset, uniform_size) = self.draw_tint([image.opacity; 4], clip.is_some());
         pass.steps.push(Step::Pipeline(key(
             ShaderProgram::Texture,
             BlendState::PremultipliedOver,
-            StencilMode::Disabled,
+            clip.unwrap_or(StencilMode::Disabled),
             pass.format,
         )));
         pass.steps.push(Step::Texture {
@@ -1185,8 +1345,11 @@ pub fn lower_ops<B: RendererBackend + ?Sized>(
     finish(
         backend,
         (target_desc.width, target_desc.height, target_desc.format),
-        recorder,
+        &recorder,
         graph,
+        &[&recorder.solid],
+        &[&recorder.textured],
+        [0; 2],
     )
 }
 
@@ -1194,38 +1357,42 @@ pub fn lower_ops<B: RendererBackend + ?Sized>(
 pub(crate) fn finish<B: RendererBackend + ?Sized>(
     backend: &mut B,
     (target_width, target_height, target_format): (u32, u32, TextureFormat),
-    recorder: Recorder,
+    recorder: &Recorder,
     graph: CompiledRenderGraph,
+    solid_parts: &[&[u8]],
+    textured_parts: &[&[u8]],
+    capacity: [usize; 2],
 ) -> Result<LoweredFrame, LowerError> {
     let records = &recorder.records;
     let mut buffers = Vec::new();
     let mut textures = Vec::new();
     let result =
         (|| -> Result<(CompiledRenderGraph, Vec<PassCommands>, TextureHandle), LowerError> {
-            let mut make_buffer =
-                |usage, data: &[u8]| -> Result<Option<BufferHandle>, BackendError> {
-                    if data.is_empty() {
-                        return Ok(None);
-                    }
-                    let handle = backend.create_buffer(&BufferDesc {
-                        size: data.len() as u64,
-                        usage,
-                    })?;
-                    buffers.push(handle);
-                    Ok(Some(handle))
-                };
-            let solid = make_buffer(BufferUsage::Vertex, &recorder.solid)?;
-            let textured = make_buffer(BufferUsage::Vertex, &recorder.textured)?;
-            let uniforms = make_buffer(BufferUsage::Uniform, &recorder.uniforms)?;
-            for (handle, data) in [
-                (solid, &recorder.solid),
-                (textured, &recorder.textured),
-                (uniforms, &recorder.uniforms),
-            ] {
-                if let Some(handle) = handle {
-                    backend.update_buffer(handle, 0, data)?;
+            // Upload worker output directly into consecutive ranges of the
+            // destination. No temporary copy of the entire stream is needed.
+            let mut make_buffer = |usage,
+                                   parts: &[&[u8]],
+                                   reserve: usize|
+             -> Result<Option<BufferHandle>, BackendError> {
+                let size = parts.iter().map(|bytes| bytes.len() as u64).sum::<u64>();
+                if size == 0 {
+                    return Ok(None);
                 }
-            }
+                let handle = backend.create_buffer(&BufferDesc {
+                    size: size.max(reserve as u64),
+                    usage,
+                })?;
+                buffers.push(handle);
+                let mut offset = 0;
+                for part in parts.iter().filter(|bytes| !bytes.is_empty()) {
+                    backend.update_buffer(handle, offset, part)?;
+                    offset += part.len() as u64;
+                }
+                Ok(Some(handle))
+            };
+            let solid = make_buffer(BufferUsage::Vertex, solid_parts, capacity[0])?;
+            let textured = make_buffer(BufferUsage::Vertex, textured_parts, capacity[1])?;
+            let uniforms = make_buffer(BufferUsage::Uniform, &[&recorder.uniforms], 0)?;
             let mut uploaded = Vec::with_capacity(recorder.uploads.len());
             for upload in &recorder.uploads {
                 let handle = backend.create_texture(&upload.desc)?;
@@ -1258,13 +1425,22 @@ pub(crate) fn finish<B: RendererBackend + ?Sized>(
             for record in records {
                 let mut commands = Vec::with_capacity(record.steps.len() * 2);
                 let mut bound: Option<Stream> = None;
+                let mut pipeline = None;
+                let mut uniform = None;
+                let mut source = None;
                 for step in &record.steps {
                     match *step {
-                        Step::Pipeline(key) => commands.push(DrawCommand::SetPipeline(key)),
+                        Step::Pipeline(key) => {
+                            if pipeline != Some(key) {
+                                commands.push(DrawCommand::SetPipeline(key));
+                                pipeline = Some(key);
+                            }
+                        }
                         Step::StencilReference(reference) => {
                             commands.push(DrawCommand::SetStencilReference(reference))
                         }
                         Step::Scissor(rect) => commands.push(DrawCommand::SetScissor(rect)),
+                        Step::Texture { slot: 0, .. } if source.replace(*step) == Some(*step) => {}
                         Step::Texture {
                             slot,
                             texture,
@@ -1293,11 +1469,15 @@ pub(crate) fn finish<B: RendererBackend + ?Sized>(
                                 commands.push(DrawCommand::SetVertexBuffer { buffer, offset: 0 });
                                 bound = Some(stream);
                             }
-                            commands.push(DrawCommand::SetUniforms {
-                                buffer: uniforms.ok_or(LowerError::Graph("uniform 없는 draw"))?,
-                                offset: uniform_offset,
-                                size: uniform_size.max(DRAW_UNIFORMS_SIZE),
-                            });
+                            if uniform != Some((uniform_offset, uniform_size)) {
+                                commands.push(DrawCommand::SetUniforms {
+                                    buffer: uniforms
+                                        .ok_or(LowerError::Graph("uniform 없는 draw"))?,
+                                    offset: uniform_offset,
+                                    size: uniform_size.max(DRAW_UNIFORMS_SIZE),
+                                });
+                                uniform = Some((uniform_offset, uniform_size));
+                            }
                             commands.push(DrawCommand::Draw {
                                 vertex_start: first,
                                 vertex_count: count,
@@ -1311,6 +1491,9 @@ pub(crate) fn finish<B: RendererBackend + ?Sized>(
                     commands,
                 });
             }
+            // Execution still follows graph.order(). Dense command tables allow
+            // a direct lookup for each pass, including nested effects.
+            passes.sort_unstable_by_key(|entry| entry.pass);
             Ok((graph, passes, target))
         })();
     match result {

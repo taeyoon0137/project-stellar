@@ -154,7 +154,7 @@ struct DrawState {
 impl DrawState {
     /// draw 직전 공통 검사. pipeline layout을 돌려줍니다.
     fn ready(&self) -> Result<ProgramLayout, BackendError> {
-        let (_, layout) = self
+        let (key, layout) = self
             .pipeline
             .ok_or(invalid("draw 전에 pipeline을 bind해야 합니다"))?;
         let uniforms = self
@@ -165,6 +165,14 @@ impl DrawState {
         }
         if layout.needs_texture && self.textures[0].is_none() {
             return Err(invalid("sampling program은 texture slot 0이 필요합니다"));
+        }
+        use stellar_renderer_core::backend::ShaderProgram;
+        if matches!(
+            key.program,
+            ShaderProgram::Canvas | ShaderProgram::CanvasDevice
+        ) && self.textures[1].is_none()
+        {
+            return Err(invalid("canvas draw requires a clip texture at slot 1"));
         }
         Ok(layout)
     }
@@ -221,7 +229,8 @@ fn vertex_capacity(
 ) -> Result<u64, BackendError> {
     let (handle, offset) = state.vertex.ok_or(invalid("vertex buffer가 없습니다"))?;
     let buffer = ctx.buffers.get(handle)?;
-    Ok(buffer.desc.size.saturating_sub(offset) / u64::from(layout.stride))
+    let records = buffer.desc.size.saturating_sub(offset) / u64::from(layout.stride);
+    Ok(records.saturating_mul(u64::from(layout.vertices_per_record)))
 }
 
 /// command 목록을 검사하고 encoder 호출로 바꿉니다.

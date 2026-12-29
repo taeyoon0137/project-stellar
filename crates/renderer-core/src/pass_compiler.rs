@@ -610,7 +610,8 @@ type ClipDecision = (ClipPlan, bool);
 struct ClipMemo {
     /// stack prefix 분석과 clip 결정·scissor 정확 여부.
     plans: ClipAnalysisMemo,
-    /// 최근 조회(최근 것이 앞). 연속한 형제는 같은 stack을, 부모와 자식은 번갈아 두 stack을 묻습니다.
+    /// Keep recent decisions in place. Siblings tend to share a stack.
+    next: usize,
     recent: [Option<(ClipMemoKey, ClipDecision)>; RECENT_CLIPS],
 }
 
@@ -639,6 +640,7 @@ impl SortedZ<'_> {
 }
 
 /// node 하나가 가시 후보 목록에 있는지 묻는 색인.
+#[derive(Debug)]
 enum ZMembership {
     /// z 값 bit 표(z는 scene 안에서 1부터 거의 연속이라 목록 크기와 비슷한 bit 수). frame마다 hash 표를 만들지
     /// 않습니다(ADR-0169).
@@ -709,6 +711,15 @@ impl<'i> VisibleZ<'i> {
 
     /// The first listed z in the inclusive range, if any.
     fn first_in(&self, first: ZOrder, last: ZOrder) -> Option<ZOrder> {
+        // Most small subtrees fit in one word of the membership table.
+        if let ZMembership::Bits(bits) = &self.set {
+            let word = first.0 / 64;
+            if word == last.0 / 64 {
+                let mask = (u64::MAX << (first.0 % 64)) & (u64::MAX >> (63 - last.0 % 64));
+                let hits = bits.get(usize::try_from(word).ok()?)? & mask;
+                return (hits != 0).then(|| ZOrder(word * 64 + u64::from(hits.trailing_zeros())));
+            }
+        }
         let len = self.sorted.len();
         let cursor = self.cursor.get().min(len);
         // `first` 이상인 첫 위치를 [low, high) 안에서 찾습니다. high는 목록 끝이거나 z가 `first` 이상인 위치입니다.
@@ -775,20 +786,8 @@ impl FrameEnv<'_> {
             return (ClipPlan::None, true);
         }
         let key: ClipMemoKey = (node.clip().storage_addr(), from_depth);
-        // 연속한 형제는 같은 stack입니다.
-        if let Some((recent, value)) = &memo.recent[0] {
+        for (recent, value) in memo.recent.iter().flatten() {
             if *recent == key {
-                return value.clone();
-            }
-        }
-        let hit = memo
-            .recent
-            .iter()
-            .position(|entry| entry.as_ref().is_some_and(|(recent, _)| *recent == key));
-        if let Some(at) = hit {
-            // 찾은 항목을 맨 앞으로 옮깁니다.
-            memo.recent[..=at].rotate_right(1);
-            if let Some((_, value)) = &memo.recent[0] {
                 return value.clone();
             }
         }
@@ -799,8 +798,8 @@ impl FrameEnv<'_> {
             (self.surface_width, self.surface_height),
             self.clip_caps,
         );
-        memo.recent.rotate_right(1);
-        memo.recent[0] = Some((key, value.clone()));
+        memo.recent[memo.next] = Some((key, value.clone()));
+        memo.next = (memo.next + 1) % RECENT_CLIPS;
         value
     }
 }
@@ -1065,6 +1064,7 @@ fn compile_with(
         let shown = node.hit().visibility == Visibility::Visible;
         let effect = shown && has_compositing_effect(node);
         if effect {
+            work.capture = None;
             cache_barriers += 1;
             if minimal && boundary_plan.decision(node.z()).is_none() {
                 let decisions = work.subtree_boundaries(node, input.viewport, &is_visible);
@@ -1109,6 +1109,11 @@ fn compile_with(
                     drawn: None,
                 };
                 work.resolved += 1;
+                if let Some(candidates) = &mut work.capture {
+                    if env.listed(node.z()) {
+                        candidates.push(node, slot.opaque_shape);
+                    }
+                }
                 if resolve_slot(&mut slot, &env, &mut memo, scope.clip_depth) {
                     scope.items.push(Item::Slot(slot));
                     scope.drawn += 1;
@@ -1386,6 +1391,7 @@ pub mod effects;
 
 /// 증분 frame compile 상태(ADR-0090, ADR-0156).
 mod cache;
+mod viewport;
 
 pub(crate) use cache::AddrBuild;
 pub use cache::{CompileReuse, FrameCompiler, FrameReclaimer};

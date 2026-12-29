@@ -16,7 +16,9 @@ pub use stellar_scene::geometry::FillRule;
 pub use stellar_scene::stack::{SceneBlendMode, StrokeCap};
 
 use crate::backend::{BackendKind, DeviceCapabilities};
-use crate::color::{encode_pixel, image_texel, ColorSpace, WorkingColor};
+use crate::color::{
+    encode_stored, image_texel, quantize_unorm8, ColorSpace, OutputEncoding, WorkingColor,
+};
 use crate::output_color::{OutputColor, OutputColorPlan};
 use crate::placeholder::{TextureFilter, TextureWrap};
 use crate::render_graph::TextureFormat;
@@ -191,19 +193,37 @@ pub struct ImageData {
 }
 
 impl ImageData {
+    pub(super) fn validate_size(&self) -> Result<(), FixtureError> {
+        if self.width == 0
+            || self.height == 0
+            || (self.width as usize).checked_mul(self.height as usize) != Some(self.texels.len())
+        {
+            return Err(FixtureError::Invalid("이미지 크기와 texel 수가 다릅니다"));
+        }
+        Ok(())
+    }
+
     /// working 값을 `Rgba8UnormSrgb` texture에 올릴 byte(transfer encode한 premultiplied 값, ADR-0102 결정 1).
     pub fn texture_bytes(&self, plan: &OutputColorPlan) -> Vec<u8> {
+        let surface = plan.surface();
         self.texels
             .iter()
-            .flat_map(|texel| {
-                encode_pixel(
-                    image_texel(plan, self.space, *texel),
-                    IMAGE_TEXTURE_FORMAT,
-                    plan.surface(),
-                )
-                .expect("color format")
+            .map(|&pixel| {
+                // Rgba8UnormSrgb stores transfer-encoded premultiplied RGB.
+                // At full opacity a matching source is already in that format.
+                match pixel[3] {
+                    0 => [0; 4],
+                    255 if self.space == surface => pixel,
+                    _ => encode_stored(
+                        image_texel(plan, self.space, pixel),
+                        OutputEncoding::TransferEncoded,
+                        surface,
+                    )
+                    .map(quantize_unorm8),
+                }
             })
-            .collect()
+            .collect::<Vec<_>>()
+            .into_flattened()
     }
 }
 
@@ -225,6 +245,16 @@ pub struct ImageOp {
     pub wrap: TextureWrap,
     /// 곱할 불투명도.
     pub opacity: f32,
+}
+
+impl ImageOp {
+    pub(super) fn validate(&self) -> Result<(), FixtureError> {
+        self.image.validate_size()?;
+        if !(0.0..=1.0).contains(&self.opacity) {
+            return Err(FixtureError::Invalid("이미지 불투명도는 [0, 1]입니다"));
+        }
+        Ok(())
+    }
 }
 
 /// glyph coverage mask(8-bit, 행 우선).
@@ -683,18 +713,7 @@ pub(crate) fn validate_ops(ops: &[Op], plan: &OutputColorPlan) -> Result<(), Fix
                         .map_err(FixtureError::Gradient)?;
                 }
             }
-            Op::Image(image) => {
-                let data = &image.image;
-                if data.width == 0
-                    || data.height == 0
-                    || data.texels.len() != (data.width * data.height) as usize
-                {
-                    return Err(FixtureError::Invalid("이미지 크기와 texel 수가 다릅니다"));
-                }
-                if !(0.0..=1.0).contains(&image.opacity) {
-                    return Err(FixtureError::Invalid("이미지 불투명도는 [0, 1]입니다"));
-                }
-            }
+            Op::Image(image) => image.validate()?,
             Op::Glyphs(glyph) => {
                 let mask = &glyph.mask;
                 if mask.width == 0

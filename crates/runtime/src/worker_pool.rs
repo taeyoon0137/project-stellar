@@ -3,7 +3,8 @@
 //! 아키텍처 §9.2의 Worker Pool(text shaping, tessellation, 이미지 디코딩, 저장 직렬화, 캐시 생성)을
 //! 위한 공통 pool을 제공합니다. job마다 **class**(무슨 작업인지)와 **priority**(얼마나 급한지)를 붙이고,
 //! pool은 priority로 실행 순서를 정합니다.
-//! 실제 작업 경로의 연결은 후속 작업입니다. XI.6.3의 tessellation은 아직 별도 pool을 사용합니다.
+//! Retained canvas tessellation uses the interactive lane. The independent
+//! mesh request queue continues to use its own pool.
 //!
 //! # class와 기본 priority
 //!
@@ -925,6 +926,14 @@ impl WorkerPool {
             discarded: count,
             panicked_workers,
         }
+    }
+}
+
+impl stellar_renderer_core::effects::pan::CanvasWorkers for WorkerPool {
+    fn schedule(&self, job: Box<dyn FnOnce() + Send>) {
+        // The renderer can run unscheduled chunks on demand. Neither a full
+        // lane nor shutdown may discard the only copy of a primitive.
+        let _ = self.try_submit(WorkerClass::Tessellation, move |_| job());
     }
 }
 
