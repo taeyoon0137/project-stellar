@@ -245,6 +245,22 @@ pub trait TextLayoutHook: Sync {
         width: Option<LayoutUnit>,
     ) -> Result<TextLineLayout, MeasureError>;
 
+    /// Measure a replacement string after applying bindings and overrides.
+    /// Hooks that already resolve their own input by node can use the default.
+    /// Hooks backed by persisted records must use `content` for this request.
+    fn measure_resolved(
+        &self,
+        request: &MeasureRequest,
+        text: &TextIntrinsic,
+        content: &str,
+    ) -> Result<IntrinsicSize, MeasureError> {
+        let _ = content;
+        request.measure_text(
+            || self.min_content_width(request.node, text),
+            |width| self.layout(request.node, text, width),
+        )
+    }
+
     /// 결과 revision(폰트 로드 등). 바뀌면 계산 간 cache를 쓰지 않습니다.
     fn revision(&self) -> u64 {
         0
@@ -264,23 +280,35 @@ impl<H: TextLayoutHook + ?Sized> ContentMeasurer for TextHookMeasurer<'_, H> {
         let MeasuredContent::Text(text) = content else {
             return content.measure(request);
         };
-        let width = match (request.available(Axis::Horizontal), request.mode) {
+        request.measure_text(
+            || self.0.min_content_width(request.node, text),
+            |width| self.0.layout(request.node, text, width),
+        )
+    }
+
+    fn revision(&self) -> u64 {
+        self.0.revision()
+    }
+}
+
+impl MeasureRequest {
+    /// Use the same line breaking constraint for persisted and resolved text.
+    pub fn measure_text(
+        &self,
+        minimum: impl FnOnce() -> Result<LayoutUnit, MeasureError>,
+        layout: impl FnOnce(Option<LayoutUnit>) -> Result<TextLineLayout, MeasureError>,
+    ) -> Result<IntrinsicSize, MeasureError> {
+        let width = match (self.available(Axis::Horizontal), self.mode) {
             (Some(width), _) => Some(width),
             (None, IntrinsicMode::MaxContent) => None,
-            (None, IntrinsicMode::MinContent) => {
-                Some(self.0.min_content_width(request.node, text)?)
-            }
+            (None, IntrinsicMode::MinContent) => Some(minimum()?),
         };
-        let lines = self.0.layout(request.node, text, width)?;
+        let lines = layout(width)?;
         Ok(IntrinsicSize {
             width: lines.width,
             height: lines.height,
             baseline: lines.first_baseline,
         })
-    }
-
-    fn revision(&self) -> u64 {
-        self.0.revision()
     }
 }
 

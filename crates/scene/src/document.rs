@@ -73,7 +73,9 @@ use stellar_document::component::final_values::{
 use stellar_document::component::instance::{
     frame_instance_transform, free_instance_size, placed_frame,
 };
-use stellar_document::component::variant_override::VariantOverrideSet;
+use stellar_document::component::variant_override::{
+    RejectedSlots, SlotProjection, VariantOverrideSet,
+};
 use stellar_document::frame::{Clipping, FramePayload};
 use stellar_document::model::DocumentModel;
 use stellar_document::modifier::{BooleanOp, ModifierKind, ModifierPayload, ModifierStack};
@@ -88,6 +90,9 @@ pub mod inputs;
 
 /// 문서 → layout 입력 → scene 배치 (ADR-0125).
 pub mod layout;
+
+mod resolved;
+use resolved::LayoutValues;
 
 /// 문서 효과 modifier → scene 합성 효과 (ADR-0116 결정 2).
 pub mod effects;
@@ -197,7 +202,9 @@ pub struct DocumentSceneSource {
     /// source에 있는 컨테이너(Frame·Fragment)를 마지막으로 변환할 때의 자식 배치 문맥([`ChildContext`]). 바뀐 컨테이너의
     /// 문맥이 이 값과 같으면 자식의 배치 규칙도 그대로이므로 자식을 다시 변환하지 않습니다(ADR-0155 결정 2).
     child_contexts: HashMap<StableId, ChildContext>,
-    /// 마지막으로 반영한 View Variant 표시 patch.
+    /// Final layout inputs retained across updates to the value index.
+    resolved: LayoutValues,
+    /// Effective Variant and binding visibility.
     variant_visible: HashMap<StableId, bool>,
     /// 마지막으로 반영한 최종 값 입력과 그 색인·지문·Variant 셈(ADR-0163 결정 4). 지문이 바뀐 node만 다시 변환합니다.
     values: ValueState,
@@ -239,6 +246,11 @@ impl DocumentSceneSource {
         self.root
     }
 
+    /// A failed Slot batch leaves every assignment on the affected instance intact.
+    pub fn rejected_slots(&self) -> &[RejectedSlots] {
+        self.values.slots.rejected()
+    }
+
     /// layout 결과.
     pub const fn layout(&self) -> &DocumentLayout {
         &self.layout
@@ -257,17 +269,20 @@ impl DocumentSceneSource {
         model: &'a DocumentModel,
         mut options: SceneSourceOptions<'a>,
     ) -> BTreeSet<StableId> {
-        let visibility = variant_visibility(options.variant);
-        let operands: HashSet<StableId> = self.operand_hosts.keys().copied().collect();
-        let mut measured = HashMap::new();
-        let inputs = LayoutInputs {
-            visibility: &visibility,
-            operands: &operands,
-            library: options.library,
-            text_measure: options.text_measure,
-        };
-        let mut texts = |id| measure_text(model, &mut options, id, &mut measured);
-        self.layout.rebuild(model, &inputs, &mut texts)
+        let values = ValueState::new(model, &options, &self.members);
+        let resolved = LayoutValues::new(model, &values);
+        let mut visibility = variant_visibility(options.variant);
+        visibility.extend(&resolved.visibility);
+        let next = resolved_layout(
+            model,
+            self.root,
+            &mut options,
+            &self.operand_hosts,
+            &visibility,
+            &resolved,
+            &mut HashMap::new(),
+        );
+        self.layout.replace(next)
     }
 
     /// source node의 world 경계(축 정렬). `preview`의 대체 입력이 있으면 그 값으로 셉니다. Fragment(ComponentInstance
@@ -332,18 +347,18 @@ impl DocumentSceneSource {
         order: &[StableId],
         mut options: SceneSourceOptions<'a>,
     ) -> Result<FlowPreview, stellar_layout::error::LayoutError> {
-        let layout = self
-            .layout
-            .reorder_preview(container, order, options.text_measure)?;
+        let layout =
+            self.layout
+                .reorder_resolved(container, order, options.text_measure, &self.resolved)?;
         let changed = self.layout.changed_boxes(&layout);
-        let visibility = variant_visibility(options.variant);
+        let visibility = &self.variant_visible;
         let mut converter = Converter::new(
             model,
             &mut options,
             &layout,
             &self.operand_hosts,
             &self.members,
-            &visibility,
+            visibility,
             &self.values,
             HashMap::new(),
         );
@@ -512,31 +527,39 @@ struct Converter<'a, 'o> {
 pub fn document_scene_source<'a>(
     model: &'a DocumentModel,
     root: StableId,
-    mut options: SceneSourceOptions<'a>,
+    options: SceneSourceOptions<'a>,
 ) -> Result<DocumentSceneSource, SourceError> {
-    let (members, operand_hosts) = tree_index(model, root);
     let visibility = variant_visibility(options.variant);
-    let operands: HashSet<StableId> = operand_hosts.keys().copied().collect();
-    let mut measured = HashMap::new();
-    let layout = {
-        let inputs = LayoutInputs {
-            visibility: &visibility,
-            operands: &operands,
-            library: options.library,
-            text_measure: options.text_measure,
-        };
-        let mut texts = |id| measure_text(model, &mut options, id, &mut measured);
-        DocumentLayout::build(model, root, &inputs, &mut texts)
-    };
     convert_with_layout(
         model,
         root,
         options,
-        layout,
-        (members, operand_hosts),
+        None,
+        tree_index(model, root),
         visibility,
-        measured,
+        HashMap::new(),
     )
+}
+
+/// Build placement and measure text from the same records used by the scene converter.
+fn resolved_layout(
+    model: &DocumentModel,
+    root: StableId,
+    options: &mut SceneSourceOptions<'_>,
+    operand_hosts: &BTreeMap<StableId, Vec<StableId>>,
+    visibility: &HashMap<StableId, bool>,
+    resolved: &LayoutValues,
+    measured: &mut HashMap<StableId, TextInput>,
+) -> DocumentLayout {
+    let operands = operand_hosts.keys().copied().collect();
+    let inputs = LayoutInputs {
+        visibility,
+        operands: &operands,
+        library: options.library,
+        text_measure: options.text_measure,
+    };
+    let mut texts = |id| measure_text(model, resolved, options, id, measured);
+    DocumentLayout::build_resolved(model, root, &inputs, &mut texts, resolved)
 }
 
 /// View root subtree를 변환할 때 반영하지 못한 최종 값의 자세한 목록(ADR-0163). [`document_scene_source`]와 같은 layout과
@@ -548,20 +571,20 @@ pub fn unapplied_values<'a>(
     mut options: SceneSourceOptions<'a>,
 ) -> Vec<UnappliedValue> {
     let (members, operand_hosts) = tree_index(model, root);
-    let visibility = variant_visibility(options.variant);
-    let operands: HashSet<StableId> = operand_hosts.keys().copied().collect();
+    let values = ValueState::new(model, &options, &members);
+    let resolved = LayoutValues::new(model, &values);
+    let mut visibility = variant_visibility(options.variant);
+    visibility.extend(&resolved.visibility);
     let mut measured = HashMap::new();
-    let layout = {
-        let inputs = LayoutInputs {
-            visibility: &visibility,
-            operands: &operands,
-            library: options.library,
-            text_measure: options.text_measure,
-        };
-        let mut texts = |id| measure_text(model, &mut options, id, &mut measured);
-        DocumentLayout::build(model, root, &inputs, &mut texts)
-    };
-    let values = ValueState::new(model, &options);
+    let layout = resolved_layout(
+        model,
+        root,
+        &mut options,
+        &operand_hosts,
+        &visibility,
+        &resolved,
+        &mut measured,
+    );
     let mut converter = Converter::new(
         model,
         &mut options,
@@ -586,14 +609,27 @@ fn convert_with_layout<'a>(
     model: &'a DocumentModel,
     root: StableId,
     mut options: SceneSourceOptions<'a>,
-    layout: DocumentLayout,
+    layout: impl Into<Option<DocumentLayout>>,
     (members, operand_hosts): (HashSet<StableId>, BTreeMap<StableId, Vec<StableId>>),
-    visibility: HashMap<StableId, bool>,
-    measured: HashMap<StableId, TextInput>,
+    mut visibility: HashMap<StableId, bool>,
+    mut measured: HashMap<StableId, TextInput>,
 ) -> Result<DocumentSceneSource, SourceError> {
     #[cfg(debug_assertions)]
     let library = options.library.cloned();
-    let values = ValueState::new(model, &options);
+    let values = ValueState::new(model, &options, &members);
+    let resolved = LayoutValues::new(model, &values);
+    visibility.extend(&resolved.visibility);
+    let layout = layout.into().unwrap_or_else(|| {
+        resolved_layout(
+            model,
+            root,
+            &mut options,
+            &operand_hosts,
+            &visibility,
+            &resolved,
+            &mut measured,
+        )
+    });
     let mut converter = Converter::new(
         model,
         &mut options,
@@ -623,6 +659,7 @@ fn convert_with_layout<'a>(
         layout_free: HashSet::new(),
         child_contexts: HashMap::new(),
         variant_visible: visibility,
+        resolved,
         values,
         layout,
         last: SceneEditStats::default(),
@@ -725,7 +762,7 @@ fn variant_visibility(variant: Option<&VariantOverrideSet>) -> HashMap<StableId,
     let mut visibility = HashMap::new();
     if let Some(variant) = variant {
         for (path, value) in variant.property_patches() {
-            if path.keys() == [node_keys::VISIBLE] {
+            if path.keys() == [node_keys::VISIBLE] && path.tail().is_none() {
                 if let TypedValue::Boolean(visible) = value {
                     visibility.insert(path.root(), *visible);
                 }
@@ -749,6 +786,7 @@ struct ValueState {
     by_node: HashMap<StableId, std::ops::Range<usize>>,
     /// Variant 구조·slot patch 수.
     structural: usize,
+    slots: SlotProjection,
     /// Binding 결과 사본(`None`이면 호출자가 평가하지 않음).
     bindings: Option<BindingValues>,
     /// Binding 결과가 없을 때 문서의 scene node binding(id, target, binding id 순).
@@ -772,20 +810,38 @@ fn value_patches(
         .into_iter()
         .flat_map(VariantOverrideSet::property_patches)
         .filter(|(path, value)| {
-            !(path.keys() == [node_keys::VISIBLE] && matches!(value, TypedValue::Boolean(_)))
+            !(path.keys() == [node_keys::VISIBLE]
+                && path.tail().is_none()
+                && matches!(value, TypedValue::Boolean(_)))
         })
 }
 
 /// Variant 구조·slot patch 수.
 fn structural_patches(variant: Option<&VariantOverrideSet>) -> usize {
-    variant.map_or(0, |variant| {
-        variant.structure_patches().count() + variant.slot_changes().count()
-    })
+    variant.map_or(0, |variant| variant.structure_patches().count())
 }
 
 impl ValueState {
     /// 입력으로 처음부터 만듭니다.
-    fn new(model: &DocumentModel, options: &SceneSourceOptions<'_>) -> ValueState {
+    fn new(
+        model: &DocumentModel,
+        options: &SceneSourceOptions<'_>,
+        members: &HashSet<StableId>,
+    ) -> ValueState {
+        let slots = SlotProjection::resolve(
+            options.variant,
+            &SceneIndex::from_model(model),
+            options.library,
+            members,
+        );
+        Self::with_slots(model, options, slots)
+    }
+
+    fn with_slots(
+        model: &DocumentModel,
+        options: &SceneSourceOptions<'_>,
+        slots: SlotProjection,
+    ) -> ValueState {
         let bindings = options.values.bindings;
         let unevaluated: Vec<(StableId, PropertyPath)> = match bindings {
             Some(_) => Vec::new(),
@@ -798,7 +854,7 @@ impl ValueState {
             value_patches(options.variant),
             bindings,
             unevaluated.iter().map(|(id, target)| (*id, target)),
-            Some(node_keys::VISIBLE),
+            None,
         );
         let marks = index.marks();
         let patches: Vec<(PropertyPath, TypedValue)> = value_patches(options.variant)
@@ -815,6 +871,7 @@ impl ValueState {
             patches,
             by_node,
             structural: structural_patches(options.variant),
+            slots,
             bindings: bindings.cloned(),
             unevaluated,
             links: options.values.links.cloned().unwrap_or_default(),
@@ -851,6 +908,17 @@ impl ValueState {
                     .eq(node_bindings(model)))
     }
 
+    /// Slot assignments do not change scalar targets. Keep the binding index
+    /// and revisit only the owners whose projections changed.
+    fn replace_slots(&mut self, slots: SlotProjection, changed: &mut Vec<StableId>) -> bool {
+        if self.slots == slots {
+            return true;
+        }
+        changed.extend(self.slots.changed_instances(&slots));
+        self.slots = slots;
+        false
+    }
+
     /// node 하나의 Variant 셈을 문서 record로 다시 합니다.
     fn recount(&mut self, model: &DocumentModel, node: StableId) {
         let count = self.by_node.get(&node).map_or(0, |range| {
@@ -872,16 +940,25 @@ impl ValueState {
         touched: impl IntoIterator<Item = StableId>,
         members: &HashSet<StableId>,
     ) -> Vec<StableId> {
+        let slots = SlotProjection::resolve(
+            options.variant,
+            &SceneIndex::from_model(model),
+            options.library,
+            members,
+        );
         if self.same_inputs(model, options) {
             for node in touched {
                 if self.by_node.contains_key(&node) {
                     self.recount(model, node);
                 }
             }
-            return Vec::new();
+            let mut changed = Vec::new();
+            self.replace_slots(slots, &mut changed);
+            return changed;
         }
-        let fresh = ValueState::new(model, options);
+        let fresh = ValueState::with_slots(model, options, slots);
         let mut changed = changed_marks(&self.marks, &fresh.marks);
+        changed.extend(self.slots.changed_instances(&fresh.slots));
         if fresh.links != self.links {
             // 연결은 인스턴스 안 정의 node 값을 바꾸므로 View의 인스턴스를 다시 변환합니다. 연결은 컴포넌트 정의와 함께
             // 드물게 바뀝니다.
@@ -896,7 +973,14 @@ impl ValueState {
     /// 적용하지 않은 View Variant patch 수: 구조·slot patch와, 표시 여부 Boolean patch 밖의 속성 patch 가운데 node에 얹지
     /// 못하는 것(ADR-0163 결정 4).
     fn unapplied_variant_patches(&self) -> usize {
-        self.unapplied_total + self.structural
+        self.unapplied_total
+            + self.structural
+            + self
+                .slots
+                .rejected()
+                .iter()
+                .map(|failure| failure.slots.len())
+                .sum::<usize>()
     }
 }
 
@@ -926,8 +1010,7 @@ fn unapplied_count(
             let Some(record) = record.as_mut() else {
                 return true;
             };
-            RegistryValues.layout_input(&record.payload, *key)
-                || !RegistryValues.write(record, *key, value)
+            !RegistryValues.write(record, *key, value)
         })
         .count()
 }
@@ -935,11 +1018,15 @@ fn unapplied_count(
 /// layout 측정용 Text 크기: Text hook을 줄바꿈 없이 부르고 결과를 다시 쓰도록 남깁니다.
 fn measure_text(
     model: &DocumentModel,
+    resolved: &LayoutValues,
     options: &mut SceneSourceOptions<'_>,
     id: StableId,
     measured: &mut HashMap<StableId, TextInput>,
 ) -> Option<Size2> {
-    let Some(NodePayload::Text(text)) = model.payload(id) else {
+    if let Some(input) = measured.get(&id) {
+        return Some(input.size);
+    }
+    let Some(NodePayload::Text(text)) = resolved.payload(model, id) else {
         return None;
     };
     let (_, locked) = model
@@ -1385,7 +1472,7 @@ impl<'a, 'o> Converter<'a, 'o> {
             return None;
         };
         let values = self.values;
-        let index = SceneIndex::from_model(self.model);
+        let index = SceneIndex::projected_model(self.model, &values.slots);
         let expansion = match InstanceExpansion::new(library, &index, id) {
             Ok(expansion) => expansion,
             Err(_) => {
@@ -2180,8 +2267,21 @@ pub fn scene_edits<'a>(
         operands_changed = before != current.operand_hosts;
     }
 
-    // 3. View Variant 표시 patch 변경(호출자가 change set에 넣지 않아도 잡습니다).
-    let visibility = variant_visibility(options.variant);
+    let touched = changed.iter().chain(&inserted).chain(&removed).copied();
+    let value_changed = current
+        .values
+        .update(model, &options, touched.clone(), &current.members);
+    // The binding index includes changes with no corresponding document edit.
+    // Revisit the stored record too when a patch becomes writable or loses its target.
+    let mut layout_changed = Vec::new();
+    for id in touched.chain(value_changed.iter().copied()) {
+        if let Some(change) = current.resolved.refresh(model, &current.values.index, id) {
+            layout_changed.push(change);
+        }
+    }
+    layout_changed.sort_unstable_by_key(|(id, _)| *id);
+    let mut visibility = variant_visibility(options.variant);
+    visibility.extend(&current.resolved.visibility);
     let mut variant_changed: Vec<StableId> = Vec::new();
     for (id, visible) in &visibility {
         if current.variant_visible.get(id) != Some(visible) {
@@ -2193,14 +2293,7 @@ pub fn scene_edits<'a>(
             variant_changed.push(*id);
         }
     }
-    // 최종 값 층(Variant 속성 patch·Binding 값·연결)이 바뀐 node도 다시 변환합니다. 입력이 같으면 바뀐 문서 node의 Variant
-    // 셈만 다시 합니다(ADR-0163 결정 4).
-    let touched = changed.iter().chain(&inserted).chain(&removed).copied();
-    variant_changed.extend(
-        current
-            .values
-            .update(model, &options, touched, &current.members),
-    );
+    variant_changed.extend(value_changed);
 
     // 4. layout 증분 갱신.
     let operands: HashSet<StableId> = current.operand_hosts.keys().copied().collect();
@@ -2214,8 +2307,12 @@ pub fn scene_edits<'a>(
             library: options.library,
             text_measure: options.text_measure,
         };
-        let mut texts = |id| measure_text(model, &mut options, id, &mut measured);
-        layout.update(model, changes, &inputs, &mut texts)
+        let delta = layout::LayoutDelta {
+            values: &current.resolved,
+            changed: &layout_changed,
+        };
+        let mut texts = |id| measure_text(model, delta.values, &mut options, id, &mut measured);
+        layout.update_resolved(model, changes, &inputs, &mut texts, delta)
     };
     let full = layout.full_rebuilds() != rebuilds;
     current.unapplied_variant_patches = current.values.unapplied_variant_patches();

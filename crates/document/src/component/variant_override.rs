@@ -29,8 +29,10 @@ use super::codec::{
 use super::definition::{ComponentLibrary, ComponentSlotId};
 use super::expansion::SceneIndex;
 use super::instance::{ComponentInstancePayload, InstancePayloadError, SlotOverride};
+use super::slot_override::{validate_record_slot_overrides, SlotOverrideError};
 use crate::css::bundle::{bundle_key_reference, BundleKeyReference};
 use crate::node_kind::NodeKind;
+use crate::records::NodePayload;
 use crate::validate::MAX_NODE_DEPTH;
 
 /// variant가 새로 만드는 node 내용(위치 제외).
@@ -85,6 +87,120 @@ pub enum SlotChange {
     Set(SlotOverride),
     /// slot override를 지워 default content로 되돌립니다.
     Reset,
+}
+
+/// Slot assignments for the current View. An instance changes atomically so content can move
+/// between its Slots without observing a missing or duplicated child in the middle.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SlotProjection {
+    pub(super) payloads: BTreeMap<StableId, NodePayload>,
+    rejected: Vec<RejectedSlots>,
+}
+
+/// Source locations for a rejected group of changes on one instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedSlots {
+    /// Target instance.
+    pub instance: StableId,
+    /// Every Slot that kept its stored assignment.
+    pub slots: Vec<ComponentSlotId>,
+    /// The first violated ownership, definition or projection rule.
+    pub reason: String,
+}
+
+impl SlotProjection {
+    /// Resolve assignments on existing instances. Structural patches are accounted for separately.
+    pub fn resolve(
+        variant: Option<&VariantOverrideSet>,
+        scene: &SceneIndex<'_>,
+        library: Option<&ComponentLibrary>,
+        members: &HashSet<StableId>,
+    ) -> Self {
+        let mut projection = Self::default();
+        let Some(variant) = variant else {
+            return projection;
+        };
+        let mut changes = variant.slot_changes().peekable();
+        while let Some((instance, slot, change)) = changes.next() {
+            let mut batch = vec![(slot, change)];
+            while let Some((_, slot, change)) = changes.next_if(|&(owner, _, _)| owner == instance)
+            {
+                batch.push((slot, change));
+            }
+            match resolve_slots(scene, library, members, instance, &batch) {
+                Ok(payload) => {
+                    projection
+                        .payloads
+                        .insert(instance, NodePayload::ComponentInstance(payload));
+                }
+                Err(reason) => projection.rejected.push(RejectedSlots {
+                    instance,
+                    slots: batch.iter().map(|(slot, _)| *slot).collect(),
+                    reason,
+                }),
+            }
+        }
+        projection
+    }
+
+    /// The instance that owns a new, removed or reordered projection must be re-expanded.
+    pub fn changed_instances<'a>(&'a self, next: &'a Self) -> impl Iterator<Item = StableId> + 'a {
+        self.payloads
+            .iter()
+            .filter_map(|(id, value)| (next.payloads.get(id) != Some(value)).then_some(*id))
+            .chain(
+                next.payloads
+                    .keys()
+                    .copied()
+                    .filter(|id| !self.payloads.contains_key(id)),
+            )
+    }
+
+    /// Instances whose Slot assignments could not be applied, in document ID order.
+    pub fn rejected(&self) -> &[RejectedSlots] {
+        &self.rejected
+    }
+}
+
+fn resolve_slots(
+    scene: &SceneIndex<'_>,
+    library: Option<&ComponentLibrary>,
+    members: &HashSet<StableId>,
+    instance: StableId,
+    changes: &[(ComponentSlotId, &SlotChange)],
+) -> Result<ComponentInstancePayload, String> {
+    if !members.contains(&instance) {
+        return Err("instance is outside the View".into());
+    }
+    let library = library.ok_or("component library unavailable")?;
+    let mut payload = scene
+        .instance_payload(instance)
+        .map_err(|error| error.to_string())?;
+    let entry = library
+        .get(payload.component())
+        .ok_or("component definition unavailable")?;
+    for &(slot, change) in changes {
+        if entry.slot(slot).is_none() {
+            return Err(SlotOverrideError::UnknownSlot { instance, slot }.to_string());
+        }
+        match change {
+            SlotChange::Set(content) => {
+                payload.set_slot_override(slot, content.clone());
+            }
+            SlotChange::Reset => {
+                payload.remove_slot_override(slot);
+            }
+        }
+    }
+    validate_record_slot_overrides(
+        library,
+        &payload,
+        instance,
+        |id| Some((scene.kind(id)?, scene.parent(id))),
+        &scene.children(instance),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(payload)
 }
 
 const PATCH_ADD: u8 = 1;
@@ -622,13 +738,19 @@ impl VariantOverrideSet {
                 });
             }
             // 이 set이 추가·교체한 node의 payload가 base보다 우선합니다.
-            let payload_bytes = added_payloads
+            let payload = match added_payloads
                 .get(instance)
                 .copied()
                 .or_else(|| base.payload(*instance))
-                .unwrap_or(&[]);
-            let payload = ComponentInstancePayload::decode(payload_bytes)
-                .map_err(VariantOverrideError::Payload)?;
+            {
+                Some(bytes) => ComponentInstancePayload::decode(bytes)
+                    .map_err(VariantOverrideError::Payload)?,
+                None => base.instance_payload(*instance).map_err(|_| {
+                    VariantOverrideError::NotAnInstance {
+                        instance: *instance,
+                    }
+                })?,
+            };
             let declared = library
                 .get(payload.component())
                 .is_some_and(|entry| entry.slot(*slot).is_some());

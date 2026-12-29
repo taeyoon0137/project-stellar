@@ -195,6 +195,7 @@ struct Final {
 /// 검증을 통과한 edit batch.
 #[derive(Debug, Default)]
 struct Staged {
+    hidden: Vec<usize>,
     changed: Vec<(usize, LayoutNode, Prepared)>,
     inserted: Vec<(LayoutNode, Prepared)>,
     removed: Vec<usize>,
@@ -240,6 +241,9 @@ impl DepthIndex {
     }
 }
 
+mod transition;
+use transition::Transition;
+
 /// 증분 레이아웃 상태 (X.7.3).
 #[derive(Debug, Clone)]
 pub struct IncrementalLayout {
@@ -262,6 +266,9 @@ pub struct IncrementalLayout {
     /// 이번 edit 앞뒤 모두 inset이 정해진 absolute node 가운데 `display: none`을 켜거나 끈 node(부모는 그대로).
     /// 부모 배치에서 그 자리만 넣거나 뺍니다(ADR-0168 결정 2).
     toggled_absolute: FastSet<StableId>,
+    // Only a hint. A different parent or child order must revalidate the id.
+    placement_hint: usize,
+    transition: Option<Transition>,
 }
 
 impl IncrementalLayout {
@@ -292,6 +299,8 @@ impl IncrementalLayout {
             metrics: LayoutMetrics::default(),
             stable_absolute: FastSet::default(),
             toggled_absolute: FastSet::default(),
+            placement_hint: 0,
+            transition: None,
         };
         let stats =
             session.relayout_all(measurer, UpdateStats::default(), FullLayoutReason::Initial)?;
@@ -396,9 +405,53 @@ impl IncrementalLayout {
         edits: Vec<LayoutEdit>,
         measurer: &dyn ContentMeasurer,
     ) -> Result<UpdateStats, LayoutError> {
-        let staged = self.stage(edits)?;
+        self.apply_resolved(edits, measurer, &[], &[])
+    }
+
+    /// Apply a batch while invalidating measurements read outside the layout
+    /// input (for example a new string with identical style and constraints).
+    /// Hide the listed boxes after the edits. A removed node stays absent.
+    /// A changed global revision still invalidates the whole layout.
+    pub fn apply_resolved(
+        &mut self,
+        edits: Vec<LayoutEdit>,
+        measurer: &dyn ContentMeasurer,
+        remeasure: &[StableId],
+        hidden: &[StableId],
+    ) -> Result<UpdateStats, LayoutError> {
+        if hidden.is_empty()
+            && remeasure.is_empty()
+            && self
+                .transition
+                .as_ref()
+                .is_some_and(|swap| swap.matches(&edits))
+        {
+            if let Some(stats) = self.reverse_values(measurer) {
+                return Ok(stats);
+            }
+        }
+        let staged = self.stage(edits, hidden)?;
+        self.transition = Transition::capture(self, &staged, remeasure);
         let mut stats = UpdateStats::default();
-        let dirty = self.commit(staged, &mut stats);
+        // A move can leave a cached measurement under the old parent too.
+        if staged.structural && !remeasure.is_empty() {
+            self.evict_measurements(remeasure);
+        }
+        let mut dirty = self.commit(staged, &mut stats);
+        if !remeasure.is_empty() {
+            self.evict_measurements(remeasure);
+            let mut pending: FastSet<_> = remeasure.iter().copied().collect();
+            for (id, classes) in &mut dirty {
+                if pending.remove(id) {
+                    *classes = ALL_LAYOUT_CLASSES;
+                }
+            }
+            for &id in remeasure {
+                if pending.remove(&id) && self.tree.index.contains_key(&id) {
+                    dirty.push((id, ALL_LAYOUT_CLASSES));
+                }
+            }
+        }
         self.metrics.updates = self.metrics.updates.saturating_add(1);
         if !self.valid {
             return self.relayout_all(measurer, stats, FullLayoutReason::Recovery);
@@ -406,12 +459,23 @@ impl IncrementalLayout {
         if measurer.revision() != self.measurer_revision {
             return self.relayout_all(measurer, stats, FullLayoutReason::MeasurerChanged);
         }
-        self.relayout_dirty(&dirty, measurer, stats)
+        let result = self.relayout_dirty(&dirty, measurer, stats);
+        // A baseline or size change may have propagated above the isolated
+        // branches. Discard the snapshot if the root had to be placed again.
+        if self.transition.is_some()
+            && (result.is_err()
+                || self
+                    .last_arranged
+                    .contains(&self.input.nodes[self.tree.root].id))
+        {
+            self.transition = None;
+        }
+        result
     }
 
     // --- 검증 ---
 
-    fn stage(&self, edits: Vec<LayoutEdit>) -> Result<Staged, LayoutError> {
+    fn stage(&self, edits: Vec<LayoutEdit>, hidden: &[StableId]) -> Result<Staged, LayoutError> {
         let mut order: Vec<StableId> = Vec::new();
         let mut last: FastMap<StableId, Option<LayoutNode>> = FastMap::default();
         for edit in edits {
@@ -426,6 +490,49 @@ impl IncrementalLayout {
         let root = self.tree.root;
         let root_id = self.input.nodes[root].id;
         let mut staged = Staged::default();
+        // Independently placed siblings can change display without changing
+        // their parent's inputs or cloning every child's order key.
+        let simple = !hidden.is_empty()
+            && hidden.windows(2).all(|pair| pair[0] < pair[1])
+            && !last.contains_key(&root_id)
+            && last.iter().all(|(id, node)| {
+                node.as_ref().is_some_and(|next| {
+                    self.node(*id)
+                        .is_some_and(|old| old.children == next.children)
+                })
+            });
+        for &id in hidden {
+            if let Some(value) = last.get_mut(&id) {
+                if let Some(node) = value {
+                    node.style.display = Display::None;
+                }
+                continue;
+            }
+            let &index = self
+                .tree
+                .index
+                .get(&id)
+                .ok_or(LayoutError::UnknownNode { node: id })?;
+            let before = &self.input.nodes[index];
+            if before.style.display == Display::None {
+                continue;
+            }
+            if simple
+                && self.tree.parent[index] == Some(root)
+                && fixed_absolute(&self.prepared[index])
+                && before
+                    .children
+                    .iter()
+                    .all(|child| !last.contains_key(&child.id))
+            {
+                staged.hidden.push(index);
+            } else {
+                let mut node = before.clone();
+                node.style.display = Display::None;
+                last.insert(id, Some(node));
+                order.push(id);
+            }
+        }
         let mut overrides: FastMap<StableId, Option<&LayoutNode>> = FastMap::default();
         for id in &order {
             let value = &last[id];
@@ -669,6 +776,16 @@ impl IncrementalLayout {
         let mut released: Vec<usize> = Vec::new();
         self.stable_absolute.clear();
         self.toggled_absolute.clear();
+        for index in staged.hidden {
+            let node = &mut self.input.nodes[index];
+            node.style.display = Display::None;
+            self.prepared[index].display = Display::None;
+            self.toggled_absolute.insert(node.id);
+            self.own_hash[index] = node_hash(node);
+            dirty.push((node.id, ALL_LAYOUT_CLASSES));
+            // The fast path only admits children of the document root.
+            self.rehash(index, stats);
+        }
         for (index, node, prepared) in staged.changed {
             let old = &self.input.nodes[index];
             if fixed_absolute(&self.prepared[index]) && fixed_absolute(&prepared) {
@@ -693,9 +810,12 @@ impl IncrementalLayout {
                 dirty.push((node.id, classes));
             }
             rehash.push(node.id);
-            self.own_hash[index] = node_hash(&node);
-            self.prepared[index] = prepared;
-            self.input.nodes[index] = node;
+            let hash = std::mem::replace(&mut self.own_hash[index], node_hash(&node));
+            let before = std::mem::replace(&mut self.prepared[index], prepared);
+            let old = std::mem::replace(&mut self.input.nodes[index], node);
+            if let Some(batch) = &mut self.transition {
+                batch.save_input(index, old, before, hash);
+            }
         }
         for (node, prepared) in staged.inserted {
             let index = self.input.nodes.len();
@@ -772,34 +892,54 @@ impl IncrementalLayout {
         for index in removed {
             self.remove_index(index);
         }
-        let mut pending: FastMap<usize, usize> = FastMap::default();
+        // DepthIndex already reflects the new tree. Stop at a shared
+        // ancestor instead of constructing a separate path per edit.
+        let mut pending = FastSet::default();
+        let mut order = Vec::with_capacity(rehash.len());
         for id in rehash {
-            let Some(&start) = self.tree.index.get(&id) else {
-                continue;
-            };
-            let mut path = vec![start];
-            let mut current = start;
-            while let Some(parent) = self.tree.parent[current] {
-                path.push(parent);
-                current = parent;
-            }
-            let depth = path.len() - 1;
-            for (step, index) in path.into_iter().enumerate() {
-                pending.entry(index).or_insert(depth - step);
+            let mut current = self.tree.index.get(&id).copied();
+            while let Some(index) = current {
+                if index == self.tree.root || !pending.insert(index) {
+                    break;
+                }
+                let depth = self.depths.of[index].unwrap_or_else(|| depth_of(&self.tree, index));
+                order.push((depth, index));
+                current = self.tree.parent[index];
             }
         }
-        let mut order: Vec<(usize, usize)> = pending.into_iter().map(|(i, d)| (d, i)).collect();
         order.sort_unstable_by(|a, b| b.cmp(a));
         for (_, index) in order {
-            self.subtree[index] = combine_subtree(
-                self.own_hash[index],
-                self.tree.children[index]
-                    .iter()
-                    .map(|&child| self.subtree[child]),
-            );
-            stats.hashed = stats.hashed.saturating_add(1);
+            self.rehash(index, stats);
         }
         dirty
+    }
+
+    fn rehash(&mut self, index: usize, stats: &mut UpdateStats) {
+        // A document root has no parent that needs its cache key. Defer
+        // folding all siblings until a request actually reaches the root.
+        if index != self.tree.root {
+            update_hash(
+                &self.tree,
+                &mut self.subtree,
+                index,
+                self.own_hash[index],
+                stats,
+            );
+        }
+    }
+
+    fn evict_measurements(&mut self, nodes: &[StableId]) {
+        let mut visited = FastSet::default();
+        for id in nodes {
+            let mut current = self.tree.index.get(id).copied();
+            while let Some(index) = current {
+                if !visited.insert(index) {
+                    break;
+                }
+                self.cache.remove_node(self.input.nodes[index].id);
+                current = self.tree.parent[index];
+            }
+        }
     }
 
     fn remove_index(&mut self, index: usize) {
@@ -844,6 +984,17 @@ impl IncrementalLayout {
         mut stats: UpdateStats,
         reason: FullLayoutReason,
     ) -> Result<UpdateStats, LayoutError> {
+        self.transition = None;
+        if reason != FullLayoutReason::Initial {
+            let root = self.tree.root;
+            update_hash(
+                &self.tree,
+                &mut self.subtree,
+                root,
+                self.own_hash[root],
+                &mut stats,
+            );
+        }
         self.metrics.record(reason);
         stats.full_layout_reason = Some(reason);
         stats.full_layouts = stats.full_layouts.saturating_add(1);
@@ -903,6 +1054,7 @@ impl IncrementalLayout {
         let mut starts: BTreeSet<(usize, usize)> = BTreeSet::new();
         // inset이 정해진 absolute node: 부모 배치는 그 node의 위치만 읽으므로 부모를 다시 배치하지 않습니다.
         let mut absolutes: Vec<(usize, bool)> = Vec::new();
+        let mut single_slot = None;
         // 부모 index → 이전 배치에 자리가 있는 자식(이전 배치가 없으면 `None`).
         let mut placed_in: FastMap<usize, Option<FastSet<StableId>>> = FastMap::default();
         for &(id, classes) in dirty {
@@ -933,6 +1085,23 @@ impl IncrementalLayout {
             // 부모마다 자리 집합을 한 번만 만듭니다(같은 부모의 자식 여럿이 바뀌어도 형제 수 × 바뀐 수가 되지 않음).
             let placed = match self.tree.parent[index] {
                 None => true,
+                Some(parent) if dirty.len() == 1 => {
+                    single_slot = self.finals[parent].as_ref().and_then(|fin| {
+                        let slots = &fin.layout.placements;
+                        if slots
+                            .get(self.placement_hint)
+                            .is_some_and(|p| p.child == id)
+                        {
+                            Some(self.placement_hint)
+                        } else {
+                            slots.iter().position(|p| p.child == id)
+                        }
+                    });
+                    if let Some(slot) = single_slot {
+                        self.placement_hint = slot;
+                    }
+                    single_slot.is_some()
+                }
                 Some(parent) => placed_in
                     .entry(parent)
                     .or_insert_with(|| {
@@ -994,6 +1163,8 @@ impl IncrementalLayout {
         let mut engine = Engine::new_partial(input, tree, prepared, subtree, measurer, Some(cache));
         let initial = stats;
         let mut work = DirtyWork {
+            root_input: self.own_hash[tree.root],
+            single_slot,
             starts,
             absolutes,
             next_absolute: 0,
@@ -1040,6 +1211,20 @@ impl IncrementalLayout {
     }
 }
 
+fn update_hash(
+    tree: &TreeIndex,
+    subtree: &mut [LayoutInputHash],
+    index: usize,
+    own: LayoutInputHash,
+    stats: &mut UpdateStats,
+) {
+    subtree[index] = combine_subtree(
+        own,
+        tree.children[index].iter().map(|&child| subtree[child]),
+    );
+    stats.hashed = stats.hashed.saturating_add(1);
+}
+
 /// [`DirtyWork::drain`] 결과.
 enum Drain {
     /// 모든 일을 마쳤습니다. `None`이면 증분 불변식이 깨져 전체 레이아웃으로 대신해야 합니다.
@@ -1051,6 +1236,8 @@ enum Drain {
 /// relayout_dirty의 남은 일(시작 node, 고정 inset absolute node)과 진행 상태. 호출 thread에서 일부를 처리한 뒤 남은
 /// 일을 전용 stack thread에서 이어 처리할 수 있게 상태를 한곳에 둡니다(P25).
 struct DirtyWork {
+    root_input: LayoutInputHash,
+    single_slot: Option<usize>,
     starts: BTreeSet<(usize, usize)>,
     /// inset이 정해진 absolute node와 표시를 켜고 끈 node인지.
     absolutes: Vec<(usize, bool)>,
@@ -1102,8 +1289,11 @@ impl DirtyWork {
             };
             self.stats.relayout_roots = self.stats.relayout_roots.saturating_add(1);
             let first = last_arranged.len();
+            if root == tree.root {
+                update_hash(tree, engine.subtree, root, self.root_input, &mut self.stats);
+            }
             let layout = engine.layout(root, previous.request)?;
-            write_subtree(
+            let overflow = write_subtree(
                 engine,
                 finals,
                 last_arranged,
@@ -1124,6 +1314,26 @@ impl DirtyWork {
                 self.written.remove(&input.nodes[parent].id);
                 self.starts.insert((depth_of(tree, parent), parent));
                 continue;
+            }
+            // The root stayed at its previous origin. A reflow that did not
+            // change its full bounds cannot affect the parent's overflow.
+            if overflow == previous.overflow {
+                continue;
+            }
+            // A parent's own border already contributes its entire area.
+            // If both extents fit, no descendant in this flow can change
+            // the parent union, even when a line wrapped inside the flow.
+            if let Some(parent_layout) = finals[parent].as_ref() {
+                let id = input.nodes[parent].id;
+                let own = LayoutRect::at_origin(size_of(id, parent_layout.layout.size)?);
+                let fits = |bounds: LayoutRect| {
+                    bounds
+                        .translated(previous.x, previous.y)
+                        .is_ok_and(|placed| own.contains_rect(&placed))
+                };
+                if fits(previous.overflow) && fits(overflow) {
+                    continue;
+                }
             }
             refresh_overflow(
                 input,
@@ -1179,7 +1389,11 @@ impl DirtyWork {
             self.stats.relayout_roots = self.stats.relayout_roots.saturating_add(1);
             let layout = engine.layout(index, placement.request)?;
             let first = last_arranged.len();
-            write_subtree(
+            let before = self.single_slot.and_then(|_| {
+                let child = finals[index].as_ref()?;
+                child.overflow.translated(child.x, child.y).ok()
+            });
+            let overflow = write_subtree(
                 engine,
                 finals,
                 last_arranged,
@@ -1190,6 +1404,38 @@ impl DirtyWork {
                 layout,
             )?;
             self.written.extend(last_arranged[first..].iter().copied());
+            // An isolated, already placed absolute child cannot reflow any
+            // sibling. Keep the cached layout immutable when it is shared.
+            if let (Some(slot), Some(before)) = (self.single_slot, before) {
+                let Some(fin) = finals[parent].as_mut() else {
+                    return Ok(Drain::Finished(None));
+                };
+                let slots = &fin.layout.placements;
+                if slots.get(slot).is_some_and(|p| p.child == id) {
+                    if slots[slot] != placement {
+                        Arc::make_mut(&mut fin.layout).placements[slot] = placement;
+                    }
+                    let parent_id = input.nodes[parent].id;
+                    let own = LayoutRect::at_origin(size_of(parent_id, size)?);
+                    let after = overflow
+                        .translated(placement.x, placement.y)
+                        .map_err(at(parent_id))?;
+                    mark_rewritten_below(tree, finals, parent);
+                    // The parent's own box participates in every union. A
+                    // child entirely inside it can neither grow nor shrink it.
+                    if !own.contains_rect(&before) || !own.contains_rect(&after) {
+                        refresh_overflow(
+                            input,
+                            tree,
+                            finals,
+                            &mut self.stats,
+                            &mut self.refreshed,
+                            parent,
+                        )?;
+                    }
+                    continue;
+                }
+            }
             // 표시를 켠 node는 부모 배치에 자리가 없어 새로 넣습니다.
             self.patches
                 .entry(parent)

@@ -160,6 +160,16 @@ pub struct SourceNode {
 }
 
 impl SourceNode {
+    pub(crate) fn has_same_children(&self, next: &Self) -> bool {
+        self.children == next.children
+            || (self.children.len() == next.children.len()
+                && self.children.len() <= 16
+                && self
+                    .children
+                    .iter()
+                    .all(|child| next.children.contains(child)))
+    }
+
     /// 자식·Boolean 없는 node.
     pub fn leaf(kind: SourceKind) -> SourceNode {
         SourceNode {
@@ -339,6 +349,35 @@ impl SceneSource {
     ///
     /// 검사 비용은 편집한 node·그 자식·조상 chain에 비례합니다(전체 tree를 다시 걷지 않음).
     pub fn apply(&mut self, edits: &[SourceEdit]) -> Result<(), SourceError> {
+        // Existing nodes can change appearance or reorder their own children.
+        // Validate the whole batch before touching the tree. The children in
+        // the existing list are unique, so membership plus length proves a
+        // permutation even when multiple edits address one parent.
+        if edits.iter().all(|edit| {
+            let SourceEdit::Upsert(key, next) = edit else {
+                return false;
+            };
+            self.nodes.get(key).is_some_and(|old| {
+                std::mem::discriminant(&old.kind) == std::mem::discriminant(&next.kind)
+                    && old.boolean.is_some() == next.boolean.is_some()
+                    && old.has_same_children(next)
+            })
+        }) {
+            for edit in edits {
+                if let SourceEdit::Upsert(key, next) = edit {
+                    let old = self.nodes.get_mut(key).expect("validated upsert");
+                    if old.children != next.children {
+                        old.children.copy_from_slice(&next.children);
+                        for (index, child) in next.children.iter().enumerate() {
+                            self.parents.insert(*child, (*key, index));
+                        }
+                    }
+                    old.kind.clone_from(&next.kind);
+                    old.boolean.clone_from(&next.boolean);
+                }
+            }
+            return Ok(());
+        }
         let mut undo: HashMap<SceneKey, Option<SourceNode>> = HashMap::new();
         let old_roots = self.roots.clone();
         let mut roots_changed = false;

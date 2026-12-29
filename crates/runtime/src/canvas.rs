@@ -162,6 +162,7 @@ pub(crate) struct LibraryOrder(pub(crate) u64);
 #[derive(Debug)]
 pub struct CanvasCache {
     fonts: text::document::FontCache,
+    label_metrics: layout_text::LabelMetrics,
     saved_text: text::saved::SavedTextLayouts,
     library_order: LibraryOrder,
     latest: Option<(SceneKey, Arc<CanvasScene>)>,
@@ -251,6 +252,7 @@ impl CanvasCache {
     pub(crate) fn new(fonts: Arc<text::fonts::FaceLoader>) -> Self {
         Self {
             fonts: text::document::FontCache::new(fonts),
+            label_metrics: Default::default(),
             saved_text: Default::default(),
             library_order: LibraryOrder::default(),
             latest: None,
@@ -280,6 +282,7 @@ impl CanvasCache {
 
     /// 새 글꼴 face를 읽었습니다. 대체 글꼴로 만든 layout과 게시한 scene을 버립니다. 버린 scene이 있으면 true입니다.
     pub(crate) fn fonts_loaded(&mut self) -> bool {
+        self.label_metrics = Default::default();
         self.saved_text = Default::default();
         self.latest.take().is_some()
     }
