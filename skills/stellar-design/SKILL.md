@@ -58,6 +58,8 @@ stellar query . component-uses <component-id>
 
 Check `component-uses` before you suggest a change to a shared component, because every use changes with it. For a nested instance with `private-property`, report the override’s `owner_component`, `file` and `line`. Validate the source again after the correction.
 
+Trace a saved property with `stellar query . values DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID`. In headless MCP, call `document.source_span` with `document`, `view`, `node` and optional `variant`. Read every page and check diagnostics and source locations before editing.
+
 ## Make a change
 
 - Change only what the user asked for. If a shared definition and a single use could both be meant, ask which one.

@@ -18,11 +18,12 @@
 //!   binding으로 들고, 인스턴스 안 그 정의 node는 `binding-not-evaluated` 진단입니다(ADR-0163 결정 4).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use stellar_commands::change::node_keys;
 use stellar_commands::detach::RegistryValues;
 use stellar_document::component::definition::ComponentLibrary;
+use stellar_document::component::expansion::SceneIndex;
 use stellar_document::component::final_values::{
     BaseValues, BindingValues, PropertyLinks, SceneValueIndex, UnappliedReason, UnappliedValue,
     ValueInputs, ValueRegistry, ValueSource,
@@ -115,6 +116,20 @@ impl BaseValues for StoredValues<'_> {
     }
 }
 
+/// Scope evaluation to binding targets. A View without bindings needs no index of its descendants.
+fn in_view(scene: &SceneIndex<'_>, root: StableId, mut node: StableId) -> bool {
+    for _ in 0..scene.len() {
+        if node == root {
+            return true;
+        }
+        let Some(parent) = scene.parent(node) else {
+            return false;
+        };
+        node = parent;
+    }
+    false
+}
+
 /// View 하나의 최종 값 입력.
 #[derive(Debug, Clone, Default)]
 pub struct ViewValues {
@@ -157,8 +172,28 @@ impl ViewValues {
     }
 }
 
+/// Boolean visibility at the View layer is applied before registry writes.
+/// A successful binding can still override it. Keep malformed patches for diagnostics.
+pub(crate) fn scene_inputs(
+    overrides: &stellar_document::component::variant_override::VariantOverrideSet,
+    bindings: &BindingValues,
+) -> (BTreeMap<StableId, bool>, SceneValueIndex) {
+    let mut visibility = BTreeMap::new();
+    let changes = overrides.property_patches().filter(|(path, value)| {
+        if path.keys() == [node_keys::VISIBLE] && path.tail().is_none() {
+            if let TypedValue::Boolean(visible) = value {
+                visibility.insert(path.root(), *visible);
+                return false;
+            }
+        }
+        true
+    });
+    let scene = SceneValueIndex::build(changes, Some(bindings), std::iter::empty(), None);
+    (visibility, scene)
+}
+
 /// Token values by reference. A token without a usable value has no entry.
-type TokenValues = BTreeMap<ReferenceTarget, Option<TypedValue>>;
+pub(crate) type TokenValues = BTreeMap<ReferenceTarget, Option<TypedValue>>;
 
 /// Resolves the tokens of `sets` in `environment`. Work starts at tokens that read no other token, so a token on a cycle
 /// or below a missing one never becomes ready. An ID defined twice is ambiguous and is left out, whichever set it is in.
@@ -364,12 +399,24 @@ pub fn snapshot_values(
     root: StableId,
     profile: Option<&TargetProfile>,
 ) -> Result<ViewValues, String> {
+    evaluated_snapshot(snapshot, model, library, root, profile).map(|(view, _, _)| view)
+}
+
+/// The exact token inputs used by the binding evaluator, for a saved value trace.
+pub(crate) fn evaluated_snapshot(
+    snapshot: &ProjectSnapshot,
+    model: &DocumentModel,
+    library: Option<&ComponentLibrary>,
+    root: StableId,
+    profile: Option<&TargetProfile>,
+) -> Result<(ViewValues, Vec<TokenSetSource>, TokenValues), String> {
     let sets = if reads_any_token(model) {
         project_token_sets(snapshot)
     } else {
         Vec::new()
     };
-    view_values_with_tokens(model, library, root, profile, &sets)
+    let (view, values) = evaluate(model, library, root, profile, &sets)?;
+    Ok((view, sets, values))
 }
 
 /// [`view_values_with_tokens`] without project tokens, for tests only so that no output can leave the tokens out.
@@ -405,11 +452,22 @@ pub fn view_values_with_tokens(
     profile: Option<&TargetProfile>,
     tokens: &[TokenSetSource],
 ) -> Result<ViewValues, String> {
+    evaluate(model, library, root, profile, tokens).map(|(view, _)| view)
+}
+
+fn evaluate(
+    model: &DocumentModel,
+    library: Option<&ComponentLibrary>,
+    root: StableId,
+    profile: Option<&TargetProfile>,
+    tokens: &[TokenSetSource],
+) -> Result<(ViewValues, TokenValues), String> {
     let environment = profile_environment(profile)?;
     let (mut bindings, unreadable) = model_bindings(model);
     let mut context = Cow::Borrowed(model.context());
+    let mut values = TokenValues::new();
     if !tokens.is_empty() && reads_any_token(model) {
-        let values = token_values(tokens, &environment);
+        values = token_values(tokens, &environment);
         let resolved: Vec<_> = bindings
             .iter()
             .filter(|binding| reads_token(binding.source()))
@@ -434,16 +492,10 @@ pub fn view_values_with_tokens(
             }
         }
     }
-    let mut members = BTreeSet::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        if members.insert(node) {
-            stack.extend(model.children_in_order(node));
-        }
-    }
+    let scene = SceneIndex::from_model(model);
     let empty = ComponentLibrary::new();
     let stored = StoredValues { model };
-    let values = evaluate_scene_bindings(
+    let outcomes = evaluate_scene_bindings(
         SceneBindingInputs {
             model,
             library: library.unwrap_or(&empty),
@@ -453,18 +505,21 @@ pub fn view_values_with_tokens(
             environment: &environment,
             base: Some(&stored),
         },
-        |node| members.contains(&node),
+        |node| in_view(&scene, root, node),
     );
-    Ok(ViewValues {
-        profile: profile.cloned(),
-        bindings: values,
-        links: library
-            .map(|library| {
-                PropertyLinks::from_records(library.iter().flat_map(|entry| entry.bindings()))
-            })
-            .unwrap_or_default(),
-        unreadable_bindings: unreadable,
-    })
+    Ok((
+        ViewValues {
+            profile: profile.cloned(),
+            bindings: outcomes,
+            links: library
+                .map(|library| {
+                    PropertyLinks::from_records(library.iter().flat_map(|entry| entry.bindings()))
+                })
+                .unwrap_or_default(),
+            unreadable_bindings: unreadable,
+        },
+        values,
+    ))
 }
 
 #[cfg(test)]

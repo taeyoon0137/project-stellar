@@ -259,6 +259,77 @@ pub fn node_layout(layout: &Result<NodeLayout, LayoutUnavailable>) -> JsonValue 
     }
 }
 
+/// Saved sources, including references inside expanded instances.
+pub fn value_origins(
+    report: &stellar_ops::query::ValueOrigins,
+    view: StableId,
+    variant: Option<StableId>,
+) -> JsonValue {
+    use crate::json::JsonValue as J;
+    fn location(report: &stellar_ops::query::ValueOrigins, target: StableId) -> J {
+        report.spans.get(&target).map_or(J::Null, |span| {
+            J::object(vec![
+                ("file", J::string(&span.file)),
+                ("start_line", uint(u64::from(span.start_line))),
+                ("end_line", uint(u64::from(span.end_line))),
+            ])
+        })
+    }
+
+    fn row_json(
+        report: &stellar_ops::query::ValueOrigins,
+        row: &stellar_ops::query::ValueOrigin,
+    ) -> J {
+        J::object(vec![
+            ("kind", J::string(row.kind)),
+            ("target", id(row.target)),
+            (
+                "chain",
+                J::Array(row.chain.iter().copied().map(id).collect()),
+            ),
+            ("component", opt_id(row.component)),
+            ("path", J::string(&row.path)),
+            ("key", J::string(&row.key)),
+            ("value", J::opt_string(row.value.as_deref())),
+            ("source", J::string(row.source)),
+            ("origin", id(row.origin)),
+            ("owner", opt_id(row.owner)),
+            ("via", opt_id(row.via)),
+            ("issue", J::opt_string(row.issue)),
+            ("detail", J::opt_string(row.detail.as_deref())),
+            ("location", location(report, row.declaration())),
+        ])
+    }
+    J::object(vec![
+        ("revision", revision(report.summary.revision)),
+        ("scope", J::string("saved")),
+        ("location", location(report, report.summary.node)),
+        ("document", id(report.summary.document)),
+        ("view", id(view)),
+        ("node", id(report.summary.node)),
+        ("variant", opt_id(variant)),
+        (
+            "matched_variants",
+            J::Array(report.matched.iter().copied().map(id).collect()),
+        ),
+        ("profile", J::opt_string(report.summary.profile.as_deref())),
+        (
+            "profile_issue",
+            J::opt_string(report.summary.profile_issue.as_deref()),
+        ),
+        (
+            "rows",
+            J::Array(
+                report
+                    .rows
+                    .iter()
+                    .map(|row| row_json(report, row))
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
 /// node 상세.
 pub fn node_detail(detail: &NodeDetail) -> JsonValue {
     JsonValue::object(vec![

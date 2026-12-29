@@ -147,6 +147,10 @@ pub const QUERY_TARGETS: &[(&str, &str)] = &[
     ),
     ("node <문서 id> <node id>", "node 공통 필드와 속성"),
     (
+        "values <문서 id> <View id> <node id> [--variant <Variant id>]",
+        "저장 View의 최종 속성값, 토큰·바인딩·정의·재정의 출처와 미적용 변경",
+    ),
+    (
         "preview <문서 id> <View id> <node id> [--variant <Variant id>]",
         "저장 View(또는 그 Variant)에서 node의 표시 여부·위치·그리는 순서",
     ),
