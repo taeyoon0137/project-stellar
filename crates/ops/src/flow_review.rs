@@ -105,6 +105,9 @@ fn project(library: &Library, other: &Library) -> Result<Fields, String> {
             let id = stable_id(value)?;
             add(None, None, "screens", Some(key), Y::scalar(id.to_string()));
         }
+        if let Some(targets) = root.get("handoffs") {
+            add(None, None, "handoffs", None, targets.clone());
+        }
         for (key, value) in pairs(root.get("inputs")) {
             add(None, None, "inputs", Some(key), value.clone());
         }
@@ -119,6 +122,14 @@ fn project(library: &Library, other: &Library) -> Result<Fields, String> {
                 let properties: &[(&str, &str)] = match section {
                     "actions" => {
                         order.push(Y::scalar(&id));
+                        for (key, property) in [
+                            ("interaction", "action.interaction"),
+                            ("changes", "action.changes"),
+                        ] {
+                            if let Some(value) = record.get(key) {
+                                add(None, None, property, Some(&id), value.clone());
+                            }
+                        }
                         &[("name", "action.name"), ("kind", "action.kind")]
                     }
                     "routes" => &[("steps", "route.steps")],

@@ -131,6 +131,11 @@ impl Trace {
             ("pointer", scalar(pointer)),
             ("action_pointer", scalar(format!("/actions/{index}"))),
         ];
+        for key in ["interaction", "changes"] {
+            if let Some(value) = definition.get(key) {
+                fields.push((key, value.clone()));
+            }
+        }
         if let Some((site, code)) = branch {
             fields.extend([("call", scalar(site)), ("outcome", scalar(code))]);
         }

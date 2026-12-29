@@ -210,6 +210,49 @@ Omit the hash only for a new ID. For an update, append the entire `result.hash` 
 - The [design guide for agents](../../skills/stellar-design/SKILL.md "Read a journey, compare a Scenario and change a design safely") explains these steps in order. Headless and attached MCP sessions receive the same text in `instructions` after `initialize`. It gives no permission.
 - To give the guide to another agent tool, choose `Stellar → Agent Design Guide…` in the macOS app and pick `~/.claude/skills` or `~/.agents/skills`. The app installs, updates or removes only its own copy that nobody has edited. Earlier copies go to the Trash.
 
+<a id="flow-contract"></a>
+
+#### Describe verification and its handoff
+
+The sign-up Flow above calls PASS. PASS shows a sheet, then checks the response without opening another screen. It returns confirmation to sign-up and can start a receipt Flow under the same parent. Save the following as `pass.yaml` and run `stellar flow-source put . ../pass.yaml` from the project if the file is in its parent directory.
+
+```yaml
+format: stellar-flow
+schema_version: "1"
+id: 0195c530-3acd-7bc1-8414-c213f61cb951
+name: PASS
+feature: account
+entry: 0195c530-3acd-7bc1-8414-c213f61cb971
+inputs:
+  purpose: {type: Purpose, description: Verification purpose}
+outcomes:
+  verified: {kind: completion, type: Confirmation}
+  expired: {kind: failure, type: Expiry}
+handoffs: [0195c530-3acd-7bc1-8414-c213f61cb975]
+calls: []
+actions:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb971
+    name: Request verification
+    kind: view
+    interaction: sheet
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb972
+    name: Check response
+    kind: system
+    interaction: network
+    changes: {verification: checked}
+routes:
+  - id: 0195c530-3acd-7bc1-8414-c213f61cb973
+    steps:
+      - {action: 0195c530-3acd-7bc1-8414-c213f61cb971}
+      - {action: 0195c530-3acd-7bc1-8414-c213f61cb972}
+      - {handoff: 0195c530-3acd-7bc1-8414-c213f61cb975}
+```
+
+- Use a short `type` name to describe what a person provides or receives. The same failure code must use the same explicit type across Flows. Existing text descriptions in `inputs` and plain `completion` or `failure` values in `outcomes` still work.
+- Only `expired` is a direct failure here. Handle `cancelled`, `crash` and failures arriving from nested calls in the caller’s `on` mapping. An older saved `crash` declaration remains readable. Remove it from `outcomes` before saving.
+- Optional `interaction` values are `screen`, `sheet`, `dialog` for a View Action and `network`, `local`, `external` for a System Action. The optional `changes` map describes the resulting state. Comparison reports the check in `events` without running it or adding a visible visit.
+- `handoffs` lists allowed successor IDs. An empty list permits none. Omit it to use just the successors named in routes. A route selects a successor with a final `handoff` step. Until the receipt Flow exists, `show` reports `missing-target` at both references. The caller still receives the PASS result.
+
 <a id="flow-notice"></a>
 
 #### Edit one notice

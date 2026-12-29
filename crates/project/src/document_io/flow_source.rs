@@ -182,6 +182,10 @@ fn read_call(v: &Y) -> Result<Call, Error> {
 impl Flow {
     /// Parse the restricted YAML before exposing or saving any field.
     pub fn decode(input: &str) -> Result<Self, Error> {
+        Self::parse(input, false)
+    }
+
+    fn parse(input: &str, saved: bool) -> Result<Self, Error> {
         let source = load_restricted(input).map_err(invalid)?;
         // Inspect the version envelope before requiring the body fields used by
         // this reader. A future version may have renamed or removed those fields.
@@ -221,7 +225,7 @@ impl Flow {
                 }
             }
         }
-        for key in ["actions", "routes", "scenarios", "inputs"] {
+        for key in ["actions", "routes", "scenarios", "inputs", "handoffs"] {
             if source.get(key).is_some() {
                 keys.push(key);
             }
@@ -234,14 +238,25 @@ impl Flow {
         let mut outcomes = BTreeMap::new();
         for (key, value) in mapping(&source, "outcomes")? {
             let code = text(key)?;
-            let kind = text(value)?;
+            let kind = if value.as_mapping().is_some() {
+                fields(value, &["kind", "type"])?;
+                nonempty(value, "type")?;
+                text(field(value, "kind")?)?
+            } else {
+                text(value)?
+            };
             if code.trim().is_empty()
                 || code == "cancelled"
+                || (code == "crash" && (!saved || value.as_scalar().is_none()))
                 || !matches!(kind, "completion" | "failure")
             {
                 return Err(invalid(format!("Invalid direct outcome {code:?}")));
             }
-            outcomes.insert(code.to_owned(), kind.to_owned());
+            // Older readers accepted crash as a direct result. Keep the
+            // source inspectable for repair, but never resolve it as one.
+            if code != "crash" {
+                outcomes.insert(code.to_owned(), kind.to_owned());
+            }
         }
         let mut calls = Vec::new();
         let mut ids = BTreeSet::from([id]);
@@ -321,6 +336,11 @@ impl Flow {
 
     /// Canonical UTF-8 source, checked against the restricted reader.
     pub fn encode(&self) -> Result<String, Error> {
+        if field(&self.source, "outcomes")?.get("crash").is_some() {
+            return Err(invalid(
+                "Remove crash from outcomes. Handle it at the call site instead",
+            ));
+        }
         write_canonical_checked(&self.source).map_err(invalid)
     }
 
@@ -361,11 +381,27 @@ impl Flow {
     }
 }
 
-/// Reject collisions among definitions and call sites, including across files.
+/// Definitions and call sites have distinct IDs. A shared failure code
+/// has one value type wherever a Flow gives it an explicit type.
 pub fn check_ids(library: &Library) -> Result<(), Error> {
     let mut ids = BTreeMap::new();
+    let mut failure_types = BTreeMap::new();
     for entry in library.values() {
         let flow = &entry.flow;
+        for (code, result) in mapping(&flow.source, "outcomes")? {
+            if result.get("kind").and_then(Y::as_scalar) == Some("failure") {
+                let code = text(code)?;
+                let ty = text(field(result, "type")?)?;
+                if let Some((previous, path)) = failure_types.insert(code, (ty, &entry.path)) {
+                    if previous != ty {
+                        return Err(invalid(format!(
+                            "Failure {code} has a different type in {path}"
+                        ))
+                        .at(&entry.path, None, None));
+                    }
+                }
+            }
+        }
         for id in std::iter::once(flow.id)
             .chain(flow.calls.iter().map(|call| call.id))
             .chain(flow.design_ids.iter().copied())
@@ -405,7 +441,7 @@ pub fn read(root: &Path) -> Result<Library, Error> {
             return Err(invalid("Unexpected Flow path").at(path, None, None));
         }
         validate_path(name, &mut seen).map_err(|e| e.at(&path, None, None))?;
-        let flow = Flow::decode(input).map_err(|e| e.at(&path, None, None))?;
+        let flow = Flow::parse(input, true).map_err(|e| e.at(&path, None, None))?;
         let hash = ContentHash::compute(input.as_bytes());
         let id = flow.id();
         if let Some(old) = entries.insert(
