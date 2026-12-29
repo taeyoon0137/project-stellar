@@ -17,7 +17,7 @@ use crate::output::{CliError, Diagnostic, Severity, Success};
 use crate::views;
 use crate::web_frame::html_error;
 
-const USAGE: &str = "export에는 <swiftui|appkit|compose> <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--platform ios|macos]가 필요합니다";
+const USAGE: &str = "export에는 <swiftui|appkit|compose> <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>] [--platform ios|macos]가 필요합니다";
 
 fn diagnostic(d: HtmlDiagnostic) -> Diagnostic {
     Diagnostic {
@@ -31,7 +31,7 @@ fn diagnostic(d: HtmlDiagnostic) -> Diagnostic {
     }
 }
 
-/// `export <swiftui|appkit|compose> <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--platform ios|macos]`.
+/// `export <swiftui|appkit|compose> <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>] [--platform ios|macos]`.
 pub fn run(kind: &str, args: &[String]) -> Result<Success, CliError> {
     let parsed = parse_view_args(
         args,
@@ -54,6 +54,7 @@ pub fn run(kind: &str, args: &[String]) -> Result<Success, CliError> {
         ("document", views::id(export.document)),
         ("view", views::id(export.view)),
         ("root_frame", views::id(export.root_frame)),
+        ("variant", views::opt_id(frame.variant)),
         ("target", JsonValue::string(target.name())),
         ("profile", JsonValue::string(export.profile.clone())),
         (

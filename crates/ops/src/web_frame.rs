@@ -13,16 +13,16 @@
 
 use std::collections::BTreeMap;
 
-use stellar_commands::change::node_keys;
 use stellar_commands::detach::RegistryValues;
 use stellar_document::component::definition::ComponentLibrary;
 use stellar_document::component::expansion::{ExpandedNodeId, InstanceExpansion, SceneIndex};
 use stellar_document::component::final_values::{
-    apply_expanded_values, apply_scene_values, instance_unapplied, PropertyLinks, SceneValueIndex,
+    apply_expanded_values, apply_scene_values, expanded_record, instance_unapplied, PropertyLinks,
     UnappliedValue,
 };
-use stellar_document::component::instance::{frame_instance_transform, placed_frame};
-use stellar_document::record_codec::decode_payload;
+use stellar_document::component::instance::{
+    frame_instance_transform, free_instance_size, placed_frame,
+};
 use stellar_target_profile::spec::TargetProfile;
 
 use stellar_accessibility::generate::generate;
@@ -35,7 +35,6 @@ use stellar_codegen::web::{
     frame::FrameStyle,
 };
 use stellar_document::frame::{Clipping, FramePayload};
-use stellar_document::layout_record::LayoutLonghand;
 use stellar_document::modifier::ModifierStack;
 use stellar_document::records::{NodePayload, NodeRecord};
 use stellar_document::shape::{
@@ -48,7 +47,7 @@ use stellar_target_profile::validate::ViewNode;
 
 use crate::core_types::{
     ids::StableId,
-    value::{FiniteF32, Transform2D, Vec2},
+    value::{FiniteF32, Size2, Transform2D, Vec2},
 };
 use crate::error::DocumentReadError;
 use crate::revision::ProjectRevision;
@@ -151,11 +150,11 @@ impl WebFrameHtml {
         id: StableId,
         message: impl std::fmt::Display,
     ) {
-        if let Some((instance, definition_node)) = components.sources.get(&id) {
+        if let Some((instances, definition_node)) = components.sources.get(&id) {
             self.note(
                 error,
                 code,
-                *instance,
+                instances[0],
                 format!("정의 node {definition_node}: {message}"),
             );
         } else {
@@ -176,13 +175,29 @@ impl WebFrameHtml {
     }
 }
 
-/// 값 평가 환경을 정하는 Target Profile.
-#[derive(Debug, Clone)]
-pub(crate) enum ProfileChoice {
-    /// 프로젝트 기본 Target Profile(없으면 profile 없음).
+/// Native exporters consume the same ordered nodes and styles as the web exporter.
+pub(crate) enum ProfileChoice<'a> {
     Project,
-    /// 정해진 profile(native 대상의 내장 profile).
-    Fixed(TargetProfile),
+    Native(&'a TargetProfile, &'a mut Vec<ViewNode>),
+}
+
+/// A frame within a saved View and the optional Variant used for projection.
+/// Passing only an optional frame keeps the original base-View behavior.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FrameSelection {
+    /// Root of the selected subtree. Defaults to the View root.
+    pub frame: Option<StableId>,
+    /// Resolve the conditions of this Variant and all matching rules.
+    pub variant: Option<StableId>,
+}
+
+impl From<Option<StableId>> for FrameSelection {
+    fn from(frame: Option<StableId>) -> Self {
+        Self {
+            frame,
+            variant: None,
+        }
+    }
 }
 
 /// 저장된 문서의 View 하나를 읽습니다. GUI의 미저장 편집·활성 Variant는 입력이 아닙니다.
@@ -199,7 +214,7 @@ pub fn export_web_frame_node(
     snapshot: &ProjectSnapshot,
     document: StableId,
     view: StableId,
-    frame: Option<StableId>,
+    frame: impl Into<FrameSelection>,
 ) -> Result<WebFrameHtml, HtmlError> {
     project_frame(snapshot, document, view, frame, ProfileChoice::Project)
 }
@@ -209,9 +224,10 @@ pub(crate) fn project_frame(
     snapshot: &ProjectSnapshot,
     document: StableId,
     view: StableId,
-    frame: Option<StableId>,
-    choice: ProfileChoice,
+    frame: impl Into<FrameSelection>,
+    choice: ProfileChoice<'_>,
 ) -> Result<WebFrameHtml, HtmlError> {
+    let FrameSelection { frame, variant } = frame.into();
     // 원본에서 읽은 문서는 cache generation(없거나 원본보다 뒤처짐)의 schema·pointer를 보지 않습니다(모듈 문서).
     let generation = if snapshot.reads_from_text() {
         None
@@ -225,7 +241,7 @@ pub(crate) fn project_frame(
             ));
         }
     }
-    let model = snapshot
+    let mut model = snapshot
         .document_model(document)
         .map_err(HtmlError::Document)?;
     let selected = model
@@ -235,6 +251,8 @@ pub(crate) fn project_frame(
         .flat_map(|p| &p.views)
         .find(|v| v.id == view)
         .ok_or(HtmlError::UnknownView(view))?;
+    let view_root = selected.root_frame;
+    let mut ancestors = Vec::new();
     let root = if let Some(frame) = frame {
         let mut current = frame;
         let mut belongs = false;
@@ -246,6 +264,7 @@ pub(crate) fn project_frame(
             let Some(parent) = model.record(current).and_then(|record| record.parent) else {
                 break;
             };
+            ancestors.push(parent);
             current = parent;
         }
         if !belongs
@@ -273,6 +292,25 @@ pub(crate) fn project_frame(
         styles: Vec::new(),
         base_rules: String::new(),
     };
+    let (resolution, overrides) = match crate::export_view::apply_variant(&mut model, view, variant)
+    {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            result.note(true, "invalid-view-variant", root, error);
+            return Ok(result);
+        }
+    };
+    for (node, _) in overrides.structure_patches() {
+        let key = stellar_document::view_variant::resolver::PatchKey::Structure(node);
+        if let Some((rule, _)) = resolution.applied.get(&key) {
+            result.note(
+                true,
+                "unsupported-structure",
+                node,
+                format!("Variant {rule} cannot change the structure of node {node} in this export"),
+            );
+        }
+    }
     let defaults = match crate::export_css::StyleContext::load(&model) {
         Ok(defaults) => defaults,
         Err(error) => {
@@ -282,10 +320,10 @@ pub(crate) fn project_frame(
     };
     result.style_defaults = defaults.active.name().to_string();
     result.note(false, "fixed-free-frame-only", root,
-        "저장된 고정 Free Frame·Fragment·Rectangle Shape를 출력합니다. root 캔버스 이동은 생략합니다. 이름에서 Text·control·의미를 추정하지 않으며 동작·반응형·Variant·Context·Motion·전체 코드 생성을 지원하지 않습니다.");
+        "저장된 고정 Free Frame·Fragment·Rectangle Shape를 출력합니다. root 캔버스 이동은 생략합니다. 이름에서 Text·control·의미를 추정하지 않으며 선택한 상태를 정적으로 출력하며 실행 중 상태 전환·Motion은 지원하지 않습니다.");
     // 값 평가 환경(ADR-0163 결정 5): 기본 Target Profile을 내장 registry로 해석합니다.
-    let profile = match choice {
-        ProfileChoice::Fixed(profile) => Some(profile),
+    let profile = match &choice {
+        ProfileChoice::Native(profile, _) => Some((*profile).clone()),
         ProfileChoice::Project => match crate::node_values::project_profile(snapshot) {
             Ok(Some(profile)) => {
                 result.note(
@@ -320,15 +358,27 @@ pub(crate) fn project_frame(
                 .and_then(|id| model.payload(id))
                 .is_some_and(|payload| matches!(payload, NodePayload::ComponentInstance(_)))
         });
-    let value_library = needs_library
-        .then(|| crate::component_source::resolved_library(snapshot).ok())
-        .flatten()
-        .map(|(library, _)| library);
+    let sources = needs_library.then(|| crate::component_source::resolved_library(snapshot));
+    let mut library = None;
+    let mut component_hash = None;
+    let mut source_error = None;
+    match sources {
+        Some(Ok((resolved, files))) => {
+            library = Some(resolved);
+            component_hash = Some(
+                stellar_project::document_io::component_source::source_set_hash(
+                    files.into_values(),
+                ),
+            );
+        }
+        Some(Err(error)) => source_error = Some(error),
+        None => {}
+    }
     let values = match crate::node_values::snapshot_values(
         snapshot,
         &model,
-        value_library.as_ref(),
-        selected.root_frame,
+        library.as_ref(),
+        view_root,
         profile.as_ref(),
     ) {
         Ok(values) => values,
@@ -345,12 +395,7 @@ pub(crate) fn project_frame(
             format!("binding {binding}를 읽지 못했습니다"),
         );
     }
-    let scene_values = SceneValueIndex::build(
-        std::iter::empty(),
-        Some(&values.bindings),
-        std::iter::empty(),
-        Some(node_keys::VISIBLE),
-    );
+    let (visibility, scene_values) = crate::node_values::scene_inputs(&overrides, &values.bindings);
     let kinds = match snapshot.read_chunk_kinds() {
         Ok(kinds) => kinds,
         Err(error) => {
@@ -387,28 +432,88 @@ pub(crate) fn project_frame(
             "문서 manifest 1·2와 View/subtree 1을 지원합니다",
         );
     }
-    // 문서 전체를 매 node마다 훑지 않고 한 번만 OrderKey 순서를 구성합니다.
-    let mut children_by_parent = BTreeMap::new();
-    for handle in model.columns().iter_live() {
-        if let Some(fields) = model.columns().get(handle) {
-            if let Some(parent) = fields.parent.and_then(|p| model.stable_id(p)) {
-                children_by_parent
-                    .entry(parent)
-                    .or_insert_with(Vec::new)
-                    .push((fields.order_key, fields.stable_id));
-            }
-        }
-    }
-    for children in children_by_parent.values_mut() {
-        children.sort();
-    }
-    let mut source = SourceTree::new();
-    source.push_root(root);
+    let mut source = matches!(choice, ProfileChoice::Project).then(|| {
+        let mut source = SourceTree::new();
+        source.push_root(root);
+        source
+    });
     let mut nodes = Vec::new();
     let mut styles = BTreeMap::new();
+    let slots =
+        crate::node_values::slot_projection(&model, library.as_ref(), view_root, &overrides);
+    for rejected in slots.rejected() {
+        result.note(
+            true,
+            "rejected-slot-change",
+            rejected.instance,
+            &rejected.reason,
+        );
+    }
+    let index = SceneIndex::projected_model(&model, &slots);
     let mut components = ComponentFrames::default();
     let mut plans = BTreeMap::new();
-    let mut stack = vec![(root, None, true, Transform2D::identity(), None)];
+    let mut inputs_for = |id, result: &mut WebFrameHtml| {
+        let Some(library) = library.as_ref() else {
+            result.note(
+                true,
+                "invalid-component-source",
+                id,
+                source_error.as_ref().map_or_else(
+                    || "Missing component library".to_string(),
+                    ToString::to_string,
+                ),
+            );
+            return None;
+        };
+        if let Some(hash) = component_hash.take() {
+            match hash {
+                Ok(hash) => result.component_source_hash = Some(hash),
+                Err(error) => {
+                    result.note(true, "invalid-component-source", id, error);
+                    return None;
+                }
+            }
+        }
+
+        Some(InstanceInputs {
+            model: &model,
+            library,
+            index: &index,
+            links: &values.links,
+        })
+    };
+    // Cropping removes the ancestors' transforms, but cannot reveal hidden content.
+    let mut inherited_visibility = true;
+    let mut child = root;
+    for id in ancestors {
+        let mut record = model.record(id).ok_or(HtmlError::UnknownFrame(root))?;
+        if let Some(&visible) = visibility.get(&id) {
+            record.visible = visible;
+        }
+        let applied = apply_scene_values(&mut record, scene_values.node(id), &RegistryValues);
+        result.note_unapplied(applied.unapplied);
+        inherited_visibility &= record.visible;
+        if matches!(record.payload, NodePayload::ComponentInstance(_)) {
+            let Some(inputs) = inputs_for(id, &mut result) else {
+                return Ok(result);
+            };
+            match inputs.slot_visibility(id, child, &mut result) {
+                Ok(visible) => inherited_visibility &= visible,
+                Err(reason) => {
+                    result.note(true, "unsupported-component-instance", id, reason);
+                    return Ok(result);
+                }
+            }
+        }
+        child = id;
+    }
+    let mut stack = vec![(
+        root,
+        None,
+        inherited_visibility,
+        Transform2D::identity(),
+        None,
+    )];
     while let Some((id, parent_border, ancestor_visible, parent_transform, parent_layout)) =
         stack.pop()
     {
@@ -424,49 +529,23 @@ pub(crate) fn project_frame(
                 );
                 continue;
             };
-            let children = children_by_parent
-                .get(&id)
-                .into_iter()
-                .flatten()
-                .map(|(_, child)| *child)
-                .collect();
-            // 최종 값(ADR-0163): scene node(인스턴스 포함)의 Binding 값을 scene 변환·조회와 같은 함수로 얹습니다. 흐름
-            // 배치가 읽는 layout 입력은 반영하지 않습니다.
+            let children = model.children_in_order(id);
             let mut record = record;
+            if let Some(parent) = components.slot_parents.get(&id) {
+                record.parent = Some(*parent);
+            }
+            if let Some(&visible) = visibility.get(&id) {
+                record.visible = visible;
+            }
             let applied = apply_scene_values(&mut record, scene_values.node(id), &RegistryValues);
             result.note_unapplied(applied.unapplied);
             (record, children)
         };
         let instance = matches!(record.payload, NodePayload::ComponentInstance(_));
         if let NodePayload::ComponentInstance(ref payload) = record.payload {
-            // Slot override(빈 Slot 포함)와 인스턴스 소유 자식은 정의 tree만 펼치는 이 출력이 나타낼 수 없습니다.
-            if !children.is_empty() || payload.slot_overrides().next().is_some() {
-                result.note(
-                    true,
-                    "unsupported-component-instance",
-                    id,
-                    "Slot override나 인스턴스 소유 자식(Slot content)이 있습니다",
-                );
-                continue;
-            }
-            if components.library.is_none() {
-                let library = crate::component_source::resolved_library(snapshot).and_then(
-                    |(library, files)| {
-                        let hash = stellar_project::document_io::component_source::source_set_hash(
-                            files.into_values(),
-                        )?;
-                        result.component_source_hash = Some(hash);
-                        Ok(library)
-                    },
-                );
-                match library {
-                    Ok(library) => components.library = Some(library),
-                    Err(error) => {
-                        result.note(true, "invalid-component-source", id, error);
-                        return Ok(result);
-                    }
-                }
-            }
+            let Some(inputs) = inputs_for(id, &mut result) else {
+                return Ok(result);
+            };
             let Some(position) = frame_instance_transform(model.modifier_stack(id)) else {
                 result.note(
                     true,
@@ -477,7 +556,7 @@ pub(crate) fn project_frame(
                 continue;
             };
             let definition = payload.component();
-            match components.expand(&record, position, &model, &values.links) {
+            match components.expand(&record, position, &inputs) {
                 Ok((projected, unapplied)) => {
                     result.note_unapplied(unapplied);
                     (record, children) = projected;
@@ -624,19 +703,6 @@ pub(crate) fn project_frame(
                 }
                 child_border = Some(border.map_or(FiniteF32::ZERO, |(_, w)| w));
                 let layout_record = model.layout_record(id);
-                if instance
-                    && layout_record.is_some_and(|r| {
-                        r.get(LayoutLonghand::Width).is_some()
-                            || r.get(LayoutLonghand::Height).is_some()
-                    })
-                {
-                    result.note(
-                        true,
-                        "unsupported-layout",
-                        id,
-                        "컴포넌트 인스턴스의 명시 width·height는 정의 root 크기와 함께 낼 수 없습니다",
-                    );
-                }
                 let (plan, notes) = crate::export_css::plan_element(
                     &defaults,
                     id,
@@ -690,10 +756,12 @@ pub(crate) fn project_frame(
                 .map(|child| (*child, child_border, visible, child_transform, child_layout)),
         );
         if let Some((kind, element)) = supported {
-            let mut node = SourceNode::new(id, kind).with_children(children);
-            node.hidden = !visible;
-            if let Err(e) = source.insert(node) {
-                result.note_source(&components, true, "invalid-view-tree", id, e);
+            if let Some(source) = source.as_mut() {
+                let mut node = SourceNode::new(id, kind).with_children(children);
+                node.hidden = !visible;
+                if let Err(e) = source.insert(node) {
+                    result.note_source(&components, true, "invalid-view-tree", id, e);
+                }
             }
             nodes.push(ViewNode {
                 id,
@@ -707,6 +775,12 @@ pub(crate) fn project_frame(
     if result.failed() {
         return Ok(result);
     }
+    if let ProfileChoice::Native(_, projected) = choice {
+        *projected = nodes;
+        result.styles = plans.into_values().collect();
+        return Ok(result);
+    }
+    let source = source.expect("web projection");
     let mapped = (|| {
         let tree = generate(&source).map_err(|e| e.to_string())?;
         let accessibility = AccessibilitySnapshot::from_tree(&tree).map_err(|e| e.to_string())?;
@@ -753,7 +827,14 @@ pub(crate) fn project_frame(
         let name = components
             .sources
             .get(&id)
-            .map(|(instance, node)| format!("{}-{}", element_id(*instance), element_id(*node)))
+            .map(|(instances, node)| {
+                instances
+                    .iter()
+                    .chain([node])
+                    .map(|id| element_id(*id))
+                    .collect::<Vec<_>>()
+                    .join("-")
+            })
             .unwrap_or_else(|| element_id(id));
         mapped.document.set_attr(index, "id", &name);
         let mut plan = plans.remove(&id).expect("계획한 요소");
@@ -785,7 +866,7 @@ pub(crate) fn project_frame(
             .find(|d| d.code == "fixed-free-frame-only")
         {
             scope.code = "css-layout-scope";
-            scope.message = format!("node {root}: 저장된 Frame·Fragment·Rectangle Shape와 layout longhand(명시 값과 활성 기본값 세트 {}의 Web 기본값 차이)를 출력합니다. root 캔버스 이동은 생략합니다. 이름에서 Text·control·의미를 추정하지 않으며 동작·반응형·Variant·Context·Motion·전체 코드 생성을 지원하지 않습니다.", result.style_defaults);
+            scope.message = format!("node {root}: 저장된 Frame·Fragment·Rectangle Shape와 layout longhand(명시 값과 활성 기본값 세트 {}의 Web 기본값 차이)를 출력합니다. root 캔버스 이동은 생략합니다. 이름에서 Text·control·의미를 추정하지 않으며 선택한 상태를 정적으로 출력하며 실행 중 상태 전환·Motion은 지원하지 않습니다.", result.style_defaults);
         }
         if result
             .styles
@@ -814,121 +895,198 @@ pub(crate) fn project_frame(
     Ok(result)
 }
 
-/// 펼친 인스턴스 root 레코드와 그 자식 key.
-pub(crate) type ProjectedInstance = (NodeRecord, Vec<StableId>);
+/// A resolved definition root (it occupies its instance's slot) and its children.
+type ProjectedInstance = (NodeRecord, Vec<StableId>);
 
-/// 가상 자식에만 내보내기 중 사용할 로컬 키를 부여합니다. HTML의 식별자는 실제 인스턴스·정의 node 쌍입니다.
+struct InstanceInputs<'a> {
+    model: &'a stellar_document::model::DocumentModel,
+    library: &'a ComponentLibrary,
+    index: &'a SceneIndex<'a>,
+    links: &'a PropertyLinks,
+}
+
+impl<'a> InstanceInputs<'a> {
+    fn expansion(&self, id: StableId) -> Result<InstanceExpansion<'a>, &'static str> {
+        let expansion = InstanceExpansion::new(self.library, self.index, id)
+            .map_err(|_| "컴포넌트 원본을 찾을 수 없습니다")?;
+        stellar_document::component::slot_override::validate_scene_slot_overrides(
+            self.library,
+            self.index,
+            id,
+        )
+        .map_err(|_| "컴포넌트 정의나 Slot의 내용을 펼칠 수 없습니다")?;
+        Ok(expansion)
+    }
+
+    // An owned child has a document parent and a separate chain of
+    // virtual parents from its Slot host to the definition root.
+    fn slot_visibility(
+        &self,
+        instance: StableId,
+        child: StableId,
+        result: &mut WebFrameHtml,
+    ) -> Result<bool, &'static str> {
+        let expansion = self.expansion(instance)?;
+        let mut path = ExpandedNodeId::Owned(child);
+        let mut visible = true;
+        const INVALID: &str = "Cannot resolve the Slot host or its ancestors";
+        while let Some(parent) = expansion.parent(&path).map_err(|_| INVALID)? {
+            let node = expansion.node(&parent).map_err(|_| INVALID)?;
+            let mut record =
+                expanded_record(&node, node.payload_value().ok_or(INVALID)?.into_owned());
+            let applied = apply_expanded_values(
+                &expansion,
+                &parent,
+                &mut record,
+                self.links,
+                None,
+                &RegistryValues,
+            );
+            result.note_unapplied(applied.unapplied);
+            visible &= record.visible;
+            path = parent;
+        }
+        Ok(visible)
+    }
+}
+
+/// Virtual elements need local IR keys. Owned Slot content keeps its real scene IDs.
+/// Keep the complete chain for HTML IDs, including repeated nested definitions.
 #[derive(Default)]
-pub(crate) struct ComponentFrames {
-    library: Option<ComponentLibrary>,
-    pending: BTreeMap<StableId, (NodeRecord, Vec<StableId>)>,
-    sources: BTreeMap<StableId, (StableId, StableId)>,
+struct ComponentFrames {
+    pending: BTreeMap<StableId, ProjectedInstance>,
+    sources: BTreeMap<StableId, (Vec<StableId>, StableId)>,
+    slot_parents: BTreeMap<StableId, StableId>,
     expanded_frames: usize,
 }
 
 impl ComponentFrames {
-    /// 인스턴스의 정의 tree를 고정 Free Frame 레코드로 펼칩니다. 정의 node 값과 반영할 곳 없는 override는 scene 변환·조회와
-    /// 같은 함수([`apply_expanded_values`], [`instance_unapplied`])로 정하고(ADR-0163), 반영하지 못한 값을 함께 돌려줍니다.
-    pub(crate) fn expand(
+    fn virtual_key(
+        &mut self,
+        model: &stellar_document::model::DocumentModel,
+        instances: &[StableId],
+        source: StableId,
+    ) -> Result<StableId, &'static str> {
+        let path: Vec<_> = instances
+            .iter()
+            .chain([&source])
+            .flat_map(|id| id.to_bytes())
+            .collect();
+        let key = StableId::from_bytes(
+            ContentHash::compute(&path).digest()[..16]
+                .try_into()
+                .expect("16 bytes"),
+        );
+        if model.runtime_id(key).is_some() || self.sources.contains_key(&key) {
+            return Err("내보내기 내부 node 키가 중복됩니다");
+        }
+        self.sources.insert(key, (instances.to_vec(), source));
+        Ok(key)
+    }
+
+    fn expand(
         &mut self,
         instance: &NodeRecord,
         position: Transform2D,
-        model: &stellar_document::model::DocumentModel,
-        links: &PropertyLinks,
+        inputs: &InstanceInputs<'_>,
     ) -> Result<(ProjectedInstance, Vec<UnappliedValue>), &'static str> {
-        let library = self
-            .library
-            .as_ref()
-            .ok_or("컴포넌트 원본을 찾을 수 없습니다")?;
-        let index = SceneIndex::from_model(model);
-        let expansion = InstanceExpansion::new(library, &index, instance.id)
-            .map_err(|_| "컴포넌트 원본을 찾을 수 없습니다")?;
-        let entry = expansion.entry();
-        let mut unapplied =
-            instance_unapplied(entry, instance.id, expansion.payload(), links, instance.id);
-        let tree = entry.tree();
-        // 작은 원본을 수많은 인스턴스가 공유해 HTML이 무제한으로 커지는 경우를 제한합니다.
         const MAX_INSTANCE_FRAMES: usize = 16_384;
-        if tree.len() > MAX_INSTANCE_FRAMES - self.expanded_frames {
-            return Err("펼친 컴포넌트 Frame 상한 16384개를 초과합니다");
-        }
-        self.expanded_frames += tree.len();
-        let root = entry.definition().root.id();
-        let mut ids = BTreeMap::from([(root, instance.id)]);
-        for node in tree.iter().filter(|node| node.id != root) {
-            // IR의 내부 키만 digest로 축약합니다. 문서 키나 이미 펼친 자식과 겹치면 거부합니다.
-            let mut pair = [0u8; 32];
-            pair[..16].copy_from_slice(&instance.id.to_bytes());
-            pair[16..].copy_from_slice(&node.id.to_bytes());
-            let key = StableId::from_bytes(
-                ContentHash::compute(&pair).digest()[..16]
-                    .try_into()
-                    .expect("16 bytes"),
-            );
-            if model.runtime_id(key).is_some() || self.sources.contains_key(&key) {
-                return Err("내보내기 내부 node 키가 중복됩니다");
+        const LIMIT: &str = "펼친 컴포넌트 Frame 상한 16384개를 초과합니다";
+        const INVALID: &str = "컴포넌트 정의나 Slot의 내용을 펼칠 수 없습니다";
+        const UNPLACED: &str = "고정 Free Frame을 배치할 수 없습니다";
+        let expansion = inputs.expansion(instance.id)?;
+        let entry = expansion.entry();
+        let payload = expansion.payload();
+        let mut unapplied =
+            instance_unapplied(entry, instance.id, payload, inputs.links, instance.id);
+        let mut stack = vec![(
+            expansion.root(),
+            instance.id,
+            instance.parent,
+            Some(position),
+            instance.visible,
+            0,
+        )];
+        while let Some((path, id, parent, placement, visible, depth)) = stack.pop() {
+            if depth > 256 {
+                return Err("컴포넌트의 펼침 깊이가 256단계를 초과합니다");
             }
-            self.sources.insert(key, (instance.id, node.id));
-            ids.insert(node.id, key);
-        }
-        for node in tree.iter() {
-            let is_root = node.id == root;
-            // 정의 node 값에 연결된 override를 얹은 뒤 배치합니다(scene 변환과 같은 함수·규칙). 배치를 받는 정의 root의 layout
-            // 입력(크기)은 인스턴스 상자라 반영하지 않습니다.
-            let mut value = NodeRecord {
-                id: node.id,
-                parent: None,
-                order_key: node.order_key.clone(),
-                visible: node.visible,
-                locked: node.locked,
-                display_name: String::new(),
-                payload: decode_payload(node.kind, &node.payload)
-                    .map_err(|_| "고정 Free Frame을 배치할 수 없습니다")?,
-            };
+            self.expanded_frames += 1;
+            if self.expanded_frames > MAX_INSTANCE_FRAMES {
+                return Err(LIMIT);
+            }
+            let node = expansion.node(&path).map_err(|_| INVALID)?;
+            let payload = node.payload_value().ok_or(INVALID)?.into_owned();
+            let mut record = expanded_record(&node, payload);
             let applied = apply_expanded_values(
                 &expansion,
-                &ExpandedNodeId::virtual_node(vec![instance.id], node.id),
-                &mut value,
-                links,
+                &path,
+                &mut record,
+                inputs.links,
                 None,
                 &RegistryValues,
             );
             unapplied.extend(applied.unapplied);
-            let NodePayload::Frame(frame) = value.payload else {
-                return Err("고정 Free Frame을 배치할 수 없습니다");
-            };
-            let frame = placed_frame(frame, is_root.then_some(position))
-                .ok_or("고정 Free Frame을 배치할 수 없습니다")?;
-            let id = ids[&node.id];
-            let record = NodeRecord {
-                id,
-                parent: node.parent.map(|p| ids[&p]).or(instance.parent),
-                order_key: if is_root {
-                    instance.order_key.clone()
-                } else {
-                    node.order_key.clone()
-                },
-                visible: value.visible && (!is_root || instance.visible),
-                locked: instance.locked,
-                display_name: String::new(),
-                payload: NodePayload::Frame(frame),
-            };
-            self.pending.insert(
-                id,
-                (
-                    record,
-                    tree.children(node.id)
-                        .iter()
-                        .map(|child| ids[child])
-                        .collect(),
-                ),
-            );
+            record.id = id;
+            record.parent = parent;
+            record.visible &= visible;
+            let children = expansion.children(&path).map_err(|_| INVALID)?;
+            if self.expanded_frames + stack.len() + children.len() > MAX_INSTANCE_FRAMES {
+                return Err(LIMIT);
+            }
+            match record.payload {
+                NodePayload::Frame(frame) => {
+                    let mut frame = placed_frame(frame, placement).ok_or(UNPLACED)?;
+                    if id == instance.id {
+                        let [width, height] = free_instance_size(inputs.model.layout_record(id));
+                        const SIZE: &str = "컴포넌트 크기는 px 또는 auto만 지원합니다";
+                        frame.size = Size2::new(
+                            width.map_err(|_| SIZE)?.unwrap_or(frame.size.width()),
+                            height.map_err(|_| SIZE)?.unwrap_or(frame.size.height()),
+                        )
+                        .map_err(|_| SIZE)?;
+                    }
+                    record.payload = NodePayload::Frame(frame);
+                }
+                NodePayload::ComponentInstance(_) => {
+                    // Just like the outer instance, present the single definition root in its place.
+                    let [nested_root] = children.try_into().map_err(|_| INVALID)?;
+                    stack.push((
+                        nested_root,
+                        id,
+                        parent,
+                        Some(Transform2D::identity()),
+                        record.visible,
+                        depth + 1,
+                    ));
+                    continue;
+                }
+                NodePayload::Fragment(_) if placement.is_none() => {}
+                _ => return Err(UNPLACED),
+            }
+            let mut ordered = Vec::with_capacity(children.len());
+            for child in children {
+                let key = match &child {
+                    ExpandedNodeId::Owned(owned) => {
+                        // The document traversal evaluates the Slot subtree (including bindings, modifiers
+                        // and any further instances). Only its parent changes in the projection.
+                        expansion.node(&child).map_err(|_| INVALID)?;
+                        if self.slot_parents.insert(*owned, id).is_some() {
+                            return Err(INVALID);
+                        }
+                        *owned
+                    }
+                    ExpandedNodeId::Virtual { instances, source } => {
+                        let key = self.virtual_key(inputs.model, instances, *source)?;
+                        stack.push((child, key, Some(id), None, true, depth + 1));
+                        key
+                    }
+                };
+                ordered.push(key);
+            }
+            self.pending.insert(id, (record, ordered));
         }
-        let projected = self
-            .pending
-            .remove(&instance.id)
-            .ok_or("정의 root를 찾을 수 없습니다")?;
-        Ok((projected, unapplied))
+        Ok((self.pending.remove(&instance.id).ok_or(INVALID)?, unapplied))
     }
 }
 

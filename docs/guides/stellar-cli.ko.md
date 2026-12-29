@@ -90,8 +90,8 @@ cargo run -q -p stellar-cli -- --help
 | `assets` | 없음 | `gc <프로젝트> [--dry-run]`, `attributes <프로젝트>` | 참조 없는 이미지 record와 유예가 지난 에셋 파일 정리, 에셋의 줄 끝 변환을 끄는 `.gitattributes` 줄 추가 |
 | `diagnostics` | 없음 | `preview`, `export --output <파일>`, `scan <파일>`, `consent [show\|grant\|decline\|revoke]`, `enqueue`, `schema`, 선택 `[--data-dir <디렉터리>] [--project <경로>]...` | 로컬 진단 미리 보기·내보내기·검사, 텔레메트리 동의 조회·변경, 동의한 경우 미리 보기를 대기열에 추가. `schema`는 옵션을 받지 않고, `scan`은 `--data-dir`를, `consent`는 `--project`를 거부. 네트워크 전송 없음 |
 | `merge-driver` | 없음 | `<%O> <%A> <%B> <%P>`, `install <프로젝트>`, `resolve <프로젝트> [--resolve <번호>=<action>]... [--apply]` | Git merge driver로 실행, 신뢰한 프로젝트에 driver 등록, semantic conflict 조회·해결. driver가 semantic conflict를 찾으면 Git 밖 `.stellar/merge/`에 JSON 기록도 남기고, 나중에 같은 파일의 병합이 성공하면 지움. `resolve`는 `--apply`일 때만 쓰며 merge를 이어 가거나 commit하지 않음 |
-| `export-web` | `export web` | `<경로> <문서 id> <View id> [--frame <Frame id>]` | 고정 Free Frame·Rectangle HTML+CSS·revision·진단. `--frame`은 View 안 Frame 하나의 subtree만 투영 |
-| `export-styles` | `export styles` | `<경로> <문서 id> <View id> [--frame <Frame id>] [--target web\|react-native]` | layout 스타일. `web`은 CSS 규칙과 선언, `react-native`는 StyleSheet 모듈 |
+| `export-web` | `export web` | `<경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>]` | 고정 Free Frame·Rectangle HTML+CSS·revision·진단. `--frame`은 View 안 Frame 하나의 subtree만 투영 |
+| `export-styles` | `export styles` | `<경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>] [--target web\|react-native]` | layout 스타일. `web`은 CSS 규칙과 선언, `react-native`는 StyleSheet 모듈 |
 | `render` | `export png`, `export svg` | `<경로> <문서 id> <View id> --output <파일> [--format png\|svg] [옵션]` | 저장 View를 PNG·SVG 파일로 저장. [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령 "렌더링 형식과 저장 옵션") |
 | `export` | 없음 | `png\|svg\|web\|styles\|swiftui\|appkit\|compose <경로> <문서 id> <View id> [옵션]` | 내보내기 명령 체계. `--out-dir`로 생성 코드 파일 쓰기 |
 
@@ -665,12 +665,16 @@ stellar query . component-uses 0195c530-3acd-7bc1-8414-c213f61cb965
 ```sh
 stellar query . preview DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID
 stellar render . DOCUMENT_UUID VIEW_UUID --variant VARIANT_UUID --output /tmp/variant.png
+stellar export web . DOCUMENT_UUID VIEW_UUID --frame FRAME_UUID --variant VARIANT_UUID
 ```
 
 - 결과의 `visible`은 표시 여부, `paint_order`는 그리는 순서(클수록 나중), `bounds`는 View 좌표의 왼쪽·위·오른쪽·아래(클립 전)입니다. `--variant`가 없으면 기본 View를 설명합니다.
 - Variant의 같음 조건이 변수 값을 정하고 나머지 변수는 기본값입니다. 그 값에 맞는 Variant를 모두 적용하며 `matched_variants`에 나열합니다.
 - 우선순위가 같은 Variant들이 같은 항목을 다르게 바꾸거나 View에 없는 ID이면 실패합니다.
 - `issues`는 화면에 반영하지 못한 값입니다. 이런 값이 있는 내보내기는 `--accept-issues`가 필요합니다.
+- 텍스트 노드의 `text`와 `line_count`는 최종 문구와 줄 수입니다. PNG와 SVG는 미리보기와 같은 글꼴과 줄 배치를 사용합니다. SVG에는 글자 윤곽을 경로로 기록합니다.
+- `web`, `styles`, `swiftui`, `appkit`, `compose`도 `--variant`를 받습니다. 선택한 상태만 출력합니다. `--frame`으로 범위를 좁혀도 숨긴 조상 아래의 내용은 보이지 않습니다. 컴포넌트 정의에서 Slot을 담는 노드나 그 조상을 숨긴 경우도 같습니다. 숨긴 루트를 지원하지 않는 대상은 진단을 반환합니다.
+- 앱 없이 실행한 MCP의 `document.export_web_frame`에는 `{"document":"DOCUMENT_UUID","view":"VIEW_UUID","frame":"FRAME_UUID","variant":"VARIANT_UUID"}`를 전달합니다. 전체 View는 `frame`을 생략합니다. HTML에서 지원하지 않는 Text가 있으면 오류가 납니다. 문구와 줄바꿈은 PNG에서 대조합니다.
 - `query preview`는 저장된 파일만 읽습니다. 같은 일을 하는 MCP 도구는 아직 없습니다.
 - headless MCP 세션의 `document.export_png`는 같은 Variant ID를 `variant`로 받고 같은 규칙을 따릅니다. 결과에도 그 ID가 있으며 기본 View이면 `null`입니다.
 
@@ -718,7 +722,7 @@ Text·layout 참조·Frame의 modifier·Rectangle의 그 밖의 modifier(Stroke 
 Image·Path clip·해석할 수 없는 record/profile·지원 숫자 범위 밖 입력은 node ID
 진단과 종료 코드 1, `html: null`로 실패합니다. 색 선언은 보존하지만 부분 투명 색의 브라우저 합성은
 별도 경고를 냅니다. `result.format`은 `fixed-free-frame-html` 또는 `css-layout-html`입니다. 다른 출력·오류 계약은
-[명세](../spec/web-frame-export.md "고정 Frame 내보내기의 출력과 오류")에 있습니다. 이미지 렌더와 파일 내보내기는
+[명세](../spec/web-frame-export.ko.md "고정 Frame 내보내기의 출력과 오류")에 있습니다. 이미지 렌더와 파일 내보내기는
 [이미지 렌더와 내보내기 명령](#이미지-렌더와-내보내기-명령 "이미지 출력을 위한 명령과 옵션")을 봅니다.
 
 브라우저 표시는 자동 검사하지 않습니다. 명세의 수동 확인 절차로 봅니다.
@@ -744,7 +748,7 @@ stellar export swiftui /path/to/project DOCUMENT_UUID VIEW_UUID --out-dir /tmp/i
   PNG는 CPU target으로 그리고, SVG는 export crate의 SVG writer로 씁니다. 저장은 둘 다 같은 디렉터리 temp → rename
   atomic 쓰기입니다. 같은 저장 generation과 옵션이면 같은 bytes입니다. `tools/stellar-cli/src/render/tests.rs`의
   `render_writes_the_golden_svg_and_png`가 두 형식을 golden 파일과 비교합니다.
-- 빠진 node(headless Text layout 없음 등)는 `--omit-skipped`, 확인할 사전 진단은 `--accept-issues` 없이 실패합니다.
+- 빠진 노드(필요한 글꼴을 읽지 못한 텍스트 등)는 `--omit-skipped`, 확인할 사전 진단은 `--accept-issues` 없이 실패합니다.
   오류 code는 형식 접두어만 다릅니다(`png-skipped-nodes`, `svg-skipped-nodes` 등).
 - headless 도구에는 래스터 경계 rasterizer가 없습니다. shadow·blur·Normal이 아닌 blend가 있는 View는 PNG가
   `png-unsupported`, SVG가 `svg-rejected`로 실패하고 파일을 쓰지 않습니다. 근사하거나 조용히 빼지 않습니다.

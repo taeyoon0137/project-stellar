@@ -4,8 +4,8 @@
 //! 쓰기는 export crate의 SVG writer([`write_svg`], XX.3)이고, 저장은 storage atomic 쓰기(같은 디렉터리 temp → fsync →
 //! rename)입니다. 쓰기에 실패하면 최종 경로는 이전 상태 그대로입니다.
 //!
-//! - 텍스트: SVG 정책은 모든 Text를 glyph outline Path로 씁니다(아키텍처 §34). headless 도구에는 Text layout이 없어
-//!   scene 변환이 Text node를 넣지 못합니다. 그 node는 빠진 node로 보고하고 `omit_skipped` 확인 없이는 실패합니다.
+//! - 텍스트: SVG 정책은 모든 Text를 glyph outline Path로 씁니다(아키텍처 §34). 해석할 수 없는 Text는 누락 사유를 알리고
+//!   `omit_skipped` 확인 없이는 실패합니다.
 //! - 래스터 경계: headless 도구에는 offscreen rasterizer가 없습니다. 래스터 경계가 필요한 기능(shadow·blur·Normal이 아닌
 //!   blend)은 사전 진단이 형식 차단으로 거부합니다(근사·조용한 생략 없음).
 //! - 결정론: 같은 저장 generation·요청이면 byte 단위로 같은 문서입니다(XX.3.3 writer 계약).
@@ -15,7 +15,6 @@ use std::path::PathBuf;
 
 use stellar_export::request::ExportFormat;
 use stellar_export::svg::{write_svg, SvgDocument, SvgExportError, SvgWriteOptions};
-use stellar_export::text::NoText;
 use stellar_storage::atomic_file::write_file_atomic;
 
 use crate::export_view::{prepare_view, SkippedNode, ViewExportError, ViewExportRequest};
@@ -88,7 +87,7 @@ pub fn render_view_svg_with(
     let document = write_svg(
         &prepared.export,
         prepared.assets.as_ref(),
-        &NoText,
+        prepared.text.as_ref(),
         &SvgWriteOptions::default(),
     )
     .map_err(ViewSvgError::Write)?;

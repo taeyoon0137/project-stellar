@@ -60,6 +60,8 @@ Check `component-uses` before you suggest a change to a shared component, becaus
 
 Trace a saved property with `stellar query . values DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID`. In headless MCP, call `document.source_span` with `document`, `view`, `node` and optional `variant`. Read every page and check diagnostics and source locations before editing.
 
+Inspect the same Variant with `stellar query . preview DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID`. Compare text, line count, visibility, bounds and paint order. Pass the same `variant` to `document.export_png` and `document.export_web_frame` when listed. If HTML rejects Text, check line breaks in the PNG.
+
 ## Make a change
 
 - Change only what the user asked for. If a shared definition and a single use could both be meant, ask which one.

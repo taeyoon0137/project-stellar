@@ -545,6 +545,27 @@ pub fn document_scene_source<'a>(
     )
 }
 
+/// Return diagnostics from the same pass that measured, shaped and placed the nodes.
+pub fn document_scene_with_values<'a>(
+    model: &'a DocumentModel,
+    root: StableId,
+    options: SceneSourceOptions<'a>,
+) -> Result<(DocumentSceneSource, Vec<UnappliedValue>), SourceError> {
+    let visibility = variant_visibility(options.variant);
+    let (source, mut unapplied) = convert_with_values(
+        model,
+        root,
+        options,
+        None,
+        tree_index(model, root),
+        visibility,
+        HashMap::new(),
+    )?;
+    let mut seen = BTreeSet::new();
+    unapplied.retain(|value| seen.insert(value.clone()));
+    Ok((source, unapplied))
+}
+
 /// Build placement and measure text from the same records used by the scene converter.
 fn resolved_layout(
     model: &DocumentModel,
@@ -612,12 +633,25 @@ pub fn unapplied_values<'a>(
 fn convert_with_layout<'a>(
     model: &'a DocumentModel,
     root: StableId,
+    options: SceneSourceOptions<'a>,
+    layout: impl Into<Option<DocumentLayout>>,
+    index: (HashSet<StableId>, BTreeMap<StableId, Vec<StableId>>),
+    visibility: HashMap<StableId, bool>,
+    measured: HashMap<StableId, TextInput>,
+) -> Result<DocumentSceneSource, SourceError> {
+    convert_with_values(model, root, options, layout, index, visibility, measured)
+        .map(|(source, _)| source)
+}
+
+fn convert_with_values<'a>(
+    model: &'a DocumentModel,
+    root: StableId,
     mut options: SceneSourceOptions<'a>,
     layout: impl Into<Option<DocumentLayout>>,
     (members, operand_hosts): (HashSet<StableId>, BTreeMap<StableId, Vec<StableId>>),
     mut visibility: HashMap<StableId, bool>,
     mut measured: HashMap<StableId, TextInput>,
-) -> Result<DocumentSceneSource, SourceError> {
+) -> Result<(DocumentSceneSource, Vec<UnappliedValue>), SourceError> {
     #[cfg(debug_assertions)]
     let library = options.library.cloned();
     let values = ValueState::new(model, &options, &members);
@@ -650,6 +684,7 @@ fn convert_with_layout<'a>(
     let records = std::mem::take(&mut converter.skipped);
     let free = std::mem::take(&mut converter.free);
     let contexts = std::mem::take(&mut converter.contexts);
+    let unapplied = std::mem::take(&mut converter.unapplied);
     let mut built = DocumentSceneSource {
         source,
         skipped: BTreeMap::new(),
@@ -676,7 +711,7 @@ fn convert_with_layout<'a>(
     built.absorb_free(free);
     built.absorb_contexts(contexts);
     refresh_operands(model, &mut built, &BTreeSet::new(), true);
-    Ok(built)
+    Ok((built, unapplied))
 }
 
 /// operand 조상 표와 host 없는 operand의 skip 기록을 현재 source에 맞춥니다.

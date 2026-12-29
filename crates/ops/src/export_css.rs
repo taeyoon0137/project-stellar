@@ -528,7 +528,7 @@ pub fn export_react_native(
     snapshot: &ProjectSnapshot,
     document: StableId,
     view: StableId,
-    frame: Option<StableId>,
+    frame: impl Into<crate::web_frame::FrameSelection>,
 ) -> Result<ReactNativeStyles, HtmlError> {
     let web = export_web_frame_node(snapshot, document, view, frame)?;
     if web.diagnostics.iter().any(|d| d.error) {

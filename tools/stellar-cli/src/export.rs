@@ -2,9 +2,9 @@
 //!
 //! ```text
 //! stellar export png|svg <경로> <문서 id> <View id> --output <파일> [옵션]        (= stellar render, 형식 고정)
-//! stellar export web <경로> <문서 id> <View id> [--frame <id>] [--out-dir <디렉터리>]
-//! stellar export styles <경로> <문서 id> <View id> [--frame <id>] [--target web|react-native] [--out-dir <디렉터리>]
-//! stellar export swiftui|appkit|compose <경로> <문서 id> <View id> [--frame <id>] [--platform ios|macos] [--out-dir <디렉터리>]
+//! stellar export web <경로> <문서 id> <View id> [--frame <id>] [--variant <id>] [--out-dir <디렉터리>]
+//! stellar export styles <경로> <문서 id> <View id> [--frame <id>] [--variant <id>] [--target web|react-native] [--out-dir <디렉터리>]
+//! stellar export swiftui|appkit|compose <경로> <문서 id> <View id> [--frame <id>] [--variant <id>] [--platform ios|macos] [--out-dir <디렉터리>]
 //! ```
 //!
 //! - 하위 명령마다 ops 함수는 하나입니다. `export web`은 `export-web`, `export styles`는 `export-styles`와 같은 함수이고
@@ -52,8 +52,8 @@ pub(crate) struct ViewArgs {
     pub document: Option<StableId>,
     /// View.
     pub view: Option<StableId>,
-    /// `--frame`.
-    pub frame: Option<StableId>,
+    /// `--frame` and `--variant` for a single View projection.
+    pub frame: stellar_ops::web_frame::FrameSelection,
     /// `--platform`(macos면 true).
     pub platform: Option<bool>,
     /// `--target`.
@@ -97,11 +97,13 @@ pub(crate) fn parse_view_args(
     let mut parsed = ViewArgs::default();
     let mut positional = Vec::new();
     let mut frame = None;
+    let mut variant = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let mut value = || iter.next().cloned().ok_or_else(|| CliError::usage(usage));
         match arg.as_str() {
             "--frame" if frame.is_none() => frame = Some(value()?),
+            "--variant" if variant.is_none() => variant = Some(value()?),
             "--platform" if allowed.platform && parsed.platform.is_none() => {
                 parsed.platform = Some(match value()?.as_str() {
                     "ios" => false,
@@ -131,7 +133,10 @@ pub(crate) fn parse_view_args(
     parsed.path = path.clone();
     parsed.document = Some(parse_id(document, "문서 id")?);
     parsed.view = Some(parse_id(view, "View id")?);
-    parsed.frame = frame.map(|f| parse_id(&f, "Frame id")).transpose()?;
+    parsed.frame = stellar_ops::web_frame::FrameSelection {
+        frame: frame.map(|f| parse_id(&f, "Frame id")).transpose()?,
+        variant: variant.map(|v| parse_id(&v, "Variant id")).transpose()?,
+    };
     Ok(parsed)
 }
 
@@ -255,7 +260,7 @@ fn write_error(error: WriteError) -> CliError {
 /// `--out-dir` 모드: 생성 파일 집합을 만들어 출력 디렉터리에 씁니다(모듈 문서).
 fn write_files(kind: &str, args: &[String]) -> Result<Success, CliError> {
     let usage = format!(
-        "export {kind} --out-dir에는 <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>]{} --out-dir <디렉터리>가 필요합니다",
+        "export {kind} --out-dir에는 <프로젝트 경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>]{} --out-dir <디렉터리>가 필요합니다",
         match kind {
             "styles" => " --target react-native",
             "swiftui" => " [--platform ios|macos]",
@@ -310,6 +315,7 @@ fn write_files(kind: &str, args: &[String]) -> Result<Success, CliError> {
         ("document", views::id(document)),
         ("view", views::id(view)),
         ("root_frame", views::id(files.root_frame)),
+        ("variant", views::opt_id(parsed.frame.variant)),
         ("target", JsonValue::string(target.name())),
         (
             "out_dir",

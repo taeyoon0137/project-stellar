@@ -195,8 +195,8 @@ pub const SOURCE_SPAN: ToolDef = ToolDef {
 pub const EXPORT_WEB_FRAME: ToolDef = ToolDef {
     name: "document.export_web_frame",
     title: "Export web frame",
-    description: "저장된 View(또는 그 안 Frame 하나)의 HTML+CSS, 요소별 layout 선언, 진단을 돌려줍니다(target react-native면 StyleSheet 모듈도, 파일을 쓰지 않음)",
-    input_schema: r#"{"type":"object","additionalProperties":false,"required":["document","view"],"properties":{"document":{"type":"string"},"view":{"type":"string"},"frame":{"type":"string"},"target":{"type":"string","enum":["web","react-native"]}}}"#,
+    description: "저장된 View에서 선택한 Variant와 Frame의 HTML+CSS, 요소별 layout 선언, 진단을 돌려줍니다(target react-native면 StyleSheet 모듈도, 파일을 쓰지 않음)",
+    input_schema: r#"{"type":"object","additionalProperties":false,"required":["document","view"],"properties":{"document":{"type":"string"},"view":{"type":"string"},"frame":{"type":"string"},"variant":{"type":"string"},"target":{"type":"string","enum":["web","react-native"]}}}"#,
     read_only: true,
     destructive: false,
     idempotent: true,

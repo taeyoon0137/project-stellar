@@ -23,7 +23,6 @@ use stellar_export::preflight::ConfirmedExport;
 use stellar_export::raster::software::SoftwareTarget;
 use stellar_export::raster::{CancelToken, OffscreenTarget};
 use stellar_export::request::ExportFormat;
-use stellar_export::text::NoText;
 
 use super::{PngExport, PngSaveError, PngSaveOutcome};
 use crate::core_types::ids::StableId;
@@ -276,7 +275,7 @@ pub fn prepare_view_png_with(
         ExportFormat::Png,
         parsers,
     )?;
-    let target = Arc::new(SoftwareTarget::new(prepared.assets, Arc::new(NoText)));
+    let target = Arc::new(SoftwareTarget::new(prepared.assets, prepared.text));
     Ok(PreparedViewPng {
         export: prepared.export,
         options,

@@ -57,6 +57,8 @@ stellar query . component-uses <component-id>
 
 저장된 속성의 출처는 `stellar query . values DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID`로 확인합니다. 앱 없이 실행한 MCP에서는 `document.source_span`에 `document`, `view`, `node`, 선택 항목인 `variant`를 함께 전달합니다. 모든 페이지에서 미적용 진단과 원본 위치를 확인합니다.
 
+같은 Variant를 `stellar query . preview DOCUMENT_UUID VIEW_UUID NODE_UUID --variant VARIANT_UUID`로 확인합니다. 문구·줄 수·표시 여부·영역·그리기 순서를 비교합니다. `document.export_png`와 `document.export_web_frame`이 목록에 있으면 같은 `variant`를 사용합니다. HTML이 Text를 거부하면 PNG에서 줄바꿈을 확인합니다.
+
 ## 변경하기
 
 - 사용자가 요청한 것만 바꿉니다. 공유 정의와 한 곳의 사용 가운데 어느 쪽인지 분명하지 않으면 묻습니다.

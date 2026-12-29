@@ -47,5 +47,9 @@ pub mod missing;
 // 문서 스타일 표의 고정 project face 등록·재열기.
 pub mod document;
 
+pub mod defaults;
+pub mod glyph;
+pub mod layout;
+
 // project 글꼴 bytes를 앱 process가 열기 전의 검사 (ADR-0160).
 pub mod check;

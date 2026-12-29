@@ -72,15 +72,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "export",
-        "png|svg <경로> <문서 id> <View id> --output <파일> [render 옵션] | web|styles|swiftui|appkit|compose <경로> <문서 id> <View id> [--frame <Frame id>] [--target web|react-native] [--platform ios|macos] [--out-dir <디렉터리>]: 내보내기 명령 체계입니다. png·svg는 render와 같고, 나머지는 생성 코드를 JSON으로 출력하거나 --out-dir에 생성 파일로 씁니다(파일마다 'Stellar로 가져오지 않음' 머리 경고, 사용자 파일이 있는 디렉터리는 쓰지 않음, 생성 코드를 다시 가져오는 명령 없음)",
+        "png|svg <경로> <문서 id> <View id> --output <파일> [render 옵션] | web|styles|swiftui|appkit|compose <경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>] [--target web|react-native] [--platform ios|macos] [--out-dir <디렉터리>]: 내보내기 명령 체계입니다. png·svg는 render와 같고, 나머지는 생성 코드를 JSON으로 출력하거나 --out-dir에 생성 파일로 씁니다(파일마다 'Stellar로 가져오지 않음' 머리 경고, 사용자 파일이 있는 디렉터리는 쓰지 않음, 생성 코드를 다시 가져오는 명령 없음)",
     ),
     (
         "export-web",
-        "<경로> <문서 id> <View id> [--frame <Frame id>]: export web과 같습니다. 저장 Frame·Fragment·Rectangle의 HTML+CSS(layout record나 기본값 세트 차이가 있으면 CSS layout 출력)와 revision·형식·진단을 JSON으로 출력합니다(--frame은 View 안 Frame 하나, 미지원 값은 실패)",
+        "<경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>]: export web과 같습니다. 저장 Frame·Fragment·Rectangle의 HTML+CSS(layout record나 기본값 세트 차이가 있으면 CSS layout 출력)와 revision·형식·진단을 JSON으로 출력합니다(--frame은 View 안 Frame 하나, 미지원 값은 실패)",
     ),
     (
         "export-styles",
-        "<경로> <문서 id> <View id> [--frame <Frame id>] [--target web|react-native]: export styles와 같습니다. layout 스타일을 대상별로 출력합니다(web: 특이도 0 기반 규칙과 요소별 선언·출처, react-native: StyleSheet 모듈). 명시 값과 활성 기본값 세트·대상 기본값의 차이만 냅니다",
+        "<경로> <문서 id> <View id> [--frame <Frame id>] [--variant <Variant id>] [--target web|react-native]: export styles와 같습니다. layout 스타일을 대상별로 출력합니다(web: 특이도 0 기반 규칙과 요소별 선언·출처, react-native: StyleSheet 모듈). 명시 값과 활성 기본값 세트·대상 기본값의 차이만 냅니다",
     ),
     (
         "css",
