@@ -9,10 +9,10 @@ impl Flow {
         if matches!(code, "cancelled" | "crash") || self.outcomes.contains_key(code) {
             return true;
         }
-        let mut pending = vec![self];
+        let mut pending = vec![(self, true)];
         let mut seen = BTreeSet::new();
-        while let Some(flow) = pending.pop() {
-            if !seen.insert(flow.id) {
+        while let Some((flow, same_parent)) = pending.pop() {
+            if !seen.insert((flow.id, same_parent)) {
                 continue;
             }
             if flow
@@ -22,17 +22,33 @@ impl Flow {
             {
                 return true;
             }
-            // A successor runs under the same parent, so its failures reach the
-            // handlers of the call that started the predecessor.
-            pending.extend(
-                design::handoffs(&flow.source)
-                    .filter_map(|id| library.get(&id))
-                    .map(|source| &source.flow),
-            );
+            // A nested call creates a new boundary for its successors.
+            if same_parent {
+                if records(&flow.source, "routes")
+                    .iter()
+                    .flat_map(|route| records(route, "steps"))
+                    .filter(|step| step.get("forward").and_then(Y::as_scalar) == Some(code))
+                    .filter_map(|step| library.get(&identity(step, "handoff").ok()?))
+                    .any(|target| {
+                        target
+                            .flow
+                            .outcomes
+                            .get(code)
+                            .is_some_and(|kind| kind == "completion")
+                    })
+                {
+                    return true;
+                }
+                pending.extend(
+                    design::handoffs(&flow.source)
+                        .filter_map(|id| library.get(&id))
+                        .map(|source| (&source.flow, true)),
+                );
+            }
             for call in &flow.calls {
                 if !call.handled.iter().any(|name| name == code) {
                     if let Some(target) = library.get(&call.target) {
-                        pending.push(&target.flow);
+                        pending.push((&target.flow, false));
                     }
                 }
             }
@@ -56,10 +72,47 @@ struct Trace {
     bytes: usize,
 }
 
+type Handler<'a> = dyn FnMut(&mut Trace, &str, Option<&Y>) -> Result<bool, Error> + 'a;
+
 enum Exit<'a> {
     End,
-    Failure(&'a str),
+    Failure(&'a str, Option<&'a Y>),
     Handoff(&'a Y, String),
+}
+
+struct Outcome<'a> {
+    code: &'a str,
+    value: Option<&'a Y>,
+    failure: bool,
+}
+
+impl<'a> Exit<'a> {
+    fn outcome(&self, target: &Flow, step: &'a Y) -> Result<Option<Outcome<'a>>, Error> {
+        if let Self::Failure(code, value) = *self {
+            return Ok(Some(Outcome {
+                code,
+                value,
+                failure: true,
+            }));
+        }
+        let Some(code) = step.get("outcome").and_then(Y::as_scalar) else {
+            return Ok(None);
+        };
+        let failure = match target.outcomes.get(code).map(String::as_str) {
+            _ if matches!(code, "cancelled" | "crash") => true,
+            Some("completion") => false,
+            Some("failure") => true,
+            _ => return Err(invalid(format!("Unknown outcome {code} for {}", target.id))),
+        };
+        if failure && matches!(self, Self::Handoff(..)) {
+            return Err(invalid("Only completion can start a handoff"));
+        }
+        Ok(Some(Outcome {
+            code,
+            value: step.get("value"),
+            failure,
+        }))
+    }
 }
 
 impl Trace {
@@ -119,7 +172,7 @@ impl Trace {
         action: StableId,
         pointer: String,
         step: &Y,
-        branch: Option<(StableId, &str)>,
+        branch: Option<(StableId, &str, Option<&Y>)>,
     ) -> Result<(), Error> {
         let (index, definition) = self.find(flow, "actions", action)?;
         let mut fields = vec![
@@ -136,7 +189,10 @@ impl Trace {
                 fields.push((key, value.clone()));
             }
         }
-        if let Some((site, code)) = branch {
+        if let Some((site, code, value)) = branch {
+            if let Some(value) = value {
+                fields.push(("value", value.clone()));
+            }
             fields.extend([("call", scalar(site)), ("outcome", scalar(code))]);
         }
         if let Some(screen) = flow
@@ -161,27 +217,30 @@ impl Trace {
         self.add(fields, text(field(definition, "kind")?)? == "view")
     }
 
-    // An unhandled failure leaves this Flow for the caller above it.
-    fn propagate<'a>(
+    fn result_event(
         &mut self,
+        kind: &str,
         flow: StableId,
         execution: usize,
-        site: StableId,
-        index: usize,
-        code: &'a str,
-    ) -> Result<Exit<'a>, Error> {
-        self.add(
-            vec![
-                ("kind", scalar("propagation")),
-                ("execution", scalar(execution)),
-                ("flow", scalar(flow)),
-                ("call", scalar(site)),
-                ("outcome", scalar(code)),
-                ("pointer", scalar(format!("/calls/{index}/on"))),
-            ],
-            false,
-        )?;
-        Ok(Exit::Failure(code))
+        pointer: String,
+        site: Option<StableId>,
+        outcome: (&str, Option<&Y>),
+    ) -> Result<(), Error> {
+        let (code, value) = outcome;
+        let mut fields = vec![
+            ("kind", scalar(kind)),
+            ("execution", scalar(execution)),
+            ("flow", scalar(flow)),
+            ("outcome", scalar(code)),
+            ("pointer", scalar(pointer)),
+        ];
+        if let Some(site) = site {
+            fields.push(("call", scalar(site)));
+        }
+        if let Some(value) = value {
+            fields.push(("value", value.clone()));
+        }
+        self.add(fields, false)
     }
 
     fn walk<'a>(
@@ -190,6 +249,7 @@ impl Trace {
         id: StableId,
         choice: &Y,
         execution: usize,
+        recipient: &mut Handler<'_>,
     ) -> Result<Exit<'a>, Error> {
         if self.stack.len() >= 48 || self.stack.contains(&id) {
             return Err(invalid(format!(
@@ -197,7 +257,7 @@ impl Trace {
             )));
         }
         self.stack.push(id);
-        let result = self.resolve(library, id, choice, execution);
+        let result = self.resolve(library, id, choice, execution, recipient);
         self.stack.pop();
         result
     }
@@ -208,6 +268,7 @@ impl Trace {
         id: StableId,
         choice: &Y,
         execution: usize,
+        recipient: &mut Handler<'_>,
     ) -> Result<Exit<'a>, Error> {
         let flow = &library
             .get(&id)
@@ -234,6 +295,23 @@ impl Trace {
                 return Err(invalid("Route exceeds 4096 steps"));
             }
             let pointer = format!("{base}/{i}");
+            if let Some(code) = step.get("complete") {
+                let code = text(code)?;
+                if current.is_none()
+                    || i + 1 == steps.len()
+                    || flow.outcomes.get(code).map(String::as_str) != Some("completion")
+                {
+                    return Err(invalid(format!(
+                        "Expected an intermediate completion at {id}{pointer}"
+                    )));
+                }
+                let value = step.get("value");
+                self.result_event("completion", id, execution, pointer, None, (code, value))?;
+                if !recipient(self, code, value)? {
+                    return Err(invalid(format!("Unhandled completion {code} from {id}")));
+                }
+                continue;
+            }
             if step.get("handoff").is_some() {
                 if execution == 0 || current.is_none() || i + 1 != steps.len() {
                     return Err(invalid(format!(
@@ -283,43 +361,45 @@ impl Trace {
                 call_event.push(("route", route.clone()));
             }
             self.add(call_event, false)?;
-            let result = self.walk(library, target, step, child)?;
-            let code = match result {
-                Exit::Failure(code) => code,
-                _ => selected,
-            };
-            let kind = library[&target].flow.outcomes.get(code).map(String::as_str);
-            let failure = matches!(result, Exit::Failure(_))
-                || matches!(code, "cancelled" | "crash")
-                || kind == Some("failure");
-            if !failure && kind != Some("completion") {
-                return Err(invalid(format!("Unknown outcome {code} for {target}")));
-            }
-            if failure && matches!(result, Exit::Handoff(..)) {
-                return Err(invalid("Only completion can start a handoff"));
-            }
-            let mut deliver = |trace: &mut Self, code: &str| -> Result<bool, Error> {
-                let Some(handler) = field(call, "on")?.get(code) else {
-                    return Ok(false);
+            let mut deliver =
+                |trace: &mut Self, code: &str, value: Option<&Y>| -> Result<bool, Error> {
+                    let Some(handler) = field(call, "on")?.get(code) else {
+                        return Ok(false);
+                    };
+                    let to = identity(handler, "to")?;
+                    let key = code.replace('~', "~0").replace('/', "~1");
+                    trace.action(
+                        flow,
+                        execution,
+                        to,
+                        format!("/calls/{index}/on/{key}"),
+                        handler,
+                        Some((site, code, value)),
+                    )?;
+                    current = Some(to);
+                    previous = (handler.get("retry").and_then(Y::as_scalar) == Some("none"))
+                        .then_some(site);
+                    Ok(true)
                 };
-                let to = identity(handler, "to")?;
-                let key = code.replace('~', "~0").replace('/', "~1");
-                trace.action(
-                    flow,
-                    execution,
-                    to,
-                    format!("/calls/{index}/on/{key}"),
-                    handler,
-                    Some((site, code)),
-                )?;
-                current = Some(to);
-                previous =
-                    (handler.get("retry").and_then(Y::as_scalar) == Some("none")).then_some(site);
-                Ok(true)
-            };
-            if !deliver(self, code)? {
+            let result = self.walk(library, target, step, child, &mut deliver)?;
+            let Outcome {
+                code,
+                value,
+                failure,
+            } = result
+                .outcome(&library[&target].flow, step)?
+                .ok_or_else(|| invalid("Missing call outcome"))?;
+            if !deliver(self, code, value)? {
                 if failure {
-                    return self.propagate(id, execution, site, index, code);
+                    self.result_event(
+                        "propagation",
+                        id,
+                        execution,
+                        format!("/calls/{index}/on"),
+                        Some(site),
+                        (code, value),
+                    )?;
+                    return Ok(Exit::Failure(code, value));
                 }
                 if !matches!(result, Exit::Handoff(..)) {
                     return Err(invalid(format!("Unhandled completion {code} for {site}")));
@@ -339,19 +419,45 @@ impl Trace {
                     ("target", scalar(successor)),
                     ("pointer", scalar(pointer)),
                 ];
-                if let Some(route) = next.get("route") {
-                    handoff_event.push(("route", route.clone()));
+                for key in ["route", "outcome", "value", "forward"] {
+                    if let Some(value) = next.get(key) {
+                        handoff_event.push((key, value.clone()));
+                    }
                 }
                 self.add(handoff_event, false)?;
                 // The first Flow keeps its recipient. A successor can stay open,
                 // hand off again, or fail to the handlers of the same call.
-                result = self.walk(library, successor, next, sibling)?;
-                if let Exit::Failure(reason) = result {
-                    if !deliver(self, reason)? {
-                        return self.propagate(id, execution, site, index, reason);
+                let forward = next.get("forward").and_then(Y::as_scalar);
+                let mut inherited = |trace: &mut Self, code: &str, value: Option<&Y>| {
+                    if forward == Some(code) {
+                        deliver(trace, code, value)
+                    } else {
+                        Ok(true)
+                    }
+                };
+                result = self.walk(library, successor, next, sibling, &mut inherited)?;
+                from = successor;
+                if let Some(Outcome {
+                    code,
+                    value,
+                    failure,
+                }) = result.outcome(&library[&successor].flow, next)?
+                {
+                    if failure {
+                        if !deliver(self, code, value)? {
+                            self.result_event(
+                                "stopped",
+                                id,
+                                execution,
+                                format!("/calls/{index}/on"),
+                                Some(site),
+                                (code, value),
+                            )?;
+                        }
+                    } else if !inherited(self, code, value)? {
+                        return Err(invalid(format!("Unhandled forwarded completion {code}")));
                     }
                 }
-                from = successor;
             }
         }
         if current.is_none() {
@@ -409,9 +515,9 @@ pub fn compare(
         .flow;
     let mut trace = Trace::default();
     let (index, design) = trace.find(source, "scenarios", scenario)?;
-    let problem = match trace.walk(library, flow, design, 0) {
+    let problem = match trace.walk(library, flow, design, 0, &mut |_, _, _| Ok(false)) {
         Ok(Exit::End) => None,
-        Ok(Exit::Failure(code)) => Some(format!("Unhandled application failure {code}")),
+        Ok(Exit::Failure(code, _)) => Some(format!("Unhandled application failure {code}")),
         Ok(Exit::Handoff(..)) => Some("The application has no parent for handoff".to_string()),
         Err(Error::Invalid(reason)) => Some(reason),
         Err(error) => Some(error.to_string()),
