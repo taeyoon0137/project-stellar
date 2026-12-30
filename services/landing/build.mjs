@@ -538,7 +538,9 @@ const edition = (ko, first) => {
   const { told } = front_
 
   const ways = kind => `<a data-guides href="${base_}/api">API</a>${github(kind)}`
-  const bar = `<header class="site"><a class="name" href="${front}"><span>${hq.name}</span></a><nav aria-label="Site"><a class="scripted" data-about href="#about" aria-expanded="false" aria-controls="told" aria-label="${t('About')}"><span class="swap"><span>${t('About')}</span><span>${t('Close')}</span></span></a>${ways(' class="wide"')}<button class="icon others" type="button" aria-label="${t('More')}" popovertarget="others">${symbol('s-more')}</button></nav><div popover id="others">${ways('')}</div></header>
+  const video = 'https://www.youtube.com/watch?v=AAsRtnbDs-0'
+  const brand = `<span class="brand"><a class="name" href="${front}"><span>${hq.name}</span></a><a class="echo" href="${video}" target="_blank" rel="noopener noreferrer" aria-label="Stellar Stellar / THE FIRST TAKE ${ko ? '(새 탭)' : '(opens in a new tab)'}">${hq.name}</a></span>`
+  const bar = `<header class="site">${brand}<nav aria-label="Site"><a class="scripted" data-about href="#about" aria-expanded="false" aria-controls="told" aria-label="${t('About')}"><span class="swap"><span>${t('About')}</span><span>${t('Close')}</span></span></a>${ways(' class="wide"')}<button class="icon others" type="button" aria-label="${t('More')}" popovertarget="others">${symbol('s-more')}</button></nav><div popover id="others">${ways('')}</div></header>
   <section class="told" id="told" aria-label="${t('About')}" tabindex="-1" inert>${told}</section>`
   const chooser = `<div class="results" hidden></div><div class="names minor" id="names">${names(null, true)}</div>`
 

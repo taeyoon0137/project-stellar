@@ -26,6 +26,25 @@ html:not(.scripting) .scripted { display: none !important }
 .site .name, .site a[aria-expanded="true"] { color: var(--design-text); font-weight: var(--design-font-weight-strong) }
 .site .name { flex: 0 1 auto; min-width: 0; white-space: nowrap }
 .site .name > span { overflow: hidden; text-overflow: ellipsis }
+.site .brand { position: relative; display: inline-flex; min-width: 0 }
+.site .echo {
+  position: absolute;
+  inset-inline-start: 100%;
+  white-space: nowrap;
+  padding-inline-start: var(--design-space-1);
+  font-weight: var(--design-font-weight-strong);
+  visibility: hidden;
+  opacity: 0;
+  filter: blur(var(--design-blur-change));
+  transition: opacity .3s ease-out, filter .3s ease-out, visibility 0s;
+}
+@media (any-hover: hover) {
+  .site .brand:hover .echo { visibility: visible; opacity: 1; filter: none; transition-delay: 600ms }
+}
+.site .brand:has(:focus-visible) .echo { visibility: visible; opacity: 1; filter: none; transition: none }
+@media (prefers-reduced-motion: reduce) {
+  .site .echo { filter: none; transition: visibility 0s, opacity 0s }
+}
 @container (width < 17rem) { .site .name .owner { display: none } }
 .site a[aria-expanded="true"] { font-weight: inherit }
 /* The slash of the font hangs below the line of the figures. `case` is the font's own form for capitals and figures. */
@@ -33,6 +52,8 @@ html:not(.scripting) .scripted { display: none !important }
 @media (hover: hover) {
   .site a:hover, .site a:hover .swap > * { color: var(--design-text); text-decoration-line: underline }
 }
+.site .brand .echo { color: color-mix(in srgb, var(--design-text) 36%, transparent) }
+.site .brand .echo:focus-visible { color: var(--design-text) }
 .site .swap > :last-child { justify-self: end } .site .swap > :first-child { justify-self: end }
 
 /* Everything stands on one grid of four columns. The field belongs to the sentence above it. */
