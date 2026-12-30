@@ -88,13 +88,13 @@ function skyScene(home, signal, arrive) {
 
   function open() {
     const delays = stars.map(() => random(.32, .72));
+    read(title, 220, 230);
     play(1450, t => {
       const core = ease(t / .43);
       const vertical = ease(t / .32);
       const horizontal = Math.max(core * .24, ease((t - .045) / .36));
       const diagonal = Math.max(core * .24, ease((t - .14) / .4));
       mark(core, vertical, diagonal, horizontal, diagonal);
-      title.style.opacity = ease((t - .22) / .45);
       stars.forEach((star, i) => {
         const u = (t - delays[i]) / .28;
         star(ease(u), ease(u * 1.4), ease(u));
@@ -141,7 +141,7 @@ function skyScene(home, signal, arrive) {
     cancelAnimationFrame(frame);
     trail?.remove();
     mark();
-    title.style.removeProperty("opacity");
+    if (title.reading) for (const move of title.getAnimations({ subtree: true })) move.cancel();
     for (const star of stars) star();
   }
 
