@@ -1,0 +1,20 @@
+{
+ "Avoid": "피할 예",
+ "Caution": "주의",
+ "Prefer": "권장",
+ "Best": "가장 좋은 예",
+ "Cancel": "취소",
+ "Done": "완료",
+ "Back": "뒤로",
+ "Close": "닫기",
+ "Save": "저장",
+ "Delete": "삭제",
+ "Search": "검색",
+ "Settings": "설정",
+ "Today": "오늘",
+ "Yesterday": "어제",
+ "Tomorrow": "내일",
+ "Next": "다음",
+ "Undo": "실행 취소",
+ "Send": "보내기"
+}

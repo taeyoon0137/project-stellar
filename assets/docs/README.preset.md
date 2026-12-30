@@ -34,7 +34,11 @@
 
 ## 🧭 Purpose
 
-Stellar is a tool for **designing how people experience a product**. Consider someone who cancels identity verification halfway through signing up. Where do they return? Which fields keep their values? What can they try next? A design should answer those questions alongside the layout of the screen.
+**Stellar is an ultra-high-performance design tool for digital products, from initial planning to visual design and detailed specifications.** A single project captures everything from the policies and business logic that shape the user experience to the layout and behavior of each screen.
+
+**Manage multiple projects in parallel for a single product.** Git branches and worktrees let you work on each project independently, track dependencies across projects, and review and merge changes.
+
+**Stellar is optimized for working with AI agents.** The AI agents you already use work in Stellar, too. You can lead the entire project, from planning and design to detailed specifications. Your agents read and edit the same project and carry your design decisions through to implementation.
 
 The [Flow design model](../../docs/design/flow.md "Explore Flow, User Flow and Scenario in English") describes the editing experience we are building.
 

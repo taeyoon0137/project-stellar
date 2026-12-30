@@ -1,0 +1,15 @@
+/* The first screen of Stellar: the mark and the headline alone, in the middle. Everything else on the page is in site.css and scenes.css. The page that was not found is a .home too, but without .layers. */
+
+body:has(> .home > .layers) { isolation: isolate; touch-action: manipulation }
+#stars { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+/* In the middle of the whole page, not of what the bars leave. It rises a little because what stands alone in the middle looks too low, by the same share as in the app. It lies below the bars, so they can be pressed. */
+body > .home:has(> .layers) { position: fixed; z-index: -1; inset: 0; display: grid; place-content: center; justify-items: center; gap: 24px; width: auto; max-width: none; margin: 0; padding: 0 0 3svh; user-select: none; -webkit-user-select: none }
+.home > .layers { display: contents }
+.home > .layers > * { grid-area: auto }
+#mark { width: 48px; height: 48px; overflow: visible; fill: var(--design-text) }
+.home > .layers > h1 { max-width: 90vw; text-align: center; margin: 0; color: var(--design-text); font: 500 1.375rem/1.3 -apple-system, system-ui, "Helvetica Neue", sans-serif; -webkit-font-smoothing: auto; overflow-wrap: normal; text-box: normal; text-wrap: wrap }
+.arriving #mark { visibility: hidden }
+body:has(> .home > .layers) > .foot {
+  margin-block-start: auto;
+  padding-bottom: max(var(--design-space-3), env(safe-area-inset-bottom));
+}
