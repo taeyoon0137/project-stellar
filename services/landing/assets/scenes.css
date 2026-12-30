@@ -1,0 +1,88 @@
+/* How the site answers. scenes.js starts what CSS cannot. Each movement follows something that people did. */
+
+@keyframes go { to { opacity: 0; filter: blur(var(--design-blur-change)) } }
+@media (prefers-reduced-motion: reduce) { @keyframes go { to { opacity: 0 } } }
+
+/* ---------- The first page ---------- */
+
+/* Who comes from outside sees the page get sharp in its place: the title in the order of reading, then one group after the other, each with its heading. Nothing travels. scenes.js finds what is in sight and gives it its turn. */
+.arriving:not(.arrives) :is(.home :is(h1, header p, .find, .names), .shelf, .site, .foot, .book > *) { opacity: 0 }
+.arrives :is(.site, .chapters) { animation: come .45s ease-out backwards }
+.arrives .comes { animation: come .45s ease-out var(--turn) backwards }
+
+/* ---------- From one page to the next, and another gray ---------- */
+
+/* build.mjs allows the first in the page itself, because the browser asks before the last style sheet is there. With less motion there is none. */
+
+::view-transition { pointer-events: none } /* people can press while it runs */
+::view-transition-group(*) { animation-duration: 0s }
+::view-transition-image-pair(*) { isolation: auto }
+::view-transition-old(*), ::view-transition-new(*) { mix-blend-mode: normal }
+/* As refocus() does it: the old text goes out of focus, the new one comes into focus over it, and the list beside them stands still. The old one stays below as a blurred ground, because an empty place looks like a blink. Two texts meet only while neither can be read. */
+@keyframes away { to { filter: blur(10px) } }
+@keyframes come { from { opacity: 0; filter: blur(10px) } }
+::view-transition-old(root) { animation: away .1s ease-out both }
+::view-transition-new(root) { animation: come .2s ease-out .08s both }
+.site .name { view-transition-name: brand }
+.site nav { view-transition-name: menu }
+.rights > p { view-transition-name: copyright }
+.rights > span { view-transition-name: links }
+/* These four are pictures of their own, so they stay sharp and are where the page has them. The spring of scenes.js alone moves them. */
+::view-transition-old(brand), ::view-transition-old(menu), ::view-transition-old(copyright), ::view-transition-old(links) { display: none }
+::view-transition-new(brand), ::view-transition-new(menu), ::view-transition-new(copyright), ::view-transition-new(links) { animation: none }
+@media (prefers-reduced-motion: no-preference) {
+  .opening { animation: open-chapter var(--design-motion-enter) }
+  .chapters.opening { animation: come .4s ease-in-out }
+  @keyframes open-chapter { from { opacity: .4; filter: blur(var(--design-blur-change)) } }
+}
+@media (width >= 56rem) and (height >= 30rem) { .book > .chapters { view-transition-name: chapters } }
+::view-transition-old(chapters) { display: none } ::view-transition-new(chapters) { animation: none }
+::view-transition-old(chapters):only-child { display: block; animation: gone .1s ease-out both } ::view-transition-new(chapters):only-child { animation: come .2s ease-out .08s both }
+@keyframes gone { to { opacity: 0; filter: blur(10px) } }
+/* The sections of the chapter come with its text. */
+:root:active-view-transition:not([data-turn]) .chapters .part { animation: come .2s ease-out .08s both }
+/* Every gray of the page mixes into the next one. The control itself stays in the hand. */
+[data-turn="blend"]::view-transition-old(root) { animation: go .25s ease-out both; --design-blur-change: 0px }
+[data-turn="blend"]::view-transition-new(root) { animation: none; z-index: -1 }
+[data-turn="blend"] #grays { view-transition-name: grays }
+::view-transition-old(grays) { display: none } ::view-transition-new(grays) { animation: none }
+
+/* ---------- About ---------- */
+
+/* About goes up and out of focus, and Close comes from below. On the way back it is the other way round. */
+.site .swap > * { transition: translate var(--design-motion-move), opacity .2s ease-out .06s, filter .2s ease-out .06s }
+.site [aria-expanded="false"] > .swap > :last-child { scale: 1; translate: 0 .85em; transition: translate var(--design-motion-move), opacity .14s ease-out, filter .14s ease-out }
+.site [aria-expanded="true"] > .swap > :first-child { scale: 1; translate: 0 -.85em; transition: translate var(--design-motion-move), opacity .14s ease-out, filter .14s ease-out }
+
+/* ---------- The section people read ---------- */
+
+/* Only the open chapter has a ground. The section people read is told by its darker words. */
+.chapters :is(.names, .outline) { position: relative; isolation: isolate }
+.chapters .list > .part::before { inset-inline-start: var(--design-space-4) }
+.chapters.moving:not(:focus-within) { scroll-behavior: smooth }
+.chapters .list > .part:active::before { background-color: var(--design-chosen) }
+
+/* ---------- Where an address leads ---------- */
+
+/* The rule lights up and stays a little lighter than the page. Copying its address lights up the same place. */
+.rule { position: relative }
+.rule::after { content: ""; position: absolute; z-index: -1; inset: calc(-1 * var(--design-space-3)) calc(-1 * var(--design-space-3)); border-radius: var(--design-radius-sm); pointer-events: none; transition: background-color var(--design-motion-fade) }
+.rule:is(:target, .lit)::after { background-color: var(--design-fill) }
+.rule:target::after { animation: lit 1.1s ease-out .1s backwards }
+@keyframes lit { 0%, 25% { background-color: var(--design-gray-5) } }
+.here > span { display: inline-block }
+
+/* ---------- Gray ---------- */
+
+/* The chosen step gets wider and its neighbors make room. */
+.ramp > i { transition: flex-grow var(--design-motion-move) }
+.ramp > .on { flex-grow: 3 }
+
+@media (prefers-reduced-motion: reduce) {
+  .site .swap > * { translate: none !important }
+  .rule:target::after { animation: none }
+  .chapters.moving { scroll-behavior: auto !important }
+}
+
+/* The fill of a name ends before the next column begins. */
+.home .names .list { margin-inline-end: 0 }

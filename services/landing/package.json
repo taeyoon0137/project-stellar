@@ -1,0 +1,19 @@
+{
+  "name": "stellar-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs --strict",
+    "check": "node build.mjs --strict",
+    "start": "node serve.mjs",
+    "prestart": "npm run build"
+  },
+  "dependencies": {
+    "marked": "18.4.4",
+    "qrcode-generator": "2.0.4",
+    "shiki": "4.8.2"
+  }
+}
