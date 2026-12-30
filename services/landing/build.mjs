@@ -546,7 +546,7 @@ const edition = (ko, first) => {
 
   const folder = ko ? 'ko/' : ''
   const home = front_.main(field, chooser)
-  const landing = { title: front_.headline, description: t(hq.description), url: front, raw: `/${design.file}` }
+  const landing = { title: `${hq.name} – ${front_.headline}`, description: t(hq.description), url: front, raw: `/${design.file}` }
   out_[`${folder}home.json`] = JSON.stringify({ ...landing, other: other(front), home: spoken(home) })
   out_[`${folder}book.json`] = JSON.stringify({ book: spoken(book(null, '', '')) })
 
